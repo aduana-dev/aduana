@@ -1,0 +1,140 @@
+syntax = "proto3";
+
+// The contract between the backend and ek8s-agent. Messages travel over one
+// WebSocket that the agent opens. Nothing ever dials into a cluster.
+package ek8s.agent.v1;
+
+option go_package = "ek8s/proto/agent/v1;agentv1";
+
+// ServerMessage is everything the backend sends.
+message ServerMessage {
+  oneof message {
+    Challenge challenge = 1;
+    Welcome welcome = 2;
+    RevisionAvailable revision_available = 3;
+    Bundle bundle = 4;
+    FetchFailed fetch_failed = 5;
+  }
+}
+
+// AgentMessage is everything the agent sends.
+message AgentMessage {
+  oneof message {
+    Hello hello = 1;
+    FetchBundle fetch_bundle = 2;
+    ApplyResult apply_result = 3;
+    StatusUpdate status_update = 4;
+  }
+}
+
+// Challenge opens every connection. The agent proves it holds its key by signing it.
+message Challenge {
+  bytes nonce = 1;
+}
+
+message Hello {
+  string cluster_id = 1;
+  bytes signature = 2;  // Ed25519 over "ek8s-agent-hello-v1" + nonce + cluster_id
+  string agent_version = 3;
+  string kubernetes_version = 4;
+  repeated AppliedRevision applied = 5;
+  Capabilities capabilities = 6;
+}
+
+message Capabilities {
+  bool gateway_api = 1;
+  bool cert_manager = 2;
+}
+
+message AppliedRevision {
+  string scope = 1;  // "cluster" or an Environment ID
+  int64 revision = 2;
+}
+
+// Welcome confirms the handshake and lists what the agent should be running.
+message Welcome {
+  repeated AppliedRevision desired = 1;
+}
+
+// RevisionAvailable is a nudge. Missing one costs a delay, not a lost deploy, because
+// the agent compares revisions on every connect.
+message RevisionAvailable {
+  string scope = 1;
+  int64 revision = 2;
+}
+
+message FetchBundle {
+  string scope = 1;
+  int64 revision = 2;
+}
+
+message FetchFailed {
+  string scope = 1;
+  int64 revision = 2;
+  string reason = 3;
+}
+
+// Bundle is immutable desired state for one scope.
+message Bundle {
+  bytes payload = 1;    // Serialized BundlePayload, exactly as signed
+  bytes signature = 2;  // Ed25519 over "ek8s-bundle-v1" + SHA-256 of payload
+  SealedSecrets secrets = 3;
+}
+
+message BundlePayload {
+  string scope = 1;
+  int64 revision = 2;
+  string cluster_id = 3;
+  repeated bytes manifests = 4;  // JSON objects, applied in order
+  repeated SecretRef secret_refs = 5;
+  repeated string images = 6;    // Image references to pin to a digest
+}
+
+// SecretRef names a Secret the agent builds from sealed values. Bundles never hold values.
+message SecretRef {
+  string namespace = 1;
+  string name = 2;
+  map<string, string> labels = 3;
+  map<string, string> entries = 4;  // Secret key to the sealed value's key
+}
+
+// SealedSecrets is encrypted to the agent's public key and tied to one bundle.
+message SealedSecrets {
+  bytes sealed = 1;     // NaCl sealed box of serialized SecretValues
+  bytes signature = 2;  // Ed25519 over "ek8s-secrets-v1" + bundle digest + sealed
+}
+
+message SecretValues {
+  map<string, bytes> values = 1;
+}
+
+message ApplyResult {
+  string scope = 1;
+  int64 revision = 2;
+  bool ok = 3;
+  repeated ResourceError errors = 4;
+  map<string, string> resolved_images = 5;  // Reference to pinned reference
+}
+
+message ResourceError {
+  string kind = 1;
+  string namespace = 2;
+  string name = 3;
+  string message = 4;
+}
+
+// StatusUpdate carries only workloads that changed.
+message StatusUpdate {
+  repeated WorkloadStatus workloads = 1;
+}
+
+message WorkloadStatus {
+  string app_id = 1;
+  int32 desired = 2;
+  int32 ready = 3;
+  int32 updated = 4;
+  int32 restarts = 5;
+  string phase = 6;   // progressing, healthy, degraded
+  string reason = 7;  // Kubernetes reason, translated to plain words by the backend
+  string message = 8;
+}

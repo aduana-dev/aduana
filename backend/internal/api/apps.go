@@ -1,0 +1,728 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"ek8s/backend/internal/audit"
+	"ek8s/backend/internal/render"
+	"ek8s/backend/internal/secure"
+	"ek8s/backend/internal/store"
+)
+
+const maxSecretBytes = 64 * 1024
+
+// projectIDFrom reads the project that guard has already authorized.
+func projectIDFrom(r *http.Request) (uuid.UUID, error) { return pathUUID(r, "projectID") }
+
+func (s *Server) environmentFrom(r *http.Request) (store.Environment, error) {
+	projectID, err := projectIDFrom(r)
+	if err != nil {
+		return store.Environment{}, err
+	}
+	id, err := pathUUID(r, "environmentID")
+	if err != nil {
+		return store.Environment{}, err
+	}
+	// Both IDs must match, so a project grant can't reach another project's Environment.
+	return s.q.GetEnvironment(r.Context(), store.GetEnvironmentParams{ID: id, ProjectID: projectID})
+}
+
+type environmentView struct {
+	store.ListEnvironmentsRow
+	Domains       []string `json:"domains"`
+	DefaultDomain string   `json:"defaultDomain"`
+	Connected     bool     `json:"connected"`
+}
+
+func (s *Server) listEnvironments(w http.ResponseWriter, r *http.Request) {
+	projectID, err := projectIDFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	rows, err := s.q.ListEnvironments(ctx, projectID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out := make([]environmentView, len(rows))
+	for i, e := range rows {
+		domains, err := s.q.ListClusterDomains(ctx, e.ClusterID)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		v := environmentView{ListEnvironmentsRow: e, Domains: []string{}}
+		for _, d := range domains {
+			v.Domains = append(v.Domains, d.Domain)
+			if d.IsDefault {
+				v.DefaultDomain = d.Domain
+			}
+		}
+		v.Connected = e.ClusterLastSeenAt != nil && time.Since(*e.ClusterLastSeenAt) < connectedAfter
+		out[i] = v
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"environments": out})
+}
+
+type createEnvironmentRequest struct {
+	Name      string    `json:"name"`
+	ClusterID uuid.UUID `json:"clusterId"`
+}
+
+func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) {
+	projectID, err := projectIDFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var req createEnvironmentRequest
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := render.ValidName(req.Name, 22); err != nil {
+		s.fail(w, r, badRequest(err.Error()))
+		return
+	}
+	ctx := r.Context()
+	creator := sessionFrom(ctx).UserID
+	var env store.Environment
+	ev := audit.Event{Action: "environment.create", TargetType: "environment", TargetID: req.Name, ProjectID: &projectID,
+		Changes: map[string]any{"name": req.Name, "clusterId": req.ClusterID}}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		project, err := q.GetProject(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		cluster, err := q.GetCluster(ctx, req.ClusterID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return badRequest("that cluster no longer exists")
+		}
+		if err != nil {
+			return err
+		}
+		if cluster.Role != "apps" {
+			return badRequest("that cluster only runs builds")
+		}
+		namespace := project.Slug + "-" + req.Name
+		if strings.HasPrefix(namespace, "kube-") || strings.HasPrefix(namespace, "ek8s-") {
+			return badRequest("that name is reserved. Rename the environment or project")
+		}
+		env, err = q.CreateEnvironment(ctx, store.CreateEnvironmentParams{
+			ProjectID: projectID, ClusterID: req.ClusterID, Name: req.Name, Namespace: namespace, CreatedBy: &creator,
+		})
+		if err != nil {
+			return err
+		}
+		ev.TargetID = env.ID.String()
+		_, err = s.buildEnvironmentBundle(ctx, q, env, project)
+		return err
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, env)
+}
+
+func (s *Server) deleteEnvironment(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	ev := audit.Event{Action: "environment.delete", TargetType: "environment", TargetID: env.ID.String(), ProjectID: &env.ProjectID,
+		Changes: map[string]any{"name": env.Name}}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		locked, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: env.ID, ProjectID: env.ProjectID})
+		if err != nil {
+			return err
+		}
+		n, err := q.CountEnvironmentApps(ctx, env.ID)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return conflict("delete this environment's apps first")
+		}
+		// An empty bundle prunes everything in this scope, including the Namespace.
+		if err := s.storeEmptyBundle(ctx, q, locked); err != nil {
+			return err
+		}
+		return q.DeleteEnvironment(ctx, env.ID)
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// revisionSecret is one secret as a revision pins it.
+type revisionSecret struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Version int32  `json:"version"`
+}
+
+// buildEnvironmentBundle renders every deployed app at its deployed revision. Other apps
+// keep their exact image and secret versions, so a deploy can't change them by accident.
+func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, env store.Environment, project store.Project) (store.Bundle, error) {
+	cluster, err := q.GetCluster(ctx, env.ClusterID)
+	if err != nil {
+		return store.Bundle{}, err
+	}
+	rows, err := q.DeployedRevisions(ctx, env.ID)
+	if err != nil {
+		return store.Bundle{}, err
+	}
+	connections, err := q.ListConnections(ctx, env.ID)
+	if err != nil {
+		return store.Bundle{}, err
+	}
+	deployed := map[uuid.UUID]bool{}
+	for _, row := range rows {
+		deployed[row.ID] = true
+	}
+	targets, sources := map[uuid.UUID][]string{}, map[uuid.UUID][]string{}
+	for _, c := range connections {
+		// Added connections wait for a deploy of the whole Environment. Removing ones stay
+		// open until then.
+		if c.State != "added" && deployed[c.FromAppID] && deployed[c.ToAppID] {
+			targets[c.FromAppID] = append(targets[c.FromAppID], c.ToName)
+			sources[c.ToAppID] = append(sources[c.ToAppID], c.FromName)
+		}
+	}
+	apps := make([]render.App, 0, len(rows))
+	for _, row := range rows {
+		var spec render.AppSpec
+		if err := json.Unmarshal(row.Spec, &spec); err != nil {
+			return store.Bundle{}, err
+		}
+		var secrets []revisionSecret
+		if err := json.Unmarshal(row.Secrets, &secrets); err != nil {
+			return store.Bundle{}, err
+		}
+		a := render.App{ID: row.ID.String(), Name: row.Name, Spec: spec, Image: spec.Image,
+			ConnectsTo: targets[row.ID], AllowFrom: sources[row.ID]}
+		if row.ResolvedImage != nil {
+			a.Image = *row.ResolvedImage
+		}
+		for _, sec := range secrets {
+			a.Secrets = append(a.Secrets, render.Secret{ID: sec.ID, Name: sec.Name, Version: sec.Version})
+		}
+		apps = append(apps, a)
+	}
+	revision, err := q.NextBundleRevision(ctx, store.NextBundleRevisionParams{ClusterID: env.ClusterID, Scope: env.ID.String()})
+	if err != nil {
+		return store.Bundle{}, err
+	}
+	payload, err := render.EnvironmentBundle(render.Environment{
+		ID: env.ID.String(), Project: project.Slug, Name: env.Name, Namespace: env.Namespace, GatewayFrom: cluster.GatewayNamespace,
+	}, apps, env.ClusterID.String(), revision)
+	if err != nil {
+		return store.Bundle{}, err
+	}
+	return s.storeBundle(ctx, q, env.ClusterID, payload)
+}
+
+type appStatus struct {
+	Ready   int32  `json:"ready"`
+	Desired int32  `json:"desired"`
+	Phase   string `json:"phase"`
+	Message string `json:"message"`
+}
+
+type appView struct {
+	ID               uuid.UUID       `json:"id"`
+	Name             string          `json:"name"`
+	LatestRevision   int32           `json:"latestRevision"`
+	DeployedRevision *int32          `json:"deployedRevision"`
+	Spec             json.RawMessage `json:"spec"`
+	Status           *appStatus      `json:"status"`
+	DeployStatus     string          `json:"deployStatus"`
+	DeployError      string          `json:"deployError"`
+}
+
+// plainStatus rewrites Kubernetes reasons, because developers shouldn't need to know them.
+func plainStatus(reason, message string) string {
+	switch reason {
+	case "ImagePullBackOff", "ErrImagePull", "InvalidImageName":
+		return "We couldn't download this image. Check its name and that it's public."
+	case "CrashLoopBackOff":
+		return "The app keeps crashing on start. Check its logs."
+	case "OOMKilled":
+		return "The app ran out of memory. Try a larger size."
+	case "CreateContainerConfigError":
+		if strings.Contains(message, "runAsNonRoot") || strings.Contains(message, "non-root") {
+			return "This image runs as root, which isn't allowed here. Use an image that runs as a normal user."
+		}
+		return "The app's settings couldn't be applied."
+	case "Unschedulable", "FailedScheduling", "FailedCreate":
+		return "There isn't enough capacity to start this app right now."
+	}
+	return ""
+}
+
+func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	rows, err := s.q.ListApps(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out := make([]appView, len(rows))
+	for i, a := range rows {
+		v := appView{ID: a.ID, Name: a.Name, LatestRevision: a.LatestRevision, DeployedRevision: a.DeployedRevision,
+			Spec: a.Spec, DeployStatus: a.DeployStatus, DeployError: a.DeployError}
+		if a.Phase != nil {
+			v.Status = &appStatus{Ready: *a.Ready, Desired: *a.Desired, Phase: *a.Phase, Message: plainStatus(*a.Reason, *a.Message)}
+		}
+		out[i] = v
+	}
+	positions, err := s.q.GetCanvasLayout(ctx, env.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		positions = []byte("{}")
+	} else if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	connections, err := s.q.ListConnections(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "connections": connections, "positions": json.RawMessage(positions)})
+}
+
+func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {
+	spec.Normalize()
+	rows, err := q.ListClusterDomains(ctx, env.ClusterID)
+	if err != nil {
+		return err
+	}
+	domains := make([]string, len(rows))
+	for i, d := range rows {
+		domains[i] = d.Domain
+	}
+	if err := spec.Validate(domains); err != nil {
+		return badRequest(err.Error())
+	}
+	for _, host := range spec.PublicURLs {
+		taken, err := q.HostTaken(ctx, store.HostTakenParams{ClusterID: env.ClusterID, AppID: appID, Host: host})
+		if err != nil {
+			return err
+		}
+		if taken {
+			return conflict(host + " is already used by another app")
+		}
+	}
+	return nil
+}
+
+// newRevision stores an immutable spec and pins the app's secret versions alongside it.
+func newRevision(ctx context.Context, q *store.Queries, appID uuid.UUID, number int32, spec []byte, by uuid.UUID) error {
+	rows, err := q.ListAppSecrets(ctx, appID)
+	if err != nil {
+		return err
+	}
+	pinned := make([]revisionSecret, len(rows))
+	for i, sec := range rows {
+		pinned[i] = revisionSecret{ID: sec.ID.String(), Name: sec.Name, Version: sec.CurrentVersion}
+	}
+	raw, err := json.Marshal(pinned)
+	if err != nil {
+		return err
+	}
+	if err := q.CreateRevision(ctx, store.CreateRevisionParams{AppID: appID, Number: number, Spec: spec, Secrets: raw, CreatedBy: &by}); err != nil {
+		return err
+	}
+	return q.SetLatestRevision(ctx, store.SetLatestRevisionParams{ID: appID, LatestRevision: number})
+}
+
+type createAppRequest struct {
+	Name string         `json:"name"`
+	Spec render.AppSpec `json:"spec"`
+}
+
+func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var req createAppRequest
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := render.ValidName(req.Name, 40); err != nil {
+		s.fail(w, r, badRequest(err.Error()))
+		return
+	}
+	ctx := r.Context()
+	creator := sessionFrom(ctx).UserID
+	var app store.App
+	ev := audit.Event{Action: "app.create", TargetType: "app", TargetID: req.Name, ProjectID: &env.ProjectID}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		if err := s.checkSpec(ctx, q, env, uuid.Nil, &req.Spec); err != nil {
+			return err
+		}
+		raw, err := json.Marshal(req.Spec)
+		if err != nil {
+			return err
+		}
+		app, err = q.CreateApp(ctx, store.CreateAppParams{EnvironmentID: env.ID, Name: req.Name, CreatedBy: &creator})
+		if err != nil {
+			return err
+		}
+		ev.TargetID = app.ID.String()
+		ev.Changes = map[string]any{"name": req.Name, "spec": req.Spec}
+		return newRevision(ctx, q, app.ID, 1, raw, creator)
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, app)
+}
+
+type updateAppRequest struct {
+	Spec render.AppSpec `json:"spec"`
+}
+
+func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	id, err := pathUUID(r, "appID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var req updateAppRequest
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	by := sessionFrom(ctx).UserID
+	ev := audit.Event{Action: "app.update", TargetType: "app", TargetID: id.String(), ProjectID: &env.ProjectID}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		app, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: id, EnvironmentID: env.ID})
+		if err != nil {
+			return err
+		}
+		if err := s.checkSpec(ctx, q, env, id, &req.Spec); err != nil {
+			return err
+		}
+		raw, err := json.Marshal(req.Spec)
+		if err != nil {
+			return err
+		}
+		ev.Changes = map[string]any{"revision": app.LatestRevision + 1, "spec": req.Spec}
+		return newRevision(ctx, q, id, app.LatestRevision+1, raw, by)
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	id, err := pathUUID(r, "appID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	ev := audit.Event{Action: "app.delete", TargetType: "app", TargetID: id.String(), ProjectID: &env.ProjectID}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		locked, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: env.ID, ProjectID: env.ProjectID})
+		if err != nil {
+			return err
+		}
+		app, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: id, EnvironmentID: env.ID})
+		if err != nil {
+			return err
+		}
+		ev.Changes = map[string]any{"name": app.Name}
+		if err := q.DeleteApp(ctx, id); err != nil {
+			return err
+		}
+		if app.DeployedRevision == nil {
+			return nil
+		}
+		project, err := q.GetProject(ctx, env.ProjectID)
+		if err != nil {
+			return err
+		}
+		_, err = s.buildEnvironmentBundle(ctx, q, locked, project)
+		return err
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	id, err := pathUUID(r, "appID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	by := sessionFrom(ctx).UserID
+	var deployment store.Deployment
+	ev := audit.Event{Action: "app.deploy", TargetType: "app", TargetID: id.String(), ProjectID: &env.ProjectID}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		// Locking the Environment gives its bundles one strict order.
+		locked, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: env.ID, ProjectID: env.ProjectID})
+		if err != nil {
+			return err
+		}
+		app, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: id, EnvironmentID: env.ID})
+		if err != nil {
+			return err
+		}
+		if err := q.SetDeployedRevision(ctx, store.SetDeployedRevisionParams{ID: id, DeployedRevision: &app.LatestRevision}); err != nil {
+			return err
+		}
+		project, err := q.GetProject(ctx, env.ProjectID)
+		if err != nil {
+			return err
+		}
+		bundle, err := s.buildEnvironmentBundle(ctx, q, locked, project)
+		if err != nil {
+			return err
+		}
+		ev.Changes = map[string]any{"app": app.Name, "appRevision": app.LatestRevision, "bundleRevision": bundle.Revision}
+		deployment, err = q.CreateDeployment(ctx, store.CreateDeploymentParams{
+			AppID: id, AppRevision: app.LatestRevision, BundleID: bundle.ID, TriggeredBy: &by,
+		})
+		return err
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, deployment)
+}
+
+func (s *Server) listDeployments(w http.ResponseWriter, r *http.Request) {
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	rows, err := s.q.ListDeployments(r.Context(), app.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deployments": rows})
+}
+
+func (s *Server) appFrom(r *http.Request) (store.App, error) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		return store.App{}, err
+	}
+	id, err := pathUUID(r, "appID")
+	if err != nil {
+		return store.App{}, err
+	}
+	return s.q.GetApp(r.Context(), store.GetAppParams{ID: id, EnvironmentID: env.ID})
+}
+
+func (s *Server) listSecrets(w http.ResponseWriter, r *http.Request) {
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	rows, err := s.q.ListAppSecrets(r.Context(), app.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"secrets": rows}) // Names and versions only
+}
+
+type secretRequest struct {
+	Value string `json:"value"`
+}
+
+func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	name := chi.URLParam(r, "name")
+	if err := render.ValidSecretName(name); err != nil {
+		s.fail(w, r, badRequest(err.Error()))
+		return
+	}
+	var req secretRequest
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if req.Value == "" || len(req.Value) > maxSecretBytes {
+		s.fail(w, r, badRequest("enter a value of up to 64 KB"))
+		return
+	}
+	ctx := r.Context()
+	by := sessionFrom(ctx).UserID
+	ev := audit.Event{Action: "secret.set", TargetType: "app", TargetID: app.ID.String()}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		locked, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: app.ID, EnvironmentID: app.EnvironmentID})
+		if err != nil {
+			return err
+		}
+		sec, err := q.UpsertSecret(ctx, store.UpsertSecretParams{AppID: app.ID, Name: name, UpdatedBy: &by})
+		if err != nil {
+			return err
+		}
+		ciphertext, wrapped, err := s.keys.EncryptSecret([]byte(req.Value), secretAAD(sec.ID, sec.CurrentVersion))
+		if err != nil {
+			return err
+		}
+		if err := q.InsertSecretVersion(ctx, store.InsertSecretVersionParams{
+			SecretID: sec.ID, Version: sec.CurrentVersion, Ciphertext: ciphertext, WrappedDek: wrapped, KekID: secure.KEKID,
+		}); err != nil {
+			return err
+		}
+		// The audit record names the secret and its version, never the value.
+		ev.Changes = map[string]any{"secret": name, "version": sec.CurrentVersion}
+		return bumpRevision(ctx, q, locked, by)
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request) {
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	name := chi.URLParam(r, "name")
+	ctx := r.Context()
+	by := sessionFrom(ctx).UserID
+	ev := audit.Event{Action: "secret.delete", TargetType: "app", TargetID: app.ID.String(), Changes: map[string]any{"secret": name}}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		locked, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: app.ID, EnvironmentID: app.EnvironmentID})
+		if err != nil {
+			return err
+		}
+		n, err := q.DeleteSecret(ctx, store.DeleteSecretParams{AppID: app.ID, Name: name})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errNotFound
+		}
+		return bumpRevision(ctx, q, locked, by)
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// bumpRevision records a secret change as a new revision, so it goes live through the
+// same deploy step as everything else.
+func bumpRevision(ctx context.Context, q *store.Queries, app store.App, by uuid.UUID) error {
+	spec, err := q.RevisionSpec(ctx, store.RevisionSpecParams{AppID: app.ID, Number: app.LatestRevision})
+	if err != nil {
+		return err
+	}
+	return newRevision(ctx, q, app.ID, app.LatestRevision+1, spec, by)
+}
+
+type layoutRequest struct {
+	Positions map[string]struct {
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+	} `json:"positions"`
+}
+
+func (s *Server) saveLayout(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var req layoutRequest
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	raw, err := json.Marshal(req.Positions)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	ev := audit.Event{Action: "canvas.layout_update", TargetType: "environment", TargetID: env.ID.String(), ProjectID: &env.ProjectID}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		return q.SaveCanvasLayout(ctx, store.SaveCanvasLayoutParams{EnvironmentID: env.ID, Positions: raw})
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// storeEmptyBundle queues a final bundle for an Environment that is being deleted.
+func (s *Server) storeEmptyBundle(ctx context.Context, q *store.Queries, env store.Environment) error {
+	revision, err := q.NextBundleRevision(ctx, store.NextBundleRevisionParams{ClusterID: env.ClusterID, Scope: env.ID.String()})
+	if err != nil {
+		return err
+	}
+	payload, err := render.EmptyBundle(env.ID.String(), env.ClusterID.String(), revision)
+	if err != nil {
+		return err
+	}
+	_, err = s.storeBundle(ctx, q, env.ClusterID, payload)
+	return err
+}

@@ -1,0 +1,153 @@
+-- name: CreateEnvironment :one
+INSERT INTO environments (project_id, cluster_id, name, namespace, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING *;
+
+-- name: GetEnvironment :one
+SELECT * FROM environments WHERE id = $1 AND project_id = $2;
+
+-- name: GetEnvironmentForUpdate :one
+SELECT * FROM environments WHERE id = $1 AND project_id = $2 FOR UPDATE;
+
+-- name: GetEnvironmentByID :one
+SELECT * FROM environments WHERE id = $1;
+
+-- name: ListEnvironments :many
+SELECT e.*, c.name AS cluster_name, c.last_seen_at AS cluster_last_seen_at
+FROM environments e JOIN clusters c ON c.id = e.cluster_id
+WHERE e.project_id = $1 ORDER BY e.created_at;
+
+-- name: CountProjectEnvironments :one
+SELECT count(*) FROM environments WHERE project_id = $1;
+
+-- name: DeleteEnvironment :exec
+DELETE FROM environments WHERE id = $1;
+
+-- name: CountEnvironmentApps :one
+SELECT count(*) FROM apps WHERE environment_id = $1;
+
+-- name: CreateApp :one
+INSERT INTO apps (environment_id, name, created_by) VALUES ($1, $2, $3) RETURNING *;
+
+-- name: GetApp :one
+SELECT * FROM apps WHERE id = $1 AND environment_id = $2;
+
+-- name: GetAppForUpdate :one
+SELECT * FROM apps WHERE id = $1 AND environment_id = $2 FOR UPDATE;
+
+-- name: ListApps :many
+SELECT a.*, r.spec,
+       s.ready, s.desired, s.phase, s.reason, s.message, s.observed_at,
+       COALESCE(d.status, '')::text AS deploy_status, COALESCE(d.error, '')::text AS deploy_error
+FROM apps a
+JOIN app_revisions r ON r.app_id = a.id AND r.number = a.latest_revision
+LEFT JOIN workload_status s ON s.app_id = a.id
+LEFT JOIN LATERAL (SELECT status, error FROM deployments WHERE app_id = a.id ORDER BY created_at DESC LIMIT 1) d ON true
+WHERE a.environment_id = $1
+ORDER BY a.created_at;
+
+-- name: DeleteApp :exec
+DELETE FROM apps WHERE id = $1;
+
+-- name: CreateRevision :exec
+INSERT INTO app_revisions (app_id, number, spec, secrets, created_by) VALUES ($1, $2, $3, $4, $5);
+
+-- name: SetLatestRevision :exec
+UPDATE apps SET latest_revision = $2, updated_at = now() WHERE id = $1;
+
+-- name: SetDeployedRevision :exec
+UPDATE apps SET deployed_revision = $2, updated_at = now() WHERE id = $1;
+
+-- name: DeployedRevisions :many
+SELECT a.id, a.name, r.number, r.spec, r.secrets, r.resolved_image
+FROM apps a JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
+WHERE a.environment_id = $1
+ORDER BY a.name;
+
+-- name: PinResolvedImage :exec
+UPDATE app_revisions r SET resolved_image = @resolved
+FROM apps a
+WHERE r.app_id = a.id AND a.environment_id = @environment_id
+  AND r.resolved_image IS NULL AND r.spec->>'image' = @image::text;
+
+-- name: UpsertSecret :one
+INSERT INTO secrets (app_id, name, updated_by) VALUES ($1, $2, $3)
+ON CONFLICT (app_id, name) DO UPDATE
+  SET current_version = secrets.current_version + 1, updated_at = now(), updated_by = EXCLUDED.updated_by
+RETURNING *;
+
+-- name: InsertSecretVersion :exec
+INSERT INTO secret_versions (secret_id, version, ciphertext, wrapped_dek, kek_id) VALUES ($1, $2, $3, $4, $5);
+
+-- name: ListAppSecrets :many
+SELECT s.id, s.name, s.current_version, s.updated_at, u.email AS updated_by_email
+FROM secrets s LEFT JOIN users u ON u.id = s.updated_by
+WHERE s.app_id = $1 ORDER BY s.name;
+
+-- name: DeleteSecret :execrows
+DELETE FROM secrets WHERE app_id = $1 AND name = $2;
+
+-- name: GetSecretVersion :one
+SELECT * FROM secret_versions WHERE secret_id = $1 AND version = $2;
+
+-- name: NextBundleRevision :one
+SELECT (COALESCE(max(revision), 0) + 1)::bigint FROM bundles WHERE cluster_id = $1 AND scope = $2;
+
+-- name: CreateBundle :one
+INSERT INTO bundles (cluster_id, scope, revision, digest, payload, signature)
+VALUES ($1, $2, $3, $4, $5, $6) RETURNING *;
+
+-- name: GetBundle :one
+SELECT * FROM bundles WHERE cluster_id = $1 AND scope = $2 AND revision = $3;
+
+-- name: LatestBundles :many
+SELECT DISTINCT ON (scope) scope, revision FROM bundles WHERE cluster_id = $1 ORDER BY scope, revision DESC;
+
+-- name: FinishBundle :one
+UPDATE bundles SET applied_at = CASE WHEN @ok::boolean THEN now() END, apply_error = @apply_error
+WHERE cluster_id = @cluster_id AND scope = @scope AND revision = @revision
+RETURNING id;
+
+-- name: CreateDeployment :one
+INSERT INTO deployments (app_id, app_revision, bundle_id, triggered_by) VALUES ($1, $2, $3, $4) RETURNING *;
+
+-- name: FinishDeployments :many
+-- Bundles are cumulative, so a result for one revision settles every earlier one too.
+UPDATE deployments d SET status = @status, error = @error, finished_at = now()
+FROM bundles b
+WHERE d.bundle_id = b.id AND b.cluster_id = @cluster_id AND b.scope = @scope
+  AND b.revision <= @revision AND d.status = 'pending'
+RETURNING d.id, d.app_id, d.triggered_by;
+
+-- name: ListDeployments :many
+SELECT d.id, d.app_revision, d.status, d.error, d.created_at, d.finished_at, u.email AS triggered_by_email
+FROM deployments d LEFT JOIN users u ON u.id = d.triggered_by
+WHERE d.app_id = $1 ORDER BY d.created_at DESC LIMIT 20;
+
+-- name: UpsertWorkloadStatus :execrows
+INSERT INTO workload_status (app_id, desired, ready, updated, restarts, phase, reason, message, observed_at)
+SELECT a.id, @desired, @ready, @updated, @restarts, @phase, @reason, @message, now()
+FROM apps a JOIN environments e ON e.id = a.environment_id
+WHERE a.id = @app_id AND e.cluster_id = @cluster_id
+ON CONFLICT (app_id) DO UPDATE SET desired = EXCLUDED.desired, ready = EXCLUDED.ready, updated = EXCLUDED.updated,
+  restarts = EXCLUDED.restarts, phase = EXCLUDED.phase, reason = EXCLUDED.reason, message = EXCLUDED.message,
+  observed_at = now();
+
+-- name: GetCanvasLayout :one
+SELECT positions FROM canvas_layouts WHERE environment_id = $1;
+
+-- name: SaveCanvasLayout :exec
+INSERT INTO canvas_layouts (environment_id, positions) VALUES ($1, $2)
+ON CONFLICT (environment_id) DO UPDATE SET positions = EXCLUDED.positions, updated_at = now();
+
+-- name: NotifyAgent :exec
+SELECT pg_notify('ek8s_agent', $1::text);
+
+-- name: HostTaken :one
+SELECT EXISTS (
+  SELECT 1 FROM apps a
+  JOIN environments e ON e.id = a.environment_id
+  JOIN app_revisions r ON r.app_id = a.id AND r.number = a.latest_revision
+  WHERE e.cluster_id = @cluster_id AND a.id <> @app_id AND r.spec->'publicUrls' @> to_jsonb(@host::text)
+);
+
+-- name: RevisionSpec :one
+SELECT spec FROM app_revisions WHERE app_id = $1 AND number = $2;

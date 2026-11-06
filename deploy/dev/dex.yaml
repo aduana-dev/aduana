@@ -1,0 +1,19 @@
+# Development identity provider. The mock connector signs in a fixed user,
+# Kilgore Trout, who belongs to the IdP group "authors".
+issuer: http://localhost:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+staticClients:
+  - id: ek8s
+    name: ek8s
+    secret: ek8s-dev-secret
+    redirectURIs:
+      - http://localhost:5173/api/v1/auth/oidc/callback
+connectors:
+  - type: mockCallback
+    id: mock
+    name: Mock user

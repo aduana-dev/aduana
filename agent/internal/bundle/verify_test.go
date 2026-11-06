@@ -1,0 +1,160 @@
+package bundle
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/nacl/box"
+	"google.golang.org/protobuf/proto"
+
+	agentv1 "ek8s/proto/agent/v1"
+)
+
+type platform struct {
+	key ed25519.PrivateKey
+}
+
+func setup(t *testing.T) (*platform, *Identity) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealPub, sealPriv, err := box.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &platform{priv}, &Identity{ClusterID: "c1", SealPublic: *sealPub, SealPrivate: *sealPriv, PlatformKey: pub}
+}
+
+func (p *platform) sign(t *testing.T, payload *agentv1.BundlePayload) *agentv1.Bundle {
+	t.Helper()
+	raw, err := proto.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	return &agentv1.Bundle{Payload: raw, Signature: ed25519.Sign(p.key, append([]byte(bundleDomain), sum[:]...))}
+}
+
+func (p *platform) seal(t *testing.T, b *agentv1.Bundle, id *Identity, values map[string][]byte) {
+	t.Helper()
+	raw, err := proto.Marshal(&agentv1.SecretValues{Values: values})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := box.SealAnonymous(nil, raw, &id.SealPublic, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b.Payload)
+	msg := append(append([]byte(sealDomain), sum[:]...), sealed...)
+	b.Secrets = &agentv1.SealedSecrets{Sealed: sealed, Signature: ed25519.Sign(p.key, msg)}
+}
+
+func payload() *agentv1.BundlePayload {
+	return &agentv1.BundlePayload{Scope: "env", Revision: 5, ClusterId: "c1"}
+}
+
+func expect(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("want error containing %q, got %v", want, err)
+	}
+}
+
+func TestValidBundle(t *testing.T) {
+	p, id := setup(t)
+	v, err := Verify(id, p.sign(t, payload()), "env", 5, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Payload.Revision != 5 {
+		t.Fatal("wrong payload")
+	}
+}
+
+func TestForgedSignatureIsRefused(t *testing.T) {
+	_, id := setup(t)
+	attacker, _ := setup(t)
+	_, err := Verify(id, attacker.sign(t, payload()), "env", 5, 4)
+	expect(t, err, "signature")
+}
+
+func TestTamperedPayloadIsRefused(t *testing.T) {
+	p, id := setup(t)
+	b := p.sign(t, payload())
+	b.Payload = append(b.Payload, 0)
+	_, err := Verify(id, b, "env", 5, 4)
+	expect(t, err, "signature")
+}
+
+func TestBundleForAnotherClusterIsRefused(t *testing.T) {
+	p, id := setup(t)
+	other := payload()
+	other.ClusterId = "c2"
+	_, err := Verify(id, p.sign(t, other), "env", 5, 4)
+	expect(t, err, "another cluster")
+}
+
+func TestOldBundleCannotBeReplayed(t *testing.T) {
+	p, id := setup(t)
+	_, err := Verify(id, p.sign(t, payload()), "env", 5, 5)
+	expect(t, err, "not newer")
+}
+
+func TestSwappedBundleIsRefused(t *testing.T) {
+	p, id := setup(t)
+	_, err := Verify(id, p.sign(t, payload()), "other-env", 5, 4)
+	expect(t, err, "not the one requested")
+}
+
+func withRefs() *agentv1.BundlePayload {
+	x := payload()
+	x.SecretRefs = []*agentv1.SecretRef{{Namespace: "n", Name: "a", Entries: map[string]string{"K": "s:1"}}}
+	return x
+}
+
+func TestSecretsOpenForTheRightBundle(t *testing.T) {
+	p, id := setup(t)
+	b := p.sign(t, withRefs())
+	p.seal(t, b, id, map[string][]byte{"s:1": []byte("value")})
+	v, err := Verify(id, b, "env", 5, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(v.Secrets["s:1"]) != "value" {
+		t.Fatalf("got %q", v.Secrets["s:1"])
+	}
+}
+
+func TestSecretsFromAnotherBundleAreRefused(t *testing.T) {
+	p, id := setup(t)
+	older := p.sign(t, withRefs())
+	p.seal(t, older, id, map[string][]byte{"s:1": []byte("old")})
+
+	newer := withRefs()
+	newer.Revision = 6
+	b := p.sign(t, newer)
+	b.Secrets = older.Secrets
+	_, err := Verify(id, b, "env", 6, 5)
+	expect(t, err, "not signed for this bundle")
+}
+
+func TestSecretsSealedToAnotherAgentCannotBeOpened(t *testing.T) {
+	p, id := setup(t)
+	_, other := setup(t)
+	b := p.sign(t, withRefs())
+	p.seal(t, b, other, map[string][]byte{"s:1": []byte("value")})
+	_, err := Verify(id, b, "env", 5, 4)
+	expect(t, err, "could not be opened")
+}
+
+func TestMissingSecretsAreRefused(t *testing.T) {
+	p, id := setup(t)
+	_, err := Verify(id, p.sign(t, withRefs()), "env", 5, 4)
+	expect(t, err, "carries none")
+}

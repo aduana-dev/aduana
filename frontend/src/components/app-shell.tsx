@@ -1,0 +1,111 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { ChevronsUpDown, FolderKanban, LogOut, Moon, ScrollText, Server, Sun, UserCog, Users } from "lucide-react"
+import { NavLink, Outlet, useLocation } from "react-router-dom"
+
+import { Brand } from "@/components/brand"
+import { useTheme } from "@/components/theme"
+import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import {
+  Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader,
+  SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider,
+} from "@/components/ui/sidebar"
+import { api, type Me } from "@/lib/api"
+import { can } from "@/lib/auth"
+
+function NavItem({ to, icon: Icon, label }: { to: string; icon: typeof Users; label: string }) {
+  const { pathname } = useLocation()
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton asChild isActive={pathname === to || pathname.startsWith(`${to}/`)}>
+        <NavLink to={to}>
+          <Icon />
+          <span>{label}</span>
+        </NavLink>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  )
+}
+
+function initials(name: string) {
+  return name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase()
+}
+
+export function AppShell({ me }: { me: Me }) {
+  const queryClient = useQueryClient()
+  const { theme, toggle } = useTheme()
+  const logout = useMutation({
+    mutationFn: () => api.post("/auth/logout"),
+    onSuccess: () => queryClient.clear(),
+    onSettled: () => window.location.assign("/login"),
+  })
+  const admin = can(me, "group:manage") || can(me, "user:manage") || can(me, "audit:read") || can(me, "cluster:read")
+
+  return (
+    <SidebarProvider>
+      <Sidebar>
+        <SidebarHeader className="p-4">
+          <Brand />
+        </SidebarHeader>
+        <SidebarContent>
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                <NavItem to="/projects" icon={FolderKanban} label="Projects" />
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+          {admin && (
+            <SidebarGroup>
+              <SidebarGroupLabel>Administration</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {can(me, "cluster:read") && <NavItem to="/clusters" icon={Server} label="Clusters" />}
+                  {can(me, "user:manage") && <NavItem to="/users" icon={UserCog} label="Users" />}
+                  {can(me, "group:manage") && <NavItem to="/groups" icon={Users} label="Groups" />}
+                  {can(me, "audit:read") && <NavItem to="/audit" icon={ScrollText} label="Audit log" />}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          )}
+        </SidebarContent>
+        <SidebarFooter>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <SidebarMenuButton size="lg">
+                    <Avatar className="size-8 rounded-lg">
+                      <AvatarFallback className="rounded-lg">{initials(me.user.displayName)}</AvatarFallback>
+                    </Avatar>
+                    <span className="grid flex-1 text-left text-sm leading-tight">
+                      <span className="truncate font-medium">{me.user.displayName}</span>
+                      <span className="text-muted-foreground truncate text-xs">{me.user.email}</span>
+                    </span>
+                    <ChevronsUpDown className="ml-auto size-4" />
+                  </SidebarMenuButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="top" align="start" className="w-56">
+                  <DropdownMenuLabel className="truncate">{me.user.email}</DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={(e) => { e.preventDefault(); toggle() }}>
+                    {theme === "dark" ? <Sun /> : <Moon />}
+                    {theme === "dark" ? "Light theme" : "Dark theme"}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => logout.mutate()}>
+                    <LogOut /> Sign out
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarFooter>
+      </Sidebar>
+      <SidebarInset>
+        <Outlet />
+      </SidebarInset>
+    </SidebarProvider>
+  )
+}

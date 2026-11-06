@@ -1,0 +1,202 @@
+package render
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func decodeAll(t *testing.T, manifests [][]byte) map[string]map[string]any {
+	t.Helper()
+	out := map[string]map[string]any{}
+	for _, m := range manifests {
+		var o map[string]any
+		if err := json.Unmarshal(m, &o); err != nil {
+			t.Fatal(err)
+		}
+		name := o["metadata"].(map[string]any)["name"].(string)
+		out[o["kind"].(string)+"/"+name] = o
+	}
+	return out
+}
+
+var env = Environment{ID: "env-1", Project: "shop", Name: "staging", Namespace: "shop-staging", GatewayFrom: "gw-system"}
+
+func app(mutate ...func(*App)) App {
+	a := App{ID: "app-1", Name: "checkout", Image: "ghcr.io/acme/checkout:1"}
+	a.Spec = AppSpec{Image: a.Image}
+	a.Spec.Normalize()
+	for _, m := range mutate {
+		m(&a)
+	}
+	return a
+}
+
+func TestEnvironmentIsLockedDownByDefault(t *testing.T) {
+	p, err := EnvironmentBundle(env, []App{app()}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := decodeAll(t, p.Manifests)
+	ns := objs["Namespace/shop-staging"]["metadata"].(map[string]any)["labels"].(map[string]any)
+	if ns["pod-security.kubernetes.io/enforce"] != "restricted" || ns[labelManaged] != "true" {
+		t.Fatalf("namespace labels: %v", ns)
+	}
+	if _, ok := objs["NetworkPolicy/default-deny-ingress"]; !ok {
+		t.Fatal("no default-deny policy")
+	}
+	if _, ok := objs["HTTPRoute/checkout"]; ok {
+		t.Fatal("app without a Public URL got a route")
+	}
+	tmpl := objs["Deployment/checkout"]["spec"].(map[string]any)["template"].(map[string]any)
+	c := tmpl["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	sc := c["securityContext"].(map[string]any)
+	if sc["runAsNonRoot"] != true || sc["allowPrivilegeEscalation"] != false {
+		t.Fatalf("security context: %v", sc)
+	}
+	for key, o := range objs {
+		labels := o["metadata"].(map[string]any)["labels"].(map[string]any)
+		if labels[labelManaged] != "true" || labels[labelScope] != "env-1" {
+			t.Errorf("%s is missing ownership labels: %v", key, labels)
+		}
+	}
+}
+
+func TestSecretValuesNeverEnterBundles(t *testing.T) {
+	a := app(func(a *App) { a.Secrets = []Secret{{ID: "s1", Name: "API_KEY", Version: 3}} })
+	p, err := EnvironmentBundle(env, []App{a}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.SecretRefs) != 1 || p.SecretRefs[0].Entries["API_KEY"] != "s1:3" {
+		t.Fatalf("refs: %v", p.SecretRefs)
+	}
+	for _, m := range p.Manifests {
+		if strings.Contains(string(m), `"kind":"Secret"`) {
+			t.Fatal("a Secret object was rendered into the bundle")
+		}
+	}
+}
+
+func TestConfigHashRollsOnSecretVersionAndVariables(t *testing.T) {
+	base := app(func(a *App) { a.Secrets = []Secret{{ID: "s1", Name: "K", Version: 1}} })
+	bumped := app(func(a *App) { a.Secrets = []Secret{{ID: "s1", Name: "K", Version: 2}} })
+	if configHash(base) == configHash(bumped) {
+		t.Fatal("a new secret version didn't change the hash")
+	}
+	withVar := app(func(a *App) {
+		a.Secrets = []Secret{{ID: "s1", Name: "K", Version: 1}}
+		a.Spec.Variables = map[string]string{"A": "1"}
+	})
+	if configHash(base) == configHash(withVar) {
+		t.Fatal("a new variable didn't change the hash")
+	}
+}
+
+func TestPublicURLOpensOnlyThatApp(t *testing.T) {
+	a := app(func(a *App) { a.Spec.PublicURLs = []string{"shop.apps.test"} })
+	p, _ := EnvironmentBundle(env, []App{a}, "c1", 1)
+	objs := decodeAll(t, p.Manifests)
+	route := objs["HTTPRoute/checkout"]["spec"].(map[string]any)
+	if route["hostnames"].([]any)[0] != "shop.apps.test" {
+		t.Fatalf("route: %v", route)
+	}
+	np := objs["NetworkPolicy/checkout-public"]["spec"].(map[string]any)
+	if !strings.Contains(mustJSON(t, np), "gw-system") || !strings.Contains(mustJSON(t, np["podSelector"]), "checkout") {
+		t.Fatalf("policy: %v", np)
+	}
+}
+
+func TestAutoscalingOwnsReplicas(t *testing.T) {
+	a := app(func(a *App) { a.Spec.Instances = Instances{2, 6} })
+	p, _ := EnvironmentBundle(env, []App{a}, "c1", 1)
+	objs := decodeAll(t, p.Manifests)
+	if _, ok := objs["HorizontalPodAutoscaler/checkout"]; !ok {
+		t.Fatal("no autoscaler")
+	}
+	if _, ok := objs["Deployment/checkout"]["spec"].(map[string]any)["replicas"]; ok {
+		t.Fatal("deployment fights the autoscaler over replicas")
+	}
+}
+
+func TestClusterBundleListenerNamesAreStable(t *testing.T) {
+	one, _ := ClusterBundle("c1", "gc", "issuer", []string{"a.test"}, 1)
+	two, _ := ClusterBundle("c1", "gc", "issuer", []string{"b.test", "a.test"}, 2)
+	first := decodeAll(t, one.Manifests)["Gateway/ek8s"]
+	second := decodeAll(t, two.Manifests)["Gateway/ek8s"]
+	name := first["spec"].(map[string]any)["listeners"].([]any)[0].(map[string]any)["name"]
+	if !strings.Contains(mustJSON(t, second), name.(string)) {
+		t.Fatal("adding a domain renamed an existing listener")
+	}
+}
+
+func TestValidate(t *testing.T) {
+	domains := []string{"apps.test"}
+	good := AppSpec{Image: "nginx:1", PublicURLs: []string{"web.apps.test"}, Variables: map[string]string{"A_B": "1"}}
+	good.Normalize()
+	if err := good.Validate(domains); err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*AppSpec){
+		"no image":        func(s *AppSpec) { s.Image = "" },
+		"shell in image":  func(s *AppSpec) { s.Image = "nginx; rm" },
+		"bad port":        func(s *AppSpec) { s.Port = 70000 },
+		"min above max":   func(s *AppSpec) { s.Instances = Instances{5, 2} },
+		"too many":        func(s *AppSpec) { s.Instances = Instances{1, 51} },
+		"unknown size":    func(s *AppSpec) { s.Size = "huge" },
+		"bad variable":    func(s *AppSpec) { s.Variables = map[string]string{"A-B": "1"} },
+		"foreign domain":  func(s *AppSpec) { s.PublicURLs = []string{"web.evil.test"} },
+		"two labels deep": func(s *AppSpec) { s.PublicURLs = []string{"a.b.apps.test"} },
+		"bare domain":     func(s *AppSpec) { s.PublicURLs = []string{"apps.test"} },
+		"bad health path": func(s *AppSpec) { s.HealthCheck = "healthz" },
+	} {
+		s := good
+		mutate(&s)
+		if err := s.Validate(domains); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestConnectionOpensOnlyTheTargetAndAddsAURL(t *testing.T) {
+	caller := app(func(a *App) { a.ID, a.Name, a.ConnectsTo = "a1", "web", []string{"pay-api"} })
+	target := app(func(a *App) { a.ID, a.Name, a.AllowFrom = "a2", "pay-api", []string{"web"} })
+	p, err := EnvironmentBundle(env, []App{caller, target}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := decodeAll(t, p.Manifests)
+	if objs["ConfigMap/web"]["data"].(map[string]any)["PAY_API_URL"] != "http://pay-api" {
+		t.Fatalf("configmap: %v", objs["ConfigMap/web"])
+	}
+	np := mustJSON(t, objs["NetworkPolicy/pay-api-connections"]["spec"])
+	if !strings.Contains(np, `"values":["web"]`) {
+		t.Fatalf("policy: %s", np)
+	}
+	if _, ok := objs["NetworkPolicy/web-connections"]; ok {
+		t.Fatal("the caller was opened too")
+	}
+	plain := app(func(a *App) { a.ID, a.Name = "a1", "web" })
+	if configHash(caller) == configHash(plain) {
+		t.Fatal("a new connection doesn't restart the caller")
+	}
+}
+
+func TestDeveloperVariableWinsOverConnectionURL(t *testing.T) {
+	a := app(func(a *App) {
+		a.ConnectsTo = []string{"pay"}
+		a.Spec.Variables = map[string]string{"PAY_URL": "http://custom"}
+	})
+	if a.variables()["PAY_URL"] != "http://custom" {
+		t.Fatal("overrode the developer's value")
+	}
+}

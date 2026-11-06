@@ -1,0 +1,84 @@
+// Package bundle verifies what the platform sends. A compromised platform or network
+// path should not be able to make the agent do more than its rules allow.
+package bundle
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+
+	"golang.org/x/crypto/nacl/box"
+	"google.golang.org/protobuf/proto"
+
+	agentv1 "ek8s/proto/agent/v1"
+)
+
+const (
+	bundleDomain = "ek8s-bundle-v1"
+	sealDomain   = "ek8s-secrets-v1"
+	helloDomain  = "ek8s-agent-hello-v1"
+)
+
+// Identity is everything that makes this agent itself.
+type Identity struct {
+	ClusterID   string
+	Signing     ed25519.PrivateKey
+	SealPublic  [32]byte
+	SealPrivate [32]byte
+	PlatformKey ed25519.PublicKey
+}
+
+// SignHello answers the platform's challenge.
+func (id *Identity) SignHello(nonce []byte) []byte {
+	return ed25519.Sign(id.Signing, append(append([]byte(helloDomain), nonce...), id.ClusterID...))
+}
+
+// Verified is a bundle that passed every check.
+type Verified struct {
+	Payload *agentv1.BundlePayload
+	Secrets map[string][]byte
+}
+
+// Verify checks a bundle's signature, that it was meant for this cluster, that it is the
+// one requested, and that it is newer than what is applied. Then it opens the secrets.
+func Verify(id *Identity, b *agentv1.Bundle, wantScope string, wantRevision, applied int64) (*Verified, error) {
+	sum := sha256.Sum256(b.Payload)
+	if !ed25519.Verify(id.PlatformKey, append([]byte(bundleDomain), sum[:]...), b.Signature) {
+		return nil, errors.New("bundle signature did not verify")
+	}
+	payload := &agentv1.BundlePayload{}
+	if err := proto.Unmarshal(b.Payload, payload); err != nil {
+		return nil, fmt.Errorf("decoding bundle: %w", err)
+	}
+	if payload.ClusterId != id.ClusterID {
+		return nil, errors.New("bundle is for another cluster")
+	}
+	if payload.Scope != wantScope || payload.Revision != wantRevision {
+		return nil, errors.New("bundle is not the one requested")
+	}
+	if payload.Revision <= applied {
+		return nil, fmt.Errorf("bundle revision %d is not newer than applied revision %d", payload.Revision, applied)
+	}
+	v := &Verified{Payload: payload, Secrets: map[string][]byte{}}
+	if len(payload.SecretRefs) == 0 {
+		return v, nil
+	}
+	if b.Secrets == nil {
+		return nil, errors.New("bundle references secrets but carries none")
+	}
+	msg := append(append([]byte(sealDomain), sum[:]...), b.Secrets.Sealed...)
+	if !ed25519.Verify(id.PlatformKey, msg, b.Secrets.Signature) {
+		return nil, errors.New("sealed secrets are not signed for this bundle")
+	}
+	raw, ok := box.OpenAnonymous(nil, b.Secrets.Sealed, &id.SealPublic, &id.SealPrivate)
+	if !ok {
+		return nil, errors.New("sealed secrets could not be opened")
+	}
+	values := &agentv1.SecretValues{}
+	if err := proto.Unmarshal(raw, values); err != nil {
+		return nil, fmt.Errorf("decoding secrets: %w", err)
+	}
+	v.Secrets = values.Values
+	return v, nil
+}

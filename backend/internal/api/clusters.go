@@ -1,0 +1,467 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"strings"
+	"text/template"
+	"time"
+
+	"github.com/google/uuid"
+
+	"ek8s/backend/internal/audit"
+	"ek8s/backend/internal/render"
+	"ek8s/backend/internal/secure"
+	"ek8s/backend/internal/store"
+)
+
+const (
+	enrollmentTTL  = time.Hour
+	connectedAfter = 90 * time.Second
+)
+
+type clusterView struct {
+	store.Cluster
+	Connected bool                  `json:"connected"`
+	Enrolled  bool                  `json:"enrolled"`
+	Domains   []store.ClusterDomain `json:"domains"`
+}
+
+func toClusterView(c store.Cluster, domains []store.ClusterDomain) clusterView {
+	v := clusterView{Cluster: c, Domains: domains, Enrolled: len(c.AgentSigningKey) > 0}
+	v.Connected = v.Enrolled && c.LastSeenAt != nil && time.Since(*c.LastSeenAt) < connectedAfter
+	// Public keys aren't secret, but the UI has no use for them.
+	v.Cluster.AgentSigningKey, v.Cluster.AgentSealingKey = nil, nil
+	return v
+}
+
+func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	rows, err := s.q.ListClusters(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	domains, err := s.q.ListAllClusterDomains(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	byCluster := map[uuid.UUID][]store.ClusterDomain{}
+	for _, d := range domains {
+		byCluster[d.ClusterID] = append(byCluster[d.ClusterID], d)
+	}
+	out := make([]clusterView, len(rows))
+	for i, c := range rows {
+		out[i] = toClusterView(c, byCluster[c.ID])
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"clusters": out})
+}
+
+type createClusterRequest struct {
+	Name             string `json:"name"`
+	BaseDomain       string `json:"baseDomain"`
+	GatewayClass     string `json:"gatewayClass"`
+	GatewayNamespace string `json:"gatewayNamespace"`
+	ClusterIssuer    string `json:"clusterIssuer"`
+}
+
+func (s *Server) createCluster(w http.ResponseWriter, r *http.Request) {
+	var req createClusterRequest
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	name, err := cleanName(req.Name)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	domain := strings.ToLower(strings.TrimSpace(req.BaseDomain))
+	if err := render.ValidDomain(domain); err != nil {
+		s.fail(w, r, badRequest(err.Error()))
+		return
+	}
+	for _, v := range []string{req.GatewayClass, req.ClusterIssuer} {
+		if render.ValidName(v, 63) != nil {
+			s.fail(w, r, badRequest("enter the gateway class and certificate issuer names from your cluster"))
+			return
+		}
+	}
+	gatewayNS := req.GatewayNamespace
+	if gatewayNS == "" {
+		gatewayNS = "ek8s-gateway"
+	}
+	if render.ValidName(gatewayNS, 63) != nil {
+		s.fail(w, r, badRequest("enter a valid gateway namespace"))
+		return
+	}
+	token, err := secure.NewToken()
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	creator := sessionFrom(ctx).UserID
+	var c store.Cluster
+	ev := audit.Event{Action: "cluster.create", TargetType: "cluster", TargetID: name,
+		Changes: map[string]any{"name": name, "baseDomain": domain, "gatewayClass": req.GatewayClass}}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		var err error
+		c, err = q.CreateCluster(ctx, store.CreateClusterParams{
+			Name: name, GatewayClass: req.GatewayClass, GatewayNamespace: gatewayNS, ClusterIssuer: req.ClusterIssuer, CreatedBy: &creator,
+		})
+		if err != nil {
+			return err
+		}
+		ev.TargetID = c.ID.String()
+		if _, err := q.AddClusterDomain(ctx, store.AddClusterDomainParams{ClusterID: c.ID, Domain: domain, IsDefault: true}); err != nil {
+			return err
+		}
+		if err := mintToken(ctx, q, c.ID, token, creator); err != nil {
+			return err
+		}
+		return s.buildClusterBundle(ctx, q, c)
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	manifest, err := s.installManifest(token)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	// The token appears only here. Postgres holds its hash.
+	writeJSON(w, http.StatusCreated, map[string]any{"cluster": toClusterView(c, nil), "installManifest": manifest})
+}
+
+func mintToken(ctx context.Context, q *store.Queries, id uuid.UUID, token string, by uuid.UUID) error {
+	_, err := q.CreateEnrollmentToken(ctx, store.CreateEnrollmentTokenParams{
+		ClusterID: id, TokenHash: secure.HashToken(token), ExpiresAt: time.Now().Add(enrollmentTTL), CreatedBy: &by,
+	})
+	return err
+}
+
+// reenrollCluster revokes the current agent and mints a new token, for a rebuilt cluster
+// or a suspected leak of the agent's key.
+func (s *Server) reenrollCluster(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r, "clusterID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	token, err := secure.NewToken()
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	by := sessionFrom(ctx).UserID
+	ev := audit.Event{Action: "agent.revoke", TargetType: "cluster", TargetID: id.String()}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		c, err := q.GetClusterForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		ev.Changes = map[string]any{"cluster": c.Name}
+		if err := q.ClearAgentKeys(ctx, id); err != nil {
+			return err
+		}
+		if err := q.ExpireEnrollmentTokens(ctx, id); err != nil {
+			return err
+		}
+		if err := mintToken(ctx, q, id, token, by); err != nil {
+			return err
+		}
+		return notifyAgent(ctx, q, agentEvent{Cluster: id, Revoke: true})
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	manifest, err := s.installManifest(token)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"installManifest": manifest})
+}
+
+func (s *Server) deleteCluster(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r, "clusterID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	ev := audit.Event{Action: "cluster.delete", TargetType: "cluster", TargetID: id.String()}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		c, err := q.GetClusterForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		n, err := q.CountClusterEnvironments(ctx, id)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return conflict("delete this cluster's environments first")
+		}
+		ev.Changes = map[string]any{"name": c.Name}
+		if err := notifyAgent(ctx, q, agentEvent{Cluster: id, Revoke: true}); err != nil {
+			return err
+		}
+		return q.DeleteCluster(ctx, id)
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type updateClusterRequest struct {
+	GatewayNamespace string `json:"gatewayNamespace"`
+}
+
+// updateCluster changes where traffic from the Gateway is allowed to come from. Every
+// Environment's NetworkPolicies depend on this, so each one gets a new bundle.
+func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r, "clusterID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var req updateClusterRequest
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if render.ValidName(req.GatewayNamespace, 63) != nil {
+		s.fail(w, r, badRequest("enter a valid gateway namespace"))
+		return
+	}
+	ctx := r.Context()
+	ev := audit.Event{Action: "cluster.update", TargetType: "cluster", TargetID: id.String()}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		c, err := q.GetClusterForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		ev.Changes = map[string]any{"gatewayNamespace": map[string]string{"before": c.GatewayNamespace, "after": req.GatewayNamespace}}
+		if err := q.SetClusterGatewayNamespace(ctx, store.SetClusterGatewayNamespaceParams{ID: id, GatewayNamespace: req.GatewayNamespace}); err != nil {
+			return err
+		}
+		envs, err := q.ListClusterEnvironments(ctx, id)
+		if err != nil {
+			return err
+		}
+		for _, env := range envs {
+			project, err := q.GetProject(ctx, env.ProjectID)
+			if err != nil {
+				return err
+			}
+			if _, err := s.buildEnvironmentBundle(ctx, q, env, project); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type domainRequest struct {
+	Domain string `json:"domain"`
+}
+
+func (s *Server) addClusterDomain(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r, "clusterID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var req domainRequest
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	domain := strings.ToLower(strings.TrimSpace(req.Domain))
+	if err := render.ValidDomain(domain); err != nil {
+		s.fail(w, r, badRequest(err.Error()))
+		return
+	}
+	ctx := r.Context()
+	ev := audit.Event{Action: "cluster.domain_add", TargetType: "cluster", TargetID: id.String(), Changes: map[string]any{"domain": domain}}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		c, err := q.GetClusterForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := q.AddClusterDomain(ctx, store.AddClusterDomainParams{ClusterID: id, Domain: domain}); err != nil {
+			return err
+		}
+		return s.buildClusterBundle(ctx, q, c)
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deleteClusterDomain(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r, "clusterID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	domainID, err := pathUUID(r, "domainID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	ev := audit.Event{Action: "cluster.domain_remove", TargetType: "cluster", TargetID: id.String(), Changes: map[string]any{"domainId": domainID}}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		c, err := q.GetClusterForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		n, err := q.DeleteClusterDomain(ctx, store.DeleteClusterDomainParams{ID: domainID, ClusterID: id})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return conflict("the default domain can't be removed")
+		}
+		return s.buildClusterBundle(ctx, q, c)
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+var installTemplate = template.Must(template.New("install").Parse(`# Installs ek8s-agent. The token inside is single-use and expires in one hour.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ek8s-system
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ek8s-agent
+  namespace: ek8s-system
+---
+# Lists only the kinds ek8s renders. No nodes, no RBAC, no CRD definitions.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ek8s-agent
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, services, serviceaccounts, configmaps, secrets, resourcequotas, limitranges]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [pods, events]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways, httproutes]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ek8s-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ek8s-agent
+subjects:
+  - kind: ServiceAccount
+    name: ek8s-agent
+    namespace: ek8s-system
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ek8s-agent-enrollment
+  namespace: ek8s-system
+stringData:
+  token: {{.Token}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ek8s-agent
+  namespace: ek8s-system
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ek8s-agent
+  template:
+    metadata:
+      labels:
+        app: ek8s-agent
+    spec:
+      serviceAccountName: ek8s-agent
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: {{.Image}}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: EK8S_PLATFORM_URL
+              value: {{.URL}}
+            - name: EK8S_ENROLLMENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ek8s-agent-enrollment
+                  key: token
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+`))
+
+func (s *Server) installManifest(token string) (string, error) {
+	var b bytes.Buffer
+	err := installTemplate.Execute(&b, map[string]string{"Token": token, "Image": s.cfg.AgentImage, "URL": s.cfg.AgentURL})
+	return b.String(), err
+}

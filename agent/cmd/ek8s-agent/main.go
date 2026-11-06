@@ -1,0 +1,309 @@
+// Command ek8s-agent runs inside a cluster and applies what the platform signs. It only
+// ever dials out; nothing connects to it.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"math/rand/v2"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/google/go-containerregistry/pkg/crane"
+	"github.com/google/go-containerregistry/pkg/name"
+	"google.golang.org/protobuf/proto"
+
+	"ek8s/agent/internal/apply"
+	"ek8s/agent/internal/bundle"
+	"ek8s/agent/internal/identity"
+	"ek8s/agent/internal/kube"
+	"ek8s/agent/internal/status"
+	agentv1 "ek8s/proto/agent/v1"
+)
+
+const (
+	version    = "0.1.0"
+	maxMessage = 32 << 20
+	maxBackoff = 60 * time.Second
+	// An unreachable registry must not hold up the rest of a bundle for long.
+	resolveTimeout = 10 * time.Second
+)
+
+func main() {
+	if err := run(); err != nil && !errors.Is(err, context.Canceled) {
+		slog.Error("ek8s-agent stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	platform := strings.TrimRight(os.Getenv("EK8S_PLATFORM_URL"), "/")
+	if platform == "" {
+		return errors.New("EK8S_PLATFORM_URL is required")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	k, err := kube.InCluster()
+	if err != nil {
+		return err
+	}
+	var id *bundle.Identity
+	retry(ctx, func() error {
+		var err error
+		id, err = identity.Load(ctx, k.Typed, platform, os.Getenv("EK8S_ENROLLMENT_TOKEN"), version)
+		return err
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	state, err := identity.LoadState(ctx, k.Typed)
+	if err != nil {
+		return err
+	}
+	slog.Info("identity ready", "cluster", id.ClusterID)
+
+	a := &agent{platform: platform, id: id, kube: k, state: state, watcher: status.NewWatcher()}
+	go status.Run(ctx, k.Typed, a.watcher, a.sendStatus)
+	retry(ctx, func() error { return a.session(ctx) })
+	return ctx.Err()
+}
+
+// retry runs fn until ctx ends or fn succeeds, backing off with jitter so that many
+// agents don't return at once after a platform restart.
+func retry(ctx context.Context, fn func() error) {
+	backoff := time.Second
+	for ctx.Err() == nil {
+		start := time.Now()
+		err := fn()
+		if err == nil {
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(start) > time.Minute {
+			backoff = time.Second
+		}
+		wait := backoff/2 + rand.N(backoff/2+1)
+		slog.Warn("retrying", "error", err, "after", wait.Round(time.Millisecond))
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
+		backoff = min(backoff*2, maxBackoff)
+	}
+}
+
+type agent struct {
+	platform string
+	id       *bundle.Identity
+	kube     *kube.Client
+	state    *identity.State
+	watcher  *status.Watcher
+
+	mu      sync.Mutex
+	conn    *websocket.Conn
+	pending map[string]int64 // Requested bundles, by scope
+}
+
+func (a *agent) send(ctx context.Context, m *agentv1.AgentMessage) error {
+	a.mu.Lock()
+	c := a.conn
+	a.mu.Unlock()
+	if c == nil {
+		return errors.New("not connected")
+	}
+	raw, err := proto.Marshal(m)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return c.Write(ctx, websocket.MessageBinary, raw)
+}
+
+func (a *agent) sendStatus(batch []*agentv1.WorkloadStatus) error {
+	return a.send(context.Background(), &agentv1.AgentMessage{Message: &agentv1.AgentMessage_StatusUpdate{
+		StatusUpdate: &agentv1.StatusUpdate{Workloads: batch},
+	}})
+}
+
+func connectURL(platform string) (string, error) {
+	u, err := url.Parse(platform + "/api/v1/agent/connect")
+	if err != nil {
+		return "", err
+	}
+	switch u.Scheme {
+	case "https":
+		u.Scheme = "wss"
+	case "http":
+		u.Scheme = "ws"
+	default:
+		return "", errors.New("EK8S_PLATFORM_URL must be http or https")
+	}
+	return u.String(), nil
+}
+
+// session is one connection, from dial to disconnect. It always returns an error, so that
+// retry reconnects.
+func (a *agent) session(ctx context.Context) error {
+	target, err := connectURL(a.platform)
+	if err != nil {
+		return err
+	}
+	ws, _, err := websocket.Dial(ctx, target, nil)
+	if err != nil {
+		return err
+	}
+	defer ws.CloseNow()
+	ws.SetReadLimit(maxMessage)
+
+	a.mu.Lock()
+	a.conn, a.pending = ws, map[string]int64{}
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.conn = nil
+		a.mu.Unlock()
+	}()
+
+	// Applying runs apart from reading, so pings keep flowing during a long apply.
+	work := make(chan *agentv1.Bundle, 16)
+	defer close(work)
+	go func() {
+		for b := range work {
+			a.handleBundle(ctx, b)
+		}
+	}()
+
+	for {
+		_, raw, err := ws.Read(ctx)
+		if err != nil {
+			return err
+		}
+		var msg agentv1.ServerMessage
+		if err := proto.Unmarshal(raw, &msg); err != nil {
+			return err
+		}
+		switch m := msg.Message.(type) {
+		case *agentv1.ServerMessage_Challenge:
+			err = a.sendHello(ctx, m.Challenge.Nonce)
+		case *agentv1.ServerMessage_Welcome:
+			slog.Info("connected", "platform", a.platform)
+			a.watcher.Reset()
+			for _, d := range m.Welcome.Desired {
+				if err = a.fetch(ctx, d.Scope, d.Revision); err != nil {
+					break
+				}
+			}
+		case *agentv1.ServerMessage_RevisionAvailable:
+			err = a.fetch(ctx, m.RevisionAvailable.Scope, m.RevisionAvailable.Revision)
+		case *agentv1.ServerMessage_Bundle:
+			work <- m.Bundle
+		case *agentv1.ServerMessage_FetchFailed:
+			slog.Warn("bundle unavailable", "scope", m.FetchFailed.Scope, "reason", m.FetchFailed.Reason)
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (a *agent) sendHello(ctx context.Context, nonce []byte) error {
+	applied := []*agentv1.AppliedRevision{}
+	for scope, revision := range a.state.All() {
+		applied = append(applied, &agentv1.AppliedRevision{Scope: scope, Revision: revision})
+	}
+	return a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_Hello{Hello: &agentv1.Hello{
+		ClusterId: a.id.ClusterID, Signature: a.id.SignHello(nonce), AgentVersion: version,
+		KubernetesVersion: a.kube.Version(), Applied: applied,
+		Capabilities: &agentv1.Capabilities{
+			GatewayApi:  a.kube.HasGroup("gateway.networking.k8s.io/v1"),
+			CertManager: a.kube.HasGroup("cert-manager.io/v1"),
+		},
+	}}})
+}
+
+func (a *agent) fetch(ctx context.Context, scope string, revision int64) error {
+	if revision <= a.state.Applied(scope) {
+		return nil
+	}
+	a.mu.Lock()
+	a.pending[scope] = revision
+	a.mu.Unlock()
+	return a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_FetchBundle{
+		FetchBundle: &agentv1.FetchBundle{Scope: scope, Revision: revision},
+	}})
+}
+
+func (a *agent) handleBundle(ctx context.Context, b *agentv1.Bundle) {
+	// Read the scope to find what was requested. Nothing here is trusted until Verify
+	// has checked the signature and that it matches that request.
+	var head agentv1.BundlePayload
+	if err := proto.Unmarshal(b.Payload, &head); err != nil {
+		slog.Error("refusing bundle", "error", err)
+		return
+	}
+	a.mu.Lock()
+	want, asked := a.pending[head.Scope]
+	a.mu.Unlock()
+	if !asked {
+		slog.Error("refusing bundle nobody asked for", "scope", head.Scope)
+		return
+	}
+	// A newer bundle was requested since. Bundles are cumulative, so it covers this one.
+	if head.Revision < want {
+		slog.Info("skipping superseded bundle", "scope", head.Scope, "revision", head.Revision, "latest", want)
+		return
+	}
+	v, err := bundle.Verify(a.id, b, head.Scope, want, a.state.Applied(head.Scope))
+	if err != nil {
+		slog.Error("refusing bundle", "scope", head.Scope, "revision", head.Revision, "error", err)
+		a.report(ctx, &agentv1.ApplyResult{Scope: head.Scope, Revision: head.Revision, Errors: []*agentv1.ResourceError{
+			{Kind: "Bundle", Name: head.Scope, Message: err.Error()},
+		}})
+		return
+	}
+	res := apply.Run(ctx, a.kube, v, resolveImage)
+	if res.Ok {
+		if err := a.state.Record(ctx, head.Scope, head.Revision); err != nil {
+			slog.Error("recording revision", "error", err)
+		}
+	}
+	slog.Info("bundle processed", "scope", res.Scope, "revision", res.Revision, "ok", res.Ok, "errors", len(res.Errors))
+	a.report(ctx, res)
+}
+
+func (a *agent) report(ctx context.Context, res *agentv1.ApplyResult) {
+	err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_ApplyResult{ApplyResult: res}})
+	if err != nil {
+		slog.Warn("reporting result", "error", err)
+	}
+}
+
+// resolveImage pins a reference to a digest. The agent does this because only the cluster
+// is sure to reach the registry.
+func resolveImage(ctx context.Context, image string) (string, error) {
+	if strings.Contains(image, "@sha256:") {
+		return image, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
+	defer cancel()
+	digest, err := crane.Digest(image, crane.WithContext(ctx))
+	if err != nil {
+		return "", err
+	}
+	ref, err := name.ParseReference(image)
+	if err != nil {
+		return "", err
+	}
+	return ref.Context().Name() + "@" + digest, nil
+}

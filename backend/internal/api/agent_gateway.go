@@ -1,0 +1,423 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"google.golang.org/protobuf/proto"
+
+	"ek8s/backend/internal/audit"
+	"ek8s/backend/internal/render"
+	"ek8s/backend/internal/secure"
+	"ek8s/backend/internal/store"
+	agentv1 "ek8s/proto/agent/v1"
+)
+
+const (
+	maxAgentMessage = 32 << 20
+	helloTimeout    = 10 * time.Second
+	pingInterval    = 20 * time.Second
+)
+
+type enrollRequest struct {
+	Token        string `json:"token"`
+	SigningKey   string `json:"signingKey"`
+	SealingKey   string `json:"sealingKey"`
+	AgentVersion string `json:"agentVersion"`
+}
+
+func agentActor(id uuid.UUID, name string) audit.Actor {
+	return audit.Actor{Type: "agent", ID: &id, Label: "ek8s-agent on " + name}
+}
+
+// enroll exchanges a single-use token for an identity. The token is spent here, and from
+// then on the agent proves itself with the private key it never sends.
+func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
+	var req enrollRequest
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	signing, err1 := base64.StdEncoding.DecodeString(req.SigningKey)
+	sealing, err2 := base64.StdEncoding.DecodeString(req.SealingKey)
+	if errors.Join(err1, err2) != nil || len(signing) != 32 || len(sealing) != 32 {
+		s.fail(w, r, badRequest("the agent's keys are not valid"))
+		return
+	}
+	ctx := audit.WithActor(r.Context(), audit.Actor{Type: "anonymous", Label: "agent enrollment"})
+	var clusterID uuid.UUID
+	ev := audit.Event{Action: "agent.enroll", TargetType: "cluster", TargetID: "unknown",
+		Changes: map[string]any{"agentVersion": truncate(req.AgentVersion, 64)}}
+	err := s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		id, err := q.ClaimEnrollmentToken(ctx, secure.HashToken(req.Token))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return &apiError{http.StatusUnauthorized, "bad_token", "this token is invalid, expired, or already used"}
+		}
+		if err != nil {
+			return err
+		}
+		clusterID, ev.TargetID = id, id.String()
+		return q.SetAgentKeys(ctx, store.SetAgentKeysParams{ID: id, AgentSigningKey: signing, AgentSealingKey: sealing})
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"clusterId":   clusterID.String(),
+		"platformKey": base64.StdEncoding.EncodeToString(s.keys.PlatformPublicKey()),
+	})
+}
+
+// agentConnect is the agent's one long-lived connection.
+func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true}) // Agents aren't browsers; they authenticate by signature.
+	if err != nil {
+		return
+	}
+	defer ws.CloseNow()
+	ws.SetReadLimit(maxAgentMessage)
+
+	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	defer cancel()
+	// A shutdown of the server ends the connection too.
+	go func() {
+		select {
+		case <-s.done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	cluster, hello, err := s.agentHandshake(ctx, ws)
+	if err != nil {
+		slog.Warn("agent: handshake rejected", "error", err)
+		ctx := audit.WithActor(ctx, audit.Actor{Type: "anonymous", Label: "agent connection"})
+		if recErr := s.audit.Deny(ctx, audit.Event{Action: "agent.connect", TargetType: "cluster", TargetID: "unknown",
+			Changes: map[string]any{"reason": err.Error()}}); recErr != nil {
+			slog.Error("agent: audit failed", "error", recErr)
+		}
+		ws.Close(websocket.StatusPolicyViolation, "not authorized")
+		return
+	}
+	ctx = audit.WithActor(ctx, agentActor(cluster.ID, cluster.Name))
+	conn := &agentConn{ws: ws, cancel: cancel}
+	s.hub.register(cluster.ID, conn)
+	defer s.hub.unregister(cluster.ID, conn)
+
+	capabilities := hello.GetCapabilities()
+	ev := audit.Event{Action: "agent.connect", TargetType: "cluster", TargetID: cluster.ID.String(),
+		Changes: map[string]any{"agentVersion": hello.AgentVersion, "kubernetesVersion": hello.KubernetesVersion}}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		return q.RecordAgentHello(ctx, store.RecordAgentHelloParams{
+			ID: cluster.ID, AgentVersion: truncate(hello.AgentVersion, 64), KubernetesVersion: truncate(hello.KubernetesVersion, 64),
+			HasGatewayApi: capabilities.GetGatewayApi(), HasCertManager: capabilities.GetCertManager(),
+		})
+	})
+	if err != nil {
+		slog.Error("agent: recording connection", "error", err)
+		return
+	}
+	defer func() {
+		ctx := context.WithoutCancel(ctx)
+		if err := s.audit.Record(ctx, audit.Event{Action: "agent.disconnect", TargetType: "cluster", TargetID: cluster.ID.String()}); err != nil {
+			slog.Error("agent: recording disconnect", "error", err)
+		}
+	}()
+
+	latest, err := s.q.LatestBundles(ctx, cluster.ID)
+	if err != nil {
+		slog.Error("agent: loading bundles", "error", err)
+		return
+	}
+	desired := make([]*agentv1.AppliedRevision, len(latest))
+	for i, b := range latest {
+		desired[i] = &agentv1.AppliedRevision{Scope: b.Scope, Revision: b.Revision}
+	}
+	if err := sendMessage(ctx, ws, &agentv1.ServerMessage{Message: &agentv1.ServerMessage_Welcome{Welcome: &agentv1.Welcome{Desired: desired}}}); err != nil {
+		return
+	}
+
+	go s.agentKeepAlive(ctx, ws, cluster.ID, cancel)
+	for {
+		_, raw, err := ws.Read(ctx)
+		if err != nil {
+			return
+		}
+		var msg agentv1.AgentMessage
+		if err := proto.Unmarshal(raw, &msg); err != nil {
+			slog.Warn("agent: bad message", "cluster", cluster.ID, "error", err)
+			return
+		}
+		switch m := msg.Message.(type) {
+		case *agentv1.AgentMessage_FetchBundle:
+			err = s.serveBundle(ctx, ws, cluster, m.FetchBundle)
+		case *agentv1.AgentMessage_ApplyResult:
+			err = s.recordApplyResult(ctx, cluster, m.ApplyResult)
+		case *agentv1.AgentMessage_StatusUpdate:
+			err = s.recordStatus(ctx, cluster, m.StatusUpdate)
+		}
+		if err != nil {
+			slog.Error("agent: handling message", "cluster", cluster.ID, "error", err)
+		}
+	}
+}
+
+func (s *Server) agentHandshake(ctx context.Context, ws *websocket.Conn) (store.Cluster, *agentv1.Hello, error) {
+	nonce := make([]byte, 32)
+	if _, err := rand.Read(nonce); err != nil {
+		return store.Cluster{}, nil, err
+	}
+	if err := sendMessage(ctx, ws, &agentv1.ServerMessage{Message: &agentv1.ServerMessage_Challenge{Challenge: &agentv1.Challenge{Nonce: nonce}}}); err != nil {
+		return store.Cluster{}, nil, err
+	}
+	readCtx, cancel := context.WithTimeout(ctx, helloTimeout)
+	defer cancel()
+	_, raw, err := ws.Read(readCtx)
+	if err != nil {
+		return store.Cluster{}, nil, err
+	}
+	var msg agentv1.AgentMessage
+	if err := proto.Unmarshal(raw, &msg); err != nil {
+		return store.Cluster{}, nil, err
+	}
+	hello := msg.GetHello()
+	if hello == nil {
+		return store.Cluster{}, nil, errors.New("expected hello")
+	}
+	id, err := uuid.Parse(hello.ClusterId)
+	if err != nil {
+		return store.Cluster{}, nil, errors.New("bad cluster id")
+	}
+	cluster, err := s.q.GetCluster(ctx, id)
+	if err != nil {
+		return store.Cluster{}, nil, fmt.Errorf("unknown cluster: %w", err)
+	}
+	if !secure.VerifyHello(cluster.AgentSigningKey, nonce, hello.ClusterId, hello.Signature) {
+		return store.Cluster{}, nil, errors.New("signature did not verify")
+	}
+	return cluster, hello, nil
+}
+
+func (s *Server) agentKeepAlive(ctx context.Context, ws *websocket.Conn, id uuid.UUID, cancel context.CancelFunc) {
+	t := time.NewTicker(pingInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			pingCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+			err := ws.Ping(pingCtx)
+			stop()
+			if err != nil {
+				cancel()
+				return
+			}
+			if err := s.q.TouchCluster(ctx, id); err != nil && ctx.Err() == nil {
+				slog.Warn("agent: touching cluster", "error", err)
+			}
+		}
+	}
+}
+
+func (s *Server) serveBundle(ctx context.Context, ws *websocket.Conn, cluster store.Cluster, req *agentv1.FetchBundle) error {
+	failed := func(reason string) error {
+		return sendMessage(ctx, ws, &agentv1.ServerMessage{Message: &agentv1.ServerMessage_FetchFailed{
+			FetchFailed: &agentv1.FetchFailed{Scope: req.Scope, Revision: req.Revision, Reason: reason},
+		}})
+	}
+	b, err := s.q.GetBundle(ctx, store.GetBundleParams{ClusterID: cluster.ID, Scope: req.Scope, Revision: req.Revision})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return failed("no such bundle")
+	}
+	if err != nil {
+		return err
+	}
+	var payload agentv1.BundlePayload
+	if err := proto.Unmarshal(b.Payload, &payload); err != nil {
+		return err
+	}
+	bundle := &agentv1.Bundle{Payload: b.Payload, Signature: b.Signature}
+	if len(payload.SecretRefs) > 0 {
+		sealed, err := s.sealSecrets(ctx, cluster, b.Digest, &payload)
+		if err != nil {
+			slog.Error("agent: sealing secrets", "cluster", cluster.ID, "error", err)
+			return failed("secrets could not be prepared")
+		}
+		bundle.Secrets = sealed
+	}
+	return sendMessage(ctx, ws, &agentv1.ServerMessage{Message: &agentv1.ServerMessage_Bundle{Bundle: bundle}})
+}
+
+// sealSecrets decrypts the exact versions a bundle references and seals them to this
+// agent. They exist in plaintext only in this function's memory.
+func (s *Server) sealSecrets(ctx context.Context, cluster store.Cluster, digest []byte, payload *agentv1.BundlePayload) (*agentv1.SealedSecrets, error) {
+	values := &agentv1.SecretValues{Values: map[string][]byte{}}
+	for _, ref := range payload.SecretRefs {
+		for _, key := range ref.Entries {
+			idText, versionText, ok := strings.Cut(key, ":")
+			id, err := uuid.Parse(idText)
+			version, verr := strconv.Atoi(versionText)
+			if !ok || err != nil || verr != nil {
+				return nil, fmt.Errorf("bad secret reference %q", key)
+			}
+			row, err := s.q.GetSecretVersion(ctx, store.GetSecretVersionParams{SecretID: id, Version: int32(version)})
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue // Deleted since this bundle was rendered; a newer bundle will drop it.
+			}
+			if err != nil {
+				return nil, err
+			}
+			v, err := s.keys.DecryptSecret(row.Ciphertext, row.WrappedDek, secretAAD(id, row.Version))
+			if err != nil {
+				return nil, err
+			}
+			values.Values[key] = v
+		}
+	}
+	raw, err := proto.Marshal(values)
+	if err != nil {
+		return nil, err
+	}
+	sealed, sig, err := s.keys.SealFor(cluster.AgentSealingKey, digest, raw)
+	if err != nil {
+		return nil, err
+	}
+	return &agentv1.SealedSecrets{Sealed: sealed, Signature: sig}, nil
+}
+
+func secretAAD(id uuid.UUID, version int32) []byte {
+	return fmt.Appendf(nil, "secret:%s:%d", id, version)
+}
+
+func (s *Server) recordApplyResult(ctx context.Context, cluster store.Cluster, res *agentv1.ApplyResult) error {
+	problems := make([]string, 0, len(res.Errors))
+	for _, e := range res.Errors {
+		problems = append(problems, fmt.Sprintf("%s %s: %s", e.Kind, e.Name, truncate(e.Message, 500)))
+	}
+	message := truncate(strings.Join(problems, "; "), 4000)
+	action, status := "deployment.applied", "applied"
+	if !res.Ok {
+		action, status = "deployment.failed", "failed"
+	}
+	ev := audit.Event{Action: action, TargetType: "bundle", TargetID: fmt.Sprintf("%s@%d", res.Scope, res.Revision)}
+	return s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		if _, err := q.FinishBundle(ctx, store.FinishBundleParams{
+			ClusterID: cluster.ID, Scope: res.Scope, Revision: res.Revision, Ok: res.Ok, ApplyError: &message,
+		}); err != nil {
+			return err
+		}
+		finished, err := q.FinishDeployments(ctx, store.FinishDeploymentsParams{
+			Status: status, Error: message, ClusterID: cluster.ID, Scope: res.Scope, Revision: res.Revision,
+		})
+		if err != nil {
+			return err
+		}
+		triggeredBy := make([]*uuid.UUID, 0, len(finished))
+		for _, d := range finished {
+			triggeredBy = append(triggeredBy, d.TriggeredBy)
+		}
+		// A cluster change always traces back to the user who started it.
+		ev.Changes = map[string]any{"triggeredBy": triggeredBy, "errors": problems, "resolvedImages": res.ResolvedImages}
+		if envID, err := uuid.Parse(res.Scope); err == nil {
+			if err := notifyAgent(ctx, q, agentEvent{Env: envID}); err != nil {
+				return err
+			}
+			for image, resolved := range res.ResolvedImages {
+				if !strings.Contains(resolved, "@sha256:") {
+					continue
+				}
+				if err := q.PinResolvedImage(ctx, store.PinResolvedImageParams{Resolved: &resolved, EnvironmentID: envID, Image: image}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Server) recordStatus(ctx context.Context, cluster store.Cluster, update *agentv1.StatusUpdate) error {
+	changed := map[uuid.UUID]bool{}
+	for _, wl := range update.Workloads {
+		id, err := uuid.Parse(wl.AppId)
+		if err != nil {
+			continue
+		}
+		// The query only matches apps on this agent's own cluster, so one cluster can't
+		// report status for another's apps.
+		n, err := s.q.UpsertWorkloadStatus(ctx, store.UpsertWorkloadStatusParams{
+			AppID: id, ClusterID: cluster.ID, Desired: wl.Desired, Ready: wl.Ready, Updated: wl.Updated, Restarts: wl.Restarts,
+			Phase: truncate(wl.Phase, 32), Reason: truncate(wl.Reason, 128), Message: truncate(wl.Message, 1000),
+		})
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			env, err := s.q.EnvironmentOfApp(ctx, id)
+			if err != nil {
+				return err
+			}
+			changed[env] = true
+		}
+	}
+	for env := range changed {
+		if err := notifyAgent(ctx, s.q, agentEvent{Env: env}); err != nil {
+			return err
+		}
+	}
+	return s.q.TouchCluster(ctx, cluster.ID)
+}
+
+// buildClusterBundle renders the shared Gateway after a domain change.
+func (s *Server) buildClusterBundle(ctx context.Context, q *store.Queries, c store.Cluster) error {
+	rows, err := q.ListClusterDomains(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	domains := make([]string, len(rows))
+	for i, d := range rows {
+		domains[i] = d.Domain
+	}
+	revision, err := q.NextBundleRevision(ctx, store.NextBundleRevisionParams{ClusterID: c.ID, Scope: render.ClusterScope})
+	if err != nil {
+		return err
+	}
+	payload, err := render.ClusterBundle(c.ID.String(), c.GatewayClass, c.ClusterIssuer, domains, revision)
+	if err != nil {
+		return err
+	}
+	_, err = s.storeBundle(ctx, q, c.ID, payload)
+	return err
+}
+
+func (s *Server) storeBundle(ctx context.Context, q *store.Queries, clusterID uuid.UUID, payload *agentv1.BundlePayload) (store.Bundle, error) {
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(payload)
+	if err != nil {
+		return store.Bundle{}, err
+	}
+	digest, sig := s.keys.SignBundle(raw)
+	b, err := q.CreateBundle(ctx, store.CreateBundleParams{
+		ClusterID: clusterID, Scope: payload.Scope, Revision: payload.Revision, Digest: digest, Payload: raw, Signature: sig,
+	})
+	if err != nil {
+		return b, err
+	}
+	if env, err := uuid.Parse(payload.Scope); err == nil {
+		if err := notifyAgent(ctx, q, agentEvent{Env: env}); err != nil {
+			return b, err
+		}
+	}
+	return b, notifyAgent(ctx, q, agentEvent{Cluster: clusterID, Scope: payload.Scope, Revision: payload.Revision})
+}

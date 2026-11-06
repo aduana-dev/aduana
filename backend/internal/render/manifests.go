@@ -1,0 +1,317 @@
+package render
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	agentv1 "ek8s/proto/agent/v1"
+)
+
+const (
+	labelManaged = "ek8s.io/managed"
+	labelScope   = "ek8s.io/scope"
+	labelProject = "ek8s.io/project"
+	labelEnv     = "ek8s.io/environment"
+	labelApp     = "ek8s.io/app"
+	labelAppID   = "ek8s.io/app-id"
+
+	// ClusterScope is the bundle line for cluster-wide objects such as the Gateway.
+	ClusterScope = "cluster"
+
+	gatewayName      = "ek8s"
+	gatewayNamespace = "ek8s-gateway"
+)
+
+type obj = map[string]any
+
+// Environment is what rendering needs to know about one Environment.
+type Environment struct {
+	ID          string
+	Project     string // Project slug
+	Name        string
+	Namespace   string
+	GatewayFrom string // Namespace the Gateway's proxy pods run in
+}
+
+// Secret is a secret reference. It carries a version, never a value.
+type Secret struct {
+	ID      string
+	Name    string
+	Version int32
+}
+
+// SealedKey names this exact version among the sealed values sent with a bundle.
+func (s Secret) SealedKey() string { return s.ID + ":" + strconv.Itoa(int(s.Version)) }
+
+// App is one app at its deployed revision.
+type App struct {
+	ID         string
+	Name       string
+	Spec       AppSpec
+	Image      string // Pinned image if already resolved, otherwise the spec's image
+	Secrets    []Secret
+	ConnectsTo []string // Apps this one may call
+	AllowFrom  []string // Apps that may call this one
+}
+
+// variables adds a <NAME>_URL for each connection. A variable the developer set wins.
+func (a App) variables() map[string]string {
+	out := map[string]string{}
+	for _, target := range a.ConnectsTo {
+		out[strings.ToUpper(strings.ReplaceAll(target, "-", "_"))+"_URL"] = "http://" + target
+	}
+	for k, v := range a.Spec.Variables {
+		out[k] = v
+	}
+	return out
+}
+
+func meta(name, namespace string, labels map[string]string) obj {
+	m := obj{"name": name, "labels": labels}
+	if namespace != "" {
+		m["namespace"] = namespace
+	}
+	return m
+}
+
+func envLabels(e Environment) map[string]string {
+	return map[string]string{labelManaged: "true", labelScope: e.ID, labelProject: e.Project, labelEnv: e.Name}
+}
+
+func appLabels(e Environment, a App) map[string]string {
+	l := envLabels(e)
+	l[labelApp] = a.Name
+	l[labelAppID] = a.ID
+	return l
+}
+
+// EnvironmentBundle renders every object of one Environment.
+func EnvironmentBundle(e Environment, apps []App, clusterID string, revision int64) (*agentv1.BundlePayload, error) {
+	b := &builder{payload: &agentv1.BundlePayload{Scope: e.ID, Revision: revision, ClusterId: clusterID}}
+	labels := envLabels(e)
+
+	nsLabels := envLabels(e)
+	nsLabels["pod-security.kubernetes.io/enforce"] = "restricted"
+	b.add(obj{"apiVersion": "v1", "kind": "Namespace", "metadata": meta(e.Namespace, "", nsLabels)})
+	b.add(obj{
+		"apiVersion": "v1", "kind": "ResourceQuota", "metadata": meta("ek8s", e.Namespace, labels),
+		"spec": obj{"hard": obj{"requests.cpu": "8", "requests.memory": "16Gi", "pods": "100"}},
+	})
+	b.add(obj{
+		"apiVersion": "v1", "kind": "LimitRange", "metadata": meta("ek8s", e.Namespace, labels),
+		"spec": obj{"limits": []obj{{
+			"type":           "Container",
+			"default":        obj{"cpu": "500m", "memory": "256Mi"},
+			"defaultRequest": obj{"cpu": "100m", "memory": "128Mi"},
+		}}},
+	})
+	// Inbound traffic is denied by default, so a Connection or Public URL is what opens a path.
+	b.add(obj{
+		"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta("default-deny-ingress", e.Namespace, labels),
+		"spec": obj{"podSelector": obj{}, "policyTypes": []string{"Ingress"}},
+	})
+
+	for _, a := range apps {
+		b.app(e, a)
+	}
+	sort.Strings(b.payload.Images)
+	return b.payload, b.err
+}
+
+type builder struct {
+	payload *agentv1.BundlePayload
+	err     error
+}
+
+func (b *builder) add(o obj) {
+	raw, err := json.Marshal(o)
+	if err != nil {
+		b.err = err
+		return
+	}
+	b.payload.Manifests = append(b.payload.Manifests, raw)
+}
+
+func (b *builder) app(e Environment, a App) {
+	labels := appLabels(e, a)
+	s := a.Spec
+	size := sizes[s.Size]
+
+	b.add(obj{
+		"apiVersion": "v1", "kind": "ServiceAccount", "metadata": meta(a.Name, e.Namespace, labels),
+		"automountServiceAccountToken": false,
+	})
+
+	envFrom := []obj{}
+	if vars := a.variables(); len(vars) > 0 {
+		b.add(obj{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta(a.Name, e.Namespace, labels), "data": vars})
+		envFrom = append(envFrom, obj{"configMapRef": obj{"name": a.Name}})
+	}
+	if len(a.Secrets) > 0 {
+		entries := map[string]string{}
+		for _, sec := range a.Secrets {
+			entries[sec.Name] = sec.SealedKey()
+		}
+		b.payload.SecretRefs = append(b.payload.SecretRefs, &agentv1.SecretRef{
+			Namespace: e.Namespace, Name: a.Name, Labels: labels, Entries: entries,
+		})
+		envFrom = append(envFrom, obj{"secretRef": obj{"name": a.Name}})
+	}
+
+	selector := map[string]string{labelApp: a.Name}
+	container := obj{
+		"name": "app", "image": a.Image, "ports": []obj{{"name": "http", "containerPort": s.Port}},
+		"envFrom": envFrom,
+		"resources": obj{
+			"requests": obj{"cpu": size.cpu, "memory": size.memory},
+			"limits":   obj{"cpu": size.cpuLimit, "memory": size.memoryLimit},
+		},
+		"securityContext": obj{
+			"allowPrivilegeEscalation": false, "runAsNonRoot": true,
+			"capabilities": obj{"drop": []string{"ALL"}}, "seccompProfile": obj{"type": "RuntimeDefault"},
+		},
+	}
+	if s.HealthCheck != "" {
+		container["readinessProbe"] = obj{"httpGet": obj{"path": s.HealthCheck, "port": "http"}, "periodSeconds": 5}
+	}
+	deployment := obj{
+		"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta(a.Name, e.Namespace, labels),
+		"spec": obj{
+			"selector": obj{"matchLabels": selector},
+			"template": obj{
+				"metadata": obj{"labels": labels, "annotations": map[string]string{"ek8s.io/config-hash": configHash(a)}},
+				"spec":     obj{"serviceAccountName": a.Name, "containers": []obj{container}},
+			},
+		},
+	}
+	// With automatic scaling, the autoscaler owns the replica count.
+	if s.Instances.Min == s.Instances.Max {
+		deployment["spec"].(obj)["replicas"] = s.Instances.Min
+	}
+	b.add(deployment)
+	b.payload.Images = appendUnique(b.payload.Images, a.Image)
+
+	if s.Instances.Min != s.Instances.Max {
+		b.add(obj{
+			"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler", "metadata": meta(a.Name, e.Namespace, labels),
+			"spec": obj{
+				"scaleTargetRef": obj{"apiVersion": "apps/v1", "kind": "Deployment", "name": a.Name},
+				"minReplicas":    s.Instances.Min, "maxReplicas": s.Instances.Max,
+				"metrics": []obj{{"type": "Resource", "resource": obj{
+					"name": "cpu", "target": obj{"type": "Utilization", "averageUtilization": 75},
+				}}},
+			},
+		})
+	}
+
+	b.add(obj{
+		"apiVersion": "v1", "kind": "Service", "metadata": meta(a.Name, e.Namespace, labels),
+		"spec": obj{"selector": selector, "ports": []obj{{"name": "http", "port": 80, "targetPort": "http"}}},
+	})
+
+	if len(a.AllowFrom) > 0 {
+		sorted := append([]string(nil), a.AllowFrom...)
+		sort.Strings(sorted)
+		b.add(obj{
+			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta(a.Name+"-connections", e.Namespace, labels),
+			"spec": obj{
+				"podSelector": obj{"matchLabels": selector}, "policyTypes": []string{"Ingress"},
+				"ingress": []obj{{
+					"from":  []obj{{"podSelector": obj{"matchExpressions": []obj{{"key": labelApp, "operator": "In", "values": sorted}}}}},
+					"ports": []obj{{"port": s.Port}},
+				}},
+			},
+		})
+	}
+
+	if len(s.PublicURLs) > 0 {
+		b.add(obj{
+			"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute", "metadata": meta(a.Name, e.Namespace, labels),
+			"spec": obj{
+				"parentRefs": []obj{{"name": gatewayName, "namespace": gatewayNamespace}},
+				"hostnames":  s.PublicURLs,
+				"rules":      []obj{{"backendRefs": []obj{{"name": a.Name, "port": 80}}}},
+			},
+		})
+		b.add(obj{
+			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta(a.Name+"-public", e.Namespace, labels),
+			"spec": obj{
+				"podSelector": obj{"matchLabels": selector}, "policyTypes": []string{"Ingress"},
+				"ingress": []obj{{
+					"from":  []obj{{"namespaceSelector": obj{"matchLabels": obj{"kubernetes.io/metadata.name": e.GatewayFrom}}}},
+					"ports": []obj{{"port": s.Port}},
+				}},
+			},
+		})
+	}
+}
+
+// configHash changes whenever variables or secret versions change, which rolls the
+// Deployment. It covers versions, not values, so it reveals nothing.
+func configHash(a App) string {
+	vars := a.variables()
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		fmt.Fprintf(h, "%s=%s\x00", k, vars[k])
+	}
+	secrets := append([]Secret(nil), a.Secrets...)
+	sort.Slice(secrets, func(i, j int) bool { return secrets[i].Name < secrets[j].Name })
+	for _, s := range secrets {
+		fmt.Fprintf(h, "%s@%s\x00", s.Name, strconv.Itoa(int(s.Version)))
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+func appendUnique(list []string, v string) []string {
+	for _, x := range list {
+		if x == v {
+			return list
+		}
+	}
+	return append(list, v)
+}
+
+// EmptyBundle holds no objects, so applying it prunes everything in a scope.
+func EmptyBundle(scope, clusterID string, revision int64) (*agentv1.BundlePayload, error) {
+	return &agentv1.BundlePayload{Scope: scope, Revision: revision, ClusterId: clusterID}, nil
+}
+
+// ClusterBundle renders the shared Gateway, with one HTTPS listener per base domain.
+func ClusterBundle(clusterID, gatewayClass, issuer string, domains []string, revision int64) (*agentv1.BundlePayload, error) {
+	b := &builder{payload: &agentv1.BundlePayload{Scope: ClusterScope, Revision: revision, ClusterId: clusterID}}
+	labels := map[string]string{labelManaged: "true", labelScope: ClusterScope}
+	b.add(obj{"apiVersion": "v1", "kind": "Namespace", "metadata": meta(gatewayNamespace, "", labels)})
+
+	listeners := []obj{}
+	for _, d := range domains {
+		id := listenerID(d)
+		listeners = append(listeners, obj{
+			"name": "d-" + id, "hostname": "*." + d, "port": 443, "protocol": "HTTPS",
+			"tls":           obj{"mode": "Terminate", "certificateRefs": []obj{{"name": "tls-" + id}}},
+			"allowedRoutes": obj{"namespaces": obj{"from": "Selector", "selector": obj{"matchLabels": obj{labelManaged: "true"}}}},
+		})
+	}
+	m := meta(gatewayName, gatewayNamespace, labels)
+	m["annotations"] = map[string]string{"cert-manager.io/cluster-issuer": issuer}
+	b.add(obj{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway", "metadata": m,
+		"spec": obj{"gatewayClassName": gatewayClass, "listeners": listeners},
+	})
+	return b.payload, b.err
+}
+
+// listenerID stays the same for a domain, so that adding one never renames the others.
+func listenerID(domain string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(domain)))
+	return hex.EncodeToString(sum[:])[:10]
+}

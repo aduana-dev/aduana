@@ -1,0 +1,169 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/proto"
+
+	"ek8s/backend/internal/store"
+	agentv1 "ek8s/proto/agent/v1"
+)
+
+const agentChannel = "ek8s_agent"
+
+// agentEvent crosses replicas through Postgres, because the replica that handled a
+// deploy may not be the one holding that agent's connection.
+type agentEvent struct {
+	Cluster  uuid.UUID `json:"c"`
+	Env      uuid.UUID `json:"e,omitempty"` // Set alone: tells canvases on this Environment to refresh
+	Revoke   bool      `json:"x,omitempty"`
+	Scope    string    `json:"s,omitempty"`
+	Revision int64     `json:"r,omitempty"`
+}
+
+// notifyAgent queues an event. It is delivered when the surrounding transaction commits,
+// so an agent is never told about a bundle that was rolled back.
+func notifyAgent(ctx context.Context, q *store.Queries, ev agentEvent) error {
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	return q.NotifyAgent(ctx, string(raw))
+}
+
+type agentConn struct {
+	ws     *websocket.Conn
+	cancel context.CancelFunc
+}
+
+// hub tracks the agents connected to this replica.
+type hub struct {
+	mu    sync.Mutex
+	conns map[uuid.UUID]*agentConn
+	subs  map[uuid.UUID]map[chan struct{}]struct{}
+}
+
+func newHub() *hub {
+	return &hub{conns: map[uuid.UUID]*agentConn{}, subs: map[uuid.UUID]map[chan struct{}]struct{}{}}
+}
+
+// subscribe returns a channel that fires when an Environment changes.
+func (h *hub) subscribe(env uuid.UUID) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.subs[env] == nil {
+		h.subs[env] = map[chan struct{}]struct{}{}
+	}
+	h.subs[env][ch] = struct{}{}
+	return ch, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(h.subs[env], ch)
+		if len(h.subs[env]) == 0 {
+			delete(h.subs, env)
+		}
+	}
+}
+
+// register makes c the connection for a cluster, closing any older one.
+func (h *hub) register(id uuid.UUID, c *agentConn) {
+	h.mu.Lock()
+	old := h.conns[id]
+	h.conns[id] = c
+	h.mu.Unlock()
+	if old != nil {
+		old.cancel()
+	}
+}
+
+func (h *hub) unregister(id uuid.UUID, c *agentConn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.conns[id] == c {
+		delete(h.conns, id)
+	}
+}
+
+func (h *hub) deliver(ctx context.Context, ev agentEvent) {
+	if ev.Env != uuid.Nil {
+		h.mu.Lock()
+		for ch := range h.subs[ev.Env] {
+			select {
+			case ch <- struct{}{}:
+			default: // Already due a refresh.
+			}
+		}
+		h.mu.Unlock()
+		return
+	}
+	h.mu.Lock()
+	c := h.conns[ev.Cluster]
+	h.mu.Unlock()
+	if c == nil {
+		return
+	}
+	if ev.Revoke {
+		c.cancel()
+		return
+	}
+	msg := &agentv1.ServerMessage{Message: &agentv1.ServerMessage_RevisionAvailable{
+		RevisionAvailable: &agentv1.RevisionAvailable{Scope: ev.Scope, Revision: ev.Revision},
+	}}
+	if err := sendMessage(ctx, c.ws, msg); err != nil {
+		slog.Warn("agent: nudge failed", "cluster", ev.Cluster, "error", err)
+	}
+}
+
+func sendMessage(ctx context.Context, ws *websocket.Conn, m *agentv1.ServerMessage) error {
+	raw, err := proto.Marshal(m)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return ws.Write(ctx, websocket.MessageBinary, raw)
+}
+
+// listen delivers agent events until ctx ends, reconnecting if Postgres goes away.
+func (h *hub) listen(ctx context.Context, pool *pgxpool.Pool) {
+	for ctx.Err() == nil {
+		if err := h.listenOnce(ctx, pool); err != nil && ctx.Err() == nil {
+			slog.Error("agent: event listener stopped", "error", err)
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+}
+
+func (h *hub) listenOnce(ctx context.Context, pool *pgxpool.Pool) error {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "LISTEN "+agentChannel); err != nil {
+		return err
+	}
+	for {
+		n, err := conn.Conn().WaitForNotification(ctx)
+		if err != nil {
+			return err
+		}
+		var ev agentEvent
+		if err := json.Unmarshal([]byte(n.Payload), &ev); err != nil {
+			slog.Error("agent: bad event", "error", err)
+			continue
+		}
+		h.deliver(ctx, ev)
+	}
+}

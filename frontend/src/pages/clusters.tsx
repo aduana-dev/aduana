@@ -1,0 +1,240 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Check, Copy, Download, Plus, RefreshCw, Trash2, X } from "lucide-react"
+import { useState, type FormEvent } from "react"
+import { toast } from "sonner"
+
+import { ConfirmDialog } from "@/components/name-dialog"
+import { EmptyState, ErrorNotice, Page } from "@/components/page"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Skeleton } from "@/components/ui/skeleton"
+import { api, type Cluster, type Me } from "@/lib/api"
+import { can } from "@/lib/auth"
+
+function InstallDialog({ manifest, onClose }: { manifest: string | null; onClose: () => void }) {
+  const [copied, setCopied] = useState(false)
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(manifest ?? "")
+      setCopied(true)
+    } catch {
+      toast.error("Couldn't copy. Use the download instead.")
+    }
+  }
+  function download() {
+    const url = URL.createObjectURL(new Blob([manifest ?? ""], { type: "application/yaml" }))
+    const a = document.createElement("a")
+    a.href = url
+    a.download = "ek8s-agent.yaml"
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+  return (
+    <Dialog open={!!manifest} onOpenChange={(v) => { if (!v) { onClose(); setCopied(false) } }}>
+      <DialogContent className="sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Install the agent</DialogTitle>
+          <DialogDescription>
+            Save this file, then apply it to the cluster. It holds a single-use token that expires in one hour, and it won't be shown again.
+          </DialogDescription>
+        </DialogHeader>
+        <code className="bg-muted block rounded-md p-3 text-sm">kubectl apply -f ek8s-agent.yaml</code>
+        <pre className="bg-muted max-h-64 overflow-auto rounded-md p-3 text-xs">{manifest}</pre>
+        <DialogFooter>
+          <Button variant="outline" onClick={copy}>{copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy"}</Button>
+          <Button onClick={download}><Download /> Download</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function RegisterDialog({ onManifest }: { onManifest: (m: string) => void }) {
+  const queryClient = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const [form, setForm] = useState({ name: "", baseDomain: "", gatewayClass: "", gatewayNamespace: "", clusterIssuer: "" })
+  const save = useMutation({
+    mutationFn: () => api.post<{ installManifest: string }>("/clusters", form),
+    onSuccess: (r) => {
+      setOpen(false)
+      onManifest(r.installManifest)
+      return queryClient.invalidateQueries({ queryKey: ["clusters"] })
+    },
+  })
+  const field = (key: keyof typeof form, label: string, hint?: string, required = true) => (
+    <div className="grid gap-2">
+      <Label htmlFor={key}>{label}</Label>
+      <Input id={key} required={required} value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
+      {hint && <p className="text-muted-foreground text-xs">{hint}</p>}
+    </div>
+  )
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    save.mutate()
+  }
+  return (
+    <Dialog open={open} onOpenChange={(v) => { setOpen(v); save.reset() }}>
+      <DialogTrigger asChild><Button><Plus /> Register cluster</Button></DialogTrigger>
+      <DialogContent>
+        <form onSubmit={submit} className="grid gap-4">
+          <DialogHeader>
+            <DialogTitle>Register a cluster</DialogTitle>
+            <DialogDescription>ek8s never connects to the cluster. You'll install an agent that connects out to ek8s.</DialogDescription>
+          </DialogHeader>
+          {save.error && <Alert variant="destructive"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
+          {field("name", "Name")}
+          {field("baseDomain", "Base domain", "Apps get addresses under this domain. Add more later.")}
+          {field("gatewayClass", "Gateway class")}
+          {field("gatewayNamespace", "Gateway proxy namespace", "Where the gateway's proxy pods run. Envoy Gateway uses its own namespace, usually envoy-gateway-system.", false)}
+          {field("clusterIssuer", "Certificate issuer", "The cert-manager ClusterIssuer to use.")}
+          <DialogFooter><Button type="submit" disabled={save.isPending}>Continue</Button></DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function Domains({ cluster, manage }: { cluster: Cluster; manage: boolean }) {
+  const queryClient = useQueryClient()
+  const [domain, setDomain] = useState("")
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["clusters"] })
+  const add = useMutation({
+    mutationFn: () => api.post(`/clusters/${cluster.id}/domains`, { domain }),
+    onSuccess: () => { setDomain(""); return refresh() },
+    onError: (e) => toast.error(e.message),
+  })
+  const remove = useMutation({
+    mutationFn: (id: string) => api.delete(`/clusters/${cluster.id}/domains/${id}`),
+    onSuccess: refresh,
+    onError: (e) => toast.error(e.message),
+  })
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    add.mutate()
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap gap-2">
+        {cluster.domains?.map((d) => (
+          <Badge key={d.id} variant="secondary" className="gap-1">
+            {d.domain}
+            {d.isDefault && <span className="text-muted-foreground">default</span>}
+            {manage && !d.isDefault && (
+              <button type="button" aria-label={`Remove ${d.domain}`} onClick={() => remove.mutate(d.id)} className="hover:bg-muted rounded p-0.5">
+                <X className="size-3" />
+              </button>
+            )}
+          </Badge>
+        ))}
+      </div>
+      {manage && (
+        <form onSubmit={submit} className="flex max-w-sm gap-2">
+          <Input aria-label="New base domain" placeholder="internal.example.com" required value={domain} onChange={(e) => setDomain(e.target.value)} />
+          <Button type="submit" variant="outline" disabled={add.isPending}>Add</Button>
+        </form>
+      )}
+    </div>
+  )
+}
+
+function GatewaySetting({ cluster, manage }: { cluster: Cluster; manage: boolean }) {
+  const queryClient = useQueryClient()
+  const [value, setValue] = useState(cluster.gatewayNamespace)
+  const save = useMutation({
+    mutationFn: () => api.patch(`/clusters/${cluster.id}`, { gatewayNamespace: value }),
+    onSuccess: () => {
+      toast.success("Saved. Public URLs on this cluster are being updated.")
+      return queryClient.invalidateQueries({ queryKey: ["clusters"] })
+    },
+    onError: (e) => toast.error(e.message),
+  })
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    save.mutate()
+  }
+  return (
+    <form onSubmit={submit} className="grid max-w-sm gap-2">
+      <Label htmlFor={`gw-${cluster.id}`}>Gateway proxy namespace</Label>
+      <div className="flex gap-2">
+        <Input id={`gw-${cluster.id}`} required disabled={!manage} value={value} onChange={(e) => setValue(e.target.value)} />
+        {manage && <Button type="submit" variant="outline" disabled={save.isPending || value === cluster.gatewayNamespace}>Save</Button>}
+      </div>
+      <p className="text-muted-foreground text-xs">Only traffic from this namespace can reach apps with a Public URL.</p>
+    </form>
+  )
+}
+
+function agentState(c: Cluster) {
+  if (c.connected) return <Badge variant="secondary" className="gap-1.5"><span className="size-2 rounded-full bg-emerald-500" /> Connected</Badge>
+  if (c.enrolled) return <Badge variant="destructive">Unreachable</Badge>
+  return <Badge variant="outline">Waiting for agent</Badge>
+}
+
+export function ClustersPage({ me }: { me: Me }) {
+  const queryClient = useQueryClient()
+  const manage = can(me, "cluster:manage")
+  const [manifest, setManifest] = useState<string | null>(null)
+  const clusters = useQuery({
+    queryKey: ["clusters"],
+    queryFn: () => api.get<{ clusters: Cluster[] }>("/clusters").then((r) => r.clusters),
+    refetchInterval: 5000,
+  })
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["clusters"] })
+  const register = manage ? <RegisterDialog onManifest={setManifest} /> : undefined
+  return (
+    <Page title="Clusters" description="Existing clusters that apps can run on." action={register}>
+      {clusters.isPending && <Skeleton className="h-40" />}
+      {clusters.isError && <ErrorNotice error={clusters.error} />}
+      {clusters.data?.length === 0 && (
+        <EmptyState title="No clusters yet" body="Register an existing cluster, then install the agent with one command." action={register} />
+      )}
+      <div className="grid gap-4">
+        {clusters.data?.map((c) => (
+          <Card key={c.id}>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">{c.name} {agentState(c)}</CardTitle>
+              <CardDescription>
+                {c.kubernetesVersion ? `Kubernetes ${c.kubernetesVersion}, agent ${c.agentVersion}` : `Gateway class ${c.gatewayClass}`}
+              </CardDescription>
+              {manage && (
+                <CardAction className="flex gap-1">
+                  <ConfirmDialog
+                    trigger={<Button variant="ghost" size="icon" aria-label={`Re-enroll ${c.name}`}><RefreshCw /></Button>}
+                    title={`Re-enroll ${c.name}?`}
+                    description="This disconnects the current agent straight away and creates a new install file. Running apps aren't affected."
+                    confirmLabel="Re-enroll"
+                    onConfirm={() => api.post<{ installManifest: string }>(`/clusters/${c.id}/reenroll`).then((r) => { setManifest(r.installManifest); return refresh() })}
+                  />
+                  <ConfirmDialog
+                    trigger={<Button variant="ghost" size="icon" aria-label={`Delete ${c.name}`}><Trash2 /></Button>}
+                    title={`Delete ${c.name}?`}
+                    description="ek8s forgets this cluster. Nothing on the cluster is removed."
+                    confirmLabel="Delete cluster"
+                    onConfirm={() => api.delete(`/clusters/${c.id}`).then(refresh)}
+                  />
+                </CardAction>
+              )}
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3">
+              {c.connected && (!c.hasGatewayApi || !c.hasCertManager) && (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    This cluster needs {[!c.hasGatewayApi && "the Gateway API", !c.hasCertManager && "cert-manager"].filter(Boolean).join(" and ")} before apps can have public addresses.
+                  </AlertDescription>
+                </Alert>
+              )}
+              <Domains cluster={c} manage={manage} />
+              <GatewaySetting cluster={c} manage={manage} />
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+      <InstallDialog manifest={manifest} onClose={() => setManifest(null)} />
+    </Page>
+  )
+}

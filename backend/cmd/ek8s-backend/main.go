@@ -1,0 +1,103 @@
+// Command ek8s-backend serves the ek8s API.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+
+	"ek8s/backend/internal/api"
+	"ek8s/backend/internal/audit"
+	"ek8s/backend/internal/config"
+	"ek8s/backend/internal/secure"
+	"ek8s/backend/migrations"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("ek8s-backend stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	if err := migrate(ctx, cfg.MigrateDatabaseURL); err != nil {
+		return fmt.Errorf("migrating: %w", err)
+	}
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	owner, err := pgxpool.New(ctx, cfg.MigrateDatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer owner.Close()
+
+	keys, err := secure.NewKeys(cfg.MasterKey)
+	if err != nil {
+		return err
+	}
+	rec := audit.NewRecorder(pool)
+	jobs := &audit.Jobs{Recorder: rec, Owner: owner, RetentionMonths: cfg.AuditRetentionMonths}
+	srv := api.New(cfg, pool, rec, jobs, keys)
+	if err := srv.Bootstrap(ctx); err != nil {
+		return fmt.Errorf("bootstrapping: %w", err)
+	}
+	go jobs.Run(ctx)
+	go srv.Run(ctx)
+
+	httpServer := &http.Server{
+		Addr: cfg.HTTPAddr, Handler: srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute,
+	}
+	errs := make(chan error, 1)
+	go func() {
+		slog.Info("listening", "addr", cfg.HTTPAddr)
+		errs <- httpServer.ListenAndServe()
+	}()
+	select {
+	case err := <-errs:
+		return err
+	case <-ctx.Done():
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func migrate(ctx context.Context, dsn string) error {
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
+	if err != nil {
+		return err
+	}
+	_, err = provider.Up(ctx)
+	return err
+}

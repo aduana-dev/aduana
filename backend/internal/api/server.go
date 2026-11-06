@@ -1,0 +1,387 @@
+// Package api serves the ek8s REST API.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"ek8s/backend/internal/audit"
+	"ek8s/backend/internal/authz"
+	"ek8s/backend/internal/config"
+	"ek8s/backend/internal/secure"
+	"ek8s/backend/internal/store"
+)
+
+const (
+	sessionCookie  = "ek8s_session"
+	maxBodyBytes   = 1 << 20
+	partialSession = 15 * time.Minute
+	fullSession    = 12 * time.Hour
+)
+
+type Server struct {
+	cfg   config.Config
+	pool  *pgxpool.Pool
+	q     *store.Queries
+	audit *audit.Recorder
+	jobs  *audit.Jobs
+	keys  *secure.Keys
+	oidc  *oidcClient
+	hub   *hub
+	done  chan struct{}
+}
+
+func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit.Jobs, keys *secure.Keys) *Server {
+	s := &Server{cfg: cfg, pool: pool, q: store.New(pool), audit: rec, jobs: jobs, keys: keys, hub: newHub(), done: make(chan struct{})}
+	if cfg.OIDC.Enabled() {
+		s.oidc = newOIDCClient(cfg)
+	}
+	return s
+}
+
+// access says who may reach a route.
+type access int
+
+const (
+	accessUnset   access = iota
+	accessPublic         // No session needed
+	accessPartial        // Any session, including one mid-setup
+	accessSelf           // A full session; the handler limits results to what the caller may see
+	accessPerm           // A full session holding Route.Perm
+)
+
+// Route is one row of the route table. Every route must declare its access; tests
+// walk this table and fail the build if a route is unprotected or skips the audit.
+type Route struct {
+	Method  string
+	Path    string
+	Access  access
+	Perm    authz.Permission
+	Project string // URL parameter naming the project that scopes Perm
+	Handler http.HandlerFunc
+}
+
+const (
+	envPath = "/projects/{projectID}/environments/{environmentID}"
+	appPath = envPath + "/apps/{appID}"
+)
+
+func (s *Server) Routes() []Route {
+	return []Route{
+		{Method: "GET", Path: "/auth/config", Access: accessPublic, Handler: s.authConfig},
+		{Method: "POST", Path: "/auth/login", Access: accessPublic, Handler: s.login},
+		{Method: "GET", Path: "/auth/oidc/start", Access: accessPublic, Handler: s.oidcStart},
+		{Method: "GET", Path: "/auth/oidc/callback", Access: accessPublic, Handler: s.oidcCallback},
+
+		{Method: "GET", Path: "/auth/me", Access: accessPartial, Handler: s.me},
+		{Method: "POST", Path: "/auth/logout", Access: accessPartial, Handler: s.logout},
+		{Method: "POST", Path: "/auth/password", Access: accessPartial, Handler: s.changePassword},
+		{Method: "POST", Path: "/auth/mfa/enroll", Access: accessPartial, Handler: s.mfaEnroll},
+		{Method: "POST", Path: "/auth/mfa/confirm", Access: accessPartial, Handler: s.mfaConfirm},
+		{Method: "POST", Path: "/auth/mfa/verify", Access: accessPartial, Handler: s.mfaVerify},
+
+		{Method: "GET", Path: "/permissions", Access: accessPerm, Perm: authz.GroupManage, Handler: s.listPermissions},
+
+		{Method: "GET", Path: "/users", Access: accessPerm, Perm: authz.UserManage, Handler: s.listUsers},
+		{Method: "PATCH", Path: "/users/{userID}", Access: accessPerm, Perm: authz.UserManage, Handler: s.updateUser},
+
+		{Method: "GET", Path: "/groups", Access: accessPerm, Perm: authz.GroupManage, Handler: s.listGroups},
+		{Method: "POST", Path: "/groups", Access: accessPerm, Perm: authz.GroupManage, Handler: s.createGroup},
+		{Method: "GET", Path: "/groups/{groupID}", Access: accessPerm, Perm: authz.GroupManage, Handler: s.getGroup},
+		{Method: "PATCH", Path: "/groups/{groupID}", Access: accessPerm, Perm: authz.GroupManage, Handler: s.renameGroup},
+		{Method: "DELETE", Path: "/groups/{groupID}", Access: accessPerm, Perm: authz.GroupManage, Handler: s.deleteGroup},
+		{Method: "PUT", Path: "/groups/{groupID}/permissions", Access: accessPerm, Perm: authz.GroupManage, Handler: s.setGroupPermissions},
+		{Method: "PUT", Path: "/groups/{groupID}/scope", Access: accessPerm, Perm: authz.GroupManage, Handler: s.setGroupScope},
+		{Method: "POST", Path: "/groups/{groupID}/members", Access: accessPerm, Perm: authz.GroupManage, Handler: s.addGroupMember},
+		{Method: "DELETE", Path: "/groups/{groupID}/members/{userID}", Access: accessPerm, Perm: authz.GroupManage, Handler: s.removeGroupMember},
+
+		{Method: "GET", Path: "/oidc-mappings", Access: accessPerm, Perm: authz.GroupManage, Handler: s.listOIDCMappings},
+		{Method: "POST", Path: "/oidc-mappings", Access: accessPerm, Perm: authz.GroupManage, Handler: s.createOIDCMapping},
+		{Method: "DELETE", Path: "/oidc-mappings/{mappingID}", Access: accessPerm, Perm: authz.GroupManage, Handler: s.deleteOIDCMapping},
+
+		{Method: "GET", Path: "/projects", Access: accessSelf, Handler: s.listProjects}, // Filters by project:read itself
+		{Method: "POST", Path: "/projects", Access: accessPerm, Perm: authz.ProjectCreate, Handler: s.createProject},
+		{Method: "DELETE", Path: "/projects/{projectID}", Access: accessPerm, Perm: authz.ProjectDelete, Project: "projectID", Handler: s.deleteProject},
+
+		{Method: "POST", Path: "/agent/enroll", Access: accessPublic, Handler: s.enroll},
+		{Method: "GET", Path: "/agent/connect", Access: accessPublic, Handler: s.agentConnect},
+
+		{Method: "GET", Path: "/clusters", Access: accessPerm, Perm: authz.ClusterRead, Handler: s.listClusters},
+		{Method: "POST", Path: "/clusters", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.createCluster},
+		{Method: "PATCH", Path: "/clusters/{clusterID}", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.updateCluster},
+		{Method: "DELETE", Path: "/clusters/{clusterID}", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.deleteCluster},
+		{Method: "POST", Path: "/clusters/{clusterID}/reenroll", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.reenrollCluster},
+		{Method: "POST", Path: "/clusters/{clusterID}/domains", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.addClusterDomain},
+		{Method: "DELETE", Path: "/clusters/{clusterID}/domains/{domainID}", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.deleteClusterDomain},
+
+		{Method: "GET", Path: "/projects/{projectID}/environments", Access: accessPerm, Perm: authz.ProjectRead, Project: "projectID", Handler: s.listEnvironments},
+		{Method: "POST", Path: "/projects/{projectID}/environments", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.createEnvironment},
+		{Method: "DELETE", Path: envPath, Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.deleteEnvironment},
+		{Method: "PUT", Path: envPath + "/layout", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.saveLayout},
+		{Method: "GET", Path: envPath + "/events", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.environmentEvents},
+		{Method: "POST", Path: envPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployEnvironment},
+		{Method: "POST", Path: envPath + "/connections", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.createConnection},
+		{Method: "DELETE", Path: envPath + "/connections/{connectionID}", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.deleteConnection},
+		{Method: "GET", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listApps},
+		{Method: "POST", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.createApp},
+		{Method: "PUT", Path: appPath, Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateApp},
+		{Method: "DELETE", Path: appPath, Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.deleteApp},
+		{Method: "POST", Path: appPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployApp},
+		{Method: "GET", Path: appPath + "/deployments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeployments},
+		{Method: "GET", Path: appPath + "/secrets", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listSecrets},
+		{Method: "PUT", Path: appPath + "/secrets/{name}", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.putSecret},
+		{Method: "DELETE", Path: appPath + "/secrets/{name}", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.deleteSecret},
+
+		{Method: "GET", Path: "/audit", Access: accessPerm, Perm: authz.AuditRead, Handler: s.listAudit},
+		{Method: "GET", Path: "/audit/integrity", Access: accessPerm, Perm: authz.AuditRead, Handler: s.auditIntegrity},
+	}
+}
+
+// Run does background work until ctx ends, then closes agent connections.
+func (s *Server) Run(ctx context.Context) {
+	go s.CleanSessions(ctx)
+	s.hub.listen(ctx, s.pool)
+	close(s.done)
+}
+
+func (s *Server) Handler() http.Handler {
+	r := chi.NewRouter()
+	r.Use(s.requestContext)
+	r.Get("/healthz", func(w http.ResponseWriter, req *http.Request) {
+		if err := s.pool.Ping(req.Context()); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "database is unreachable")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	r.Route("/api/v1", func(api chi.Router) {
+		api.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusNotFound, "not_found", "not found")
+		})
+		for _, rt := range s.Routes() {
+			api.Method(rt.Method, rt.Path, s.guard(rt))
+		}
+	})
+	return r
+}
+
+func (s *Server) requestContext(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := uuid.NewString()
+		w.Header().Set("X-Request-Id", id)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-store")
+		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		ctx := audit.WithMeta(r.Context(), audit.Meta{RequestID: id, IP: s.clientIP(r), UserAgent: truncate(r.UserAgent(), 512)})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	if s.cfg.TrustProxyHeaders {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			return strings.TrimSpace(parts[len(parts)-1]) // Rightmost is set by our own proxy
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+type session struct {
+	store.Session
+	Token string
+	User  store.User
+}
+
+type sessionKey struct{}
+
+func sessionFrom(ctx context.Context) *session {
+	v, _ := ctx.Value(sessionKey{}).(*session)
+	return v
+}
+
+func actorFor(u store.User) audit.Actor {
+	id := u.ID
+	return audit.Actor{Type: "user", ID: &id, Label: fmt.Sprintf("%s <%s>", u.DisplayName, u.Email)}
+}
+
+// loadSession resolves the cookie to a live session for an enabled user, or nil.
+func (s *Server) loadSession(r *http.Request) (*session, error) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || c.Value == "" {
+		return nil, nil
+	}
+	row, err := s.q.GetSessionByHash(r.Context(), secure.HashToken(c.Value))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.q.GetUser(r.Context(), row.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if u.DisabledAt != nil {
+		return nil, nil
+	}
+	return &session{Session: row, Token: c.Value, User: u}, nil
+}
+
+// guard applies a route's access rule. It is the only way a route reaches a handler.
+func (s *Server) guard(rt Route) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mutating := r.Method != http.MethodGet && r.Method != http.MethodHead
+		if mutating && r.ContentLength != 0 && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "send JSON")
+			return
+		}
+		if rt.Access == accessPublic {
+			rt.Handler(w, r)
+			return
+		}
+		sess, err := s.loadSession(r)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if sess == nil {
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "sign in to continue")
+			return
+		}
+		ctx := audit.WithActor(context.WithValue(r.Context(), sessionKey{}, sess), actorFor(sess.User))
+		r = r.WithContext(ctx)
+		if mutating && !s.keys.CheckCSRF(sess.Token, r.Header.Get("X-CSRF-Token")) {
+			writeError(w, http.StatusForbidden, "csrf", "missing or invalid CSRF token")
+			return
+		}
+		if rt.Access != accessPartial && sess.Stage != stageFull {
+			writeError(w, http.StatusForbidden, "setup_required", "finish signing in first")
+			return
+		}
+		if rt.Access == accessPerm && !s.permitted(w, r, rt, sess) {
+			return
+		}
+		rt.Handler(w, r)
+	})
+}
+
+func (s *Server) permitted(w http.ResponseWriter, r *http.Request, rt Route, sess *session) bool {
+	var project *uuid.UUID
+	if rt.Project != "" {
+		id, err := uuid.Parse(chi.URLParam(r, rt.Project))
+		if err != nil {
+			writeError(w, http.StatusNotFound, "not_found", "not found")
+			return false
+		}
+		project = &id // Scope comes from the resource in the URL, never from the body.
+	}
+	eff, err := authz.Load(r.Context(), s.q, sess.UserID)
+	if err != nil {
+		s.internal(w, r, err)
+		return false
+	}
+	if eff.Can(rt.Perm, project) {
+		return true
+	}
+	ev := audit.Event{
+		Action: "access.denied", TargetType: "route", TargetID: rt.Method + " " + rt.Path, ProjectID: project,
+		Changes: map[string]any{"permission": rt.Perm},
+	}
+	if err := s.audit.Deny(r.Context(), ev); err != nil {
+		s.internal(w, r, err)
+		return false
+	}
+	writeError(w, http.StatusForbidden, "forbidden", "you don't have permission to do this")
+	return false
+}
+
+// apiError is an expected failure with a message safe to show the user.
+type apiError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *apiError) Error() string { return e.Message }
+
+func badRequest(msg string) *apiError { return &apiError{http.StatusBadRequest, "invalid", msg} }
+func conflict(msg string) *apiError   { return &apiError{http.StatusConflict, "conflict", msg} }
+
+var errNotFound = &apiError{http.StatusNotFound, "not_found", "not found"}
+
+// fail writes err as a response, mapping known database errors.
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
+	var ae *apiError
+	var pe *pgconn.PgError
+	switch {
+	case errors.As(err, &ae):
+		writeError(w, ae.Status, ae.Code, ae.Message)
+	case errors.Is(err, pgx.ErrNoRows):
+		writeError(w, http.StatusNotFound, "not_found", "not found")
+	case errors.As(err, &pe) && pe.Code == "23505":
+		writeError(w, http.StatusConflict, "conflict", "that name is already taken")
+	case errors.As(err, &pe) && (pe.Code == "23503" || pe.Code == "23001"):
+		writeError(w, http.StatusConflict, "conflict", "other items still depend on this. Delete them first")
+	default:
+		s.internal(w, r, err)
+	}
+}
+
+func (s *Server) internal(w http.ResponseWriter, r *http.Request, err error) {
+	slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+	writeError(w, http.StatusInternalServerError, "internal", "something went wrong")
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if v != nil {
+		_ = json.NewEncoder(w).Encode(v)
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
+}
+
+func decode(r *http.Request, v any) error {
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		return badRequest("the request body is not valid")
+	}
+	return nil
+}
+
+func pathUUID(r *http.Request, name string) (uuid.UUID, error) {
+	id, err := uuid.Parse(chi.URLParam(r, name))
+	if err != nil {
+		return uuid.Nil, errNotFound
+	}
+	return id, nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}

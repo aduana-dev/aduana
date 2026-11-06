@@ -1,0 +1,9 @@
+# Development image for `make watch`. Compose syncs source in and restarts the container.
+FROM golang:1.26-alpine
+RUN apk add --no-cache socat
+WORKDIR /app/backend
+COPY proto/ /app/proto/
+COPY backend/go.mod backend/go.sum ./
+RUN go mod download
+COPY backend/ ./
+ENTRYPOINT ["sh", "/app/backend/dev-entrypoint.sh"]

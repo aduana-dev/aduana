@@ -1,0 +1,94 @@
+# Development stack. `make watch` runs everything here and reloads on save.
+# `make deps` starts only Postgres and Dex, for running the apps on the host.
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres_dev
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./deploy/dev/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ek8s"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  dex:
+    image: ghcr.io/dexidp/dex:v2.44.0
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    ports:
+      - "127.0.0.1:5556:5556"
+    volumes:
+      - ./deploy/dev/dex.yaml:/etc/dex/config.yaml:ro
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile.dev
+    env_file: .env
+    environment:
+      EK8S_HTTP_ADDR: 0.0.0.0:8080
+      EK8S_DATABASE_URL: postgres://ek8s_app:ek8s_app_dev@postgres:5432/ek8s
+      EK8S_MIGRATE_DATABASE_URL: postgres://ek8s_owner:ek8s_owner_dev@postgres:5432/ek8s
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - gobuild:/root/.cache/go-build
+    depends_on:
+      postgres:
+        condition: service_healthy
+      dex:
+        condition: service_started
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./proto
+          target: /app/proto
+        - action: sync+restart
+          path: ./backend
+          target: /app/backend
+          ignore:
+            - "**/*_test.go"
+            - queries/
+            - sqlc.yaml
+            - go.mod
+            - go.sum
+        - action: rebuild
+          path: ./backend/go.mod
+        - action: rebuild
+          path: ./backend/go.sum
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    environment:
+      EK8S_API_URL: http://backend:8080
+    ports:
+      - "127.0.0.1:5173:5173"
+    depends_on:
+      - backend
+    develop:
+      watch:
+        - action: sync
+          path: ./frontend
+          target: /app
+          ignore:
+            - node_modules/
+            - dist/
+            - package.json
+            - pnpm-lock.yaml
+            - vite.config.ts
+        - action: rebuild
+          path: ./frontend/package.json
+        - action: rebuild
+          path: ./frontend/pnpm-lock.yaml
+        - action: rebuild
+          path: ./frontend/vite.config.ts
+
+volumes:
+  pgdata:
+  gobuild:
