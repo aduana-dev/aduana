@@ -1,4 +1,4 @@
-.PHONY: watch deps backend frontend test generate cluster tunnel agent-image
+.PHONY: watch deps backend frontend test generate cluster registry tunnel agent-image
 
 watch: .env ## Run the whole stack in Docker and reload on save
 	docker compose watch
@@ -18,6 +18,9 @@ frontend: ## Run the UI on :5173
 
 cluster: ## Create a local kind cluster with Gateway API and cert-manager
 	sh deploy/dev/kind.sh
+
+registry: ## Run a local registry and let the kind cluster pull from it
+	sh deploy/dev/registry.sh
 
 tunnel: ## Open the local cluster's Gateway on port 8443, for Public URLs in a browser
 	kubectl --context kind-ek8s-dev -n envoy-gateway-system port-forward \

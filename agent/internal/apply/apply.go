@@ -172,8 +172,12 @@ func secretObject(ref *agentv1.SecretRef, scope string, values map[string][]byte
 	for k, v := range ref.Labels {
 		labels[k] = v
 	}
+	secretType := ref.Type
+	if secretType == "" {
+		secretType = "Opaque"
+	}
 	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "data": data,
+		"apiVersion": "v1", "kind": "Secret", "type": secretType, "data": data,
 		"metadata": map[string]any{"name": ref.Name, "namespace": ref.Namespace, "labels": labels},
 	}}
 }

@@ -158,3 +158,39 @@ func TestMissingSecretsAreRefused(t *testing.T) {
 	_, err := Verify(id, p.sign(t, withRefs()), "env", 5, 4)
 	expect(t, err, "carries none")
 }
+
+func signedBuild(t *testing.T, p *platform, id *Identity, cluster string) *agentv1.StartBuild {
+	t.Helper()
+	raw, _ := proto.Marshal(&agentv1.BuildPayload{BuildId: "b", ClusterId: cluster})
+	sum := sha256.Sum256(raw)
+	vals, _ := proto.Marshal(&agentv1.SecretValues{Values: map[string][]byte{"git_token": []byte("t")}})
+	sealed, err := box.SealAnonymous(nil, vals, &id.SealPublic, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &agentv1.StartBuild{
+		Payload: raw, Signature: ed25519.Sign(p.key, append([]byte(buildDomain), sum[:]...)),
+		Secrets: &agentv1.SealedSecrets{Sealed: sealed, Signature: ed25519.Sign(p.key, append(append([]byte(sealDomain), sum[:]...), sealed...))},
+	}
+}
+
+func TestBuildsMustBeSignedForThisCluster(t *testing.T) {
+	p, id := setup(t)
+	if _, v, err := VerifyBuild(id, signedBuild(t, p, id, "c1")); err != nil || string(v["git_token"]) != "t" {
+		t.Fatalf("valid build: %v", err)
+	}
+	attacker, _ := setup(t)
+	_, _, err := VerifyBuild(id, signedBuild(t, attacker, id, "c1"))
+	expect(t, err, "signature")
+	_, _, err = VerifyBuild(id, signedBuild(t, p, id, "c2"))
+	expect(t, err, "another cluster")
+}
+
+func TestABundleSignatureCannotAuthorizeABuild(t *testing.T) {
+	p, id := setup(t)
+	b := signedBuild(t, p, id, "c1")
+	sum := sha256.Sum256(b.Payload)
+	b.Signature = ed25519.Sign(p.key, append([]byte(bundleDomain), sum[:]...))
+	_, _, err := VerifyBuild(id, b)
+	expect(t, err, "signature")
+}

@@ -24,6 +24,7 @@ const (
 	ClusterScope = "cluster"
 
 	gatewayName      = "ek8s"
+	pullSecret       = "ek8s-registry"
 	gatewayNamespace = "ek8s-gateway"
 )
 
@@ -36,6 +37,7 @@ type Environment struct {
 	Name        string
 	Namespace   string
 	GatewayFrom string // Namespace the Gateway's proxy pods run in
+	RegistryKey string // Sealed value holding the registry's pull credentials
 }
 
 // Secret is a secret reference. It carries a version, never a value.
@@ -57,6 +59,7 @@ type App struct {
 	Secrets    []Secret
 	ConnectsTo []string // Apps this one may call
 	AllowFrom  []string // Apps that may call this one
+	Built      bool     // Its image comes from ek8s builds, so it pulls with registry credentials
 }
 
 // variables adds a <NAME>_URL for each connection. A variable the developer set wins.
@@ -116,6 +119,15 @@ func EnvironmentBundle(e Environment, apps []App, clusterID string, revision int
 		"spec": obj{"podSelector": obj{}, "policyTypes": []string{"Ingress"}},
 	})
 
+	for _, a := range apps {
+		if a.Built {
+			b.payload.SecretRefs = append(b.payload.SecretRefs, &agentv1.SecretRef{
+				Namespace: e.Namespace, Name: pullSecret, Labels: labels, Type: "kubernetes.io/dockerconfigjson",
+				Entries: map[string]string{".dockerconfigjson": e.RegistryKey},
+			})
+			break
+		}
+	}
 	for _, a := range apps {
 		b.app(e, a)
 	}
@@ -188,6 +200,9 @@ func (b *builder) app(e Environment, a App) {
 				"spec":     obj{"serviceAccountName": a.Name, "containers": []obj{container}},
 			},
 		},
+	}
+	if a.Built {
+		deployment["spec"].(obj)["template"].(obj)["spec"].(obj)["imagePullSecrets"] = []obj{{"name": pullSecret}}
 	}
 	// With automatic scaling, the autoscaler owns the replica count.
 	if s.Instances.Min == s.Instances.Max {

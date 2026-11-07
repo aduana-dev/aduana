@@ -2,7 +2,7 @@
 
 An internal developer platform. Developers ship apps from a visual canvas without needing to know Kubernetes runs them. See the [design doc](https://claude.ai/artifact/HUj1nReXVz7SLTDCC49Em5).
 
-Status: Phase 2. You can attach a cluster, deploy Docker images, and connect apps on a live canvas. Repo builds are still to come.
+Status: Phase 3. You can attach a cluster, connect apps on a live canvas, and deploy from Docker images or from a Git push.
 
 ## Run it locally
 
@@ -76,6 +76,24 @@ echo "127.0.0.1 web-staging.apps.ek8s.test" | sudo tee -a /etc/hosts
 Then open `https://web-staging.apps.ek8s.test:8443`. The dev certificate is self-signed, so the browser warns you once.
 
 If the request hangs and then returns a 503, check that the cluster's gateway proxy namespace is `envoy-gateway-system`. You can change it on the Clusters page.
+
+## Build from a repo locally
+
+Agents installed before Phase 3 lack the build namespace. Run `make agent-image`, then on the Clusters page re-enroll the cluster and apply the new install file.
+
+```bash
+make registry
+```
+
+On the Clusters page, set the image registry to host `ek8s-registry:5000`, username `ek8s`, password `ek8s-dev`, with Plain HTTP on.
+
+`deploy/dev/fake-bitbucket.py` stands in for Bitbucket Data Center. It serves project `DEMO`, repo `app`, from `<directory>/demo/app.git`, with token `dev-token`:
+
+```bash
+python3 deploy/dev/fake-bitbucket.py /tmp/ek8s-git
+```
+
+Create that bare repo with `http.receivepack` on and a Dockerfile on `main`. Then connect it on the Git page. Use your machine's network address in the URL, because the cluster must reach it too. Add an app from a repo, and each push to `main` builds and deploys it.
 
 ## Layout
 

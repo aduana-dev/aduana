@@ -16,6 +16,7 @@ import (
 
 const (
 	bundleDomain = "ek8s-bundle-v1"
+	buildDomain  = "ek8s-build-v1"
 	sealDomain   = "ek8s-secrets-v1"
 	helloDomain  = "ek8s-agent-hello-v1"
 )
@@ -81,4 +82,36 @@ func Verify(id *Identity, b *agentv1.Bundle, wantScope string, wantRevision, app
 	}
 	v.Secrets = values.Values
 	return v, nil
+}
+
+// VerifyBuild checks that the platform signed a build for this cluster, then opens its
+// credentials. Nothing unsigned ever reaches a Job.
+func VerifyBuild(id *Identity, b *agentv1.StartBuild) (*agentv1.BuildPayload, map[string][]byte, error) {
+	sum := sha256.Sum256(b.Payload)
+	if !ed25519.Verify(id.PlatformKey, append([]byte(buildDomain), sum[:]...), b.Signature) {
+		return nil, nil, errors.New("build signature did not verify")
+	}
+	p := &agentv1.BuildPayload{}
+	if err := proto.Unmarshal(b.Payload, p); err != nil {
+		return nil, nil, err
+	}
+	if p.ClusterId != id.ClusterID {
+		return nil, nil, errors.New("build is for another cluster")
+	}
+	if b.Secrets == nil {
+		return nil, nil, errors.New("build carries no credentials")
+	}
+	msg := append(append([]byte(sealDomain), sum[:]...), b.Secrets.Sealed...)
+	if !ed25519.Verify(id.PlatformKey, msg, b.Secrets.Signature) {
+		return nil, nil, errors.New("build credentials are not signed for this build")
+	}
+	raw, ok := box.OpenAnonymous(nil, b.Secrets.Sealed, &id.SealPublic, &id.SealPrivate)
+	if !ok {
+		return nil, nil, errors.New("build credentials could not be opened")
+	}
+	values := &agentv1.SecretValues{}
+	if err := proto.Unmarshal(raw, values); err != nil {
+		return nil, nil, err
+	}
+	return p, values.Values, nil
 }

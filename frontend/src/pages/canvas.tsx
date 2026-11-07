@@ -38,7 +38,7 @@ const ringColor = (app: App) => {
 }
 
 function statusLine(app: App) {
-  if (app.deployedRevision === null) return "Not deployed yet"
+  if (app.deployedRevision === null) return app.fromRepo ? "Waiting for its first build" : "Not deployed yet"
   if (app.deployStatus === "failed") return "Deploy failed"
   if (app.deployStatus === "pending") return "Deploying…"
   if (app.status?.message) return app.status.message
@@ -65,7 +65,7 @@ function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
         <span className="truncate font-medium">{app.name}</span>
         {changed && <span title="Has changes to deploy" className="ml-auto size-2 shrink-0 rounded-full bg-amber-500" />}
       </div>
-      <p className="text-muted-foreground mt-1 truncate font-mono text-xs">{app.spec.image}</p>
+      <p className="text-muted-foreground mt-1 truncate font-mono text-xs">{app.fromRepo ? "Built from a repo" : app.spec.image}</p>
       <div className="mt-2 flex items-center gap-1" aria-label={`${ready} of ${desired} instances ready`}>
         {Array.from({ length: Math.min(desired, 12) }, (_, i) => (
           <span key={i} className={cn("size-2 rounded-full transition-colors duration-300", i < ready ? "bg-emerald-500" : "bg-muted-foreground/30")} />
@@ -117,7 +117,8 @@ function useApps(projectId: string, envId: string | undefined) {
   return useQuery({
     queryKey: ["apps", envId],
     enabled: !!envId,
-    queryFn: () => api.get<{ apps: App[]; connections: Connection[]; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`),
+    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; connections: Connection[]; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
+      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id) })) })),
     refetchInterval: 15_000, // A safety net; live events do the real work.
   })
 }
@@ -142,6 +143,7 @@ function useLiveEvents(projectId: string, envId: string) {
 function pendingChanges(apps: App[], connections: Connection[]) {
   const out: string[] = []
   for (const a of apps) {
+    if (a.deployedRevision === null && a.fromRepo) continue // Deploys itself after its first build
     if (a.deployedRevision === null) out.push(`${a.name} will start`)
     else if (a.latestRevision !== a.deployedRevision) out.push(`${a.name} has new settings`)
   }

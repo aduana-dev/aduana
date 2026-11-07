@@ -34,6 +34,7 @@ type ServerMessage struct {
 	//	*ServerMessage_RevisionAvailable
 	//	*ServerMessage_Bundle
 	//	*ServerMessage_FetchFailed
+	//	*ServerMessage_StartBuild
 	Message       isServerMessage_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -121,6 +122,15 @@ func (x *ServerMessage) GetFetchFailed() *FetchFailed {
 	return nil
 }
 
+func (x *ServerMessage) GetStartBuild() *StartBuild {
+	if x != nil {
+		if x, ok := x.Message.(*ServerMessage_StartBuild); ok {
+			return x.StartBuild
+		}
+	}
+	return nil
+}
+
 type isServerMessage_Message interface {
 	isServerMessage_Message()
 }
@@ -145,6 +155,10 @@ type ServerMessage_FetchFailed struct {
 	FetchFailed *FetchFailed `protobuf:"bytes,5,opt,name=fetch_failed,json=fetchFailed,proto3,oneof"`
 }
 
+type ServerMessage_StartBuild struct {
+	StartBuild *StartBuild `protobuf:"bytes,6,opt,name=start_build,json=startBuild,proto3,oneof"`
+}
+
 func (*ServerMessage_Challenge) isServerMessage_Message() {}
 
 func (*ServerMessage_Welcome) isServerMessage_Message() {}
@@ -155,6 +169,8 @@ func (*ServerMessage_Bundle) isServerMessage_Message() {}
 
 func (*ServerMessage_FetchFailed) isServerMessage_Message() {}
 
+func (*ServerMessage_StartBuild) isServerMessage_Message() {}
+
 // AgentMessage is everything the agent sends.
 type AgentMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -164,6 +180,7 @@ type AgentMessage struct {
 	//	*AgentMessage_FetchBundle
 	//	*AgentMessage_ApplyResult
 	//	*AgentMessage_StatusUpdate
+	//	*AgentMessage_BuildUpdate
 	Message       isAgentMessage_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -242,6 +259,15 @@ func (x *AgentMessage) GetStatusUpdate() *StatusUpdate {
 	return nil
 }
 
+func (x *AgentMessage) GetBuildUpdate() *BuildUpdate {
+	if x != nil {
+		if x, ok := x.Message.(*AgentMessage_BuildUpdate); ok {
+			return x.BuildUpdate
+		}
+	}
+	return nil
+}
+
 type isAgentMessage_Message interface {
 	isAgentMessage_Message()
 }
@@ -262,6 +288,10 @@ type AgentMessage_StatusUpdate struct {
 	StatusUpdate *StatusUpdate `protobuf:"bytes,4,opt,name=status_update,json=statusUpdate,proto3,oneof"`
 }
 
+type AgentMessage_BuildUpdate struct {
+	BuildUpdate *BuildUpdate `protobuf:"bytes,5,opt,name=build_update,json=buildUpdate,proto3,oneof"`
+}
+
 func (*AgentMessage_Hello) isAgentMessage_Message() {}
 
 func (*AgentMessage_FetchBundle) isAgentMessage_Message() {}
@@ -269,6 +299,8 @@ func (*AgentMessage_FetchBundle) isAgentMessage_Message() {}
 func (*AgentMessage_ApplyResult) isAgentMessage_Message() {}
 
 func (*AgentMessage_StatusUpdate) isAgentMessage_Message() {}
+
+func (*AgentMessage_BuildUpdate) isAgentMessage_Message() {}
 
 // Challenge opens every connection. The agent proves it holds its key by signing it.
 type Challenge struct {
@@ -866,6 +898,7 @@ type SecretRef struct {
 	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	Labels        map[string]string      `protobuf:"bytes,3,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Entries       map[string]string      `protobuf:"bytes,4,rep,name=entries,proto3" json:"entries,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // Secret key to the sealed value's key
+	Type          string                 `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"`                                                                                 // Kubernetes Secret type; empty means Opaque
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -926,6 +959,13 @@ func (x *SecretRef) GetEntries() map[string]string {
 		return x.Entries
 	}
 	return nil
+}
+
+func (x *SecretRef) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
 }
 
 // SealedSecrets is encrypted to the agent's public key and tied to one bundle.
@@ -1314,23 +1354,271 @@ func (x *WorkloadStatus) GetMessage() string {
 	return ""
 }
 
+// StartBuild is signed like a bundle, so that only the platform can make an agent run one.
+type StartBuild struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Payload       []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`     // Serialized BuildPayload, exactly as signed
+	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519 over "ek8s-build-v1" + SHA-256 of payload
+	Secrets       *SealedSecrets         `protobuf:"bytes,3,opt,name=secrets,proto3" json:"secrets,omitempty"`     // Holds "git_token" and "registry_config"
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartBuild) Reset() {
+	*x = StartBuild{}
+	mi := &file_agent_v1_agent_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartBuild) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartBuild) ProtoMessage() {}
+
+func (x *StartBuild) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartBuild.ProtoReflect.Descriptor instead.
+func (*StartBuild) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *StartBuild) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *StartBuild) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *StartBuild) GetSecrets() *SealedSecrets {
+	if x != nil {
+		return x.Secrets
+	}
+	return nil
+}
+
+type BuildPayload struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	BuildId          string                 `protobuf:"bytes,1,opt,name=build_id,json=buildId,proto3" json:"build_id,omitempty"`
+	ClusterId        string                 `protobuf:"bytes,2,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	CloneUrl         string                 `protobuf:"bytes,3,opt,name=clone_url,json=cloneUrl,proto3" json:"clone_url,omitempty"`
+	Branch           string                 `protobuf:"bytes,4,opt,name=branch,proto3" json:"branch,omitempty"`
+	Commit           string                 `protobuf:"bytes,5,opt,name=commit,proto3" json:"commit,omitempty"`
+	Dockerfile       string                 `protobuf:"bytes,6,opt,name=dockerfile,proto3" json:"dockerfile,omitempty"`
+	Image            string                 `protobuf:"bytes,7,opt,name=image,proto3" json:"image,omitempty"` // Target reference, with tag
+	InsecureRegistry bool                   `protobuf:"varint,8,opt,name=insecure_registry,json=insecureRegistry,proto3" json:"insecure_registry,omitempty"`
+	GitUsername      string                 `protobuf:"bytes,9,opt,name=git_username,json=gitUsername,proto3" json:"git_username,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *BuildPayload) Reset() {
+	*x = BuildPayload{}
+	mi := &file_agent_v1_agent_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BuildPayload) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BuildPayload) ProtoMessage() {}
+
+func (x *BuildPayload) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BuildPayload.ProtoReflect.Descriptor instead.
+func (*BuildPayload) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *BuildPayload) GetBuildId() string {
+	if x != nil {
+		return x.BuildId
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetClusterId() string {
+	if x != nil {
+		return x.ClusterId
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetCloneUrl() string {
+	if x != nil {
+		return x.CloneUrl
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetBranch() string {
+	if x != nil {
+		return x.Branch
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetCommit() string {
+	if x != nil {
+		return x.Commit
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetDockerfile() string {
+	if x != nil {
+		return x.Dockerfile
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetImage() string {
+	if x != nil {
+		return x.Image
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetInsecureRegistry() bool {
+	if x != nil {
+		return x.InsecureRegistry
+	}
+	return false
+}
+
+func (x *BuildPayload) GetGitUsername() string {
+	if x != nil {
+		return x.GitUsername
+	}
+	return ""
+}
+
+type BuildUpdate struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BuildId       string                 `protobuf:"bytes,1,opt,name=build_id,json=buildId,proto3" json:"build_id,omitempty"`
+	Phase         string                 `protobuf:"bytes,2,opt,name=phase,proto3" json:"phase,omitempty"`   // running, succeeded, failed
+	Digest        string                 `protobuf:"bytes,3,opt,name=digest,proto3" json:"digest,omitempty"` // sha256:..., set on success
+	Log           string                 `protobuf:"bytes,4,opt,name=log,proto3" json:"log,omitempty"`       // New log text
+	Message       string                 `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BuildUpdate) Reset() {
+	*x = BuildUpdate{}
+	mi := &file_agent_v1_agent_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BuildUpdate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BuildUpdate) ProtoMessage() {}
+
+func (x *BuildUpdate) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BuildUpdate.ProtoReflect.Descriptor instead.
+func (*BuildUpdate) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *BuildUpdate) GetBuildId() string {
+	if x != nil {
+		return x.BuildId
+	}
+	return ""
+}
+
+func (x *BuildUpdate) GetPhase() string {
+	if x != nil {
+		return x.Phase
+	}
+	return ""
+}
+
+func (x *BuildUpdate) GetDigest() string {
+	if x != nil {
+		return x.Digest
+	}
+	return ""
+}
+
+func (x *BuildUpdate) GetLog() string {
+	if x != nil {
+		return x.Log
+	}
+	return ""
+}
+
+func (x *BuildUpdate) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
 var File_agent_v1_agent_proto protoreflect.FileDescriptor
 
 const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x14agent/v1/agent.proto\x12\rek8s.agent.v1\"\xcd\x02\n" +
+	"\x14agent/v1/agent.proto\x12\rek8s.agent.v1\"\x8b\x03\n" +
 	"\rServerMessage\x128\n" +
 	"\tchallenge\x18\x01 \x01(\v2\x18.ek8s.agent.v1.ChallengeH\x00R\tchallenge\x122\n" +
 	"\awelcome\x18\x02 \x01(\v2\x16.ek8s.agent.v1.WelcomeH\x00R\awelcome\x12Q\n" +
 	"\x12revision_available\x18\x03 \x01(\v2 .ek8s.agent.v1.RevisionAvailableH\x00R\x11revisionAvailable\x12/\n" +
 	"\x06bundle\x18\x04 \x01(\v2\x15.ek8s.agent.v1.BundleH\x00R\x06bundle\x12?\n" +
-	"\ffetch_failed\x18\x05 \x01(\v2\x1a.ek8s.agent.v1.FetchFailedH\x00R\vfetchFailedB\t\n" +
-	"\amessage\"\x8d\x02\n" +
+	"\ffetch_failed\x18\x05 \x01(\v2\x1a.ek8s.agent.v1.FetchFailedH\x00R\vfetchFailed\x12<\n" +
+	"\vstart_build\x18\x06 \x01(\v2\x19.ek8s.agent.v1.StartBuildH\x00R\n" +
+	"startBuildB\t\n" +
+	"\amessage\"\xce\x02\n" +
 	"\fAgentMessage\x12,\n" +
 	"\x05hello\x18\x01 \x01(\v2\x14.ek8s.agent.v1.HelloH\x00R\x05hello\x12?\n" +
 	"\ffetch_bundle\x18\x02 \x01(\v2\x1a.ek8s.agent.v1.FetchBundleH\x00R\vfetchBundle\x12?\n" +
 	"\fapply_result\x18\x03 \x01(\v2\x1a.ek8s.agent.v1.ApplyResultH\x00R\vapplyResult\x12B\n" +
-	"\rstatus_update\x18\x04 \x01(\v2\x1b.ek8s.agent.v1.StatusUpdateH\x00R\fstatusUpdateB\t\n" +
+	"\rstatus_update\x18\x04 \x01(\v2\x1b.ek8s.agent.v1.StatusUpdateH\x00R\fstatusUpdate\x12?\n" +
+	"\fbuild_update\x18\x05 \x01(\v2\x1a.ek8s.agent.v1.BuildUpdateH\x00R\vbuildUpdateB\t\n" +
 	"\amessage\"!\n" +
 	"\tChallenge\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"\x93\x02\n" +
@@ -1373,12 +1661,13 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\tmanifests\x18\x04 \x03(\fR\tmanifests\x129\n" +
 	"\vsecret_refs\x18\x05 \x03(\v2\x18.ek8s.agent.v1.SecretRefR\n" +
 	"secretRefs\x12\x16\n" +
-	"\x06images\x18\x06 \x03(\tR\x06images\"\xb3\x02\n" +
+	"\x06images\x18\x06 \x03(\tR\x06images\"\xc7\x02\n" +
 	"\tSecretRef\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12<\n" +
 	"\x06labels\x18\x03 \x03(\v2$.ek8s.agent.v1.SecretRef.LabelsEntryR\x06labels\x12?\n" +
-	"\aentries\x18\x04 \x03(\v2%.ek8s.agent.v1.SecretRef.EntriesEntryR\aentries\x1a9\n" +
+	"\aentries\x18\x04 \x03(\v2%.ek8s.agent.v1.SecretRef.EntriesEntryR\aentries\x12\x12\n" +
+	"\x04type\x18\x05 \x01(\tR\x04type\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a:\n" +
@@ -1417,7 +1706,31 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\brestarts\x18\x05 \x01(\x05R\brestarts\x12\x14\n" +
 	"\x05phase\x18\x06 \x01(\tR\x05phase\x12\x16\n" +
 	"\x06reason\x18\a \x01(\tR\x06reason\x12\x18\n" +
-	"\amessage\x18\b \x01(\tR\amessageB\x1dZ\x1bek8s/proto/agent/v1;agentv1b\x06proto3"
+	"\amessage\x18\b \x01(\tR\amessage\"|\n" +
+	"\n" +
+	"StartBuild\x12\x18\n" +
+	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\x126\n" +
+	"\asecrets\x18\x03 \x01(\v2\x1c.ek8s.agent.v1.SealedSecretsR\asecrets\"\x9b\x02\n" +
+	"\fBuildPayload\x12\x19\n" +
+	"\bbuild_id\x18\x01 \x01(\tR\abuildId\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x02 \x01(\tR\tclusterId\x12\x1b\n" +
+	"\tclone_url\x18\x03 \x01(\tR\bcloneUrl\x12\x16\n" +
+	"\x06branch\x18\x04 \x01(\tR\x06branch\x12\x16\n" +
+	"\x06commit\x18\x05 \x01(\tR\x06commit\x12\x1e\n" +
+	"\n" +
+	"dockerfile\x18\x06 \x01(\tR\n" +
+	"dockerfile\x12\x14\n" +
+	"\x05image\x18\a \x01(\tR\x05image\x12+\n" +
+	"\x11insecure_registry\x18\b \x01(\bR\x10insecureRegistry\x12!\n" +
+	"\fgit_username\x18\t \x01(\tR\vgitUsername\"\x82\x01\n" +
+	"\vBuildUpdate\x12\x19\n" +
+	"\bbuild_id\x18\x01 \x01(\tR\abuildId\x12\x14\n" +
+	"\x05phase\x18\x02 \x01(\tR\x05phase\x12\x16\n" +
+	"\x06digest\x18\x03 \x01(\tR\x06digest\x12\x10\n" +
+	"\x03log\x18\x04 \x01(\tR\x03log\x12\x18\n" +
+	"\amessage\x18\x05 \x01(\tR\amessageB\x1dZ\x1bek8s/proto/agent/v1;agentv1b\x06proto3"
 
 var (
 	file_agent_v1_agent_proto_rawDescOnce sync.Once
@@ -1431,7 +1744,7 @@ func file_agent_v1_agent_proto_rawDescGZIP() []byte {
 	return file_agent_v1_agent_proto_rawDescData
 }
 
-var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_agent_v1_agent_proto_goTypes = []any{
 	(*ServerMessage)(nil),     // 0: ek8s.agent.v1.ServerMessage
 	(*AgentMessage)(nil),      // 1: ek8s.agent.v1.AgentMessage
@@ -1452,10 +1765,13 @@ var file_agent_v1_agent_proto_goTypes = []any{
 	(*ResourceError)(nil),     // 16: ek8s.agent.v1.ResourceError
 	(*StatusUpdate)(nil),      // 17: ek8s.agent.v1.StatusUpdate
 	(*WorkloadStatus)(nil),    // 18: ek8s.agent.v1.WorkloadStatus
-	nil,                       // 19: ek8s.agent.v1.SecretRef.LabelsEntry
-	nil,                       // 20: ek8s.agent.v1.SecretRef.EntriesEntry
-	nil,                       // 21: ek8s.agent.v1.SecretValues.ValuesEntry
-	nil,                       // 22: ek8s.agent.v1.ApplyResult.ResolvedImagesEntry
+	(*StartBuild)(nil),        // 19: ek8s.agent.v1.StartBuild
+	(*BuildPayload)(nil),      // 20: ek8s.agent.v1.BuildPayload
+	(*BuildUpdate)(nil),       // 21: ek8s.agent.v1.BuildUpdate
+	nil,                       // 22: ek8s.agent.v1.SecretRef.LabelsEntry
+	nil,                       // 23: ek8s.agent.v1.SecretRef.EntriesEntry
+	nil,                       // 24: ek8s.agent.v1.SecretValues.ValuesEntry
+	nil,                       // 25: ek8s.agent.v1.ApplyResult.ResolvedImagesEntry
 }
 var file_agent_v1_agent_proto_depIdxs = []int32{
 	2,  // 0: ek8s.agent.v1.ServerMessage.challenge:type_name -> ek8s.agent.v1.Challenge
@@ -1463,26 +1779,29 @@ var file_agent_v1_agent_proto_depIdxs = []int32{
 	7,  // 2: ek8s.agent.v1.ServerMessage.revision_available:type_name -> ek8s.agent.v1.RevisionAvailable
 	10, // 3: ek8s.agent.v1.ServerMessage.bundle:type_name -> ek8s.agent.v1.Bundle
 	9,  // 4: ek8s.agent.v1.ServerMessage.fetch_failed:type_name -> ek8s.agent.v1.FetchFailed
-	3,  // 5: ek8s.agent.v1.AgentMessage.hello:type_name -> ek8s.agent.v1.Hello
-	8,  // 6: ek8s.agent.v1.AgentMessage.fetch_bundle:type_name -> ek8s.agent.v1.FetchBundle
-	15, // 7: ek8s.agent.v1.AgentMessage.apply_result:type_name -> ek8s.agent.v1.ApplyResult
-	17, // 8: ek8s.agent.v1.AgentMessage.status_update:type_name -> ek8s.agent.v1.StatusUpdate
-	5,  // 9: ek8s.agent.v1.Hello.applied:type_name -> ek8s.agent.v1.AppliedRevision
-	4,  // 10: ek8s.agent.v1.Hello.capabilities:type_name -> ek8s.agent.v1.Capabilities
-	5,  // 11: ek8s.agent.v1.Welcome.desired:type_name -> ek8s.agent.v1.AppliedRevision
-	13, // 12: ek8s.agent.v1.Bundle.secrets:type_name -> ek8s.agent.v1.SealedSecrets
-	12, // 13: ek8s.agent.v1.BundlePayload.secret_refs:type_name -> ek8s.agent.v1.SecretRef
-	19, // 14: ek8s.agent.v1.SecretRef.labels:type_name -> ek8s.agent.v1.SecretRef.LabelsEntry
-	20, // 15: ek8s.agent.v1.SecretRef.entries:type_name -> ek8s.agent.v1.SecretRef.EntriesEntry
-	21, // 16: ek8s.agent.v1.SecretValues.values:type_name -> ek8s.agent.v1.SecretValues.ValuesEntry
-	16, // 17: ek8s.agent.v1.ApplyResult.errors:type_name -> ek8s.agent.v1.ResourceError
-	22, // 18: ek8s.agent.v1.ApplyResult.resolved_images:type_name -> ek8s.agent.v1.ApplyResult.ResolvedImagesEntry
-	18, // 19: ek8s.agent.v1.StatusUpdate.workloads:type_name -> ek8s.agent.v1.WorkloadStatus
-	20, // [20:20] is the sub-list for method output_type
-	20, // [20:20] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	19, // 5: ek8s.agent.v1.ServerMessage.start_build:type_name -> ek8s.agent.v1.StartBuild
+	3,  // 6: ek8s.agent.v1.AgentMessage.hello:type_name -> ek8s.agent.v1.Hello
+	8,  // 7: ek8s.agent.v1.AgentMessage.fetch_bundle:type_name -> ek8s.agent.v1.FetchBundle
+	15, // 8: ek8s.agent.v1.AgentMessage.apply_result:type_name -> ek8s.agent.v1.ApplyResult
+	17, // 9: ek8s.agent.v1.AgentMessage.status_update:type_name -> ek8s.agent.v1.StatusUpdate
+	21, // 10: ek8s.agent.v1.AgentMessage.build_update:type_name -> ek8s.agent.v1.BuildUpdate
+	5,  // 11: ek8s.agent.v1.Hello.applied:type_name -> ek8s.agent.v1.AppliedRevision
+	4,  // 12: ek8s.agent.v1.Hello.capabilities:type_name -> ek8s.agent.v1.Capabilities
+	5,  // 13: ek8s.agent.v1.Welcome.desired:type_name -> ek8s.agent.v1.AppliedRevision
+	13, // 14: ek8s.agent.v1.Bundle.secrets:type_name -> ek8s.agent.v1.SealedSecrets
+	12, // 15: ek8s.agent.v1.BundlePayload.secret_refs:type_name -> ek8s.agent.v1.SecretRef
+	22, // 16: ek8s.agent.v1.SecretRef.labels:type_name -> ek8s.agent.v1.SecretRef.LabelsEntry
+	23, // 17: ek8s.agent.v1.SecretRef.entries:type_name -> ek8s.agent.v1.SecretRef.EntriesEntry
+	24, // 18: ek8s.agent.v1.SecretValues.values:type_name -> ek8s.agent.v1.SecretValues.ValuesEntry
+	16, // 19: ek8s.agent.v1.ApplyResult.errors:type_name -> ek8s.agent.v1.ResourceError
+	25, // 20: ek8s.agent.v1.ApplyResult.resolved_images:type_name -> ek8s.agent.v1.ApplyResult.ResolvedImagesEntry
+	18, // 21: ek8s.agent.v1.StatusUpdate.workloads:type_name -> ek8s.agent.v1.WorkloadStatus
+	13, // 22: ek8s.agent.v1.StartBuild.secrets:type_name -> ek8s.agent.v1.SealedSecrets
+	23, // [23:23] is the sub-list for method output_type
+	23, // [23:23] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }
@@ -1496,12 +1815,14 @@ func file_agent_v1_agent_proto_init() {
 		(*ServerMessage_RevisionAvailable)(nil),
 		(*ServerMessage_Bundle)(nil),
 		(*ServerMessage_FetchFailed)(nil),
+		(*ServerMessage_StartBuild)(nil),
 	}
 	file_agent_v1_agent_proto_msgTypes[1].OneofWrappers = []any{
 		(*AgentMessage_Hello)(nil),
 		(*AgentMessage_FetchBundle)(nil),
 		(*AgentMessage_ApplyResult)(nil),
 		(*AgentMessage_StatusUpdate)(nil),
+		(*AgentMessage_BuildUpdate)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1509,7 +1830,7 @@ func file_agent_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_v1_agent_proto_rawDesc), len(file_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   23,
+			NumMessages:   26,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

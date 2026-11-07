@@ -14,6 +14,7 @@ message ServerMessage {
     RevisionAvailable revision_available = 3;
     Bundle bundle = 4;
     FetchFailed fetch_failed = 5;
+    StartBuild start_build = 6;
   }
 }
 
@@ -24,6 +25,7 @@ message AgentMessage {
     FetchBundle fetch_bundle = 2;
     ApplyResult apply_result = 3;
     StatusUpdate status_update = 4;
+    BuildUpdate build_update = 5;
   }
 }
 
@@ -96,6 +98,7 @@ message SecretRef {
   string name = 2;
   map<string, string> labels = 3;
   map<string, string> entries = 4;  // Secret key to the sealed value's key
+  string type = 5;                  // Kubernetes Secret type; empty means Opaque
 }
 
 // SealedSecrets is encrypted to the agent's public key and tied to one bundle.
@@ -137,4 +140,31 @@ message WorkloadStatus {
   string phase = 6;   // progressing, healthy, degraded
   string reason = 7;  // Kubernetes reason, translated to plain words by the backend
   string message = 8;
+}
+
+// StartBuild is signed like a bundle, so that only the platform can make an agent run one.
+message StartBuild {
+  bytes payload = 1;    // Serialized BuildPayload, exactly as signed
+  bytes signature = 2;  // Ed25519 over "ek8s-build-v1" + SHA-256 of payload
+  SealedSecrets secrets = 3;  // Holds "git_token" and "registry_config"
+}
+
+message BuildPayload {
+  string build_id = 1;
+  string cluster_id = 2;
+  string clone_url = 3;
+  string branch = 4;
+  string commit = 5;
+  string dockerfile = 6;
+  string image = 7;  // Target reference, with tag
+  bool insecure_registry = 8;
+  string git_username = 9;
+}
+
+message BuildUpdate {
+  string build_id = 1;
+  string phase = 2;   // running, succeeded, failed
+  string digest = 3;  // sha256:..., set on success
+  string log = 4;     // New log text
+  string message = 5;
 }

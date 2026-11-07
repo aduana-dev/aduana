@@ -119,6 +119,13 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/agent/enroll", Access: accessPublic, Handler: s.enroll},
 		{Method: "GET", Path: "/agent/connect", Access: accessPublic, Handler: s.agentConnect},
 
+		{Method: "POST", Path: "/git/webhook/{connectionID}", Access: accessPublic, Handler: s.gitWebhook},
+		{Method: "GET", Path: "/git-connections", Access: accessPerm, Perm: authz.GitConnect, Handler: s.listGitConnections},
+		{Method: "POST", Path: "/git-connections", Access: accessPerm, Perm: authz.GitConnect, Handler: s.createGitConnection},
+		{Method: "DELETE", Path: "/git-connections/{connectionID}", Access: accessPerm, Perm: authz.GitConnect, Handler: s.deleteGitConnection},
+		{Method: "GET", Path: "/registries", Access: accessPerm, Perm: authz.ClusterRead, Handler: s.listRegistries},
+		{Method: "PUT", Path: "/clusters/{clusterID}/registry", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.setRegistry},
+
 		{Method: "GET", Path: "/clusters", Access: accessPerm, Perm: authz.ClusterRead, Handler: s.listClusters},
 		{Method: "POST", Path: "/clusters", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.createCluster},
 		{Method: "PATCH", Path: "/clusters/{clusterID}", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.updateCluster},
@@ -141,6 +148,8 @@ func (s *Server) Routes() []Route {
 		{Method: "DELETE", Path: appPath, Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.deleteApp},
 		{Method: "POST", Path: appPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployApp},
 		{Method: "GET", Path: appPath + "/deployments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeployments},
+		{Method: "GET", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listBuilds},
+		{Method: "POST", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.startBuild},
 		{Method: "GET", Path: appPath + "/secrets", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listSecrets},
 		{Method: "PUT", Path: appPath + "/secrets/{name}", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.putSecret},
 		{Method: "DELETE", Path: appPath + "/secrets/{name}", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.deleteSecret},
@@ -153,6 +162,7 @@ func (s *Server) Routes() []Route {
 // Run does background work until ctx ends, then closes agent connections.
 func (s *Server) Run(ctx context.Context) {
 	go s.CleanSessions(ctx)
+	go s.RunBuilds(ctx)
 	s.hub.listen(ctx, s.pool)
 	close(s.done)
 }

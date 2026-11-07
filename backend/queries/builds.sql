@@ -1,0 +1,77 @@
+-- name: CreateGitConnection :one
+INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *;
+
+-- name: ListGitConnections :many
+SELECT id, name, provider, base_url, poll_seconds, created_at FROM git_connections ORDER BY lower(name);
+
+-- name: GetGitConnection :one
+SELECT * FROM git_connections WHERE id = $1;
+
+-- name: DeleteGitConnection :exec
+DELETE FROM git_connections WHERE id = $1;
+
+-- name: UpsertRegistry :exec
+INSERT INTO registries (cluster_id, host, username, password_cipher, password_dek, insecure) VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (cluster_id) DO UPDATE SET host = EXCLUDED.host, username = EXCLUDED.username,
+  password_cipher = EXCLUDED.password_cipher, password_dek = EXCLUDED.password_dek, insecure = EXCLUDED.insecure, updated_at = now();
+
+-- name: GetRegistry :one
+SELECT * FROM registries WHERE cluster_id = $1;
+
+-- name: ListRegistries :many
+SELECT cluster_id, host, username, insecure FROM registries;
+
+-- name: CreateRepoLink :exec
+INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path) VALUES ($1, $2, $3, $4, $5);
+
+-- name: GetRepoLink :one
+SELECT * FROM repo_links WHERE app_id = $1;
+
+-- name: EnvironmentRepoApps :many
+SELECT l.app_id FROM repo_links l JOIN apps a ON a.id = l.app_id WHERE a.environment_id = $1;
+
+-- name: DueRepoLinks :many
+SELECT l.*, c.provider, c.base_url, c.token_cipher, c.token_dek
+FROM repo_links l JOIN git_connections c ON c.id = l.git_connection_id
+WHERE l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds);
+
+-- name: MarkPolled :exec
+UPDATE repo_links SET last_polled_at = now() WHERE app_id = $1;
+
+-- name: SetLastSeenCommit :exec
+UPDATE repo_links SET last_seen_commit = $2 WHERE app_id = $1;
+
+-- name: PollConnectionNow :exec
+UPDATE repo_links SET last_polled_at = NULL WHERE git_connection_id = $1;
+
+-- name: CreateBuild :one
+INSERT INTO builds (app_id, cluster_id, commit_sha, image, triggered_by) VALUES ($1, $2, $3, $4, $5) RETURNING *;
+
+-- name: ClaimQueuedBuild :one
+UPDATE builds SET status = 'dispatched', dispatched_at = now()
+WHERE builds.id = (SELECT n.id FROM builds n WHERE n.status = 'queued' AND n.cluster_id = $1 ORDER BY n.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+RETURNING *;
+
+-- name: GetBuild :one
+SELECT * FROM builds WHERE id = $1 AND cluster_id = $2 FOR UPDATE;
+
+-- name: AppendBuildLog :exec
+UPDATE builds SET status = CASE WHEN status = 'dispatched' THEN 'running' ELSE status END,
+  log = right(log || @chunk::text, 262144) WHERE id = @id;
+
+-- name: FinishBuild :exec
+UPDATE builds SET status = @status, image_digest = @image_digest, message = @message, finished_at = now() WHERE id = @id;
+
+-- name: ExpireBuilds :many
+UPDATE builds SET status = 'failed', message = 'The build stopped reporting and timed out.', finished_at = now()
+WHERE status IN ('dispatched', 'running') AND dispatched_at < now() - interval '35 minutes'
+RETURNING id, app_id;
+
+-- name: ListBuilds :many
+SELECT b.id, b.commit_sha, b.status, b.image_digest, b.message, b.log, b.created_at, b.finished_at, u.email AS triggered_by_email
+FROM builds b LEFT JOIN users u ON u.id = b.triggered_by
+WHERE b.app_id = $1 ORDER BY b.created_at DESC LIMIT 10;
+
+-- name: SetClusterBuildTarget :exec
+UPDATE clusters SET role = $2, build_cluster_id = $3, updated_at = now() WHERE id = $1;

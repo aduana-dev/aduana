@@ -225,12 +225,24 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 		}
 		apps = append(apps, a)
 	}
+	repoApps, err := q.EnvironmentRepoApps(ctx, env.ID)
+	if err != nil {
+		return store.Bundle{}, err
+	}
+	built := map[string]bool{}
+	for _, id := range repoApps {
+		built[id.String()] = true
+	}
+	for i := range apps {
+		apps[i].Built = built[apps[i].ID]
+	}
 	revision, err := q.NextBundleRevision(ctx, store.NextBundleRevisionParams{ClusterID: env.ClusterID, Scope: env.ID.String()})
 	if err != nil {
 		return store.Bundle{}, err
 	}
 	payload, err := render.EnvironmentBundle(render.Environment{
 		ID: env.ID.String(), Project: project.Slug, Name: env.Name, Namespace: env.Namespace, GatewayFrom: cluster.GatewayNamespace,
+		RegistryKey: "registry:" + env.ClusterID.String(),
 	}, apps, env.ClusterID.String(), revision)
 	if err != nil {
 		return store.Bundle{}, err
@@ -309,7 +321,12 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "connections": connections, "positions": json.RawMessage(positions)})
+	links, err := s.q.EnvironmentRepoApps(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": links, "connections": connections, "positions": json.RawMessage(positions)})
 }
 
 func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {
@@ -339,6 +356,10 @@ func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Envi
 
 // newRevision stores an immutable spec and pins the app's secret versions alongside it.
 func newRevision(ctx context.Context, q *store.Queries, appID uuid.UUID, number int32, spec []byte, by uuid.UUID) error {
+	return newRevisionBy(ctx, q, appID, number, spec, &by)
+}
+
+func newRevisionBy(ctx context.Context, q *store.Queries, appID uuid.UUID, number int32, spec []byte, by *uuid.UUID) error {
 	rows, err := q.ListAppSecrets(ctx, appID)
 	if err != nil {
 		return err
@@ -351,7 +372,7 @@ func newRevision(ctx context.Context, q *store.Queries, appID uuid.UUID, number 
 	if err != nil {
 		return err
 	}
-	if err := q.CreateRevision(ctx, store.CreateRevisionParams{AppID: appID, Number: number, Spec: spec, Secrets: raw, CreatedBy: &by}); err != nil {
+	if err := q.CreateRevision(ctx, store.CreateRevisionParams{AppID: appID, Number: number, Spec: spec, Secrets: raw, CreatedBy: by}); err != nil {
 		return err
 	}
 	return q.SetLatestRevision(ctx, store.SetLatestRevisionParams{ID: appID, LatestRevision: number})
@@ -360,6 +381,7 @@ func newRevision(ctx context.Context, q *store.Queries, appID uuid.UUID, number 
 type createAppRequest struct {
 	Name string         `json:"name"`
 	Spec render.AppSpec `json:"spec"`
+	Repo *repoRequest   `json:"repo,omitempty"` // Set for apps built from a repo
 }
 
 func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
@@ -382,6 +404,13 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 	var app store.App
 	ev := audit.Event{Action: "app.create", TargetType: "app", TargetID: req.Name, ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		if req.Repo != nil {
+			reg, err := q.GetRegistry(ctx, env.ClusterID)
+			if err != nil {
+				return badRequest("this cluster needs a registry before it can build apps. Ask your Platform team")
+			}
+			req.Spec.Image = reg.Host + "/building/" + req.Name + ":first-build"
+		}
 		if err := s.checkSpec(ctx, q, env, uuid.Nil, &req.Spec); err != nil {
 			return err
 		}
@@ -395,7 +424,13 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 		}
 		ev.TargetID = app.ID.String()
 		ev.Changes = map[string]any{"name": req.Name, "spec": req.Spec}
-		return newRevision(ctx, q, app.ID, 1, raw, creator)
+		if err := newRevision(ctx, q, app.ID, 1, raw, creator); err != nil {
+			return err
+		}
+		if req.Repo != nil {
+			return s.linkRepo(ctx, q, env, app, req.Repo)
+		}
+		return nil
 	})
 	if err != nil {
 		s.fail(w, r, err)
@@ -516,6 +551,9 @@ func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
 		app, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: id, EnvironmentID: env.ID})
 		if err != nil {
 			return err
+		}
+		if _, err := q.GetRepoLink(ctx, id); err == nil && app.DeployedRevision == nil {
+			return conflict("this app deploys itself after its first build")
 		}
 		if err := q.SetDeployedRevision(ctx, store.SetDeployedRevisionParams{ID: id, DeployedRevision: &app.LatestRevision}); err != nil {
 			return err

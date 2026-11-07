@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { GitBranch, LayoutTemplate, Package } from "lucide-react"
 import { useState, type FormEvent } from "react"
 
@@ -8,8 +8,9 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
-import { api, type Environment } from "@/lib/api"
+import { api, type Environment, type GitConnection } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 function SourceCard({ icon: Icon, title, body, soon, onClick }: {
@@ -38,7 +39,15 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated 
   env: Environment
   onCreated: (appId: string) => void
 }) {
-  const [step, setStep] = useState<"source" | "image">("source")
+  const [step, setStep] = useState<"source" | "image" | "repo">("source")
+  const [connectionId, setConnectionId] = useState("")
+  const [repo, setRepo] = useState("")
+  const [branch, setBranch] = useState("main")
+  const [dockerfile, setDockerfile] = useState("Dockerfile")
+  const connections = useQuery({
+    queryKey: ["git-connections"], enabled: open, retry: false,
+    queryFn: () => api.get<{ connections: GitConnection[] }>("/git-connections").then((r) => r.connections),
+  })
   const [name, setName] = useState("")
   const [image, setImage] = useState("")
   const [port, setPort] = useState("8080")
@@ -57,6 +66,7 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated 
     mutationFn: () => api.post<{ id: string }>(`/projects/${projectId}/environments/${env.id}/apps`, {
       name,
       spec: { image, port: Number(port), publicUrls: isPublic ? [host] : [] },
+      ...(step === "repo" ? { repo: { connectionId, repo, branch, dockerfile } } : {}),
     }),
     onSuccess: (app) => {
       onCreated(app.id)
@@ -80,14 +90,14 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated 
             </DialogHeader>
             <div className="grid gap-3 sm:grid-cols-3">
               <SourceCard icon={Package} title="From an image" body="Run a Docker image you already have." onClick={() => setStep("image")} />
-              <SourceCard icon={GitBranch} title="From a repo" body="Build and run your code." soon />
+              <SourceCard icon={GitBranch} title="From a repo" body="Build and run your code on every push." onClick={() => setStep("repo")} />
               <SourceCard icon={LayoutTemplate} title="From a template" body="Start from something shared." soon />
             </div>
           </>
         ) : (
           <form onSubmit={submit} className="grid gap-4">
             <DialogHeader>
-              <DialogTitle>From an image</DialogTitle>
+              <DialogTitle>{step === "repo" ? "From a repo" : "From an image"}</DialogTitle>
               <DialogDescription>You can change everything here later.</DialogDescription>
             </DialogHeader>
             {create.error && <Alert variant="destructive"><AlertDescription>{create.error.message}</AlertDescription></Alert>}
@@ -95,11 +105,38 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated 
               <Label htmlFor="app-name">Name</Label>
               <Input id="app-name" autoFocus required maxLength={40} placeholder="checkout" value={name} onChange={(e) => setName(e.target.value)} />
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="app-image">Image</Label>
-              <Input id="app-image" required placeholder="ghcr.io/acme/checkout:1.4.2" value={image} onChange={(e) => setImage(e.target.value)} />
-              <p className="text-muted-foreground text-xs">The image must be public and run as a normal user, not as root.</p>
-            </div>
+            {step === "image" ? (
+              <div className="grid gap-2">
+                <Label htmlFor="app-image">Image</Label>
+                <Input id="app-image" required placeholder="ghcr.io/acme/checkout:1.4.2" value={image} onChange={(e) => setImage(e.target.value)} />
+                <p className="text-muted-foreground text-xs">The image must be public and run as a normal user, not as root.</p>
+              </div>
+            ) : (
+              <>
+                <div className="grid gap-2">
+                  <Label>Git server</Label>
+                  <Select value={connectionId} onValueChange={setConnectionId}>
+                    <SelectTrigger aria-label="Git server"><SelectValue placeholder="Choose a server" /></SelectTrigger>
+                    <SelectContent>{connections.data?.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="app-repo">Repo</Label>
+                  <Input id="app-repo" required placeholder="PROJECT/checkout" value={repo} onChange={(e) => setRepo(e.target.value)} />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="grid gap-2">
+                    <Label htmlFor="app-branch">Branch</Label>
+                    <Input id="app-branch" required value={branch} onChange={(e) => setBranch(e.target.value)} />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="app-dockerfile">Dockerfile</Label>
+                    <Input id="app-dockerfile" required value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />
+                  </div>
+                </div>
+                <p className="text-muted-foreground text-xs">The built image must run as a normal user, not as root.</p>
+              </>
+            )}
             <div className="grid gap-2">
               <Label htmlFor="app-port">Port your app listens on</Label>
               <Input id="app-port" type="number" min={1} max={65535} required className="w-32" value={port} onChange={(e) => setPort(e.target.value)} />
@@ -113,7 +150,7 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated 
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setStep("source")}>Back</Button>
-              <Button type="submit" disabled={create.isPending}>Add to canvas</Button>
+              <Button type="submit" disabled={create.isPending || (step === "repo" && !connectionId)}>Add to canvas</Button>
             </DialogFooter>
           </form>
         )}

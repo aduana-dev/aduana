@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -82,6 +83,26 @@ func (h *hub) register(id uuid.UUID, c *agentConn) {
 	if old != nil {
 		old.cancel()
 	}
+}
+
+func (h *hub) connected() []uuid.UUID {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ids := make([]uuid.UUID, 0, len(h.conns))
+	for id := range h.conns {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (h *hub) send(ctx context.Context, id uuid.UUID, m *agentv1.ServerMessage) error {
+	h.mu.Lock()
+	c := h.conns[id]
+	h.mu.Unlock()
+	if c == nil {
+		return errors.New("agent is not connected here")
+	}
+	return sendMessage(ctx, c.ws, m)
 }
 
 func (h *hub) unregister(id uuid.UUID, c *agentConn) {

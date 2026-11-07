@@ -12,8 +12,10 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type Cluster, type Me } from "@/lib/api"
+import { Switch } from "@/components/ui/switch"
+import { api, type Cluster, type Me, type Registry } from "@/lib/api"
 import { can } from "@/lib/auth"
 
 function InstallDialog({ manifest, onClose }: { manifest: string | null; onClose: () => void }) {
@@ -169,6 +171,61 @@ function GatewaySetting({ cluster, manage }: { cluster: Cluster; manage: boolean
   )
 }
 
+const noCluster = "00000000-0000-0000-0000-000000000000"
+
+function BuildSettings({ cluster, all, registry, manage, canRegistry }: {
+  cluster: Cluster; all: Cluster[]; registry?: Registry; manage: boolean; canRegistry: boolean
+}) {
+  const queryClient = useQueryClient()
+  const [form, setForm] = useState({ host: registry?.host ?? "", username: registry?.username ?? "", password: "", insecure: registry?.insecure ?? false })
+  const saveRegistry = useMutation({
+    mutationFn: () => api.put(`/clusters/${cluster.id}/registry`, form),
+    onSuccess: () => {
+      toast.success("Registry saved")
+      setForm({ ...form, password: "" })
+      return queryClient.invalidateQueries({ queryKey: ["registries"] })
+    },
+    onError: (e) => toast.error(e.message),
+  })
+  const setTarget = useMutation({
+    mutationFn: (buildClusterId: string) => api.patch(`/clusters/${cluster.id}`, { gatewayNamespace: cluster.gatewayNamespace, buildClusterId }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["clusters"] }),
+    onError: (e) => toast.error(e.message),
+  })
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    saveRegistry.mutate()
+  }
+  return (
+    <div className="grid max-w-sm gap-3">
+      <div className="grid gap-2">
+        <Label>Run builds on</Label>
+        <Select value={cluster.buildClusterId ?? noCluster} disabled={!manage} onValueChange={(v) => setTarget.mutate(v)}>
+          <SelectTrigger aria-label="Run builds on"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={noCluster}>This cluster</SelectItem>
+            {all.filter((c) => c.id !== cluster.id).map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+      {canRegistry && (
+        <form onSubmit={submit} className="grid gap-2">
+          <Label htmlFor={`reg-${cluster.id}`}>Image registry</Label>
+          <Input id={`reg-${cluster.id}`} required placeholder="registry.example.com" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} />
+          <Input aria-label="Registry username" required placeholder="Username" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+          <Input aria-label="Registry password" required type="password" autoComplete="off" placeholder={registry ? "Enter to replace the saved password" : "Password"}
+            value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+          <div className="flex items-center gap-2">
+            <Switch id={`ins-${cluster.id}`} checked={form.insecure} onCheckedChange={(insecure) => setForm({ ...form, insecure })} />
+            <Label htmlFor={`ins-${cluster.id}`} className="font-normal">Plain HTTP (development only)</Label>
+          </div>
+          <div><Button type="submit" variant="outline" disabled={saveRegistry.isPending}>Save registry</Button></div>
+        </form>
+      )}
+    </div>
+  )
+}
+
 function agentState(c: Cluster) {
   if (c.connected) return <Badge variant="secondary" className="gap-1.5"><span className="size-2 rounded-full bg-emerald-500" /> Connected</Badge>
   if (c.enrolled) return <Badge variant="destructive">Unreachable</Badge>
@@ -185,6 +242,10 @@ export function ClustersPage({ me }: { me: Me }) {
     refetchInterval: 5000,
   })
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["clusters"] })
+  const registries = useQuery({
+    queryKey: ["registries"],
+    queryFn: () => api.get<{ registries: Registry[] }>("/registries").then((r) => r.registries),
+  })
   const register = manage ? <RegisterDialog onManifest={setManifest} /> : undefined
   return (
     <Page title="Clusters" description="Existing clusters that apps can run on." action={register}>
@@ -230,6 +291,10 @@ export function ClustersPage({ me }: { me: Me }) {
               )}
               <Domains cluster={c} manage={manage} />
               <GatewaySetting cluster={c} manage={manage} />
+              {registries.data && (
+                <BuildSettings cluster={c} all={clusters.data ?? []} manage={manage} canRegistry={can(me, "registry:manage")}
+                  registry={registries.data.find((r) => r.clusterId === c.id)} />
+              )}
             </CardContent>
           </Card>
         ))}

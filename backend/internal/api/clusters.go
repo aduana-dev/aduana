@@ -223,7 +223,9 @@ func (s *Server) deleteCluster(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateClusterRequest struct {
-	GatewayNamespace string `json:"gatewayNamespace"`
+	GatewayNamespace string     `json:"gatewayNamespace"`
+	Role             string     `json:"role,omitempty"`           // apps or builds
+	BuildClusterID   *uuid.UUID `json:"buildClusterId,omitempty"` // Omitted keeps it; the zero UUID builds locally
 }
 
 // updateCluster changes where traffic from the Gateway is allowed to come from. Every
@@ -252,6 +254,27 @@ func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
 		}
 		ev.Changes = map[string]any{"gatewayNamespace": map[string]string{"before": c.GatewayNamespace, "after": req.GatewayNamespace}}
 		if err := q.SetClusterGatewayNamespace(ctx, store.SetClusterGatewayNamespaceParams{ID: id, GatewayNamespace: req.GatewayNamespace}); err != nil {
+			return err
+		}
+		role := req.Role
+		if role == "" {
+			role = c.Role
+		}
+		if role != "apps" && role != "builds" {
+			return badRequest("the role must be apps or builds")
+		}
+		if req.BuildClusterID != nil && *req.BuildClusterID == id {
+			return badRequest("a cluster can't be its own build cluster")
+		}
+		// Omitted keeps the current target; the zero UUID clears it.
+		target := c.BuildClusterID
+		if req.BuildClusterID != nil {
+			target = req.BuildClusterID
+			if *target == uuid.Nil {
+				target = nil
+			}
+		}
+		if err := q.SetClusterBuildTarget(ctx, store.SetClusterBuildTargetParams{ID: id, Role: role, BuildClusterID: target}); err != nil {
 			return err
 		}
 		envs, err := q.ListClusterEnvironments(ctx, id)
@@ -390,6 +413,54 @@ rules:
   - apiGroups: [gateway.networking.k8s.io]
     resources: [gateways, httproutes]
     verbs: [get, list, watch, create, update, patch, delete]
+---
+# Builds run developer code, so they stay apart from apps. Rootless BuildKit needs
+# unconfined seccomp, which is why this namespace can't enforce the restricted level.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ek8s-builds
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-ingress
+  namespace: ek8s-builds
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ek8s-agent-builds
+  namespace: ek8s-builds
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [pods, pods/log]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ek8s-agent-builds
+  namespace: ek8s-builds
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ek8s-agent-builds
+subjects:
+  - kind: ServiceAccount
+    name: ek8s-agent
+    namespace: ek8s-system
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

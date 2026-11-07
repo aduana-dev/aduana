@@ -200,7 +200,7 @@ func (c *cluster) envPath() string {
 func (e *env) createApp(admin *client, c *cluster, name string, spec render.AppSpec) store.App {
 	e.t.Helper()
 	var a store.App
-	admin.must(201, "POST", c.envPath()+"/apps", createAppRequest{name, spec}).json(e.t, &a)
+	admin.must(201, "POST", c.envPath()+"/apps", createAppRequest{Name: name, Spec: spec}).json(e.t, &a)
 	return a
 }
 
@@ -516,7 +516,7 @@ func TestPublicURLsAreUniquePerCluster(t *testing.T) {
 	admin, _ := e.signInAdmin()
 	c := e.setupCluster(admin)
 	e.createApp(admin, c, "a", render.AppSpec{Image: "nginx:1", PublicURLs: []string{"web.apps.test"}})
-	r := admin.do("POST", c.envPath()+"/apps", createAppRequest{"b", render.AppSpec{Image: "nginx:1", PublicURLs: []string{"web.apps.test"}}})
+	r := admin.do("POST", c.envPath()+"/apps", createAppRequest{Name: "b", Spec: render.AppSpec{Image: "nginx:1", PublicURLs: []string{"web.apps.test"}}})
 	if r.Status != 409 {
 		t.Fatalf("duplicate URL: %d %s", r.Status, r.Body)
 	}
@@ -598,7 +598,7 @@ func TestChangingGatewayNamespaceRerendersEnvironments(t *testing.T) {
 	admin.must(202, "POST", c.envPath()+"/apps/"+app.ID.String()+"/deploy", map[string]any{})
 	agent.mustRead()
 
-	admin.must(204, "PATCH", "/clusters/"+c.ID.String(), updateClusterRequest{"envoy-gateway-system"})
+	admin.must(204, "PATCH", "/clusters/"+c.ID.String(), updateClusterRequest{GatewayNamespace: "envoy-gateway-system"})
 	nudge := agent.mustRead().GetRevisionAvailable()
 	if nudge == nil || nudge.Scope != c.Env.ID.String() {
 		t.Fatalf("no new bundle: %v", nudge)
@@ -607,7 +607,7 @@ func TestChangingGatewayNamespaceRerendersEnvironments(t *testing.T) {
 	if !strings.Contains(string(joined(payload)), "envoy-gateway-system") {
 		t.Fatal("the policy still names the old namespace")
 	}
-	if r := admin.do("PATCH", "/clusters/"+c.ID.String(), updateClusterRequest{"Not Valid"}); r.Status != 400 {
+	if r := admin.do("PATCH", "/clusters/"+c.ID.String(), updateClusterRequest{GatewayNamespace: "Not Valid"}); r.Status != 400 {
 		t.Fatalf("invalid namespace: %d", r.Status)
 	}
 	if !hasEvent(admin.audit("&action=cluster."), "cluster.update", "success") {
@@ -666,7 +666,7 @@ func TestConnectionsCannotCrossEnvironments(t *testing.T) {
 	var other store.Environment
 	admin.must(201, "POST", "/projects/"+c.Project.ID.String()+"/environments", createEnvironmentRequest{"prod", c.ID}).json(t, &other)
 	var foreign store.App
-	admin.must(201, "POST", "/projects/"+c.Project.ID.String()+"/environments/"+other.ID.String()+"/apps", createAppRequest{"pay", render.AppSpec{Image: "nginx:1"}}).json(t, &foreign)
+	admin.must(201, "POST", "/projects/"+c.Project.ID.String()+"/environments/"+other.ID.String()+"/apps", createAppRequest{Name: "pay", Spec: render.AppSpec{Image: "nginx:1"}}).json(t, &foreign)
 	if r := admin.do("POST", c.envPath()+"/connections", connectionRequest{web.ID, foreign.ID}); r.Status != 404 {
 		t.Fatalf("crossed environments: %d", r.Status)
 	}

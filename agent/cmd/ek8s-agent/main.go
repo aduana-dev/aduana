@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"ek8s/agent/internal/apply"
+	"ek8s/agent/internal/build"
 	"ek8s/agent/internal/bundle"
 	"ek8s/agent/internal/identity"
 	"ek8s/agent/internal/kube"
@@ -208,6 +209,8 @@ func (a *agent) session(ctx context.Context) error {
 			err = a.fetch(ctx, m.RevisionAvailable.Scope, m.RevisionAvailable.Revision)
 		case *agentv1.ServerMessage_Bundle:
 			work <- m.Bundle
+		case *agentv1.ServerMessage_StartBuild:
+			a.handleBuild(ctx, m.StartBuild)
 		case *agentv1.ServerMessage_FetchFailed:
 			slog.Warn("bundle unavailable", "scope", m.FetchFailed.Scope, "reason", m.FetchFailed.Reason)
 		}
@@ -280,6 +283,20 @@ func (a *agent) handleBundle(ctx context.Context, b *agentv1.Bundle) {
 	}
 	slog.Info("bundle processed", "scope", res.Scope, "revision", res.Revision, "ok", res.Ok, "errors", len(res.Errors))
 	a.report(ctx, res)
+}
+
+func (a *agent) handleBuild(ctx context.Context, b *agentv1.StartBuild) {
+	p, secrets, err := bundle.VerifyBuild(a.id, b)
+	if err != nil {
+		slog.Error("refusing build", "error", err)
+		return
+	}
+	slog.Info("starting build", "build", p.BuildId, "commit", p.Commit)
+	go build.Run(ctx, a.kube.Typed, p, secrets, func(u *agentv1.BuildUpdate) {
+		if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_BuildUpdate{BuildUpdate: u}}); err != nil {
+			slog.Warn("reporting build", "error", err)
+		}
+	})
 }
 
 func (a *agent) report(ctx context.Context, res *agentv1.ApplyResult) {

@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { api, type App, type AppSpec, type Deployment, type Environment, type Me, type SecretInfo } from "@/lib/api"
+import { api, type App, type AppSpec, type Build, type Deployment, type Environment, type Me, type SecretInfo } from "@/lib/api"
 import { can } from "@/lib/auth"
 
 interface Props {
@@ -211,6 +211,39 @@ function DeploysTab({ base }: { base: string }) {
   )
 }
 
+function BuildsTab({ base, canBuild }: { base: string; canBuild: boolean }) {
+  const queryClient = useQueryClient()
+  const builds = useQuery({
+    queryKey: ["builds", base],
+    queryFn: () => api.get<{ builds: Build[]; repo: { repo: string; branch: string } | null }>(`${base}/builds`),
+    refetchInterval: 2000,
+  })
+  const rebuild = useMutation({
+    mutationFn: () => api.post(`${base}/builds`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["builds", base] }),
+    onError: (e) => toast.error(e.message),
+  })
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-muted-foreground truncate text-xs">{builds.data?.repo?.repo}, {builds.data?.repo?.branch}</span>
+        {canBuild && <Button variant="outline" size="sm" disabled={rebuild.isPending} onClick={() => rebuild.mutate()}>Build now</Button>}
+      </div>
+      {builds.data?.builds.length === 0 && <p className="text-muted-foreground text-sm">Waiting for the first commit check.</p>}
+      {builds.data?.builds.map((b, i) => (
+        <details key={b.id} open={i === 0} className="min-w-0 rounded-md border px-3 py-2 text-sm">
+          <summary className="flex cursor-pointer items-center justify-between gap-2">
+            <code className="text-xs">{b.commitSha.slice(0, 12)}</code>
+            <Badge variant={b.status === "failed" ? "destructive" : "secondary"}>{b.status}</Badge>
+          </summary>
+          {b.message && <p className="text-destructive mt-2 text-xs">{b.message}</p>}
+          {b.log && <pre className="bg-muted mt-2 max-h-56 overflow-y-auto rounded p-2 text-[11px] break-all whitespace-pre-wrap">{b.log.slice(-8000)}</pre>}
+        </details>
+      ))}
+    </div>
+  )
+}
+
 export function AppInspector({ me, projectId, env, app, onClose, onChanged }: Props) {
   const base = `/projects/${projectId}/environments/${env.id}/apps/${app.id}`
   const [spec, setSpec] = useState(app.spec)
@@ -246,19 +279,21 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged }: Pr
           {app.status?.message && (
             <Alert variant="destructive" className="mb-3"><AlertDescription>{app.status.message}</AlertDescription></Alert>
           )}
-          <Tabs defaultValue="settings">
-            <TabsList>
+          <Tabs defaultValue={app.fromRepo && app.deployedRevision === null ? "builds" : "settings"}>
+            <TabsList className="flex-wrap">
               <TabsTrigger value="settings">Settings</TabsTrigger>
               <TabsTrigger value="variables">Variables</TabsTrigger>
               <TabsTrigger value="secrets">Secrets</TabsTrigger>
               <TabsTrigger value="urls">URLs</TabsTrigger>
               <TabsTrigger value="deploys">Deploys</TabsTrigger>
+              {app.fromRepo && <TabsTrigger value="builds">Builds</TabsTrigger>}
             </TabsList>
             <TabsContent value="settings" className="mt-4"><SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} /></TabsContent>
             <TabsContent value="variables" className="mt-4"><VariablesTab spec={spec} setSpec={setSpec} canWrite={canWrite} /></TabsContent>
             <TabsContent value="secrets" className="mt-4"><SecretsTab base={base} canWrite={canSecrets} onChanged={onChanged} /></TabsContent>
             <TabsContent value="urls" className="mt-4"><URLsTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} /></TabsContent>
             <TabsContent value="deploys" className="mt-4"><DeploysTab base={base} /></TabsContent>
+            {app.fromRepo && <TabsContent value="builds" className="mt-4"><BuildsTab base={base} canBuild={can(me, "app:deploy", projectId)} /></TabsContent>}
           </Tabs>
         </div>
         <div className="flex items-center gap-2 border-t p-4">
@@ -274,7 +309,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged }: Pr
           <div className="ml-auto flex gap-2">
             {canWrite && <Button variant="outline" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>Save</Button>}
             {can(me, "app:deploy", projectId) && (
-              <Button disabled={dirty || deploy.isPending || (!undeployed && app.deployStatus !== "failed")} onClick={() => deploy.mutate()}>
+              <Button disabled={dirty || deploy.isPending || (!undeployed && app.deployStatus !== "failed") || (app.fromRepo && app.deployedRevision === null)} onClick={() => deploy.mutate()}>
                 <Rocket /> Deploy
               </Button>
             )}

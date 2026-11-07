@@ -167,6 +167,8 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 			err = s.recordApplyResult(ctx, cluster, m.ApplyResult)
 		case *agentv1.AgentMessage_StatusUpdate:
 			err = s.recordStatus(ctx, cluster, m.StatusUpdate)
+		case *agentv1.AgentMessage_BuildUpdate:
+			err = s.recordBuildUpdate(ctx, cluster, m.BuildUpdate)
 		}
 		if err != nil {
 			slog.Error("agent: handling message", "cluster", cluster.ID, "error", err)
@@ -267,6 +269,18 @@ func (s *Server) sealSecrets(ctx context.Context, cluster store.Cluster, digest 
 	values := &agentv1.SecretValues{Values: map[string][]byte{}}
 	for _, ref := range payload.SecretRefs {
 		for _, key := range ref.Entries {
+			if strings.HasPrefix(key, "registry:") {
+				reg, err := s.q.GetRegistry(ctx, cluster.ID)
+				if err != nil {
+					return nil, err
+				}
+				config, err := s.registryConfig(reg)
+				if err != nil {
+					return nil, err
+				}
+				values.Values[key] = config
+				continue
+			}
 			idText, versionText, ok := strings.Cut(key, ":")
 			id, err := uuid.Parse(idText)
 			version, verr := strconv.Atoi(versionText)

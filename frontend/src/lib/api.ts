@@ -161,6 +161,7 @@ export interface Cluster {
   hasCertManager: boolean
   connected: boolean
   enrolled: boolean
+  buildClusterId: string | null
   domains: ClusterDomain[] | null
 }
 
@@ -192,6 +193,7 @@ export interface App {
   status: { ready: number; desired: number; phase: "healthy" | "progressing" | "degraded"; message: string } | null
   deployStatus: "" | "pending" | "applied" | "failed"
   deployError: string
+  fromRepo?: boolean
 }
 
 export interface SecretInfo {
@@ -220,4 +222,30 @@ export interface Connection {
   state: "added" | "live" | "removing"
   fromName: string
   toName: string
+}
+
+export interface GitConnection {
+  id: string
+  name: string
+  provider: string
+  baseUrl: string
+  pollSeconds: number
+}
+
+export interface Registry {
+  clusterId: string
+  host: string
+  username: string
+  insecure: boolean
+}
+
+export interface Build {
+  id: string
+  commitSha: string
+  status: "queued" | "dispatched" | "running" | "succeeded" | "failed"
+  imageDigest: string
+  message: string
+  log: string
+  createdAt: string
+  triggeredByEmail: string | null
 }

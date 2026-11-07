@@ -121,6 +121,22 @@ func (s *Server) deployEnvironment(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		// A repo app deploys itself after its first build; until then it has no image.
+		linked, err := q.EnvironmentRepoApps(ctx, env.ID)
+		if err != nil {
+			return err
+		}
+		waiting := map[uuid.UUID]bool{}
+		for _, id := range linked {
+			waiting[id] = true
+		}
+		ready := apps[:0:0]
+		for _, a := range apps {
+			if a.DeployedRevision != nil || !waiting[a.ID] {
+				ready = append(ready, a)
+			}
+		}
+		apps = ready
 		// Apps whose running configuration changes, by revision or by a connection.
 		changed := map[uuid.UUID]bool{}
 		for _, a := range apps {

@@ -17,6 +17,7 @@ const KEKID = "master-1"
 
 const (
 	bundleDomain = "ek8s-bundle-v1"
+	buildDomain  = "ek8s-build-v1"
 	sealDomain   = "ek8s-secrets-v1"
 	helloDomain  = "ek8s-agent-hello-v1"
 )
@@ -30,6 +31,12 @@ func (k *Keys) PlatformPublicKey() ed25519.PublicKey {
 func (k *Keys) SignBundle(payload []byte) (digest, signature []byte) {
 	sum := sha256.Sum256(payload)
 	return sum[:], ed25519.Sign(k.signing, append([]byte(bundleDomain), sum[:]...))
+}
+
+// SignBuild authorizes one build, so that only the platform can make an agent run it.
+func (k *Keys) SignBuild(payload []byte) (digest, signature []byte) {
+	sum := sha256.Sum256(payload)
+	return sum[:], ed25519.Sign(k.signing, append([]byte(buildDomain), sum[:]...))
 }
 
 // SealFor encrypts plaintext to an agent's public key and signs the result, tying it to

@@ -76,6 +76,22 @@ type AuditSeal struct {
 	SealedAt        time.Time `json:"sealedAt"`
 }
 
+type Build struct {
+	ID           uuid.UUID  `json:"id"`
+	AppID        uuid.UUID  `json:"appId"`
+	ClusterID    uuid.UUID  `json:"clusterId"`
+	CommitSha    string     `json:"commitSha"`
+	Status       string     `json:"status"`
+	Image        string     `json:"image"`
+	ImageDigest  string     `json:"imageDigest"`
+	Log          string     `json:"log"`
+	Message      string     `json:"message"`
+	TriggeredBy  *uuid.UUID `json:"triggeredBy"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	DispatchedAt *time.Time `json:"dispatchedAt"`
+	FinishedAt   *time.Time `json:"finishedAt"`
+}
+
 type Bundle struct {
 	ID         uuid.UUID  `json:"id"`
 	ClusterID  uuid.UUID  `json:"clusterId"`
@@ -165,6 +181,20 @@ type Environment struct {
 	CreatedBy *uuid.UUID `json:"createdBy"`
 }
 
+type GitConnection struct {
+	ID            uuid.UUID  `json:"id"`
+	Name          string     `json:"name"`
+	Provider      string     `json:"provider"`
+	BaseUrl       string     `json:"baseUrl"`
+	TokenCipher   []byte     `json:"tokenCipher"`
+	TokenDek      []byte     `json:"tokenDek"`
+	WebhookCipher []byte     `json:"webhookCipher"`
+	WebhookDek    []byte     `json:"webhookDek"`
+	PollSeconds   int32      `json:"pollSeconds"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	CreatedBy     *uuid.UUID `json:"createdBy"`
+}
+
 type Group struct {
 	ID          uuid.UUID  `json:"id"`
 	Name        string     `json:"name"`
@@ -211,6 +241,26 @@ type RecoveryCode struct {
 	UserID   uuid.UUID  `json:"userId"`
 	CodeHash []byte     `json:"codeHash"`
 	UsedAt   *time.Time `json:"usedAt"`
+}
+
+type Registry struct {
+	ClusterID      uuid.UUID `json:"clusterId"`
+	Host           string    `json:"host"`
+	Username       string    `json:"username"`
+	PasswordCipher []byte    `json:"passwordCipher"`
+	PasswordDek    []byte    `json:"passwordDek"`
+	Insecure       bool      `json:"insecure"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+type RepoLink struct {
+	AppID           uuid.UUID  `json:"appId"`
+	GitConnectionID uuid.UUID  `json:"gitConnectionId"`
+	Repo            string     `json:"repo"`
+	Branch          string     `json:"branch"`
+	DockerfilePath  string     `json:"dockerfilePath"`
+	LastSeenCommit  *string    `json:"lastSeenCommit"`
+	LastPolledAt    *time.Time `json:"lastPolledAt"`
 }
 
 type Secret struct {
