@@ -1,0 +1,385 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"reflect"
+	"sort"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"ek8s/backend/internal/audit"
+	"ek8s/backend/internal/authz"
+	"ek8s/backend/internal/render"
+	"ek8s/backend/internal/store"
+)
+
+// Changes that aren't live yet, item by item, so people can review them all together and
+// discard any of them before one deploy.
+
+type changeItem struct {
+	Key  string `json:"key"`  // var:NAME, secret:NAME, or setting:field
+	Kind string `json:"kind"` // variable, secret, or setting
+	Op   string `json:"op"`   // add, change, or remove
+	Name string `json:"name"`
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+type appChanges struct {
+	AppID string       `json:"appId"`
+	Name  string       `json:"name"`
+	New   bool         `json:"new"` // Never deployed
+	Items []changeItem `json:"items"`
+}
+
+type settingField struct {
+	key, label string
+	get        func(render.AppSpec) any
+}
+
+var settingFields = []settingField{
+	{"image", "Image", func(s render.AppSpec) any { return s.Image }},
+	{"command", "Start command", func(s render.AppSpec) any { return s.Command }},
+	{"port", "Port", func(s render.AppSpec) any { return s.Port }},
+	{"size", "Size", func(s render.AppSpec) any { return s.Size }},
+	{"instances", "Instances", func(s render.AppSpec) any { return s.Instances }},
+	{"healthCheck", "Health check", func(s render.AppSpec) any { return s.HealthCheck }},
+	{"publicUrls", "Public URLs", func(s render.AppSpec) any { return s.PublicURLs }},
+}
+
+func showSetting(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case int32:
+		return fmt.Sprint(x)
+	case []string:
+		return strings.Join(x, ", ")
+	case render.Instances:
+		if x.Min == x.Max {
+			return fmt.Sprint(x.Min)
+		}
+		return fmt.Sprintf("%d to %d", x.Min, x.Max)
+	}
+	raw, _ := json.Marshal(v)
+	return string(raw)
+}
+
+func sameSetting(a, b any) bool {
+	// An empty list and a missing one mean the same.
+	if x, ok := a.([]string); ok && len(x) == 0 {
+		a = []string(nil)
+	}
+	if x, ok := b.([]string); ok && len(x) == 0 {
+		b = []string(nil)
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+type revisionState struct {
+	spec    render.AppSpec
+	secrets map[string]revisionSecret
+}
+
+func loadRevision(ctx context.Context, q *store.Queries, appID uuid.UUID, number int32) (revisionState, error) {
+	rev, err := q.GetRevision(ctx, store.GetRevisionParams{AppID: appID, Number: number})
+	if err != nil {
+		return revisionState{}, err
+	}
+	st := revisionState{secrets: map[string]revisionSecret{}}
+	if err := json.Unmarshal(rev.Spec, &st.spec); err != nil {
+		return st, err
+	}
+	st.spec.Normalize()
+	var pins []revisionSecret
+	if err := json.Unmarshal(rev.Secrets, &pins); err != nil {
+		return st, err
+	}
+	for _, p := range pins {
+		st.secrets[p.Name] = p
+	}
+	return st, nil
+}
+
+// diffRevisions lists what changes going from the deployed state to the latest one.
+// Secret values are never included, only whether one was added, replaced, or removed.
+func diffRevisions(from, to revisionState) []changeItem {
+	var items []changeItem
+	for _, f := range settingFields {
+		a, b := f.get(from.spec), f.get(to.spec)
+		if !sameSetting(a, b) {
+			items = append(items, changeItem{Key: "setting:" + f.key, Kind: "setting", Op: "change", Name: f.label, From: showSetting(a), To: showSetting(b)})
+		}
+	}
+	names := map[string]bool{}
+	for k := range from.spec.Variables {
+		names[k] = true
+	}
+	for k := range to.spec.Variables {
+		names[k] = true
+	}
+	for k := range from.secrets {
+		names[k] = true
+	}
+	for k := range to.secrets {
+		names[k] = true
+	}
+	sorted := make([]string, 0, len(names))
+	for k := range names {
+		sorted = append(sorted, k)
+	}
+	sort.Strings(sorted)
+	for _, k := range sorted {
+		va, inA := from.spec.Variables[k]
+		vb, inB := to.spec.Variables[k]
+		sa, secA := from.secrets[k]
+		sb, secB := to.secrets[k]
+		switch {
+		case inA && inB && va != vb:
+			items = append(items, changeItem{Key: "var:" + k, Kind: "variable", Op: "change", Name: k, From: va, To: vb})
+		case !inA && inB:
+			items = append(items, changeItem{Key: "var:" + k, Kind: "variable", Op: "add", Name: k, To: vb})
+		case inA && !inB && !secB:
+			items = append(items, changeItem{Key: "var:" + k, Kind: "variable", Op: "remove", Name: k, From: va})
+		}
+		switch {
+		case secA && secB && (sa.ID != sb.ID || sa.Version != sb.Version):
+			items = append(items, changeItem{Key: "secret:" + k, Kind: "secret", Op: "change", Name: k, From: "secret", To: "new value"})
+		case !secA && secB:
+			from := ""
+			if inA {
+				from = va // A plain variable that became a secret
+			}
+			items = append(items, changeItem{Key: "secret:" + k, Kind: "secret", Op: "add", Name: k, From: from, To: "secret"})
+		case secA && !secB && !inB:
+			items = append(items, changeItem{Key: "secret:" + k, Kind: "secret", Op: "remove", Name: k, From: "secret"})
+		}
+	}
+	return items
+}
+
+func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	apps, err := s.q.ListApps(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out := []appChanges{}
+	for _, a := range apps {
+		if a.DeployedRevision != nil && *a.DeployedRevision == a.LatestRevision {
+			continue
+		}
+		latest, err := loadRevision(ctx, s.q, a.ID, a.LatestRevision)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		c := appChanges{AppID: a.ID.String(), Name: a.Name, Items: []changeItem{}}
+		if a.DeployedRevision == nil {
+			c.New = true
+			c.Items = diffRevisions(revisionState{secrets: map[string]revisionSecret{}}, latest)
+		} else {
+			deployed, err := loadRevision(ctx, s.q, a.ID, *a.DeployedRevision)
+			if err != nil {
+				s.internal(w, r, err)
+				return
+			}
+			c.Items = diffRevisions(deployed, latest)
+		}
+		out = append(out, c)
+	}
+	connections, err := s.q.ListConnections(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	pending := []store.ListConnectionsRow{}
+	for _, c := range connections {
+		if c.State != "live" {
+			pending = append(pending, c)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "connections": pending})
+}
+
+type discardRequest struct {
+	Keys []string `json:"keys"` // Empty discards every change to the app
+}
+
+// discardChanges returns an app, or chosen parts of it, to what is deployed.
+func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var req discardRequest
+	if r.ContentLength != 0 {
+		if err := decode(r, &req); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	ctx := r.Context()
+	by := sessionFrom(ctx).UserID
+	var removed []uuid.UUID
+	ev := audit.Event{Action: "app.discard", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID,
+		Changes: map[string]any{"keys": req.Keys}}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		locked, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: app.ID, EnvironmentID: env.ID})
+		if err != nil {
+			return err
+		}
+		if locked.DeployedRevision == nil {
+			return conflict(locked.Name + " hasn't been deployed yet, so there's nothing to go back to. Delete the app instead")
+		}
+		if *locked.DeployedRevision == locked.LatestRevision {
+			return conflict("there are no changes to discard")
+		}
+		deployed, err := loadRevision(ctx, q, app.ID, *locked.DeployedRevision)
+		if err != nil {
+			return err
+		}
+		latest, err := loadRevision(ctx, q, app.ID, locked.LatestRevision)
+		if err != nil {
+			return err
+		}
+		want := map[string]bool{}
+		for _, k := range req.Keys {
+			want[k] = true
+		}
+		all := len(want) == 0
+		pick := func(key string) bool { return all || want[key] }
+
+		// Start from the latest state and put back what was picked.
+		spec := latest.spec
+		for _, f := range settingFields {
+			if pick("setting:" + f.key) {
+				restoreSetting(&spec, deployed.spec, f.key)
+			}
+		}
+		vars := map[string]string{}
+		for k, v := range spec.Variables {
+			vars[k] = v
+		}
+		rows, err := q.ListAppSecrets(ctx, app.ID)
+		if err != nil {
+			return err
+		}
+		current := map[string]store.ListAppSecretsRow{}
+		for _, row := range rows {
+			current[row.Name] = row
+		}
+		items := diffRevisions(deployed, latest)
+		for _, item := range items {
+			if item.Kind == "secret" && pick(item.Key) {
+				perms, err := authz.Load(ctx, q, by)
+				if err != nil {
+					return err
+				}
+				if !perms.Can(authz.SecretWrite, &env.ProjectID) {
+					return forbidden("discarding includes secret changes, which you can't make")
+				}
+				break
+			}
+		}
+		for _, item := range items {
+			if !pick(item.Key) {
+				continue
+			}
+			switch item.Kind {
+			case "variable":
+				if v, ok := deployed.spec.Variables[item.Name]; ok {
+					vars[item.Name] = v
+				} else {
+					delete(vars, item.Name)
+				}
+			case "secret":
+				pin, wasSecret := deployed.secrets[item.Name]
+				row, isSecret := current[item.Name]
+				switch {
+				case wasSecret && isSecret && row.ID.String() == pin.ID:
+					if err := q.SetSecretVersion(ctx, store.SetSecretVersionParams{ID: row.ID, CurrentVersion: pin.Version, UpdatedBy: &by}); err != nil {
+						return err
+					}
+				case wasSecret:
+					return conflict(item.Name + " was deleted or recreated after the last deploy, so its old value can't be restored. Set it again instead")
+				case isSecret:
+					if _, err := q.DeleteSecret(ctx, store.DeleteSecretParams{AppID: app.ID, Name: item.Name}); err != nil {
+						return err
+					}
+					removed = append(removed, row.ID)
+					if v, ok := deployed.spec.Variables[item.Name]; ok {
+						vars[item.Name] = v // It was a plain variable before
+					}
+				}
+			}
+		}
+		spec.Variables = vars
+		raw, err := json.Marshal(spec)
+		if err != nil {
+			return err
+		}
+		if err := newRevision(ctx, q, app.ID, locked.LatestRevision+1, raw, by); err != nil {
+			return err
+		}
+		// If that brought everything back, drop the undeployed revisions so the app is
+		// simply up to date again.
+		now, err := loadRevision(ctx, q, app.ID, locked.LatestRevision+1)
+		if err != nil {
+			return err
+		}
+		if len(diffRevisions(deployed, now)) == 0 {
+			if err := q.DropRevisionsAfter(ctx, store.DropRevisionsAfterParams{AppID: app.ID, Number: *locked.DeployedRevision}); err != nil {
+				return err
+			}
+			return q.SetLatestRevision(ctx, store.SetLatestRevisionParams{ID: app.ID, LatestRevision: *locked.DeployedRevision})
+		}
+		return nil
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	for _, id := range removed {
+		if err := s.secrets.Delete(ctx, id); err != nil {
+			slog.Error("secrets: removing from the store", "secret", id, "error", err)
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
+	switch key {
+	case "image":
+		spec.Image = from.Image
+	case "command":
+		spec.Command = from.Command
+	case "port":
+		spec.Port = from.Port
+	case "size":
+		spec.Size = from.Size
+	case "instances":
+		spec.Instances = from.Instances
+	case "healthCheck":
+		spec.HealthCheck = from.HealthCheck
+	case "publicUrls":
+		spec.PublicURLs = from.PublicURLs
+	}
+}

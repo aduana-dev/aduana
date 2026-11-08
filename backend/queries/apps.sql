@@ -69,16 +69,18 @@ WHERE r.app_id = a.id AND a.environment_id = @environment_id
   AND r.resolved_image IS NULL AND r.spec->>'image' = @image::text;
 
 -- name: UpsertSecret :one
-INSERT INTO secrets (app_id, name, updated_by) VALUES ($1, $2, $3)
+INSERT INTO secrets (app_id, name, updated_by, sealed) VALUES ($1, $2, $3, $4)
 ON CONFLICT (app_id, name) DO UPDATE
-  SET current_version = secrets.current_version + 1, updated_at = now(), updated_by = EXCLUDED.updated_by
+  SET current_version = (SELECT COALESCE(max(v.version), secrets.current_version) FROM secret_versions v WHERE v.secret_id = secrets.id) + 1,
+      updated_at = now(), updated_by = EXCLUDED.updated_by,
+      sealed = secrets.sealed OR EXCLUDED.sealed
 RETURNING *;
 
 -- name: InsertSecretVersion :exec
-INSERT INTO secret_versions (secret_id, version, ciphertext, wrapped_dek, kek_id) VALUES ($1, $2, $3, $4, $5);
+INSERT INTO secret_versions (secret_id, version, ciphertext, wrapped_dek, kek_id, vault_path, vault_version) VALUES ($1, $2, $3, $4, $5, $6, $7);
 
 -- name: ListAppSecrets :many
-SELECT s.id, s.name, s.current_version, s.updated_at, u.email AS updated_by_email
+SELECT s.id, s.name, s.current_version, s.sealed, s.updated_at, u.email AS updated_by_email
 FROM secrets s LEFT JOIN users u ON u.id = s.updated_by
 WHERE s.app_id = $1 ORDER BY s.name;
 
@@ -107,7 +109,7 @@ WHERE cluster_id = @cluster_id AND scope = @scope AND revision = @revision
 RETURNING id;
 
 -- name: CreateDeployment :one
-INSERT INTO deployments (app_id, app_revision, bundle_id, triggered_by) VALUES ($1, $2, $3, $4) RETURNING *;
+INSERT INTO deployments (app_id, app_revision, bundle_id, triggered_by, message) VALUES ($1, $2, $3, $4, $5) RETURNING *;
 
 -- name: FinishDeployments :many
 -- Bundles are cumulative, so a result for one revision settles every earlier one too.
@@ -118,7 +120,7 @@ WHERE d.bundle_id = b.id AND b.cluster_id = @cluster_id AND b.scope = @scope
 RETURNING d.id, d.app_id, d.triggered_by;
 
 -- name: ListDeployments :many
-SELECT d.id, d.app_revision, d.status, d.error, d.created_at, d.finished_at, u.email AS triggered_by_email
+SELECT d.id, d.app_revision, d.status, d.error, d.message, d.created_at, d.finished_at, u.email AS triggered_by_email
 FROM deployments d LEFT JOIN users u ON u.id = d.triggered_by
 WHERE d.app_id = $1 ORDER BY d.created_at DESC LIMIT 20;
 
@@ -151,3 +153,17 @@ SELECT EXISTS (
 
 -- name: RevisionSpec :one
 SELECT spec FROM app_revisions WHERE app_id = $1 AND number = $2;
+
+-- name: SealSecret :execrows
+-- Sealing can't be undone.
+UPDATE secrets SET sealed = true, updated_at = now(), updated_by = $3 WHERE app_id = $1 AND name = $2;
+
+-- name: EnvironmentSecretNames :many
+SELECT s.app_id, s.name FROM secrets s JOIN apps a ON a.id = s.app_id WHERE a.environment_id = $1 ORDER BY s.name;
+
+-- name: SetSecretVersion :exec
+UPDATE secrets SET current_version = $2, updated_at = now(), updated_by = $3 WHERE id = $1;
+
+-- name: DropRevisionsAfter :exec
+-- Revisions after the deployed one were never deployed, so discarding them loses nothing.
+DELETE FROM app_revisions WHERE app_id = $1 AND number > $2;

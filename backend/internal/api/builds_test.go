@@ -37,16 +37,35 @@ func newBitbucket(t *testing.T) *fakeBitbucket {
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer git-token" {
 			w.WriteHeader(401)
+			fmt.Fprint(w, `{"errors":[{"message":"Authentication failed. Please check your credentials and try again."}]}`)
 			return
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/projects/SHOP/repos/web/commits"):
+		// Paths and shapes follow the Bitbucket Data Center 9.4 OpenAPI file.
+		const repo = "/rest/api/latest/projects/shop/repos/web"
+		switch strings.ToLower(r.URL.Path) {
+		case "/rest/api/latest/application-properties":
+			fmt.Fprint(w, `{"displayName":"Bitbucket","version":"9.4.3"}`)
+		case "/rest/api/latest/projects":
+			fmt.Fprint(w, `{"values":[],"isLastPage":true}`)
+		case repo:
+			fmt.Fprintf(w, `{"slug":"web","links":{"clone":[{"href":"%s/scm/shop/web.git","name":"http"},{"href":"ssh://git@x/shop/web.git","name":"ssh"}]}}`, "http://"+r.Host)
+		case repo + "/default-branch":
+			fmt.Fprint(w, `{"id":"refs/heads/main","displayId":"main","type":"BRANCH"}`)
+		case repo + "/commits":
+			if r.URL.Query().Get("until") != "refs/heads/main" || r.URL.Query().Get("limit") != "1" {
+				w.WriteHeader(400)
+				return
+			}
 			f.calls++
 			fmt.Fprintf(w, `{"values":[{"id":%q}]}`, f.commit)
-		case strings.HasSuffix(r.URL.Path, "/projects/SHOP/repos/web/browse/Dockerfile"):
-			fmt.Fprint(w, `{}`)
+		case repo + "/browse/dockerfile":
+			if r.URL.Query().Get("type") != "true" || r.URL.Query().Get("at") != "refs/heads/main" {
+				w.WriteHeader(400)
+				return
+			}
+			fmt.Fprint(w, `{"type":"FILE"}`)
 		default:
 			w.WriteHeader(404)
 		}
@@ -89,7 +108,7 @@ func (e *env) setupBuilds(admin *client) *buildSetup {
 	var app struct {
 		ID uuid.UUID `json:"id"`
 	}
-	admin.must(201, "POST", c.envPath()+"/apps", createAppRequest{Name: "web", Repo: &repoRequest{ConnectionID: conn.ID, Repo: "SHOP/web"}}).json(e.t, &app)
+	admin.must(201, "POST", c.envPath()+"/apps", createAppRequest{Name: "web", Repo: &repoRequest{ConnectionID: conn.ID, Repo: git.URL + "/scm/shop/web.git"}}).json(e.t, &app)
 	return &buildSetup{c, agent, git, conn.ID, conn.WebhookSecret, c.envPath() + "/apps/" + app.ID.String(), app.ID}
 }
 
@@ -297,7 +316,7 @@ func TestRepoAppNeedsARegistryAndADockerfile(t *testing.T) {
 		ID uuid.UUID `json:"id"`
 	}
 	admin.must(201, "POST", "/git-connections", gitConnectionRequest{Name: "bb", Provider: "bitbucket_dc", BaseURL: git.URL, Token: "git-token"}).json(t, &conn)
-	repo := &repoRequest{ConnectionID: conn.ID, Repo: "SHOP/web"}
+	repo := &repoRequest{ConnectionID: conn.ID, Repo: git.URL + "/scm/shop/web.git"}
 	if r := admin.do("POST", c.envPath()+"/apps", createAppRequest{Name: "web", Repo: repo}); r.Status != 400 {
 		t.Fatalf("no registry: %d", r.Status)
 	}
@@ -365,4 +384,214 @@ func TestGitTokensAreNeverReturned(t *testing.T) {
 		t.Fatalf("developer changed the registry: %d", r.Status)
 	}
 	_ = render.AppSpec{}
+}
+
+func TestSkipTLSVerifyIsPerConnectionAndReachesTheBuild(t *testing.T) {
+	git := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/commits"):
+			fmt.Fprintf(w, `{"values":[{"id":%q}]}`, strings.Repeat("d", 40))
+		case strings.HasSuffix(r.URL.Path, "/default-branch"):
+			fmt.Fprint(w, `{"displayId":"main"}`)
+		default:
+			fmt.Fprint(w, `{}`)
+		}
+	}))
+	defer git.Close()
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	agent := e.newAgentKeys()
+	agent.enroll(e.client(), c.Token)
+	if err := agent.connect(); err != nil {
+		t.Fatal(err)
+	}
+	admin.must(204, "PUT", "/clusters/"+c.ID.String()+"/registry", registryRequest{Host: "r:5000", Username: "u", Password: "p"})
+	repo := func(conn uuid.UUID) createAppRequest {
+		return createAppRequest{Name: "web", Repo: &repoRequest{ConnectionID: conn, Repo: git.URL + "/scm/shop/web.git"}}
+	}
+
+	var strict, relaxed struct {
+		ID uuid.UUID `json:"id"`
+	}
+	admin.must(201, "POST", "/git-connections", gitConnectionRequest{Name: "strict", Provider: "bitbucket_dc", BaseURL: git.URL, Token: "t"}).json(t, &strict)
+	r := admin.do("POST", c.envPath()+"/apps", repo(strict.ID))
+	if r.Status != 400 || !strings.Contains(string(r.Body), "certificate") {
+		t.Fatalf("a self-signed server was trusted by default: %d %s", r.Status, r.Body)
+	}
+
+	admin.must(201, "POST", "/git-connections", gitConnectionRequest{Name: "relaxed", Provider: "bitbucket_dc", BaseURL: git.URL, Token: "t", SkipTLSVerify: true}).json(t, &relaxed)
+	admin.must(201, "POST", c.envPath()+"/apps", repo(relaxed.ID))
+	e.tick()
+	p, _ := agent.readBuild()
+	if p.GitAuth != "bearer" {
+		t.Fatalf("bitbucket should clone with a header: %q", p.GitAuth)
+	}
+	if !p.SkipTlsVerify {
+		t.Fatal("the build would still check the certificate")
+	}
+	found := false
+	for _, ev := range admin.audit("&action=git.") {
+		var changes struct {
+			SkipTLSVerify bool `json:"skipTlsVerify"`
+		}
+		_ = json.Unmarshal(ev.Changes, &changes)
+		found = found || (ev.Action == "git.connect" && changes.SkipTLSVerify)
+	}
+	if !found {
+		t.Fatal("skipping verification was not audited")
+	}
+	var list struct {
+		Connections []struct {
+			Name          string `json:"name"`
+			SkipTLSVerify bool   `json:"skipTlsVerify"`
+		} `json:"connections"`
+	}
+	admin.must(200, "GET", "/git-connections", nil).json(t, &list)
+	for _, conn := range list.Connections {
+		if conn.SkipTLSVerify != (conn.Name == "relaxed") {
+			t.Fatalf("listing: %+v", list.Connections)
+		}
+	}
+}
+
+func TestEditingAGitConnectionKeepsItWorking(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	path := "/git-connections/" + s.connID.String()
+	edit := func(req updateGitConnectionRequest) resp { return admin.do("PUT", path, req) }
+	base := gitConnectionRequest{Name: "Renamed", Provider: "bitbucket_dc", BaseURL: s.git.URL, PollSeconds: 60}
+
+	// Rename with a blank token: the stored token must survive re-encryption.
+	if r := edit(updateGitConnectionRequest{gitConnectionRequest: base}); r.Status != 200 {
+		t.Fatalf("edit: %d %s", r.Status, r.Body)
+	}
+	e.tick()
+	p, creds := s.agent.readBuild()
+	if string(creds["git_token"]) != "git-token" {
+		t.Fatalf("token lost on rename: %q", creds["git_token"])
+	}
+	_ = p
+
+	// The old webhook secret keeps working after a rename, until it's rotated.
+	hook := func(secret string) int {
+		body := []byte(`{}`)
+		req, _ := http.NewRequest("POST", e.http.URL+"/api/v1/git/webhook/"+s.connID.String(), strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Hub-Signature", signature(secret, body))
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if code := hook(s.webhook); code != 204 {
+		t.Fatalf("webhook after rename: %d", code)
+	}
+	var rotated struct {
+		WebhookSecret string `json:"webhookSecret"`
+	}
+	edit(updateGitConnectionRequest{gitConnectionRequest: base, RotateWebhook: true}).json(t, &rotated)
+	if rotated.WebhookSecret == "" || hook(s.webhook) != 401 || hook(rotated.WebhookSecret) != 204 {
+		t.Fatal("webhook rotation didn't replace the secret")
+	}
+
+	// A new token replaces the old one, and is never echoed back or audited.
+	withToken := base
+	withToken.Token = "new-token"
+	if r := edit(updateGitConnectionRequest{gitConnectionRequest: withToken}); r.Status != 200 || strings.Contains(string(r.Body), "new-token") {
+		t.Fatalf("token edit: %d %s", r.Status, r.Body)
+	}
+	for _, ev := range admin.audit("&action=git.update") {
+		if containsAny(string(ev.Changes), "new-token", "git-token", rotated.WebhookSecret) {
+			t.Fatalf("audit leaks a secret: %s", ev.Changes)
+		}
+	}
+	if r := edit(updateGitConnectionRequest{gitConnectionRequest: gitConnectionRequest{Name: "x", Provider: "svn", BaseURL: s.git.URL}}); r.Status != 400 {
+		t.Fatalf("bad provider accepted: %d", r.Status)
+	}
+	other, _ := e.addUser("nobody@test.local")
+	if r := other.do("PUT", path, updateGitConnectionRequest{gitConnectionRequest: base}); r.Status != 403 {
+		t.Fatalf("edit without permission: %d", r.Status)
+	}
+}
+
+func TestTestingAGitConnection(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	try := func(req testGitConnectionRequest) testResult {
+		t.Helper()
+		var out testResult
+		admin.must(200, "POST", "/git-connections/test", req).json(t, &out)
+		return out
+	}
+	good := gitConnectionRequest{Provider: "bitbucket_dc", BaseURL: s.git.URL, Token: "git-token"}
+
+	if r := try(testGitConnectionRequest{gitConnectionRequest: good}); !r.OK || r.Version != "9.4.3" {
+		t.Fatalf("good token: %+v", r)
+	}
+	if r := try(testGitConnectionRequest{gitConnectionRequest: good, Repo: s.git.URL + "/scm/shop/web.git"}); !r.OK || r.DefaultBranch != "main" {
+		t.Fatalf("repo: %+v", r)
+	}
+	if r := try(testGitConnectionRequest{gitConnectionRequest: good, Repo: s.git.URL + "/scm/SHOP/nope.git"}); r.OK || !strings.Contains(r.Message, "wasn't found") {
+		t.Fatalf("missing repo: %+v", r)
+	}
+	bad := good
+	bad.Token = "wrong"
+	if r := try(testGitConnectionRequest{gitConnectionRequest: bad}); r.OK || !strings.Contains(r.Message, "rejected the access token") {
+		t.Fatalf("bad token: %+v", r)
+	}
+	// An edit can test with the stored token, without ever sending it to the browser.
+	stored := good
+	stored.Token = ""
+	if r := try(testGitConnectionRequest{gitConnectionRequest: stored, ConnectionID: &s.connID}); !r.OK {
+		t.Fatalf("stored token: %+v", r)
+	}
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	down := good
+	down.BaseURL = closed.URL
+	if r := try(testGitConnectionRequest{gitConnectionRequest: down}); r.OK || !strings.Contains(r.Message, "couldn't be reached") {
+		t.Fatalf("unreachable: %+v", r)
+	}
+	selfSigned := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{}`) }))
+	defer selfSigned.Close()
+	tlsReq := good
+	tlsReq.BaseURL = selfSigned.URL
+	if r := try(testGitConnectionRequest{gitConnectionRequest: tlsReq}); r.OK || !strings.Contains(r.Message, "certificate") {
+		t.Fatalf("self-signed: %+v", r)
+	}
+	tlsReq.SkipTLSVerify = true
+	if r := try(testGitConnectionRequest{gitConnectionRequest: tlsReq}); !r.OK {
+		t.Fatalf("self-signed with skip: %+v", r)
+	}
+	for _, ev := range admin.audit("&action=git.test") {
+		if strings.Contains(string(ev.Changes), "git-token") {
+			t.Fatal("token in audit")
+		}
+	}
+	if len(admin.audit("&action=git.test")) < 7 {
+		t.Fatal("tests were not audited")
+	}
+}
+
+func TestRepoWithoutBranchUsesTheDefaultBranch(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	var branch string
+	if err := e.app.QueryRow(context.Background(), "SELECT branch FROM repo_links WHERE app_id = $1", s.app).Scan(&branch); err != nil {
+		t.Fatal(err)
+	}
+	if branch != "main" {
+		t.Fatalf("branch: %q", branch)
+	}
+	e.tick()
+	p, _ := s.agent.readBuild()
+	if !strings.HasSuffix(p.CloneUrl, "/scm/shop/web.git") || !strings.HasPrefix(p.CloneUrl, "http://127.0.0.1") {
+		t.Fatalf("clone URL should come from the server's links: %s", p.CloneUrl)
+	}
 }

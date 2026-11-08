@@ -37,17 +37,32 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_any(self):
         if not self.authorized():
-            return self.reply(401, headers=[("WWW-Authenticate", 'Basic realm="git"')])
+            body = json.dumps({"errors": [{"message": "Authentication failed. Please check your credentials and try again."}]}).encode()
+            return self.reply(401, body, headers=[("WWW-Authenticate", 'Basic realm="git"')])
         path, _, query = self.path.partition("?")
         if path.startswith("/scm/"):
             return self.git_http(path[4:], query)
-        if path == "/rest/api/1.0/projects/DEMO/repos/app/commits":
+        # Project keys are case-insensitive, as in Bitbucket.
+        if path.lower().startswith("/rest/api/latest/projects/demo/"):
+            path = "/rest/api/latest/projects/DEMO/" + path[len("/rest/api/latest/projects/demo/"):]
+        api, repo = "/rest/api/latest", "/rest/api/latest/projects/DEMO/repos/app"
+        if path == api + "/application-properties":
+            return self.reply(200, json.dumps({"displayName": "Bitbucket (stand-in)", "version": "9.4.0"}).encode())
+        if path == api + "/projects":
+            return self.reply(200, json.dumps({"values": [{"key": "DEMO"}], "isLastPage": True}).encode())
+        if path == repo:
+            host = self.headers.get("Host", f"localhost:{PORT}")
+            return self.reply(200, json.dumps({"slug": "app", "links": {"clone": [{"name": "http", "href": f"http://{host}/scm/demo/app.git"}]}}).encode())
+        if path == repo + "/default-branch":
+            return self.reply(200, json.dumps({"id": "refs/heads/main", "displayId": "main", "type": "BRANCH"}).encode())
+        if path == repo + "/commits":
             sha = git("rev-parse", "refs/heads/main").stdout.strip()
             return self.reply(200, json.dumps({"values": [{"id": sha}]}).encode())
-        if path.startswith("/rest/api/1.0/projects/DEMO/repos/app/browse/"):
+        if path.startswith(repo + "/browse/"):
             name = path.rsplit("/browse/", 1)[1]
             found = git("cat-file", "-e", "refs/heads/main:" + name).returncode == 0
-            return self.reply(200 if found else 404, b"{}")
+            body = {"type": "FILE"} if found else {"errors": [{"message": "The path does not exist"}]}
+            return self.reply(200 if found else 404, json.dumps(body).encode())
         self.reply(404)
 
     def git_http(self, path, query):

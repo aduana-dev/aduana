@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Plus, Trash2 } from "lucide-react"
-import { useState, type FormEvent } from "react"
+import { Pencil, Plus, Trash2 } from "lucide-react"
+import { useState, type FormEvent, type ReactNode } from "react"
 
 import { ConfirmDialog } from "@/components/name-dialog"
 import { EmptyState, ErrorNotice, Page } from "@/components/page"
 import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
@@ -12,20 +13,40 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
 import { api, type GitConnection } from "@/lib/api"
 
 const providers: Record<string, string> = { bitbucket_dc: "Bitbucket Data Center", github: "GitHub" }
 
-function NewConnection({ onCreated }: { onCreated: (hook: { url: string; secret: string }) => void }) {
+type Hook = { url: string; secret: string }
+
+const blank = { name: "", provider: "bitbucket_dc", baseUrl: "", token: "", pollSeconds: 300, skipTlsVerify: false }
+
+// One dialog for connecting and editing. Editing never shows the stored token; leaving
+// the field empty keeps it.
+function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConnection; trigger: ReactNode; onWebhook: (h: Hook) => void }) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
-  const [form, setForm] = useState({ name: "", provider: "bitbucket_dc", baseUrl: "", token: "", pollSeconds: 300 })
+  const initial = () => (existing ? { ...blank, ...existing, token: "" } : blank)
+  const [form, setForm] = useState(initial)
+  const [rotateWebhook, setRotateWebhook] = useState(false)
+  const [testRepo, setTestRepo] = useState("")
+  const test = useMutation({
+    mutationFn: () => api.post<{ ok: boolean; message: string; product?: string; version?: string; defaultBranch?: string }>("/git-connections/test", {
+      name: form.name || "test", provider: form.provider, baseUrl: form.baseUrl, token: form.token, pollSeconds: form.pollSeconds,
+      skipTlsVerify: form.skipTlsVerify, repo: testRepo, ...(existing ? { connectionId: existing.id } : {}),
+    }),
+  })
   const save = useMutation({
-    mutationFn: () => api.post<{ webhookUrl: string; webhookSecret: string }>("/git-connections", form),
+    mutationFn: () => {
+      const body = { name: form.name, provider: form.provider, baseUrl: form.baseUrl, token: form.token, pollSeconds: form.pollSeconds, skipTlsVerify: form.skipTlsVerify }
+      return existing
+        ? api.put<{ webhookUrl?: string; webhookSecret?: string }>(`/git-connections/${existing.id}`, { ...body, rotateWebhook })
+        : api.post<{ webhookUrl: string; webhookSecret: string }>("/git-connections", body)
+    },
     onSuccess: (r) => {
       setOpen(false)
-      setForm({ ...form, name: "", baseUrl: "", token: "" })
-      onCreated({ url: r.webhookUrl, secret: r.webhookSecret })
+      if (r.webhookUrl && r.webhookSecret) onWebhook({ url: r.webhookUrl, secret: r.webhookSecret })
       return queryClient.invalidateQueries({ queryKey: ["git-connections"] })
     },
   })
@@ -34,13 +55,15 @@ function NewConnection({ onCreated }: { onCreated: (hook: { url: string; secret:
     save.mutate()
   }
   return (
-    <Dialog open={open} onOpenChange={(v) => { setOpen(v); save.reset() }}>
-      <DialogTrigger asChild><Button><Plus /> Connect Git server</Button></DialogTrigger>
-      <DialogContent>
+    <Dialog open={open} onOpenChange={(v) => { setOpen(v); save.reset(); if (v) { setForm(initial()); setRotateWebhook(false); test.reset() } }}>
+      <DialogTrigger asChild>{trigger}</DialogTrigger>
+      <DialogContent className="max-h-[90svh] overflow-y-auto">
         <form onSubmit={submit} className="grid gap-4">
           <DialogHeader>
-            <DialogTitle>Connect a Git server</DialogTitle>
-            <DialogDescription>Use a project or repository access token, not one tied to a person.</DialogDescription>
+            <DialogTitle>{existing ? `Edit ${existing.name}` : "Connect a Git server"}</DialogTitle>
+            <DialogDescription>
+              {existing ? "Apps using this connection pick up the changes at their next check." : "Use a project or repository access token, not one tied to a person."}
+            </DialogDescription>
           </DialogHeader>
           {save.error && <Alert variant="destructive"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
           <div className="grid gap-2">
@@ -62,14 +85,51 @@ function NewConnection({ onCreated }: { onCreated: (hook: { url: string; secret:
           </div>
           <div className="grid gap-2">
             <Label htmlFor="git-token">Access token</Label>
-            <Input id="git-token" type="password" autoComplete="off" required value={form.token} onChange={(e) => setForm({ ...form, token: e.target.value })} />
+            <Input id="git-token" type="password" autoComplete="off" required={!existing} value={form.token}
+              placeholder={existing ? "Leave empty to keep the saved token" : undefined}
+              onChange={(e) => setForm({ ...form, token: e.target.value })} />
           </div>
           <div className="grid gap-2">
             <Label htmlFor="git-poll">Check for commits every (seconds)</Label>
             <Input id="git-poll" type="number" min={5} className="w-32" value={form.pollSeconds} onChange={(e) => setForm({ ...form, pollSeconds: Number(e.target.value) })} />
             <p className="text-muted-foreground text-xs">Webhooks are optional. Without them, ek8s checks on this schedule.</p>
           </div>
-          <DialogFooter><Button type="submit" disabled={save.isPending}>Connect</Button></DialogFooter>
+          <div className="flex items-start gap-3 rounded-lg border p-3">
+            <Switch id="git-skip-tls" className="mt-0.5" checked={form.skipTlsVerify} onCheckedChange={(skipTlsVerify) => setForm({ ...form, skipTlsVerify })} />
+            <Label htmlFor="git-skip-tls" className="grid gap-1 font-normal">
+              <span>Skip certificate checks</span>
+              <span className="text-muted-foreground text-xs">
+                For servers with self-signed certificates. Traffic stays encrypted, but ek8s can't confirm it's talking to the real server. Prefer a trusted certificate.
+              </span>
+            </Label>
+          </div>
+          <div className="grid gap-2 rounded-lg border p-3">
+            <Label htmlFor="git-test-repo">Test these settings</Label>
+            <div className="flex gap-2">
+              <Input id="git-test-repo" aria-label="Clone URL to test" placeholder="Optional clone URL to check access to a repo" value={testRepo} onChange={(e) => setTestRepo(e.target.value)} />
+              <Button type="button" variant="outline" disabled={test.isPending || !form.baseUrl} onClick={() => test.mutate()}>
+                {test.isPending ? "Testing…" : "Test"}
+              </Button>
+            </div>
+            {test.error && <p className="text-destructive text-xs">{test.error.message}</p>}
+            {test.data && (
+              <p role="status" className={test.data.ok ? "text-xs text-emerald-600 dark:text-emerald-400" : "text-destructive text-xs"}>
+                {test.data.message}
+                {test.data.version ? ` ${test.data.product} ${test.data.version}.` : ""}
+                {test.data.defaultBranch ? ` Default branch: ${test.data.defaultBranch}.` : ""}
+              </p>
+            )}
+          </div>
+          {existing && (
+            <div className="flex items-start gap-3 rounded-lg border p-3">
+              <Switch id="git-rotate" className="mt-0.5" checked={rotateWebhook} onCheckedChange={setRotateWebhook} />
+              <Label htmlFor="git-rotate" className="grid gap-1 font-normal">
+                <span>Issue a new webhook secret</span>
+                <span className="text-muted-foreground text-xs">The old one stops working, so update the webhook on your Git server too.</span>
+              </Label>
+            </div>
+          )}
+          <DialogFooter><Button type="submit" disabled={save.isPending}>{existing ? "Save" : "Connect"}</Button></DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
@@ -78,12 +138,12 @@ function NewConnection({ onCreated }: { onCreated: (hook: { url: string; secret:
 
 export function GitPage() {
   const queryClient = useQueryClient()
-  const [hook, setHook] = useState<{ url: string; secret: string } | null>(null)
+  const [hook, setHook] = useState<Hook | null>(null)
   const connections = useQuery({
     queryKey: ["git-connections"],
     queryFn: () => api.get<{ connections: GitConnection[] }>("/git-connections").then((r) => r.connections),
   })
-  const add = <NewConnection onCreated={setHook} />
+  const add = <ConnectionDialog trigger={<Button><Plus /> Connect Git server</Button>} onWebhook={setHook} />
   return (
     <Page title="Git" description="Servers that ek8s can build apps from." action={add}>
       {hook && (
@@ -102,9 +162,14 @@ export function GitPage() {
         {connections.data?.map((c) => (
           <Card key={c.id}>
             <CardHeader>
-              <CardTitle>{c.name}</CardTitle>
+              <CardTitle className="flex items-center gap-2">
+                {c.name}
+                {c.skipTlsVerify && <Badge variant="destructive">Certificate not checked</Badge>}
+              </CardTitle>
               <CardDescription>{providers[c.provider]}, {c.baseUrl}, checks every {c.pollSeconds} seconds</CardDescription>
-              <CardAction>
+              <CardAction className="flex gap-1">
+                <ConnectionDialog existing={c} onWebhook={setHook}
+                  trigger={<Button variant="ghost" size="icon" aria-label={`Edit ${c.name}`}><Pencil /></Button>} />
                 <ConfirmDialog
                   trigger={<Button variant="ghost" size="icon" aria-label={`Delete ${c.name}`}><Trash2 /></Button>}
                   title={`Disconnect ${c.name}?`}

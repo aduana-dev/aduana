@@ -94,8 +94,8 @@ func (q *Queries) CreateBuild(ctx context.Context, arg CreateBuildParams) (Build
 }
 
 const createGitConnection = `-- name: CreateGitConnection :one
-INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by
+INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, skip_tls_verify, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify
 `
 
 type CreateGitConnectionParams struct {
@@ -107,6 +107,7 @@ type CreateGitConnectionParams struct {
 	WebhookCipher []byte     `json:"webhookCipher"`
 	WebhookDek    []byte     `json:"webhookDek"`
 	PollSeconds   int32      `json:"pollSeconds"`
+	SkipTlsVerify bool       `json:"skipTlsVerify"`
 	CreatedBy     *uuid.UUID `json:"createdBy"`
 }
 
@@ -120,6 +121,7 @@ func (q *Queries) CreateGitConnection(ctx context.Context, arg CreateGitConnecti
 		arg.WebhookCipher,
 		arg.WebhookDek,
 		arg.PollSeconds,
+		arg.SkipTlsVerify,
 		arg.CreatedBy,
 	)
 	var i GitConnection
@@ -135,6 +137,7 @@ func (q *Queries) CreateGitConnection(ctx context.Context, arg CreateGitConnecti
 		&i.PollSeconds,
 		&i.CreatedAt,
 		&i.CreatedBy,
+		&i.SkipTlsVerify,
 	)
 	return i, err
 }
@@ -172,7 +175,7 @@ func (q *Queries) DeleteGitConnection(ctx context.Context, id uuid.UUID) error {
 }
 
 const dueRepoLinks = `-- name: DueRepoLinks :many
-SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, c.provider, c.base_url, c.token_cipher, c.token_dek
+SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
 FROM repo_links l JOIN git_connections c ON c.id = l.git_connection_id
 WHERE l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds)
 `
@@ -189,6 +192,7 @@ type DueRepoLinksRow struct {
 	BaseUrl         string     `json:"baseUrl"`
 	TokenCipher     []byte     `json:"tokenCipher"`
 	TokenDek        []byte     `json:"tokenDek"`
+	SkipTlsVerify   bool       `json:"skipTlsVerify"`
 }
 
 func (q *Queries) DueRepoLinks(ctx context.Context) ([]DueRepoLinksRow, error) {
@@ -212,6 +216,7 @@ func (q *Queries) DueRepoLinks(ctx context.Context) ([]DueRepoLinksRow, error) {
 			&i.BaseUrl,
 			&i.TokenCipher,
 			&i.TokenDek,
+			&i.SkipTlsVerify,
 		); err != nil {
 			return nil, err
 		}
@@ -240,6 +245,48 @@ func (q *Queries) EnvironmentRepoApps(ctx context.Context, environmentID uuid.UU
 			return nil, err
 		}
 		items = append(items, app_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const environmentRepoSources = `-- name: EnvironmentRepoSources :many
+SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, c.provider, c.base_url
+FROM repo_links l JOIN apps a ON a.id = l.app_id JOIN git_connections c ON c.id = l.git_connection_id
+WHERE a.environment_id = $1
+`
+
+type EnvironmentRepoSourcesRow struct {
+	AppID          uuid.UUID `json:"appId"`
+	Repo           string    `json:"repo"`
+	Branch         string    `json:"branch"`
+	DockerfilePath string    `json:"dockerfilePath"`
+	Provider       string    `json:"provider"`
+	BaseUrl        string    `json:"baseUrl"`
+}
+
+func (q *Queries) EnvironmentRepoSources(ctx context.Context, environmentID uuid.UUID) ([]EnvironmentRepoSourcesRow, error) {
+	rows, err := q.db.Query(ctx, environmentRepoSources, environmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EnvironmentRepoSourcesRow{}
+	for rows.Next() {
+		var i EnvironmentRepoSourcesRow
+		if err := rows.Scan(
+			&i.AppID,
+			&i.Repo,
+			&i.Branch,
+			&i.DockerfilePath,
+			&i.Provider,
+			&i.BaseUrl,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -330,7 +377,7 @@ func (q *Queries) GetBuild(ctx context.Context, arg GetBuildParams) (Build, erro
 }
 
 const getGitConnection = `-- name: GetGitConnection :one
-SELECT id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by FROM git_connections WHERE id = $1
+SELECT id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify FROM git_connections WHERE id = $1
 `
 
 func (q *Queries) GetGitConnection(ctx context.Context, id uuid.UUID) (GitConnection, error) {
@@ -348,6 +395,31 @@ func (q *Queries) GetGitConnection(ctx context.Context, id uuid.UUID) (GitConnec
 		&i.PollSeconds,
 		&i.CreatedAt,
 		&i.CreatedBy,
+		&i.SkipTlsVerify,
+	)
+	return i, err
+}
+
+const getGitConnectionForUpdate = `-- name: GetGitConnectionForUpdate :one
+SELECT id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify FROM git_connections WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetGitConnectionForUpdate(ctx context.Context, id uuid.UUID) (GitConnection, error) {
+	row := q.db.QueryRow(ctx, getGitConnectionForUpdate, id)
+	var i GitConnection
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Provider,
+		&i.BaseUrl,
+		&i.TokenCipher,
+		&i.TokenDek,
+		&i.WebhookCipher,
+		&i.WebhookDek,
+		&i.PollSeconds,
+		&i.CreatedAt,
+		&i.CreatedBy,
+		&i.SkipTlsVerify,
 	)
 	return i, err
 }
@@ -439,16 +511,17 @@ func (q *Queries) ListBuilds(ctx context.Context, appID uuid.UUID) ([]ListBuilds
 }
 
 const listGitConnections = `-- name: ListGitConnections :many
-SELECT id, name, provider, base_url, poll_seconds, created_at FROM git_connections ORDER BY lower(name)
+SELECT id, name, provider, base_url, poll_seconds, skip_tls_verify, created_at FROM git_connections ORDER BY lower(name)
 `
 
 type ListGitConnectionsRow struct {
-	ID          uuid.UUID `json:"id"`
-	Name        string    `json:"name"`
-	Provider    string    `json:"provider"`
-	BaseUrl     string    `json:"baseUrl"`
-	PollSeconds int32     `json:"pollSeconds"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID            uuid.UUID `json:"id"`
+	Name          string    `json:"name"`
+	Provider      string    `json:"provider"`
+	BaseUrl       string    `json:"baseUrl"`
+	PollSeconds   int32     `json:"pollSeconds"`
+	SkipTlsVerify bool      `json:"skipTlsVerify"`
+	CreatedAt     time.Time `json:"createdAt"`
 }
 
 func (q *Queries) ListGitConnections(ctx context.Context) ([]ListGitConnectionsRow, error) {
@@ -466,6 +539,7 @@ func (q *Queries) ListGitConnections(ctx context.Context) ([]ListGitConnectionsR
 			&i.Provider,
 			&i.BaseUrl,
 			&i.PollSeconds,
+			&i.SkipTlsVerify,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -558,6 +632,60 @@ type SetLastSeenCommitParams struct {
 
 func (q *Queries) SetLastSeenCommit(ctx context.Context, arg SetLastSeenCommitParams) error {
 	_, err := q.db.Exec(ctx, setLastSeenCommit, arg.AppID, arg.LastSeenCommit)
+	return err
+}
+
+const updateGitConnection = `-- name: UpdateGitConnection :exec
+UPDATE git_connections SET name = $2, provider = $3, base_url = $4, token_cipher = $5, token_dek = $6,
+  webhook_cipher = $7, webhook_dek = $8, poll_seconds = $9, skip_tls_verify = $10
+WHERE id = $1
+`
+
+type UpdateGitConnectionParams struct {
+	ID            uuid.UUID `json:"id"`
+	Name          string    `json:"name"`
+	Provider      string    `json:"provider"`
+	BaseUrl       string    `json:"baseUrl"`
+	TokenCipher   []byte    `json:"tokenCipher"`
+	TokenDek      []byte    `json:"tokenDek"`
+	WebhookCipher []byte    `json:"webhookCipher"`
+	WebhookDek    []byte    `json:"webhookDek"`
+	PollSeconds   int32     `json:"pollSeconds"`
+	SkipTlsVerify bool      `json:"skipTlsVerify"`
+}
+
+func (q *Queries) UpdateGitConnection(ctx context.Context, arg UpdateGitConnectionParams) error {
+	_, err := q.db.Exec(ctx, updateGitConnection,
+		arg.ID,
+		arg.Name,
+		arg.Provider,
+		arg.BaseUrl,
+		arg.TokenCipher,
+		arg.TokenDek,
+		arg.WebhookCipher,
+		arg.WebhookDek,
+		arg.PollSeconds,
+		arg.SkipTlsVerify,
+	)
+	return err
+}
+
+const updateRepoLink = `-- name: UpdateRepoLink :exec
+UPDATE repo_links SET dockerfile_path = $3,
+  last_seen_commit = CASE WHEN branch = $2 THEN last_seen_commit ELSE NULL END,
+  branch = $2
+WHERE app_id = $1
+`
+
+type UpdateRepoLinkParams struct {
+	AppID          uuid.UUID `json:"appId"`
+	Branch         string    `json:"branch"`
+	DockerfilePath string    `json:"dockerfilePath"`
+}
+
+// A new branch starts fresh, so the poller builds its latest commit.
+func (q *Queries) UpdateRepoLink(ctx context.Context, arg UpdateRepoLinkParams) error {
+	_, err := q.db.Exec(ctx, updateRepoLink, arg.AppID, arg.Branch, arg.DockerfilePath)
 	return err
 }
 

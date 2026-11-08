@@ -25,16 +25,18 @@ import (
 	"ek8s/agent/internal/bundle"
 	"ek8s/agent/internal/identity"
 	"ek8s/agent/internal/kube"
+	"ek8s/agent/internal/logs"
 	"ek8s/agent/internal/status"
 	agentv1 "ek8s/proto/agent/v1"
 )
 
 const (
-	version    = "0.1.0"
+	version    = "0.2.3"
 	maxMessage = 32 << 20
 	maxBackoff = 60 * time.Second
 	// An unreachable registry must not hold up the rest of a bundle for long.
 	resolveTimeout = 10 * time.Second
+	fetchRetry     = 30 * time.Second
 )
 
 func main() {
@@ -113,6 +115,8 @@ type agent struct {
 	mu      sync.Mutex
 	conn    *websocket.Conn
 	pending map[string]int64 // Requested bundles, by scope
+
+	logStreams map[string]context.CancelFunc
 }
 
 func (a *agent) send(ctx context.Context, m *agentv1.AgentMessage) error {
@@ -209,10 +213,21 @@ func (a *agent) session(ctx context.Context) error {
 			err = a.fetch(ctx, m.RevisionAvailable.Scope, m.RevisionAvailable.Revision)
 		case *agentv1.ServerMessage_Bundle:
 			work <- m.Bundle
+		case *agentv1.ServerMessage_StreamLogs:
+			a.startLogs(ctx, m.StreamLogs)
+		case *agentv1.ServerMessage_StopLogs:
+			a.stopLogs(m.StopLogs.StreamId)
 		case *agentv1.ServerMessage_StartBuild:
 			a.handleBuild(ctx, m.StartBuild)
 		case *agentv1.ServerMessage_FetchFailed:
 			slog.Warn("bundle unavailable", "scope", m.FetchFailed.Scope, "reason", m.FetchFailed.Reason)
+			// A dependency such as Vault may be down. Try again rather than wait for a reconnect.
+			scope, revision := m.FetchFailed.Scope, m.FetchFailed.Revision
+			time.AfterFunc(fetchRetry, func() {
+				if err := a.fetch(ctx, scope, revision); err != nil {
+					slog.Warn("retrying bundle", "error", err)
+				}
+			})
 		}
 		if err != nil {
 			return err
@@ -283,6 +298,31 @@ func (a *agent) handleBundle(ctx context.Context, b *agentv1.Bundle) {
 	}
 	slog.Info("bundle processed", "scope", res.Scope, "revision", res.Revision, "ok", res.Ok, "errors", len(res.Errors))
 	a.report(ctx, res)
+}
+
+func (a *agent) startLogs(ctx context.Context, m *agentv1.StreamLogs) {
+	ctx, cancel := context.WithCancel(ctx)
+	a.mu.Lock()
+	if a.logStreams == nil {
+		a.logStreams = map[string]context.CancelFunc{}
+	}
+	a.logStreams[m.StreamId] = cancel
+	a.mu.Unlock()
+	go logs.Follow(ctx, a.kube.Typed, m.AppId, m.TailLines, func(instance, text string) {
+		chunk := &agentv1.LogChunk{StreamId: m.StreamId, Instance: instance, Text: text}
+		if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_LogChunk{LogChunk: chunk}}); err != nil {
+			a.stopLogs(m.StreamId)
+		}
+	})
+}
+
+func (a *agent) stopLogs(id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if cancel := a.logStreams[id]; cancel != nil {
+		cancel()
+		delete(a.logStreams, id)
+	}
 }
 
 func (a *agent) handleBuild(ctx context.Context, b *agentv1.StartBuild) {

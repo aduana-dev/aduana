@@ -2,7 +2,7 @@
 
 An internal developer platform. Developers ship apps from a visual canvas without needing to know Kubernetes runs them. See the [design doc](https://claude.ai/artifact/HUj1nReXVz7SLTDCC49Em5).
 
-Status: Phase 3. You can attach a cluster, connect apps on a live canvas, and deploy from Docker images or from a Git push.
+Status: Phase 4. Teams can ship from an image or a Git push, connect apps on a live canvas, read logs, roll back, use custom domains, and require deploy approval.
 
 ## Run it locally
 
@@ -79,7 +79,7 @@ If the request hangs and then returns a 503, check that the cluster's gateway pr
 
 ## Build from a repo locally
 
-Agents installed before Phase 3 lack the build namespace. Run `make agent-image`, then on the Clusters page re-enroll the cluster and apply the new install file.
+Older agents lack the build namespace. Follow "Upgrade an agent" first.
 
 ```bash
 make registry
@@ -93,7 +93,26 @@ On the Clusters page, set the image registry to host `ek8s-registry:5000`, usern
 python3 deploy/dev/fake-bitbucket.py /tmp/ek8s-git
 ```
 
-Create that bare repo with `http.receivepack` on and a Dockerfile on `main`. Then connect it on the Git page. Use your machine's network address in the URL, because the cluster must reach it too. Add an app from a repo, and each push to `main` builds and deploys it.
+Create that bare repo with `http.receivepack` on and a Dockerfile on `main`. Then connect it on the Git page. Use your machine's network address in the URL, because the cluster must reach it too. Add an app from a repo using its clone URL, `http://<address>:7990/scm/demo/app.git`, and each push to `main` builds and deploys it.
+
+## Upgrade an agent
+
+Run `make agent-image`. On the Clusters page, click Update agent and apply the file. It holds no token, so the agent keeps its identity, and running apps aren't affected.
+
+## Use Vault for secrets
+
+Choose this before anyone saves a secret. Moving between stores isn't supported yet. Set these in `.env`:
+
+| Setting | Value |
+| --- | --- |
+| `EK8S_SECRET_STORE` | `vault` |
+| `EK8S_VAULT_ADDR` | Your Vault URL |
+| `EK8S_VAULT_MOUNT` | KV v2 mount, `secret` by default |
+| `EK8S_VAULT_AUTH` | `kubernetes` or `approle` |
+| `EK8S_VAULT_ROLE` | The Kubernetes role, or the AppRole role ID |
+| `EK8S_VAULT_SECRET_ID` | The AppRole secret ID |
+
+This covers app secrets. Git tokens and registry passwords stay encrypted in Postgres.
 
 ## Layout
 

@@ -1,9 +1,9 @@
 -- name: CreateGitConnection :one
-INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *;
+INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, skip_tls_verify, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *;
 
 -- name: ListGitConnections :many
-SELECT id, name, provider, base_url, poll_seconds, created_at FROM git_connections ORDER BY lower(name);
+SELECT id, name, provider, base_url, poll_seconds, skip_tls_verify, created_at FROM git_connections ORDER BY lower(name);
 
 -- name: GetGitConnection :one
 SELECT * FROM git_connections WHERE id = $1;
@@ -32,7 +32,7 @@ SELECT * FROM repo_links WHERE app_id = $1;
 SELECT l.app_id FROM repo_links l JOIN apps a ON a.id = l.app_id WHERE a.environment_id = $1;
 
 -- name: DueRepoLinks :many
-SELECT l.*, c.provider, c.base_url, c.token_cipher, c.token_dek
+SELECT l.*, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
 FROM repo_links l JOIN git_connections c ON c.id = l.git_connection_id
 WHERE l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds);
 
@@ -75,3 +75,23 @@ WHERE b.app_id = $1 ORDER BY b.created_at DESC LIMIT 10;
 
 -- name: SetClusterBuildTarget :exec
 UPDATE clusters SET role = $2, build_cluster_id = $3, updated_at = now() WHERE id = $1;
+
+-- name: GetGitConnectionForUpdate :one
+SELECT * FROM git_connections WHERE id = $1 FOR UPDATE;
+
+-- name: UpdateGitConnection :exec
+UPDATE git_connections SET name = $2, provider = $3, base_url = $4, token_cipher = $5, token_dek = $6,
+  webhook_cipher = $7, webhook_dek = $8, poll_seconds = $9, skip_tls_verify = $10
+WHERE id = $1;
+
+-- name: EnvironmentRepoSources :many
+SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, c.provider, c.base_url
+FROM repo_links l JOIN apps a ON a.id = l.app_id JOIN git_connections c ON c.id = l.git_connection_id
+WHERE a.environment_id = $1;
+
+-- name: UpdateRepoLink :exec
+-- A new branch starts fresh, so the poller builds its latest commit.
+UPDATE repo_links SET dockerfile_path = $3,
+  last_seen_commit = CASE WHEN branch = $2 THEN last_seen_commit ELSE NULL END,
+  branch = $2
+WHERE app_id = $1;

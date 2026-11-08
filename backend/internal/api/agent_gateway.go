@@ -19,6 +19,7 @@ import (
 
 	"ek8s/backend/internal/audit"
 	"ek8s/backend/internal/render"
+	"ek8s/backend/internal/secretstore"
 	"ek8s/backend/internal/secure"
 	"ek8s/backend/internal/store"
 	agentv1 "ek8s/proto/agent/v1"
@@ -167,6 +168,8 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 			err = s.recordApplyResult(ctx, cluster, m.ApplyResult)
 		case *agentv1.AgentMessage_StatusUpdate:
 			err = s.recordStatus(ctx, cluster, m.StatusUpdate)
+		case *agentv1.AgentMessage_LogChunk:
+			s.hub.deliverLogs(m.LogChunk)
 		case *agentv1.AgentMessage_BuildUpdate:
 			err = s.recordBuildUpdate(ctx, cluster, m.BuildUpdate)
 		}
@@ -294,7 +297,9 @@ func (s *Server) sealSecrets(ctx context.Context, cluster store.Cluster, digest 
 			if err != nil {
 				return nil, err
 			}
-			v, err := s.keys.DecryptSecret(row.Ciphertext, row.WrappedDek, secretAAD(id, row.Version))
+			v, err := s.secrets.Get(ctx, id, row.Version, secretstore.Ref{
+				Ciphertext: row.Ciphertext, WrappedDEK: row.WrappedDek, KEKID: row.KekID, VaultPath: row.VaultPath, VaultVersion: row.VaultVersion,
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -310,10 +315,6 @@ func (s *Server) sealSecrets(ctx context.Context, cluster store.Cluster, digest 
 		return nil, err
 	}
 	return &agentv1.SealedSecrets{Sealed: sealed, Signature: sig}, nil
-}
-
-func secretAAD(id uuid.UUID, version int32) []byte {
-	return fmt.Appendf(nil, "secret:%s:%d", id, version)
 }
 
 func (s *Server) recordApplyResult(ctx context.Context, cluster store.Cluster, res *agentv1.ApplyResult) error {
@@ -408,7 +409,11 @@ func (s *Server) buildClusterBundle(ctx context.Context, q *store.Queries, c sto
 	if err != nil {
 		return err
 	}
-	payload, err := render.ClusterBundle(c.ID.String(), c.GatewayClass, c.ClusterIssuer, domains, revision)
+	custom, err := q.ClusterVerifiedDomains(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	payload, err := render.ClusterBundle(c.ID.String(), c.GatewayClass, c.ClusterIssuer, domains, custom, revision)
 	if err != nil {
 		return err
 	}

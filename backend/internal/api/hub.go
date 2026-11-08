@@ -49,10 +49,11 @@ type hub struct {
 	mu    sync.Mutex
 	conns map[uuid.UUID]*agentConn
 	subs  map[uuid.UUID]map[chan struct{}]struct{}
+	logs  map[string]chan *agentv1.LogChunk
 }
 
 func newHub() *hub {
-	return &hub{conns: map[uuid.UUID]*agentConn{}, subs: map[uuid.UUID]map[chan struct{}]struct{}{}}
+	return &hub{conns: map[uuid.UUID]*agentConn{}, subs: map[uuid.UUID]map[chan struct{}]struct{}{}, logs: map[string]chan *agentv1.LogChunk{}}
 }
 
 // subscribe returns a channel that fires when an Environment changes.
@@ -82,6 +83,30 @@ func (h *hub) register(id uuid.UUID, c *agentConn) {
 	h.mu.Unlock()
 	if old != nil {
 		old.cancel()
+	}
+}
+
+// openLogs registers a viewer. Agents stream to the replica that holds their connection,
+// so with several replicas a viewer must land on that one; see the design doc.
+func (h *hub) openLogs(id string) (<-chan *agentv1.LogChunk, func()) {
+	ch := make(chan *agentv1.LogChunk, 256)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.logs[id] = ch
+	return ch, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(h.logs, id)
+	}
+}
+
+// deliverLogs drops lines for a slow viewer rather than holding up the agent's connection.
+func (h *hub) deliverLogs(c *agentv1.LogChunk) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	select {
+	case h.logs[c.StreamId] <- c:
+	default:
 	}
 }
 

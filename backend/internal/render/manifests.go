@@ -52,14 +52,15 @@ func (s Secret) SealedKey() string { return s.ID + ":" + strconv.Itoa(int(s.Vers
 
 // App is one app at its deployed revision.
 type App struct {
-	ID         string
-	Name       string
-	Spec       AppSpec
-	Image      string // Pinned image if already resolved, otherwise the spec's image
-	Secrets    []Secret
-	ConnectsTo []string // Apps this one may call
-	AllowFrom  []string // Apps that may call this one
-	Built      bool     // Its image comes from ek8s builds, so it pulls with registry credentials
+	ID          string
+	Name        string
+	Spec        AppSpec
+	Image       string // Pinned image if already resolved, otherwise the spec's image
+	Secrets     []Secret
+	ConnectsTo  []string // Apps this one may call
+	AllowFrom   []string // Apps that may call this one
+	CustomHosts []string // Verified custom domains
+	Built       bool     // Its image comes from ek8s builds, so it pulls with registry credentials
 }
 
 // variables adds a <NAME>_URL for each connection. A variable the developer set wins.
@@ -128,8 +129,12 @@ func EnvironmentBundle(e Environment, apps []App, clusterID string, revision int
 			break
 		}
 	}
+	refs := lookup{}
 	for _, a := range apps {
-		b.app(e, a)
+		refs[a.Name] = a
+	}
+	for _, a := range apps {
+		b.app(e, a, refs)
 	}
 	sort.Strings(b.payload.Images)
 	return b.payload, b.err
@@ -149,7 +154,7 @@ func (b *builder) add(o obj) {
 	b.payload.Manifests = append(b.payload.Manifests, raw)
 }
 
-func (b *builder) app(e Environment, a App) {
+func (b *builder) app(e Environment, a App, refs lookup) {
 	labels := appLabels(e, a)
 	s := a.Spec
 	size := sizes[s.Size]
@@ -160,7 +165,18 @@ func (b *builder) app(e Environment, a App) {
 	})
 
 	envFrom := []obj{}
-	if vars := a.variables(); len(vars) > 0 {
+	all := a.variables()
+	refEnv, refDigest, err := referenceEnv(a, refs, all)
+	if err != nil && b.err == nil {
+		b.err = err
+	}
+	vars := map[string]string{}
+	for k, v := range all {
+		if !HasRefs(v) {
+			vars[k] = v
+		}
+	}
+	if len(vars) > 0 {
 		b.add(obj{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta(a.Name, e.Namespace, labels), "data": vars})
 		envFrom = append(envFrom, obj{"configMapRef": obj{"name": a.Name}})
 	}
@@ -188,6 +204,12 @@ func (b *builder) app(e Environment, a App) {
 			"capabilities": obj{"drop": []string{"ALL"}}, "seccompProfile": obj{"type": "RuntimeDefault"},
 		},
 	}
+	if len(s.Command) > 0 {
+		container["command"] = s.Command
+	}
+	if len(refEnv) > 0 {
+		container["env"] = refEnv
+	}
 	if s.HealthCheck != "" {
 		container["readinessProbe"] = obj{"httpGet": obj{"path": s.HealthCheck, "port": "http"}, "periodSeconds": 5}
 	}
@@ -196,7 +218,7 @@ func (b *builder) app(e Environment, a App) {
 		"spec": obj{
 			"selector": obj{"matchLabels": selector},
 			"template": obj{
-				"metadata": obj{"labels": labels, "annotations": map[string]string{"ek8s.io/config-hash": configHash(a)}},
+				"metadata": obj{"labels": labels, "annotations": map[string]string{"ek8s.io/config-hash": configHash(a, refDigest)}},
 				"spec":     obj{"serviceAccountName": a.Name, "containers": []obj{container}},
 			},
 		},
@@ -244,12 +266,13 @@ func (b *builder) app(e Environment, a App) {
 		})
 	}
 
-	if len(s.PublicURLs) > 0 {
+	hostnames := append(append([]string{}, s.PublicURLs...), a.CustomHosts...)
+	if len(hostnames) > 0 {
 		b.add(obj{
 			"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute", "metadata": meta(a.Name, e.Namespace, labels),
 			"spec": obj{
 				"parentRefs": []obj{{"name": gatewayName, "namespace": gatewayNamespace}},
-				"hostnames":  s.PublicURLs,
+				"hostnames":  hostnames,
 				"rules":      []obj{{"backendRefs": []obj{{"name": a.Name, "port": 80}}}},
 			},
 		})
@@ -268,7 +291,7 @@ func (b *builder) app(e Environment, a App) {
 
 // configHash changes whenever variables or secret versions change, which rolls the
 // Deployment. It covers versions, not values, so it reveals nothing.
-func configHash(a App) string {
+func configHash(a App, refDigest string) string {
 	vars := a.variables()
 	keys := make([]string, 0, len(vars))
 	for k := range vars {
@@ -284,6 +307,7 @@ func configHash(a App) string {
 	for _, s := range secrets {
 		fmt.Fprintf(h, "%s@%s\x00", s.Name, strconv.Itoa(int(s.Version)))
 	}
+	h.Write([]byte(refDigest))
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
@@ -302,19 +326,24 @@ func EmptyBundle(scope, clusterID string, revision int64) (*agentv1.BundlePayloa
 }
 
 // ClusterBundle renders the shared Gateway, with one HTTPS listener per base domain.
-func ClusterBundle(clusterID, gatewayClass, issuer string, domains []string, revision int64) (*agentv1.BundlePayload, error) {
+func ClusterBundle(clusterID, gatewayClass, issuer string, domains, customHosts []string, revision int64) (*agentv1.BundlePayload, error) {
 	b := &builder{payload: &agentv1.BundlePayload{Scope: ClusterScope, Revision: revision, ClusterId: clusterID}}
 	labels := map[string]string{labelManaged: "true", labelScope: ClusterScope}
 	b.add(obj{"apiVersion": "v1", "kind": "Namespace", "metadata": meta(gatewayNamespace, "", labels)})
 
 	listeners := []obj{}
-	for _, d := range domains {
-		id := listenerID(d)
+	listener := func(prefix, host, id string) {
 		listeners = append(listeners, obj{
-			"name": "d-" + id, "hostname": "*." + d, "port": 443, "protocol": "HTTPS",
+			"name": prefix + id, "hostname": host, "port": 443, "protocol": "HTTPS",
 			"tls":           obj{"mode": "Terminate", "certificateRefs": []obj{{"name": "tls-" + id}}},
 			"allowedRoutes": obj{"namespaces": obj{"from": "Selector", "selector": obj{"matchLabels": obj{labelManaged: "true"}}}},
 		})
+	}
+	for _, d := range domains {
+		listener("d-", "*."+d, listenerID(d))
+	}
+	for _, h := range customHosts {
+		listener("c-", h, listenerID(h))
 	}
 	m := meta(gatewayName, gatewayNamespace, labels)
 	m["annotations"] = map[string]string{"cert-manager.io/cluster-issuer": issuer}

@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Plus, Rocket, Trash2, X } from "lucide-react"
-import { useState, type FormEvent } from "react"
+import { Trash2, X } from "lucide-react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
+
+import { VariablesTab } from "@/components/variables-tab"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/name-dialog"
@@ -12,7 +14,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { api, type App, type AppSpec, type Build, type Deployment, type Environment, type Me, type SecretInfo } from "@/lib/api"
+import { api, type App, type AppSpec, type Build, type CustomDomain, type Deployment, type Environment, type Me } from "@/lib/api"
 import { can } from "@/lib/auth"
 
 interface Props {
@@ -22,16 +24,69 @@ interface Props {
   app: App
   onClose: () => void
   onChanged: () => void
+  references?: string[] // app.NAME pairs this app may reference
+  tab?: string // Kept by the parent, so a new revision doesn't jump back to Settings
+  onTabChange?: (tab: string) => void
 }
 
-function SettingsTab({ spec, setSpec, canWrite }: { spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean }) {
+// splitCommand reads a command line the way a shell would split words, honouring single
+// and double quotes and backslashes. It runs no shell: the result is passed in exec form.
+function splitCommand(line: string): string[] {
+  const out: string[] = []
+  let cur = "", has = false, quote: "'" | '"' | null = null
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (quote) {
+      if (ch === quote) quote = null
+      else if (ch === "\\" && quote === '"' && i + 1 < line.length) cur += line[++i]
+      else cur += ch
+    } else if (ch === "'" || ch === '"') { quote = ch; has = true }
+    else if (ch === "\\" && i + 1 < line.length) { cur += line[++i]; has = true }
+    else if (/\s/.test(ch)) { if (has) { out.push(cur); cur = ""; has = false } }
+    else { cur += ch; has = true }
+  }
+  if (has) out.push(cur)
+  return out
+}
+
+function joinCommand(parts: string[] | undefined): string {
+  return (parts ?? []).map((p) => (p !== "" && /^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`)).join(" ")
+}
+
+function StartCommand({ spec, setSpec }: { spec: AppSpec; setSpec: (s: AppSpec) => void }) {
+  const [text, setText] = useState(() => joinCommand(spec.command))
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor="start-command">Start command</Label>
+      <Input id="start-command" className="font-mono" placeholder="Use the image's default" value={text}
+        onChange={(e) => {
+          setText(e.target.value)
+          const parts = splitCommand(e.target.value)
+          setSpec({ ...spec, command: parts.length ? parts : undefined })
+        }} />
+      <p className="text-muted-foreground text-xs">
+        Replaces the image's entrypoint and command. It runs without a shell; for pipes or <code>&amp;&amp;</code>, use <code>sh -c '…'</code>.
+      </p>
+    </div>
+  )
+}
+
+function SettingsTab({ spec, setSpec, canWrite, source }: { spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean; source?: App["source"] }) {
   const autoscale = spec.instances.min !== spec.instances.max
   return (
     <fieldset disabled={!canWrite} className="grid gap-4">
-      <div className="grid gap-2">
-        <Label htmlFor="image">Image</Label>
-        <Input id="image" value={spec.image} onChange={(e) => setSpec({ ...spec, image: e.target.value })} />
-      </div>
+      {source ? (
+        <div className="grid gap-1">
+          <Label>Repository</Label>
+          <p className="font-mono text-xs break-all">{source.url}</p>
+        </div>
+      ) : (
+        <div className="grid gap-2">
+          <Label htmlFor="image">Image</Label>
+          <Input id="image" value={spec.image} onChange={(e) => setSpec({ ...spec, image: e.target.value })} />
+        </div>
+      )}
+      <StartCommand spec={spec} setSpec={setSpec} />
       <div className="grid grid-cols-2 gap-3">
         <div className="grid gap-2">
           <Label htmlFor="port">Port</Label>
@@ -69,32 +124,6 @@ function SettingsTab({ spec, setSpec, canWrite }: { spec: AppSpec; setSpec: (s: 
         <Input id="health" placeholder="/healthz" value={spec.healthCheck} onChange={(e) => setSpec({ ...spec, healthCheck: e.target.value })} />
       </div>
     </fieldset>
-  )
-}
-
-function VariablesTab({ spec, setSpec, canWrite }: { spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean }) {
-  // Rows keep their order while being edited, including rows with no name yet.
-  const [rows, setRows] = useState(() => Object.entries(spec.variables))
-  function update(next: [string, string][]) {
-    setRows(next)
-    setSpec({ ...spec, variables: Object.fromEntries(next.filter(([k]) => k)) })
-  }
-  return (
-    <div className="grid gap-2">
-      {rows.map(([k, v], i) => (
-        <div key={i} className="flex gap-2">
-          <Input aria-label="Variable name" placeholder="NAME" disabled={!canWrite} value={k} className="font-mono text-xs"
-            onChange={(e) => update(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))} />
-          <Input aria-label="Variable value" placeholder="value" disabled={!canWrite} value={v} className="font-mono text-xs"
-            onChange={(e) => update(rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))} />
-          {canWrite && (
-            <Button variant="ghost" size="icon" aria-label={`Remove ${k}`} onClick={() => update(rows.filter((_, j) => j !== i))}><X /></Button>
-          )}
-        </div>
-      ))}
-      {rows.length === 0 && <p className="text-muted-foreground text-sm">No variables yet.</p>}
-      {canWrite && <div><Button variant="outline" size="sm" onClick={() => setRows([...rows, ["", ""]])}><Plus /> Add variable</Button></div>}
-    </div>
   )
 }
 
@@ -137,60 +166,101 @@ function URLsTab({ spec, setSpec, env, app, canWrite }: {
   )
 }
 
-function SecretsTab({ base, canWrite, onChanged }: { base: string; canWrite: boolean; onChanged: () => void }) {
+function LogsTab({ base }: { base: string }) {
+  const [lines, setLines] = useState<string[]>([])
+  const [state, setState] = useState<"connecting" | "live" | "unavailable">("connecting")
+  const box = useRef<HTMLPreElement>(null)
+  useEffect(() => {
+    const source = new EventSource(`/api/v1${base}/logs`)
+    source.onopen = () => setState("live")
+    source.onerror = () => { setState("unavailable"); source.close() }
+    source.onmessage = (e) => {
+      const m = JSON.parse(e.data) as { instance: string; text: string }
+      setLines((l) => [...l, `${m.instance.slice(-5)}  ${m.text}`].slice(-1000))
+    }
+    return () => source.close()
+  }, [base])
+  useEffect(() => {
+    const el = box.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [lines])
+  return (
+    <div className="grid min-w-0 gap-2">
+      <p className="text-muted-foreground text-xs">
+        {state === "unavailable" ? "Logs aren't available right now. The cluster may be unreachable." : state === "live" ? "Live" : "Connecting…"}
+      </p>
+      <pre ref={box} className="bg-muted h-96 overflow-y-auto rounded-md p-2 text-[11px] break-all whitespace-pre-wrap">
+        {lines.length ? lines.join("") : "No output yet."}
+      </pre>
+    </div>
+  )
+}
+
+function DomainsSection({ base, canEdit }: { base: string; canEdit: boolean }) {
   const queryClient = useQueryClient()
-  const [name, setName] = useState("")
-  const [value, setValue] = useState("")
-  const secrets = useQuery({
-    queryKey: ["secrets", base],
-    queryFn: () => api.get<{ secrets: SecretInfo[] }>(`${base}/secrets`).then((r) => r.secrets),
+  const [host, setHost] = useState("")
+  const domains = useQuery({
+    queryKey: ["domains", base],
+    queryFn: () => api.get<{ domains: CustomDomain[] }>(`${base}/domains`).then((r) => r.domains),
   })
-  function done() {
-    onChanged()
-    return queryClient.invalidateQueries({ queryKey: ["secrets", base] })
-  }
-  const save = useMutation({
-    mutationFn: () => api.put(`${base}/secrets/${encodeURIComponent(name)}`, { value }),
-    onSuccess: () => { setName(""); setValue(""); return done() },
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["domains", base] })
+  const add = useMutation({
+    mutationFn: () => api.post(`${base}/domains`, { host }),
+    onSuccess: () => { setHost(""); return refresh() },
+    onError: (e) => toast.error(e.message),
+  })
+  const verify = useMutation({
+    mutationFn: (id: string) => api.post(`${base}/domains/${id}/verify`),
+    onSuccess: () => { toast.success("Domain verified"); return refresh() },
     onError: (e) => toast.error(e.message),
   })
   const remove = useMutation({
-    mutationFn: (n: string) => api.delete(`${base}/secrets/${encodeURIComponent(n)}`),
-    onSuccess: done,
+    mutationFn: (id: string) => api.delete(`${base}/domains/${id}`),
+    onSuccess: refresh,
     onError: (e) => toast.error(e.message),
   })
   function submit(e: FormEvent) {
     e.preventDefault()
-    save.mutate()
+    add.mutate()
   }
   return (
-    <div className="grid gap-3">
-      <p className="text-muted-foreground text-xs">Saved values can't be read back, only replaced. Your app receives them as environment variables.</p>
-      {secrets.data?.map((s) => (
-        <div key={s.id} className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
-          <div className="min-w-0">
-            <div className="truncate font-mono text-xs">{s.name}</div>
-            <div className="text-muted-foreground truncate text-xs">Version {s.currentVersion}{s.updatedByEmail ? `, by ${s.updatedByEmail}` : ""}</div>
+    <div className="grid gap-2 border-t pt-3">
+      <h3 className="text-sm font-medium">Custom domains</h3>
+      {domains.data?.map((d) => (
+        <div key={d.id} className="grid gap-1 rounded-md border px-3 py-2 text-sm">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate">{d.host}</span>
+            <Badge variant={d.verified ? "secondary" : "outline"}>{d.verified ? "Live" : "Waiting for DNS"}</Badge>
           </div>
-          {canWrite && <Button variant="ghost" size="icon" aria-label={`Remove ${s.name}`} onClick={() => remove.mutate(s.name)}><X /></Button>}
+          {!d.verified && <p className="text-muted-foreground text-xs break-all">Add a CNAME record pointing at {d.target}</p>}
+          {canEdit && (
+            <div className="flex gap-2">
+              {!d.verified && <Button variant="outline" size="sm" disabled={verify.isPending} onClick={() => verify.mutate(d.id)}>Check DNS</Button>}
+              <Button variant="ghost" size="sm" onClick={() => remove.mutate(d.id)}>Remove</Button>
+            </div>
+          )}
         </div>
       ))}
-      {canWrite && (
-        <form onSubmit={submit} className="grid gap-2">
-          <Input aria-label="Secret name" placeholder="API_KEY" required className="font-mono text-xs" value={name} onChange={(e) => setName(e.target.value)} />
-          <Input aria-label="Secret value" type="password" autoComplete="off" placeholder="Value" required value={value} onChange={(e) => setValue(e.target.value)} />
-          <div><Button type="submit" variant="outline" size="sm" disabled={save.isPending}>Save secret</Button></div>
+      {canEdit && (
+        <form onSubmit={submit} className="flex gap-2">
+          <Input aria-label="Custom domain" placeholder="shop.example.com" required value={host} onChange={(e) => setHost(e.target.value)} />
+          <Button type="submit" variant="outline" disabled={add.isPending}>Add</Button>
         </form>
       )}
     </div>
   )
 }
 
-function DeploysTab({ base }: { base: string }) {
+function DeploysTab({ base, app, canDeploy, onChanged }: { base: string; app: App; canDeploy: boolean; onChanged: () => void }) {
   const deployments = useQuery({
     queryKey: ["deployments", base],
     queryFn: () => api.get<{ deployments: Deployment[] }>(`${base}/deployments`).then((r) => r.deployments),
     refetchInterval: 3000,
+  })
+  const rollback = useMutation({
+    mutationFn: (revision: number) => api.post<{ status: string }>(`${base}/rollback`, { revision }),
+    onSuccess: (r) => { toast.success(r.status === "requested" ? "Rollback sent for approval" : "Rolling back"); onChanged() },
+    onError: (e) => toast.error(e.message),
   })
   if (deployments.data?.length === 0) return <p className="text-muted-foreground text-sm">No deploys yet.</p>
   return (
@@ -203,11 +273,44 @@ function DeploysTab({ base }: { base: string }) {
           </div>
           <div className="text-muted-foreground mt-1 text-xs">
             {new Date(d.createdAt).toLocaleString()}{d.triggeredByEmail ? `, by ${d.triggeredByEmail}` : ""}
+            {d.message && <span className="text-foreground block truncate" title={d.message}>“{d.message}”</span>}
           </div>
           {d.error && <p className="text-destructive mt-1 text-xs break-words">{d.error}</p>}
+          {canDeploy && d.status === "applied" && d.appRevision !== app.deployedRevision && (
+            <Button variant="outline" size="sm" className="mt-2" disabled={rollback.isPending} onClick={() => rollback.mutate(d.appRevision)}>
+              Roll back to this
+            </Button>
+          )}
         </div>
       ))}
     </div>
+  )
+}
+
+function RepoSettings({ base, repo, canEdit, onSaved }: { base: string; repo: { branch: string; dockerfile: string }; canEdit: boolean; onSaved: () => void }) {
+  const [branch, setBranch] = useState(repo.branch)
+  const [dockerfile, setDockerfile] = useState(repo.dockerfile)
+  const dirty = branch !== repo.branch || dockerfile !== repo.dockerfile
+  const save = useMutation({
+    mutationFn: () => api.put(`${base}/repo`, { branch, dockerfile }),
+    onSuccess: () => { toast.success("Saved. The next build uses these settings."); onSaved() },
+    onError: (e) => toast.error(e.message),
+  })
+  return (
+    <fieldset disabled={!canEdit} className="grid gap-3 rounded-md border p-3">
+      <div className="grid grid-cols-2 gap-3">
+        <div className="grid gap-1">
+          <Label htmlFor="repo-branch">Branch</Label>
+          <Input id="repo-branch" value={branch} onChange={(e) => setBranch(e.target.value)} />
+        </div>
+        <div className="grid gap-1">
+          <Label htmlFor="repo-dockerfile">Dockerfile path</Label>
+          <Input id="repo-dockerfile" placeholder="Dockerfile" value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />
+        </div>
+      </div>
+      <p className="text-muted-foreground text-xs">Relative to the repo root, such as docker/api.Dockerfile. The build context stays the repo root.</p>
+      {canEdit && dirty && <Button size="sm" className="justify-self-start" disabled={save.isPending} onClick={() => save.mutate()}>Save</Button>}
+    </fieldset>
   )
 }
 
@@ -215,7 +318,7 @@ function BuildsTab({ base, canBuild }: { base: string; canBuild: boolean }) {
   const queryClient = useQueryClient()
   const builds = useQuery({
     queryKey: ["builds", base],
-    queryFn: () => api.get<{ builds: Build[]; repo: { repo: string; branch: string } | null }>(`${base}/builds`),
+    queryFn: () => api.get<{ builds: Build[]; repo: { repo: string; branch: string; dockerfile: string } | null }>(`${base}/builds`),
     refetchInterval: 2000,
   })
   const rebuild = useMutation({
@@ -225,8 +328,7 @@ function BuildsTab({ base, canBuild }: { base: string; canBuild: boolean }) {
   })
   return (
     <div className="grid min-w-0 grid-cols-1 gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-muted-foreground truncate text-xs">{builds.data?.repo?.repo}, {builds.data?.repo?.branch}</span>
+      <div className="flex items-center justify-end gap-2">
         {canBuild && <Button variant="outline" size="sm" disabled={rebuild.isPending} onClick={() => rebuild.mutate()}>Build now</Button>}
       </div>
       {builds.data?.builds.length === 0 && <p className="text-muted-foreground text-sm">Waiting for the first commit check.</p>}
@@ -244,22 +346,17 @@ function BuildsTab({ base, canBuild }: { base: string; canBuild: boolean }) {
   )
 }
 
-export function AppInspector({ me, projectId, env, app, onClose, onChanged }: Props) {
+export function AppInspector({ me, projectId, env, app, onClose, onChanged, references = [], tab, onTabChange }: Props) {
   const base = `/projects/${projectId}/environments/${env.id}/apps/${app.id}`
   const [spec, setSpec] = useState(app.spec)
   const canWrite = can(me, "app:write", projectId)
   const canSecrets = can(me, "secret:write", projectId)
-  const dirty = JSON.stringify(spec) !== JSON.stringify(app.spec)
+  const dirty = JSON.stringify({ ...spec, variables: null }) !== JSON.stringify({ ...app.spec, variables: null })
   const undeployed = app.deployedRevision !== app.latestRevision
 
   const save = useMutation({
-    mutationFn: () => api.put(`${base}`, { spec }),
-    onSuccess: () => { toast.success("Saved. Deploy to make it live."); onChanged() },
-    onError: (e) => toast.error(e.message),
-  })
-  const deploy = useMutation({
-    mutationFn: () => api.post(`${base}/deploy`),
-    onSuccess: () => { toast.success("Deploying"); onChanged() },
+    mutationFn: () => api.put(`${base}`, { spec: { ...spec, variables: app.spec.variables } }),
+    onSuccess: () => { toast.success("Saved. Apply it with the other changes from the canvas."); onChanged() },
     onError: (e) => toast.error(e.message),
   })
 
@@ -269,7 +366,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged }: Pr
         <SheetHeader>
           <SheetTitle>{app.name}</SheetTitle>
           <SheetDescription>
-            {app.deployedRevision === null ? "Not deployed yet" : undeployed ? "Has changes that aren't live" : "Live"}
+            {app.deployedRevision === null ? "Not deployed yet" : undeployed ? "Has changes that aren't live" : app.status?.phase === "degraded" ? "Deployed, but not healthy" : "Live"}
           </SheetDescription>
         </SheetHeader>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
@@ -279,20 +376,22 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged }: Pr
           {app.status?.message && (
             <Alert variant="destructive" className="mb-3"><AlertDescription>{app.status.message}</AlertDescription></Alert>
           )}
-          <Tabs defaultValue={app.fromRepo && app.deployedRevision === null ? "builds" : "settings"}>
+          <Tabs value={tab ?? (app.fromRepo && app.deployedRevision === null ? "builds" : "settings")} onValueChange={onTabChange}>
             <TabsList className="flex-wrap">
               <TabsTrigger value="settings">Settings</TabsTrigger>
               <TabsTrigger value="variables">Variables</TabsTrigger>
-              <TabsTrigger value="secrets">Secrets</TabsTrigger>
               <TabsTrigger value="urls">URLs</TabsTrigger>
               <TabsTrigger value="deploys">Deploys</TabsTrigger>
+              {can(me, "app:logs", projectId) && <TabsTrigger value="logs">Logs</TabsTrigger>}
               {app.fromRepo && <TabsTrigger value="builds">Builds</TabsTrigger>}
             </TabsList>
-            <TabsContent value="settings" className="mt-4"><SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} /></TabsContent>
-            <TabsContent value="variables" className="mt-4"><VariablesTab spec={spec} setSpec={setSpec} canWrite={canWrite} /></TabsContent>
-            <TabsContent value="secrets" className="mt-4"><SecretsTab base={base} canWrite={canSecrets} onChanged={onChanged} /></TabsContent>
-            <TabsContent value="urls" className="mt-4"><URLsTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} /></TabsContent>
-            <TabsContent value="deploys" className="mt-4"><DeploysTab base={base} /></TabsContent>
+            <TabsContent value="settings" className="mt-4 grid gap-4">
+              {app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
+              <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} /></TabsContent>
+            <TabsContent value="variables" className="mt-4"><VariablesTab base={base} spec={app.spec} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
+            <TabsContent value="urls" className="mt-4"><div className="grid gap-4"><URLsTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} /><DomainsSection base={base} canEdit={can(me, "domain:custom", projectId)} /></div></TabsContent>
+            <TabsContent value="deploys" className="mt-4"><DeploysTab base={base} app={app} canDeploy={can(me, "app:deploy", projectId)} onChanged={onChanged} /></TabsContent>
+            <TabsContent value="logs" className="mt-4"><LogsTab base={base} /></TabsContent>
             {app.fromRepo && <TabsContent value="builds" className="mt-4"><BuildsTab base={base} canBuild={can(me, "app:deploy", projectId)} /></TabsContent>}
           </Tabs>
         </div>
@@ -308,11 +407,6 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged }: Pr
           )}
           <div className="ml-auto flex gap-2">
             {canWrite && <Button variant="outline" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>Save</Button>}
-            {can(me, "app:deploy", projectId) && (
-              <Button disabled={dirty || deploy.isPending || (!undeployed && app.deployStatus !== "failed") || (app.fromRepo && app.deployedRevision === null)} onClick={() => deploy.mutate()}>
-                <Rocket /> Deploy
-              </Button>
-            )}
           </div>
         </div>
       </SheetContent>

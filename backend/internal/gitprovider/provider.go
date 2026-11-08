@@ -3,30 +3,56 @@ package gitprovider
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 )
 
-// ErrNotFound means the repo, branch, or file doesn't exist.
+// ErrNotFound means the repo, branch, or file doesn't exist, or the token can't see it.
 var ErrNotFound = errors.New("not found")
+
+// ErrUnauthorized means the server rejected the token.
+var ErrUnauthorized = errors.New("the server rejected the access token")
+
+// ServerInfo is what a connection test learns about the server.
+type ServerInfo struct {
+	Product string `json:"product"`
+	Version string `json:"version"`
+}
+
+// RepoInfo is what ek8s needs to know about one repository.
+type RepoInfo struct {
+	DefaultBranch string `json:"defaultBranch"`
+	CloneURL      string `json:"cloneUrl"`
+}
 
 // Provider is what ek8s needs from a Git server.
 type Provider interface {
+	// Check proves the server answers and accepts the token.
+	Check(ctx context.Context) (ServerInfo, error)
+	Repo(ctx context.Context, repo string) (RepoInfo, error)
 	LatestCommit(ctx context.Context, repo, branch string) (string, error)
 	HasFile(ctx context.Context, repo, branch, path string) (bool, error)
-	CloneURL(repo string) string
 	GitUsername() string
 }
 
-// New returns the provider for a stored connection.
-func New(kind, baseURL, token string) (Provider, error) {
+// New returns the provider for a stored connection. skipTLSVerify accepts any server
+// certificate, for servers with self-signed ones.
+func New(kind, baseURL, token string, skipTLSVerify bool) (Provider, error) {
 	base := strings.TrimRight(baseURL, "/")
-	c := client{token: token, http: &http.Client{Timeout: 15 * time.Second}}
+	httpClient := &http.Client{Timeout: 15 * time.Second}
+	if skipTLSVerify {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // Chosen per connection by its owner, and audited.
+		httpClient.Transport = transport
+	}
+	c := client{token: token, http: httpClient}
 	switch kind {
 	case "bitbucket_dc":
 		return &bitbucket{client: c, base: base}, nil
@@ -41,27 +67,60 @@ type client struct {
 	http  *http.Client
 }
 
+// get calls the server and decodes JSON. Error bodies are read so that the server's own
+// message reaches the person, such as which permission a token lacks.
 func (c client) get(ctx context.Context, target string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
-	switch {
-	case res.StatusCode == http.StatusNotFound:
-		return ErrNotFound
-	case res.StatusCode >= 300:
-		return fmt.Errorf("git server returned status %d", res.StatusCode)
+	if res.StatusCode >= 300 {
+		detail := serverMessage(res.Body)
+		switch res.StatusCode {
+		case http.StatusUnauthorized:
+			return withDetail(ErrUnauthorized, detail)
+		case http.StatusNotFound:
+			return withDetail(ErrNotFound, detail)
+		}
+		return withDetail(fmt.Errorf("the git server returned status %d", res.StatusCode), detail)
 	}
 	if out == nil {
 		return nil
 	}
 	return json.NewDecoder(res.Body).Decode(out)
+}
+
+// serverMessage reads Bitbucket's RestErrors and GitHub's {"message"} shapes.
+func serverMessage(body io.Reader) string {
+	var out struct {
+		Message string `json:"message"`
+		Errors  []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.NewDecoder(io.LimitReader(body, 64*1024)).Decode(&out); err != nil {
+		return ""
+	}
+	if len(out.Errors) > 0 {
+		return out.Errors[0].Message
+	}
+	return out.Message
+}
+
+func withDetail(err error, detail string) error {
+	if detail == "" {
+		return err
+	}
+	return fmt.Errorf("%w: %s", err, detail)
 }
 
 func splitRepo(repo string) (string, string, error) {
@@ -72,22 +131,84 @@ func splitRepo(repo string) (string, string, error) {
 	return url.PathEscape(owner), url.PathEscape(name), nil
 }
 
-// bitbucket speaks the Bitbucket Data Center REST API, using an HTTP access token.
+// escapePath escapes each segment of a file path but keeps its slashes.
+func escapePath(path string) string {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
+}
+
+// bitbucket follows the Bitbucket Data Center 9.4 REST API (/rest/api/latest). HTTP access
+// tokens are sent as Bearer tokens, as Atlassian documents for them; the published
+// OpenAPI file only declares Basic auth.
 type bitbucket struct {
 	client
 	base string
 }
 
-func (b *bitbucket) repoURL(repo string) (string, error) {
+func (b *bitbucket) api(path string) string { return b.base + "/rest/api/latest" + path }
+
+func (b *bitbucket) repoPath(repo string) (string, error) {
 	p, r, err := splitRepo(repo)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s/rest/api/1.0/projects/%s/repos/%s", b.base, p, r), nil
+	return fmt.Sprintf("/projects/%s/repos/%s", p, r), nil
+}
+
+func (b *bitbucket) Check(ctx context.Context) (ServerInfo, error) {
+	var props struct {
+		DisplayName string `json:"displayName"`
+		Version     string `json:"version"`
+	}
+	// Application properties answer without credentials, so they prove the address only.
+	if err := b.get(ctx, b.api("/application-properties"), &props); err != nil {
+		return ServerInfo{}, err
+	}
+	// Listing projects rejects a bad token with 401, and answers with whatever the token
+	// may see, which can be nothing for a token scoped to one repository.
+	if err := b.get(ctx, b.api("/projects?limit=1"), nil); err != nil {
+		return ServerInfo{}, err
+	}
+	return ServerInfo{Product: props.DisplayName, Version: props.Version}, nil
+}
+
+func (b *bitbucket) Repo(ctx context.Context, repo string) (RepoInfo, error) {
+	path, err := b.repoPath(repo)
+	if err != nil {
+		return RepoInfo{}, err
+	}
+	var r struct {
+		Links struct {
+			Clone []struct {
+				Href string `json:"href"`
+				Name string `json:"name"`
+			} `json:"clone"`
+		} `json:"links"`
+	}
+	if err := b.get(ctx, b.api(path), &r); err != nil {
+		return RepoInfo{}, err
+	}
+	info := RepoInfo{CloneURL: b.base + "/scm/" + strings.ToLower(repo) + ".git"}
+	for _, l := range r.Links.Clone {
+		if l.Name == "http" || l.Name == "https" {
+			info.CloneURL = l.Href
+		}
+	}
+	var ref struct {
+		DisplayID string `json:"displayId"`
+	}
+	if err := b.get(ctx, b.api(path+"/default-branch"), &ref); err != nil && !errors.Is(err, ErrNotFound) {
+		return RepoInfo{}, err
+	}
+	info.DefaultBranch = ref.DisplayID
+	return info, nil
 }
 
 func (b *bitbucket) LatestCommit(ctx context.Context, repo, branch string) (string, error) {
-	u, err := b.repoURL(repo)
+	path, err := b.repoPath(repo)
 	if err != nil {
 		return "", err
 	}
@@ -97,7 +218,7 @@ func (b *bitbucket) LatestCommit(ctx context.Context, repo, branch string) (stri
 		} `json:"values"`
 	}
 	q := url.Values{"until": {"refs/heads/" + branch}, "limit": {"1"}}
-	if err := b.get(ctx, u+"/commits?"+q.Encode(), &out); err != nil {
+	if err := b.get(ctx, b.api(path+"/commits?"+q.Encode()), &out); err != nil {
 		return "", err
 	}
 	if len(out.Values) == 0 {
@@ -106,20 +227,24 @@ func (b *bitbucket) LatestCommit(ctx context.Context, repo, branch string) (stri
 	return out.Values[0].ID, nil
 }
 
-func (b *bitbucket) HasFile(ctx context.Context, repo, branch, path string) (bool, error) {
-	u, err := b.repoURL(repo)
+func (b *bitbucket) HasFile(ctx context.Context, repo, branch, file string) (bool, error) {
+	path, err := b.repoPath(repo)
 	if err != nil {
 		return false, err
 	}
-	err = b.get(ctx, u+"/browse/"+strings.TrimLeft(path, "/")+"?"+url.Values{"at": {"refs/heads/" + branch}}.Encode(), nil)
+	// type=true returns only the entry's type, so the file isn't downloaded.
+	q := url.Values{"at": {"refs/heads/" + branch}, "type": {"true"}}
+	var out struct {
+		Type string `json:"type"`
+	}
+	err = b.get(ctx, b.api(path+"/browse/"+escapePath(file)+"?"+q.Encode()), &out)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
-	return err == nil, err
-}
-
-func (b *bitbucket) CloneURL(repo string) string {
-	return b.base + "/scm/" + strings.ToLower(repo) + ".git"
+	if err != nil {
+		return false, err
+	}
+	return out.Type == "" || out.Type == "FILE", nil
 }
 
 func (b *bitbucket) GitUsername() string { return "x-token-auth" }
@@ -128,6 +253,28 @@ func (b *bitbucket) GitUsername() string { return "x-token-auth" }
 type github struct {
 	client
 	api string
+}
+
+func (g *github) Check(ctx context.Context) (ServerInfo, error) {
+	if err := g.get(ctx, g.api+"/user", nil); err != nil {
+		return ServerInfo{}, err
+	}
+	return ServerInfo{Product: "GitHub"}, nil
+}
+
+func (g *github) Repo(ctx context.Context, repo string) (RepoInfo, error) {
+	o, r, err := splitRepo(repo)
+	if err != nil {
+		return RepoInfo{}, err
+	}
+	var out struct {
+		DefaultBranch string `json:"default_branch"`
+		CloneURL      string `json:"clone_url"`
+	}
+	if err := g.get(ctx, fmt.Sprintf("%s/repos/%s/%s", g.api, o, r), &out); err != nil {
+		return RepoInfo{}, err
+	}
+	return RepoInfo{DefaultBranch: out.DefaultBranch, CloneURL: out.CloneURL}, nil
 }
 
 func (g *github) LatestCommit(ctx context.Context, repo, branch string) (string, error) {
@@ -149,16 +296,68 @@ func (g *github) HasFile(ctx context.Context, repo, branch, path string) (bool, 
 	if err != nil {
 		return false, err
 	}
-	err = g.get(ctx, fmt.Sprintf("%s/repos/%s/%s/contents/%s?ref=%s", g.api, o, r, strings.TrimLeft(path, "/"), url.QueryEscape(branch)), nil)
+	err = g.get(ctx, fmt.Sprintf("%s/repos/%s/%s/contents/%s?ref=%s", g.api, o, r, escapePath(path), url.QueryEscape(branch)), nil)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
 	return err == nil, err
 }
 
-func (g *github) CloneURL(repo string) string {
-	host := strings.Replace(g.api, "://api.", "://", 1)
-	return host + "/" + repo + ".git"
+func (g *github) GitUsername() string { return "x-access-token" }
+
+// RepoFromURL turns a clone or browser URL into the PROJECT/name form the APIs use. The
+// host must be the connection's own server, so a URL can't point a token elsewhere.
+func RepoFromURL(kind, baseURL, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	base, err := url.Parse(strings.TrimRight(baseURL, "/"))
+	if err != nil {
+		return "", err
+	}
+	var host, path string
+	if strings.HasPrefix(raw, "git@") && !strings.Contains(raw, "://") {
+		// scp-style: git@host:owner/repo.git
+		rest := strings.TrimPrefix(raw, "git@")
+		h, p, ok := strings.Cut(rest, ":")
+		if !ok {
+			return "", errors.New("that isn't a clone URL")
+		}
+		host, path = h, p
+	} else {
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" {
+			return "", errors.New("paste the repo's clone URL, such as https://bitbucket.example.com/scm/PROJECT/app.git")
+		}
+		host, path = u.Hostname(), u.Path
+	}
+	if !strings.EqualFold(host, base.Hostname()) && !(kind == "github" && strings.EqualFold("api."+host, base.Hostname())) {
+		return "", fmt.Errorf("that URL isn't on %s", base.Hostname())
+	}
+	// Bitbucket may live under a context path, such as /bitbucket.
+	path = strings.TrimPrefix(path, strings.TrimRight(base.Path, "/"))
+	parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' })
+	trim := func(s string) string { return strings.TrimSuffix(s, ".git") }
+	switch {
+	case kind == "bitbucket_dc" && len(parts) >= 4 && parts[0] == "projects" && parts[2] == "repos":
+		return parts[1] + "/" + parts[3], nil // Browser URL
+	case kind == "bitbucket_dc" && len(parts) == 3 && parts[0] == "scm":
+		return parts[1] + "/" + trim(parts[2]), nil // HTTP clone URL
+	case len(parts) == 2:
+		return parts[0] + "/" + trim(parts[1]), nil // SSH clone URL, or GitHub
+	}
+	return "", errors.New("that doesn't look like a repo URL")
 }
 
-func (g *github) GitUsername() string { return "x-access-token" }
+// WebURL is the repo's address as people know it, worked out without calling the server.
+func WebURL(kind, baseURL, repo string) string {
+	base := strings.TrimRight(baseURL, "/")
+	switch kind {
+	case "bitbucket_dc":
+		return base + "/scm/" + strings.ToLower(repo) + ".git"
+	case "github":
+		if u, err := url.Parse(base); err == nil && strings.HasPrefix(u.Host, "api.") {
+			return u.Scheme + "://" + strings.TrimPrefix(u.Host, "api.") + "/" + repo
+		}
+		return strings.TrimSuffix(base, "/api/v3") + "/" + repo
+	}
+	return repo
+}

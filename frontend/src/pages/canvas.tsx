@@ -4,13 +4,15 @@ import {
   useReactFlow, type Connection as FlowConnection, type Edge, type FinalConnectionState, type Node, type NodeProps,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ArrowLeft, Box, Globe, Plus, Rocket, Search, Trash2 } from "lucide-react"
+import { ArrowLeft, Box, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Rocket, Search, Settings2, Trash2 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams } from "react-router-dom"
 import { toast } from "sonner"
 
 import { AppInspector } from "@/components/app-inspector"
-import { CreateAppDialog } from "@/components/create-app-dialog"
+import { ChangesBar, ChangesDialog, countChanges, useChanges } from "@/components/changes"
+import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { ConfirmDialog } from "@/components/name-dialog"
 import { EmptyState, ErrorNotice } from "@/components/page"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -20,14 +22,15 @@ import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, Comma
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type Cluster, type Connection, type Environment, type Me, type Positions, type Project } from "@/lib/api"
+import { api, type App, type Cluster, type Connection, type DeployRequest, type Environment, type Me, type Positions, type Project } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
-type AppNodeData = { app: App }
+type AppNodeData = { app: App; changeCount?: number }
 type URLNodeData = { url: string }
 
 const ringColor = (app: App) => {
@@ -47,31 +50,43 @@ function statusLine(app: App) {
 }
 
 function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
-  const { app } = data
+  const { app, changeCount = 0 } = data
   const desired = app.status?.desired ?? app.spec.instances.min
   const ready = app.status?.ready ?? 0
-  const changed = app.deployedRevision !== null && app.latestRevision !== app.deployedRevision
+  const changed = changeCount > 0
   const rolling = app.deployedRevision !== null && (app.deployStatus === "pending" || app.status?.phase === "progressing")
   return (
     <div className={cn(
       "group bg-card text-card-foreground relative w-60 rounded-xl border-2 p-3 shadow-sm transition-[box-shadow,border-color] duration-200",
-      ringColor(app), selected && "ring-ring ring-2 ring-offset-2 ring-offset-background",
+      changed ? "border-violet-500/70" : ringColor(app), selected && "ring-ring ring-2 ring-offset-2 ring-offset-background",
     )}>
+      {changed && (
+        <span className="absolute -top-2.5 right-3 rounded border border-violet-500/40 bg-violet-100 px-1.5 py-px text-[10px] font-medium text-violet-700 dark:bg-violet-950 dark:text-violet-300">
+          {app.deployedRevision === null ? "New" : "Edited"}
+        </span>
+      )}
       {rolling && <span aria-hidden className="pointer-events-none absolute -inset-1 animate-pulse rounded-2xl border-2 border-amber-500/60 motion-reduce:animate-none" />}
       <Handle type="source" position={Position.Right} className="!bg-primary !size-3 opacity-0 transition-opacity duration-150 group-hover:opacity-100" />
       <Handle type="target" position={Position.Left} className="!bg-primary !size-3 opacity-0 transition-opacity duration-150 group-hover:opacity-100" />
       <div className="flex items-center gap-2">
         <Box className="text-muted-foreground size-4 shrink-0" />
         <span className="truncate font-medium">{app.name}</span>
-        {changed && <span title="Has changes to deploy" className="ml-auto size-2 shrink-0 rounded-full bg-amber-500" />}
       </div>
-      <p className="text-muted-foreground mt-1 truncate font-mono text-xs">{app.fromRepo ? "Built from a repo" : app.spec.image}</p>
+      <p className="text-muted-foreground mt-1 truncate font-mono text-xs" title={app.source ? `${app.source.url} @ ${app.source.branch}` : app.spec.image}>
+        {app.source ? <>{app.source.url.replace(/^https?:\/\//, "")} <span className="text-foreground/70">@ {app.source.branch}</span></> : app.fromRepo ? "Built from a repo" : app.spec.image}
+      </p>
       <div className="mt-2 flex items-center gap-1" aria-label={`${ready} of ${desired} instances ready`}>
         {Array.from({ length: Math.min(desired, 12) }, (_, i) => (
           <span key={i} className={cn("size-2 rounded-full transition-colors duration-300", i < ready ? "bg-emerald-500" : "bg-muted-foreground/30")} />
         ))}
       </div>
-      <p className="text-muted-foreground mt-2 line-clamp-2 text-xs">{statusLine(app)}</p>
+      {changed ? (
+        <p className="mt-2 flex items-center gap-1.5 text-xs text-violet-600 dark:text-violet-400">
+          <CircleAlert className="size-3.5" /> {changeCount} {changeCount === 1 ? "change" : "changes"} to apply
+        </p>
+      ) : (
+        <p className="text-muted-foreground mt-2 line-clamp-2 text-xs">{statusLine(app)}</p>
+      )}
     </div>
   )
 }
@@ -88,13 +103,13 @@ function URLNode({ data }: NodeProps<Node<URLNodeData>>) {
 
 const nodeTypes = { app: AppNode, url: URLNode }
 
-function layoutFor(apps: App[], connections: Connection[], positions: Positions) {
+function layoutFor(apps: App[], connections: Connection[], positions: Positions, changeCounts: Record<string, number> = {}) {
   const nodes: Node[] = []
   const edges: Edge[] = []
   apps.forEach((app, i) => {
     const saved = positions[app.id]
     const pos = saved ?? { x: 360 + (i % 3) * 300, y: 80 + Math.floor(i / 3) * 200 }
-    nodes.push({ id: app.id, type: "app", position: pos, data: { app } })
+    nodes.push({ id: app.id, type: "app", position: pos, data: { app, changeCount: changeCounts[app.id] ?? 0 } })
     app.spec.publicUrls.forEach((url, j) => {
       const id = `url:${url}`
       nodes.push({ id, type: "url", position: positions[id] ?? { x: pos.x - 300, y: pos.y + j * 44 }, data: { url }, selectable: false })
@@ -113,12 +128,26 @@ function layoutFor(apps: App[], connections: Connection[], positions: Positions)
   return { nodes, edges }
 }
 
+const refPattern = /\$\{\{/
+
+// referencesFor lists what an app can reference: other apps' plain variables (not ones
+// that are references themselves) and secret names.
+function referencesFor(apps: App[], secretNames: Record<string, string[]>, self: string): string[] {
+  const out: string[] = []
+  for (const a of apps) {
+    if (a.id === self) continue
+    for (const [k, v] of Object.entries(a.spec.variables)) if (!refPattern.test(v)) out.push(`${a.name}.${k}`)
+    for (const k of secretNames[a.id] ?? []) out.push(`${a.name}.${k}`)
+  }
+  return out.sort()
+}
+
 function useApps(projectId: string, envId: string | undefined) {
   return useQuery({
     queryKey: ["apps", envId],
     enabled: !!envId,
-    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; connections: Connection[]; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
-      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id) })) })),
+    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, { url: string; branch: string; dockerfile: string }>; secretNames?: Record<string, string[]>; connections: Connection[]; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
+      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id] })) })),
     refetchInterval: 15_000, // A safety net; live events do the real work.
   })
 }
@@ -140,54 +169,25 @@ function useLiveEvents(projectId: string, envId: string) {
   }, [projectId, envId, queryClient])
 }
 
-function pendingChanges(apps: App[], connections: Connection[]) {
-  const out: string[] = []
-  for (const a of apps) {
-    if (a.deployedRevision === null && a.fromRepo) continue // Deploys itself after its first build
-    if (a.deployedRevision === null) out.push(`${a.name} will start`)
-    else if (a.latestRevision !== a.deployedRevision) out.push(`${a.name} has new settings`)
-  }
-  for (const c of connections) {
-    if (c.state === "added") out.push(`${c.fromName} can now call ${c.toName}`)
-    if (c.state === "removing") out.push(`${c.fromName} can no longer call ${c.toName}`)
-  }
-  return out
-}
+type Requests = { requests: DeployRequest[]; requireApproval: boolean; allowSelfApproval: boolean }
 
-function ReviewDialog({ open, onOpenChange, changes, base, onDeployed }: {
-  open: boolean; onOpenChange: (v: boolean) => void; changes: string[]; base: string; onDeployed: () => void
-}) {
-  const deploy = useMutation({
-    mutationFn: () => api.post(`${base}/deploy`),
-    onSuccess: () => { onOpenChange(false); onDeployed() },
+function useRequests(base: string | undefined) {
+  return useQuery({
+    queryKey: ["requests", base], enabled: !!base, refetchInterval: 5000,
+    queryFn: () => api.get<Requests>(`${base}/requests`),
   })
-  return (
-    <Dialog open={open} onOpenChange={(v) => { onOpenChange(v); deploy.reset() }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Review changes</DialogTitle>
-          <DialogDescription>These go live together when you deploy.</DialogDescription>
-        </DialogHeader>
-        {deploy.error && <Alert variant="destructive"><AlertDescription>{deploy.error.message}</AlertDescription></Alert>}
-        <ul className="grid gap-2 text-sm">
-          {changes.map((c) => <li key={c} className="rounded-md border px-3 py-2">{c}</li>)}
-        </ul>
-        <DialogFooter>
-          <Button disabled={deploy.isPending || changes.length === 0} onClick={() => deploy.mutate()}><Rocket /> Deploy</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
 }
 
 function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
-  me: Me; projectId: string; env: Environment; onCreate: (connectFrom?: string) => void
+  me: Me; projectId: string; env: Environment; onCreate: (connectFrom?: string, step?: CreateStep) => void
   selectedId: string | null; setSelectedId: (id: string | null) => void
 }) {
   const queryClient = useQueryClient()
   const base = `/projects/${projectId}/environments/${env.id}`
   const { fitView } = useReactFlow()
   const data = useApps(projectId, env.id)
+  const [inspectorTab, setInspectorTab] = useState<string | undefined>(undefined)
+  useEffect(() => setInspectorTab(undefined), [selectedId])
   useLiveEvents(projectId, env.id)
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
@@ -195,8 +195,10 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   const fitted = useRef(false)
   const dark = document.documentElement.classList.contains("dark")
 
+  const changes = useChanges(base, data.dataUpdatedAt)
   const layout = useMemo(
-    () => layoutFor(data.data?.apps ?? [], data.data?.connections ?? [], data.data?.positions ?? {}), [data.data],
+    () => layoutFor(data.data?.apps ?? [], data.data?.connections ?? [], data.data?.positions ?? {}, countChanges(changes.data).byApp),
+    [data.data, changes.data],
   )
 
   // Refresh node contents from the server without moving anything someone just dragged.
@@ -255,14 +257,32 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   const apps = data.data?.apps ?? []
   const selected = apps.find((a) => a.id === selectedId) ?? null
   const canWrite = can(me, "app:write", projectId)
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
 
   return (
     <div className="relative min-h-0 flex-1">
+      <DropdownMenu open={menuAt !== null} onOpenChange={(v) => !v && setMenuAt(null)} modal={false}>
+        <DropdownMenuTrigger asChild>
+          <span aria-hidden className="pointer-events-none absolute size-0" style={{ left: menuAt?.x ?? 0, top: menuAt?.y ?? 0 }} />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="w-52">
+          <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">New app</DropdownMenuLabel>
+          <DropdownMenuItem onSelect={() => onCreate(undefined, "repo")}><GitBranch /> From a repo</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => onCreate(undefined, "image")}><Package /> From an image</DropdownMenuItem>
+          <DropdownMenuItem disabled><LayoutTemplate /> From a template <span className="ml-auto text-[10px]">Soon</span></DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <ReactFlow
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
         onConnect={connect} onConnectEnd={onConnectEnd} onEdgesDelete={removeEdges}
         isValidConnection={(c) => c.source !== c.target && !c.source.startsWith("url:")}
         onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => n.type === "app" && setSelectedId(n.id)}
+        onPaneContextMenu={(e) => {
+          if (!canWrite) return
+          e.preventDefault()
+          const box = (e.currentTarget as HTMLElement).closest(".react-flow")?.getBoundingClientRect()
+          setMenuAt({ x: e.clientX - (box?.left ?? 0), y: e.clientY - (box?.top ?? 0) })
+        }}
         onPaneClick={() => setSelectedId(null)} nodesConnectable={canWrite} edgesFocusable={canWrite} zoomOnDoubleClick={false}
         deleteKeyCode={canWrite ? ["Backspace", "Delete"] : null}
         onDoubleClick={(e) => { if (canWrite && (e.target as HTMLElement).classList.contains("react-flow__pane")) onCreate() }}
@@ -288,6 +308,8 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
         <AppInspector
           key={`${selected.id}:${selected.latestRevision}`}
           me={me} projectId={projectId} env={env} app={selected}
+          references={referencesFor(data.data?.apps ?? [], data.data?.secretNames ?? {}, selected.id)}
+          tab={inspectorTab} onTabChange={setInspectorTab}
           onClose={() => setSelectedId(null)}
           onChanged={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })}
         />
@@ -296,9 +318,43 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   )
 }
 
-function NewEnvironmentDialog({ projectId, onCreated }: { projectId: string; onCreated: (id: string) => void }) {
+function ApprovalSettings({ base, requests }: { base: string; requests: Requests }) {
   const queryClient = useQueryClient()
-  const [open, setOpen] = useState(false)
+  const save = useMutation({
+    mutationFn: (v: { requireApproval: boolean; allowSelfApproval: boolean }) => api.put(`${base}/approval`, v),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["requests", base] }),
+    onError: (e) => toast.error(e.message),
+  })
+  return (
+    <Dialog>
+      <DialogTrigger asChild><Button variant="ghost" size="icon" aria-label="Environment settings"><Settings2 /></Button></DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Environment settings</DialogTitle>
+          <DialogDescription>Control how changes reach this environment.</DialogDescription>
+        </DialogHeader>
+        <div className="flex items-center gap-3">
+          <Switch id="req-approval" checked={requests.requireApproval}
+            onCheckedChange={(v) => save.mutate({ requireApproval: v, allowSelfApproval: requests.allowSelfApproval })} />
+          <Label htmlFor="req-approval">Require deploy approval</Label>
+        </div>
+        <div className="flex items-center gap-3">
+          <Switch id="self-approval" checked={requests.allowSelfApproval} disabled={!requests.requireApproval}
+            onCheckedChange={(v) => save.mutate({ requireApproval: requests.requireApproval, allowSelfApproval: v })} />
+          <Label htmlFor="self-approval">Let people approve their own deploys</Label>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenChange }: {
+  projectId: string; onCreated: (id: string) => void; open?: boolean; onOpenChange?: (v: boolean) => void
+}) {
+  const queryClient = useQueryClient()
+  const [own, setOwn] = useState(false)
+  const open = controlled ?? own
+  const setOpen = onOpenChange ?? setOwn
   const [name, setName] = useState("")
   const [clusterId, setClusterId] = useState("")
   const clusters = useQuery({
@@ -320,7 +376,7 @@ function NewEnvironmentDialog({ projectId, onCreated }: { projectId: string; onC
   }
   return (
     <Dialog open={open} onOpenChange={(v) => { setOpen(v); save.reset() }}>
-      <DialogTrigger asChild><Button variant="outline" size="sm"><Plus /> Environment</Button></DialogTrigger>
+      {controlled === undefined && <DialogTrigger asChild><Button variant="outline" size="sm"><Plus /> New environment</Button></DialogTrigger>}
       <DialogContent>
         <form onSubmit={submit} className="grid gap-4">
           <DialogHeader>
@@ -348,11 +404,15 @@ function NewEnvironmentDialog({ projectId, onCreated }: { projectId: string; onC
   )
 }
 
+const NEW_ENV = "__new_environment__"
+
 export function CanvasPage({ me }: { me: Me }) {
   const { projectId = "" } = useParams()
   const queryClient = useQueryClient()
   const [chosen, setChosen] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const [creatingEnv, setCreatingEnv] = useState(false)
+  const [createStep, setCreateStep] = useState<CreateStep>("source")
   const [connectFrom, setConnectFrom] = useState<string | undefined>()
   const [reviewing, setReviewing] = useState(false)
   const [palette, setPalette] = useState(false)
@@ -372,9 +432,13 @@ export function CanvasPage({ me }: { me: Me }) {
   const canWrite = can(me, "app:write", projectId)
   const apps = useApps(projectId, env?.id)
   const appCount = apps.data?.apps.length
-  const changes = useMemo(() => pendingChanges(apps.data?.apps ?? [], apps.data?.connections ?? []), [apps.data])
+  const changes = useChanges(env ? `/projects/${projectId}/environments/${env.id}` : undefined, apps.dataUpdatedAt)
+  const changeTotal = countChanges(changes.data).total
   const canDeploy = can(me, "app:deploy", projectId)
-  const startCreate = useCallback((from?: string) => { setConnectFrom(from); setCreating(true) }, [])
+  const envBase = env ? `/projects/${projectId}/environments/${env.id}` : undefined
+  const requests = useRequests(envBase)
+  const waiting = requests.data?.requests.length ?? 0
+  const startCreate = useCallback((from?: string, step: CreateStep = "source") => { setConnectFrom(from); setCreateStep(step); setCreating(true) }, [])
 
   async function deleteEnvironment() {
     await api.delete(`/projects/${projectId}/environments/${env?.id}`)
@@ -406,10 +470,19 @@ export function CanvasPage({ me }: { me: Me }) {
         <Button variant="ghost" size="icon" asChild aria-label="All projects"><Link to="/projects"><ArrowLeft /></Link></Button>
         <h1 className="font-semibold tracking-tight">{project?.name ?? "Project"}</h1>
         {envs.data && envs.data.length > 0 && (
-          <Select value={env?.id ?? ""} onValueChange={setChosen}>
+          <Select value={env?.id ?? ""} onValueChange={(v) => (v === NEW_ENV ? setCreatingEnv(true) : setChosen(v))}>
             <SelectTrigger size="sm" className="w-40" aria-label="Environment"><SelectValue /></SelectTrigger>
             <SelectContent>
-              {envs.data.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
+              <SelectGroup>
+                <SelectLabel>Environments</SelectLabel>
+                {envs.data.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
+              </SelectGroup>
+              {canEnv && (
+                <>
+                  <SelectSeparator />
+                  <SelectItem value={NEW_ENV} className="text-muted-foreground"><Plus className="text-violet-500" /> New environment</SelectItem>
+                </>
+              )}
             </SelectContent>
           </Select>
         )}
@@ -428,16 +501,16 @@ export function CanvasPage({ me }: { me: Me }) {
             </span>
           )
         )}
+        {envBase && requests.data && can(me, "environment:manage", projectId) && <ApprovalSettings base={envBase} requests={requests.data} />}
         {env && !env.connected && <Badge variant="destructive">Unreachable, deploys will wait</Badge>}
         <div className="ml-auto flex gap-2">
-          {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={setChosen} />}
+          {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={setChosen} open={creatingEnv} onOpenChange={setCreatingEnv} />}
           <Button variant="ghost" size="sm" onClick={() => setPalette(true)} aria-label="Search">
             <Search /> <kbd className="text-muted-foreground text-xs">⌘K</kbd>
           </Button>
-          {env && canWrite && <Button variant="outline" size="sm" onClick={() => startCreate()}><Plus /> New app</Button>}
-          {env && canDeploy && changes.length > 0 && (
-            <Button size="sm" onClick={() => setReviewing(true)}>
-              <Rocket /> {changes.length} {changes.length === 1 ? "change" : "changes"}
+          {env && waiting > 0 && (
+            <Button size="sm" variant="outline" onClick={() => setReviewing(true)}>
+              <Rocket /> {waiting} to approve
             </Button>
           )}
         </div>
@@ -454,13 +527,18 @@ export function CanvasPage({ me }: { me: Me }) {
         </div>
       )}
       {env && (
-        <ReactFlowProvider key={env.id}>
-          <Canvas me={me} projectId={projectId} env={env} onCreate={startCreate} selectedId={selectedId} setSelectedId={setSelectedId} />
-        </ReactFlowProvider>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <ReactFlowProvider key={env.id}>
+            <Canvas me={me} projectId={projectId} env={env} onCreate={startCreate} selectedId={selectedId} setSelectedId={setSelectedId} />
+          </ReactFlowProvider>
+          <ChangesBar base={`/projects/${projectId}/environments/${env.id}`} changes={changes.data} canDeploy={canDeploy} canWrite={canWrite}
+            requireApproval={!!requests.data?.requireApproval} onDetails={() => setReviewing(true)}
+            onChanged={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })} />
+        </div>
       )}
       {env && (
         <CreateAppDialog
-          open={creating} onOpenChange={setCreating} projectId={projectId} env={env}
+          open={creating} onOpenChange={setCreating} projectId={projectId} env={env} initialStep={createStep}
           onCreated={async (appId) => {
             if (connectFrom) await api.post(`/projects/${projectId}/environments/${env.id}/connections`, { from: connectFrom, to: appId })
             setConnectFrom(undefined)
@@ -469,10 +547,10 @@ export function CanvasPage({ me }: { me: Me }) {
         />
       )}
       {env && (
-        <ReviewDialog
-          open={reviewing} onOpenChange={setReviewing} changes={changes}
-          base={`/projects/${projectId}/environments/${env.id}`}
-          onDeployed={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })}
+        <ChangesDialog
+          open={reviewing} onOpenChange={setReviewing} changes={changes.data} base={`/projects/${projectId}/environments/${env.id}`}
+          me={me} canDeploy={canDeploy} canWrite={canWrite} canApprove={can(me, "app:approve", projectId)} requests={requests.data}
+          onChanged={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })}
         />
       )}
       <CommandDialog open={palette} onOpenChange={setPalette}>
@@ -482,7 +560,7 @@ export function CanvasPage({ me }: { me: Me }) {
           <CommandEmpty>Nothing matches.</CommandEmpty>
           <CommandGroup heading="Actions">
             {env && canWrite && <CommandItem onSelect={() => { setPalette(false); startCreate() }}>New app</CommandItem>}
-            {canDeploy && changes.length > 0 && <CommandItem onSelect={() => { setPalette(false); setReviewing(true) }}>Review changes</CommandItem>}
+            {changeTotal > 0 && <CommandItem onSelect={() => { setPalette(false); setReviewing(true) }}>Review changes</CommandItem>}
           </CommandGroup>
           <CommandGroup heading="Apps">
             {apps.data?.apps.map((a) => (

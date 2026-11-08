@@ -100,7 +100,7 @@ func (q *Queries) CreateBundle(ctx context.Context, arg CreateBundleParams) (Bun
 }
 
 const createDeployment = `-- name: CreateDeployment :one
-INSERT INTO deployments (app_id, app_revision, bundle_id, triggered_by) VALUES ($1, $2, $3, $4) RETURNING id, app_id, app_revision, bundle_id, status, error, triggered_by, created_at, finished_at
+INSERT INTO deployments (app_id, app_revision, bundle_id, triggered_by, message) VALUES ($1, $2, $3, $4, $5) RETURNING id, app_id, app_revision, bundle_id, status, error, triggered_by, created_at, finished_at, approved_by, message
 `
 
 type CreateDeploymentParams struct {
@@ -108,6 +108,7 @@ type CreateDeploymentParams struct {
 	AppRevision int32      `json:"appRevision"`
 	BundleID    uuid.UUID  `json:"bundleId"`
 	TriggeredBy *uuid.UUID `json:"triggeredBy"`
+	Message     string     `json:"message"`
 }
 
 func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentParams) (Deployment, error) {
@@ -116,6 +117,7 @@ func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentPara
 		arg.AppRevision,
 		arg.BundleID,
 		arg.TriggeredBy,
+		arg.Message,
 	)
 	var i Deployment
 	err := row.Scan(
@@ -128,12 +130,14 @@ func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentPara
 		&i.TriggeredBy,
 		&i.CreatedAt,
 		&i.FinishedAt,
+		&i.ApprovedBy,
+		&i.Message,
 	)
 	return i, err
 }
 
 const createEnvironment = `-- name: CreateEnvironment :one
-INSERT INTO environments (project_id, cluster_id, name, namespace, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by
+INSERT INTO environments (project_id, cluster_id, name, namespace, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval
 `
 
 type CreateEnvironmentParams struct {
@@ -162,6 +166,8 @@ func (q *Queries) CreateEnvironment(ctx context.Context, arg CreateEnvironmentPa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CreatedBy,
+		&i.RequireApproval,
+		&i.AllowSelfApproval,
 	)
 	return i, err
 }
@@ -257,6 +263,50 @@ func (q *Queries) DeployedRevisions(ctx context.Context, environmentID uuid.UUID
 			&i.Secrets,
 			&i.ResolvedImage,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const dropRevisionsAfter = `-- name: DropRevisionsAfter :exec
+DELETE FROM app_revisions WHERE app_id = $1 AND number > $2
+`
+
+type DropRevisionsAfterParams struct {
+	AppID  uuid.UUID `json:"appId"`
+	Number int32     `json:"number"`
+}
+
+// Revisions after the deployed one were never deployed, so discarding them loses nothing.
+func (q *Queries) DropRevisionsAfter(ctx context.Context, arg DropRevisionsAfterParams) error {
+	_, err := q.db.Exec(ctx, dropRevisionsAfter, arg.AppID, arg.Number)
+	return err
+}
+
+const environmentSecretNames = `-- name: EnvironmentSecretNames :many
+SELECT s.app_id, s.name FROM secrets s JOIN apps a ON a.id = s.app_id WHERE a.environment_id = $1 ORDER BY s.name
+`
+
+type EnvironmentSecretNamesRow struct {
+	AppID uuid.UUID `json:"appId"`
+	Name  string    `json:"name"`
+}
+
+func (q *Queries) EnvironmentSecretNames(ctx context.Context, environmentID uuid.UUID) ([]EnvironmentSecretNamesRow, error) {
+	rows, err := q.db.Query(ctx, environmentSecretNames, environmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EnvironmentSecretNamesRow{}
+	for rows.Next() {
+		var i EnvironmentSecretNamesRow
+		if err := rows.Scan(&i.AppID, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -433,7 +483,7 @@ func (q *Queries) GetCanvasLayout(ctx context.Context, environmentID uuid.UUID) 
 }
 
 const getEnvironment = `-- name: GetEnvironment :one
-SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by FROM environments WHERE id = $1 AND project_id = $2
+SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval FROM environments WHERE id = $1 AND project_id = $2
 `
 
 type GetEnvironmentParams struct {
@@ -453,12 +503,14 @@ func (q *Queries) GetEnvironment(ctx context.Context, arg GetEnvironmentParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CreatedBy,
+		&i.RequireApproval,
+		&i.AllowSelfApproval,
 	)
 	return i, err
 }
 
 const getEnvironmentByID = `-- name: GetEnvironmentByID :one
-SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by FROM environments WHERE id = $1
+SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval FROM environments WHERE id = $1
 `
 
 func (q *Queries) GetEnvironmentByID(ctx context.Context, id uuid.UUID) (Environment, error) {
@@ -473,12 +525,14 @@ func (q *Queries) GetEnvironmentByID(ctx context.Context, id uuid.UUID) (Environ
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CreatedBy,
+		&i.RequireApproval,
+		&i.AllowSelfApproval,
 	)
 	return i, err
 }
 
 const getEnvironmentForUpdate = `-- name: GetEnvironmentForUpdate :one
-SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by FROM environments WHERE id = $1 AND project_id = $2 FOR UPDATE
+SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval FROM environments WHERE id = $1 AND project_id = $2 FOR UPDATE
 `
 
 type GetEnvironmentForUpdateParams struct {
@@ -498,12 +552,14 @@ func (q *Queries) GetEnvironmentForUpdate(ctx context.Context, arg GetEnvironmen
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CreatedBy,
+		&i.RequireApproval,
+		&i.AllowSelfApproval,
 	)
 	return i, err
 }
 
 const getSecretVersion = `-- name: GetSecretVersion :one
-SELECT secret_id, version, ciphertext, wrapped_dek, kek_id, created_at FROM secret_versions WHERE secret_id = $1 AND version = $2
+SELECT secret_id, version, ciphertext, wrapped_dek, kek_id, created_at, vault_path, vault_version FROM secret_versions WHERE secret_id = $1 AND version = $2
 `
 
 type GetSecretVersionParams struct {
@@ -521,6 +577,8 @@ func (q *Queries) GetSecretVersion(ctx context.Context, arg GetSecretVersionPara
 		&i.WrappedDek,
 		&i.KekID,
 		&i.CreatedAt,
+		&i.VaultPath,
+		&i.VaultVersion,
 	)
 	return i, err
 }
@@ -548,15 +606,17 @@ func (q *Queries) HostTaken(ctx context.Context, arg HostTakenParams) (bool, err
 }
 
 const insertSecretVersion = `-- name: InsertSecretVersion :exec
-INSERT INTO secret_versions (secret_id, version, ciphertext, wrapped_dek, kek_id) VALUES ($1, $2, $3, $4, $5)
+INSERT INTO secret_versions (secret_id, version, ciphertext, wrapped_dek, kek_id, vault_path, vault_version) VALUES ($1, $2, $3, $4, $5, $6, $7)
 `
 
 type InsertSecretVersionParams struct {
-	SecretID   uuid.UUID `json:"secretId"`
-	Version    int32     `json:"version"`
-	Ciphertext []byte    `json:"ciphertext"`
-	WrappedDek []byte    `json:"wrappedDek"`
-	KekID      string    `json:"kekId"`
+	SecretID     uuid.UUID `json:"secretId"`
+	Version      int32     `json:"version"`
+	Ciphertext   []byte    `json:"ciphertext"`
+	WrappedDek   []byte    `json:"wrappedDek"`
+	KekID        string    `json:"kekId"`
+	VaultPath    *string   `json:"vaultPath"`
+	VaultVersion *int32    `json:"vaultVersion"`
 }
 
 func (q *Queries) InsertSecretVersion(ctx context.Context, arg InsertSecretVersionParams) error {
@@ -566,6 +626,8 @@ func (q *Queries) InsertSecretVersion(ctx context.Context, arg InsertSecretVersi
 		arg.Ciphertext,
 		arg.WrappedDek,
 		arg.KekID,
+		arg.VaultPath,
+		arg.VaultVersion,
 	)
 	return err
 }
@@ -600,7 +662,7 @@ func (q *Queries) LatestBundles(ctx context.Context, clusterID uuid.UUID) ([]Lat
 }
 
 const listAppSecrets = `-- name: ListAppSecrets :many
-SELECT s.id, s.name, s.current_version, s.updated_at, u.email AS updated_by_email
+SELECT s.id, s.name, s.current_version, s.sealed, s.updated_at, u.email AS updated_by_email
 FROM secrets s LEFT JOIN users u ON u.id = s.updated_by
 WHERE s.app_id = $1 ORDER BY s.name
 `
@@ -609,6 +671,7 @@ type ListAppSecretsRow struct {
 	ID             uuid.UUID `json:"id"`
 	Name           string    `json:"name"`
 	CurrentVersion int32     `json:"currentVersion"`
+	Sealed         bool      `json:"sealed"`
 	UpdatedAt      time.Time `json:"updatedAt"`
 	UpdatedByEmail *string   `json:"updatedByEmail"`
 }
@@ -626,6 +689,7 @@ func (q *Queries) ListAppSecrets(ctx context.Context, appID uuid.UUID) ([]ListAp
 			&i.ID,
 			&i.Name,
 			&i.CurrentVersion,
+			&i.Sealed,
 			&i.UpdatedAt,
 			&i.UpdatedByEmail,
 		); err != nil {
@@ -710,7 +774,7 @@ func (q *Queries) ListApps(ctx context.Context, environmentID uuid.UUID) ([]List
 }
 
 const listDeployments = `-- name: ListDeployments :many
-SELECT d.id, d.app_revision, d.status, d.error, d.created_at, d.finished_at, u.email AS triggered_by_email
+SELECT d.id, d.app_revision, d.status, d.error, d.message, d.created_at, d.finished_at, u.email AS triggered_by_email
 FROM deployments d LEFT JOIN users u ON u.id = d.triggered_by
 WHERE d.app_id = $1 ORDER BY d.created_at DESC LIMIT 20
 `
@@ -720,6 +784,7 @@ type ListDeploymentsRow struct {
 	AppRevision      int32      `json:"appRevision"`
 	Status           string     `json:"status"`
 	Error            string     `json:"error"`
+	Message          string     `json:"message"`
 	CreatedAt        time.Time  `json:"createdAt"`
 	FinishedAt       *time.Time `json:"finishedAt"`
 	TriggeredByEmail *string    `json:"triggeredByEmail"`
@@ -739,6 +804,7 @@ func (q *Queries) ListDeployments(ctx context.Context, appID uuid.UUID) ([]ListD
 			&i.AppRevision,
 			&i.Status,
 			&i.Error,
+			&i.Message,
 			&i.CreatedAt,
 			&i.FinishedAt,
 			&i.TriggeredByEmail,
@@ -754,7 +820,7 @@ func (q *Queries) ListDeployments(ctx context.Context, appID uuid.UUID) ([]ListD
 }
 
 const listEnvironments = `-- name: ListEnvironments :many
-SELECT e.id, e.project_id, e.cluster_id, e.name, e.namespace, e.created_at, e.updated_at, e.created_by, c.name AS cluster_name, c.last_seen_at AS cluster_last_seen_at
+SELECT e.id, e.project_id, e.cluster_id, e.name, e.namespace, e.created_at, e.updated_at, e.created_by, e.require_approval, e.allow_self_approval, c.name AS cluster_name, c.last_seen_at AS cluster_last_seen_at
 FROM environments e JOIN clusters c ON c.id = e.cluster_id
 WHERE e.project_id = $1 ORDER BY e.created_at
 `
@@ -768,6 +834,8 @@ type ListEnvironmentsRow struct {
 	CreatedAt         time.Time  `json:"createdAt"`
 	UpdatedAt         time.Time  `json:"updatedAt"`
 	CreatedBy         *uuid.UUID `json:"createdBy"`
+	RequireApproval   bool       `json:"requireApproval"`
+	AllowSelfApproval bool       `json:"allowSelfApproval"`
 	ClusterName       string     `json:"clusterName"`
 	ClusterLastSeenAt *time.Time `json:"clusterLastSeenAt"`
 }
@@ -790,6 +858,8 @@ func (q *Queries) ListEnvironments(ctx context.Context, projectID uuid.UUID) ([]
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CreatedBy,
+			&i.RequireApproval,
+			&i.AllowSelfApproval,
 			&i.ClusterName,
 			&i.ClusterLastSeenAt,
 		); err != nil {
@@ -877,6 +947,25 @@ func (q *Queries) SaveCanvasLayout(ctx context.Context, arg SaveCanvasLayoutPara
 	return err
 }
 
+const sealSecret = `-- name: SealSecret :execrows
+UPDATE secrets SET sealed = true, updated_at = now(), updated_by = $3 WHERE app_id = $1 AND name = $2
+`
+
+type SealSecretParams struct {
+	AppID     uuid.UUID  `json:"appId"`
+	Name      string     `json:"name"`
+	UpdatedBy *uuid.UUID `json:"updatedBy"`
+}
+
+// Sealing can't be undone.
+func (q *Queries) SealSecret(ctx context.Context, arg SealSecretParams) (int64, error) {
+	result, err := q.db.Exec(ctx, sealSecret, arg.AppID, arg.Name, arg.UpdatedBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setDeployedRevision = `-- name: SetDeployedRevision :exec
 UPDATE apps SET deployed_revision = $2, updated_at = now() WHERE id = $1
 `
@@ -905,21 +994,44 @@ func (q *Queries) SetLatestRevision(ctx context.Context, arg SetLatestRevisionPa
 	return err
 }
 
+const setSecretVersion = `-- name: SetSecretVersion :exec
+UPDATE secrets SET current_version = $2, updated_at = now(), updated_by = $3 WHERE id = $1
+`
+
+type SetSecretVersionParams struct {
+	ID             uuid.UUID  `json:"id"`
+	CurrentVersion int32      `json:"currentVersion"`
+	UpdatedBy      *uuid.UUID `json:"updatedBy"`
+}
+
+func (q *Queries) SetSecretVersion(ctx context.Context, arg SetSecretVersionParams) error {
+	_, err := q.db.Exec(ctx, setSecretVersion, arg.ID, arg.CurrentVersion, arg.UpdatedBy)
+	return err
+}
+
 const upsertSecret = `-- name: UpsertSecret :one
-INSERT INTO secrets (app_id, name, updated_by) VALUES ($1, $2, $3)
+INSERT INTO secrets (app_id, name, updated_by, sealed) VALUES ($1, $2, $3, $4)
 ON CONFLICT (app_id, name) DO UPDATE
-  SET current_version = secrets.current_version + 1, updated_at = now(), updated_by = EXCLUDED.updated_by
-RETURNING id, app_id, name, current_version, updated_at, updated_by
+  SET current_version = (SELECT COALESCE(max(v.version), secrets.current_version) FROM secret_versions v WHERE v.secret_id = secrets.id) + 1,
+      updated_at = now(), updated_by = EXCLUDED.updated_by,
+      sealed = secrets.sealed OR EXCLUDED.sealed
+RETURNING id, app_id, name, current_version, updated_at, updated_by, sealed
 `
 
 type UpsertSecretParams struct {
 	AppID     uuid.UUID  `json:"appId"`
 	Name      string     `json:"name"`
 	UpdatedBy *uuid.UUID `json:"updatedBy"`
+	Sealed    bool       `json:"sealed"`
 }
 
 func (q *Queries) UpsertSecret(ctx context.Context, arg UpsertSecretParams) (Secret, error) {
-	row := q.db.QueryRow(ctx, upsertSecret, arg.AppID, arg.Name, arg.UpdatedBy)
+	row := q.db.QueryRow(ctx, upsertSecret,
+		arg.AppID,
+		arg.Name,
+		arg.UpdatedBy,
+		arg.Sealed,
+	)
 	var i Secret
 	err := row.Scan(
 		&i.ID,
@@ -928,6 +1040,7 @@ func (q *Queries) UpsertSecret(ctx context.Context, arg UpsertSecretParams) (Sec
 		&i.CurrentVersion,
 		&i.UpdatedAt,
 		&i.UpdatedBy,
+		&i.Sealed,
 	)
 	return i, err
 }

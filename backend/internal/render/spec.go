@@ -24,6 +24,8 @@ type AppSpec struct {
 	Variables   map[string]string `json:"variables"`
 	PublicURLs  []string          `json:"publicUrls"`
 	HealthCheck string            `json:"healthCheck"`
+	// Command replaces the image's entrypoint and arguments when set, in exec form.
+	Command []string `json:"command,omitempty"`
 }
 
 var (
@@ -91,6 +93,19 @@ func (s *AppSpec) Normalize() {
 func (s *AppSpec) Validate(domains []string) error {
 	if s.Image == "" || len(s.Image) > 512 || !imagePattern.MatchString(s.Image) {
 		return errors.New("enter an image such as ghcr.io/acme/checkout:1.4.2")
+	}
+	if len(s.Command) > 64 {
+		return errors.New("the start command can have at most 64 parts")
+	}
+	size := 0
+	for _, part := range s.Command {
+		size += len(part)
+	}
+	if size > 4096 {
+		return errors.New("the start command must be at most 4096 characters")
+	}
+	if len(s.Command) > 0 && strings.TrimSpace(s.Command[0]) == "" {
+		return errors.New("the start command must begin with a program")
 	}
 	if s.Port < 1 || s.Port > 65535 {
 		return errors.New("the port must be between 1 and 65535")

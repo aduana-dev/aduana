@@ -162,6 +162,7 @@ export interface Cluster {
   connected: boolean
   enrolled: boolean
   buildClusterId: string | null
+  outdated: boolean
   domains: ClusterDomain[] | null
 }
 
@@ -178,6 +179,7 @@ export interface AppSpec {
   image: string
   port: number
   instances: { min: number; max: number }
+  command?: string[]
   size: "small" | "medium" | "large"
   variables: Record<string, string>
   publicUrls: string[]
@@ -194,6 +196,7 @@ export interface App {
   deployStatus: "" | "pending" | "applied" | "failed"
   deployError: string
   fromRepo?: boolean
+  source?: { url: string; branch: string; dockerfile: string }
 }
 
 export interface SecretInfo {
@@ -209,6 +212,7 @@ export interface Deployment {
   appRevision: number
   status: string
   error: string
+  message: string
   createdAt: string
   triggeredByEmail: string | null
 }
@@ -230,6 +234,7 @@ export interface GitConnection {
   provider: string
   baseUrl: string
   pollSeconds: number
+  skipTlsVerify: boolean
 }
 
 export interface Registry {
@@ -248,4 +253,19 @@ export interface Build {
   log: string
   createdAt: string
   triggeredByEmail: string | null
+}
+
+export interface DeployRequest {
+  id: string
+  summary: string
+  createdAt: string
+  requestedBy: string | null
+  requestedByEmail: string | null
+}
+
+export interface CustomDomain {
+  id: string
+  host: string
+  target: string
+  verified: boolean
 }

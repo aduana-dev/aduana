@@ -18,12 +18,21 @@ import { Switch } from "@/components/ui/switch"
 import { api, type Cluster, type Me, type Registry } from "@/lib/api"
 import { can } from "@/lib/auth"
 
+// applyCommand wraps the manifest in a heredoc that can be pasted into a shell. The
+// quoted delimiter stops the shell from expanding anything inside the YAML.
+function applyCommand(manifest: string) {
+  let delim = "EK8S_AGENT_EOF"
+  while (manifest.split("\n").includes(delim)) delim += "_"
+  return `kubectl apply -f - <<'${delim}'\n${manifest.replace(/\n*$/, "")}\n${delim}\n`
+}
+
 function InstallDialog({ manifest, onClose }: { manifest: string | null; onClose: () => void }) {
-  const [copied, setCopied] = useState(false)
-  async function copy() {
+  const [copied, setCopied] = useState<"command" | "yaml" | null>(null)
+  const command = applyCommand(manifest ?? "")
+  async function copy(what: "command" | "yaml") {
     try {
-      await navigator.clipboard.writeText(manifest ?? "")
-      setCopied(true)
+      await navigator.clipboard.writeText(what === "command" ? command : manifest ?? "")
+      setCopied(what)
     } catch {
       toast.error("Couldn't copy. Use the download instead.")
     }
@@ -37,19 +46,20 @@ function InstallDialog({ manifest, onClose }: { manifest: string | null; onClose
     URL.revokeObjectURL(url)
   }
   return (
-    <Dialog open={!!manifest} onOpenChange={(v) => { if (!v) { onClose(); setCopied(false) } }}>
+    <Dialog open={!!manifest} onOpenChange={(v) => { if (!v) { onClose(); setCopied(null) } }}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Install the agent</DialogTitle>
           <DialogDescription>
-            Save this file, then apply it to the cluster. It holds a single-use token that expires in one hour, and it won't be shown again.
+            Paste this command into a terminal whose kubectl points at the cluster. Any token inside is single-use and expires in one hour.
           </DialogDescription>
         </DialogHeader>
-        <code className="bg-muted block rounded-md p-3 text-sm">kubectl apply -f ek8s-agent.yaml</code>
-        <pre className="bg-muted max-h-64 overflow-auto rounded-md p-3 text-xs">{manifest}</pre>
+        <pre className="bg-muted max-h-64 overflow-auto rounded-md p-3 text-xs">{command}</pre>
+        <p className="text-muted-foreground text-xs">Or download the YAML and run <code>kubectl apply -f ek8s-agent.yaml</code>.</p>
         <DialogFooter>
-          <Button variant="outline" onClick={copy}>{copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy"}</Button>
-          <Button onClick={download}><Download /> Download</Button>
+          <Button variant="outline" onClick={download}><Download /> Download YAML</Button>
+          <Button variant="outline" onClick={() => copy("yaml")}>{copied === "yaml" ? <Check /> : <Copy />} Copy YAML</Button>
+          <Button onClick={() => copy("command")}>{copied === "command" ? <Check /> : <Copy />} {copied === "command" ? "Copied" : "Copy command"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -264,6 +274,11 @@ export function ClustersPage({ me }: { me: Me }) {
               </CardDescription>
               {manage && (
                 <CardAction className="flex gap-1">
+                  {c.outdated && (
+                    <Button variant="outline" size="sm" onClick={() => api.get<{ manifest: string }>(`/clusters/${c.id}/upgrade`).then((r) => setManifest(r.manifest))}>
+                      Update agent
+                    </Button>
+                  )}
                   <ConfirmDialog
                     trigger={<Button variant="ghost" size="icon" aria-label={`Re-enroll ${c.name}`}><RefreshCw /></Button>}
                     title={`Re-enroll ${c.name}?`}

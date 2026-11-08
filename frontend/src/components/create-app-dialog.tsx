@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { GitBranch, LayoutTemplate, Package } from "lucide-react"
-import { useState, type FormEvent } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -32,17 +32,21 @@ function SourceCard({ icon: Icon, title, body, soon, onClick }: {
   )
 }
 
-export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated }: {
+export type CreateStep = "source" | "image" | "repo"
+
+export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated, initialStep = "source" }: {
+  initialStep?: CreateStep // Set when a source was already picked, such as from the canvas menu
   open: boolean
   onOpenChange: (v: boolean) => void
   projectId: string
   env: Environment
   onCreated: (appId: string) => void
 }) {
-  const [step, setStep] = useState<"source" | "image" | "repo">("source")
+  const [step, setStep] = useState<CreateStep>(initialStep)
+  useEffect(() => { if (open) setStep(initialStep) }, [open, initialStep])
   const [connectionId, setConnectionId] = useState("")
   const [repo, setRepo] = useState("")
-  const [branch, setBranch] = useState("main")
+  const [branch, setBranch] = useState("")
   const [dockerfile, setDockerfile] = useState("Dockerfile")
   const connections = useQuery({
     queryKey: ["git-connections"], enabled: open, retry: false,
@@ -121,16 +125,17 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated 
                   </Select>
                 </div>
                 <div className="grid gap-2">
-                  <Label htmlFor="app-repo">Repo</Label>
-                  <Input id="app-repo" required placeholder="PROJECT/checkout" value={repo} onChange={(e) => setRepo(e.target.value)} />
+                  <Label htmlFor="app-repo">Clone URL</Label>
+                  <Input id="app-repo" required placeholder="https://bitbucket.example.com/scm/PROJECT/checkout.git" value={repo} onChange={(e) => setRepo(e.target.value)} />
+                  <p className="text-muted-foreground text-xs">Copy it from the repo's Clone button. HTTP and SSH both work.</p>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div className="grid gap-2">
                     <Label htmlFor="app-branch">Branch</Label>
-                    <Input id="app-branch" required value={branch} onChange={(e) => setBranch(e.target.value)} />
+                    <Input id="app-branch" placeholder="Default branch" value={branch} onChange={(e) => setBranch(e.target.value)} />
                   </div>
                   <div className="grid gap-2">
-                    <Label htmlFor="app-dockerfile">Dockerfile</Label>
+                    <Label htmlFor="app-dockerfile">Dockerfile path</Label>
                     <Input id="app-dockerfile" required value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />
                   </div>
                 </div>

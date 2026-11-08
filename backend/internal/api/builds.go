@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -35,11 +38,12 @@ var hostPattern = regexp.MustCompile(`^[a-zA-Z0-9.-]+(:[0-9]+)?$`)
 func aad(kind string, id any) []byte { return fmt.Appendf(nil, "%s:%v", kind, id) }
 
 type gitConnectionRequest struct {
-	Name        string `json:"name"`
-	Provider    string `json:"provider"`
-	BaseURL     string `json:"baseUrl"`
-	Token       string `json:"token"`
-	PollSeconds int32  `json:"pollSeconds"`
+	Name          string `json:"name"`
+	Provider      string `json:"provider"`
+	BaseURL       string `json:"baseUrl"`
+	Token         string `json:"token"`
+	PollSeconds   int32  `json:"pollSeconds"`
+	SkipTLSVerify bool   `json:"skipTlsVerify"`
 }
 
 func (s *Server) listGitConnections(w http.ResponseWriter, r *http.Request) {
@@ -57,28 +61,13 @@ func (s *Server) createGitConnection(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	name, err := cleanName(req.Name)
+	name, err := validateGitConnection(&req)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if !strings.HasPrefix(req.BaseURL, "http://") && !strings.HasPrefix(req.BaseURL, "https://") {
-		s.fail(w, r, badRequest("enter the server's full URL"))
-		return
-	}
 	if req.Token == "" {
 		s.fail(w, r, badRequest("enter an access token"))
-		return
-	}
-	if _, err := gitprovider.New(req.Provider, req.BaseURL, req.Token); err != nil {
-		s.fail(w, r, badRequest("choose Bitbucket Data Center or GitHub"))
-		return
-	}
-	if req.PollSeconds == 0 {
-		req.PollSeconds = 300
-	}
-	if req.PollSeconds < 5 {
-		s.fail(w, r, badRequest("poll at most every 5 seconds"))
 		return
 	}
 	webhook, err := secure.NewToken()
@@ -96,12 +85,12 @@ func (s *Server) createGitConnection(w http.ResponseWriter, r *http.Request) {
 	by := sessionFrom(ctx).UserID
 	var c store.GitConnection
 	ev := audit.Event{Action: "git.connect", TargetType: "git_connection", TargetID: name,
-		Changes: map[string]any{"name": name, "provider": req.Provider, "baseUrl": req.BaseURL}}
+		Changes: map[string]any{"name": name, "provider": req.Provider, "baseUrl": req.BaseURL, "skipTlsVerify": req.SkipTLSVerify}}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		var err error
 		c, err = q.CreateGitConnection(ctx, store.CreateGitConnectionParams{
 			Name: name, Provider: req.Provider, BaseUrl: req.BaseURL, TokenCipher: tokenCipher, TokenDek: tokenDEK,
-			WebhookCipher: hookCipher, WebhookDek: hookDEK, PollSeconds: req.PollSeconds, CreatedBy: &by,
+			WebhookCipher: hookCipher, WebhookDek: hookDEK, PollSeconds: req.PollSeconds, SkipTlsVerify: req.SkipTLSVerify, CreatedBy: &by,
 		})
 		if err == nil {
 			ev.TargetID = c.ID.String()
@@ -116,6 +105,218 @@ func (s *Server) createGitConnection(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"id": c.ID, "webhookUrl": s.cfg.PublicURL + "/api/v1/git/webhook/" + c.ID.String(), "webhookSecret": webhook,
 	})
+}
+
+type updateGitConnectionRequest struct {
+	gitConnectionRequest
+	RotateWebhook bool `json:"rotateWebhook"` // Issue a new webhook secret
+}
+
+// validateGitConnection checks what a create and an edit share. The token is checked by
+// the caller, because an edit may keep the stored one.
+func validateGitConnection(req *gitConnectionRequest) (string, error) {
+	name, err := cleanName(req.Name)
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(req.BaseURL, "http://") && !strings.HasPrefix(req.BaseURL, "https://") {
+		return "", badRequest("enter the server's full URL")
+	}
+	if _, err := gitprovider.New(req.Provider, req.BaseURL, "check", req.SkipTLSVerify); err != nil {
+		return "", badRequest("choose Bitbucket Data Center or GitHub")
+	}
+	if req.PollSeconds == 0 {
+		req.PollSeconds = 300
+	}
+	if req.PollSeconds < 5 {
+		return "", badRequest("poll at most every 5 seconds")
+	}
+	return name, nil
+}
+
+// updateGitConnection edits a connection. Secrets are encrypted with the name bound in,
+// so a rename re-encrypts them. A blank token keeps the stored one.
+func (s *Server) updateGitConnection(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r, "connectionID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var req updateGitConnectionRequest
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	name, err := validateGitConnection(&req.gitConnectionRequest)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	var newWebhook string
+	ev := audit.Event{Action: "git.update", TargetType: "git_connection", TargetID: id.String()}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		c, err := q.GetGitConnectionForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		token, err1 := s.keys.DecryptSecret(c.TokenCipher, c.TokenDek, aad("git-token", c.Name))
+		webhook, err2 := s.keys.DecryptSecret(c.WebhookCipher, c.WebhookDek, aad("git-webhook", c.Name))
+		if err := errors.Join(err1, err2); err != nil {
+			return err
+		}
+		if req.Token != "" {
+			token = []byte(req.Token)
+		}
+		if req.RotateWebhook {
+			fresh, err := secure.NewToken()
+			if err != nil {
+				return err
+			}
+			newWebhook, webhook = fresh, []byte(fresh)
+		}
+		tokenCipher, tokenDEK, err1 := s.keys.EncryptSecret(token, aad("git-token", name))
+		hookCipher, hookDEK, err2 := s.keys.EncryptSecret(webhook, aad("git-webhook", name))
+		if err := errors.Join(err1, err2); err != nil {
+			return err
+		}
+		// Names, flags, and whether secrets changed. Never the secrets themselves.
+		ev.Changes = map[string]any{
+			"before":        map[string]any{"name": c.Name, "provider": c.Provider, "baseUrl": c.BaseUrl, "pollSeconds": c.PollSeconds, "skipTlsVerify": c.SkipTlsVerify},
+			"after":         map[string]any{"name": name, "provider": req.Provider, "baseUrl": req.BaseURL, "pollSeconds": req.PollSeconds, "skipTlsVerify": req.SkipTLSVerify},
+			"tokenReplaced": req.Token != "", "webhookRotated": req.RotateWebhook,
+		}
+		if err := q.UpdateGitConnection(ctx, store.UpdateGitConnectionParams{
+			ID: id, Name: name, Provider: req.Provider, BaseUrl: req.BaseURL, TokenCipher: tokenCipher, TokenDek: tokenDEK,
+			WebhookCipher: hookCipher, WebhookDek: hookDEK, PollSeconds: req.PollSeconds, SkipTlsVerify: req.SkipTLSVerify,
+		}); err != nil {
+			return err
+		}
+		// Check again soon with the new settings, rather than at the old interval.
+		return q.PollConnectionNow(ctx, id)
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := map[string]any{}
+	if newWebhook != "" {
+		out["webhookUrl"] = s.cfg.PublicURL + "/api/v1/git/webhook/" + id.String()
+		out["webhookSecret"] = newWebhook
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type testGitConnectionRequest struct {
+	gitConnectionRequest
+	ConnectionID *uuid.UUID `json:"connectionId,omitempty"` // Edits may test with the stored token
+	Repo         string     `json:"repo,omitempty"`         // Optional clone URL to check access to
+}
+
+type testResult struct {
+	OK            bool   `json:"ok"`
+	Message       string `json:"message"`
+	Product       string `json:"product,omitempty"`
+	Version       string `json:"version,omitempty"`
+	DefaultBranch string `json:"defaultBranch,omitempty"`
+}
+
+// testGitConnection tries settings before they're saved. It changes nothing, but is
+// audited, because it sends a token to a server the caller chose.
+func (s *Server) testGitConnection(w http.ResponseWriter, r *http.Request) {
+	var req testGitConnectionRequest
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if req.Name == "" {
+		req.Name = "test"
+	}
+	if _, err := validateGitConnection(&req.gitConnectionRequest); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	token := req.Token
+	if token == "" && req.ConnectionID != nil {
+		c, err := s.q.GetGitConnection(ctx, *req.ConnectionID)
+		if err != nil {
+			s.fail(w, r, errNotFound)
+			return
+		}
+		raw, err := s.keys.DecryptSecret(c.TokenCipher, c.TokenDek, aad("git-token", c.Name))
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		token = string(raw)
+	}
+	if token == "" {
+		s.fail(w, r, badRequest("enter an access token"))
+		return
+	}
+	provider, err := gitprovider.New(req.Provider, req.BaseURL, token, req.SkipTLSVerify)
+	if err != nil {
+		s.fail(w, r, badRequest(err.Error()))
+		return
+	}
+	testCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	res := testResult{}
+	if req.Repo != "" {
+		if req.Repo, err = gitprovider.RepoFromURL(req.Provider, req.BaseURL, req.Repo); err != nil {
+			s.fail(w, r, badRequest(err.Error()))
+			return
+		}
+	}
+	info, err := provider.Check(testCtx)
+	switch {
+	case err != nil:
+		res.Message = describeGitError(err)
+	case req.Repo == "":
+		res.OK, res.Product, res.Version = true, info.Product, info.Version
+		res.Message = "Connected, and the token was accepted."
+	default:
+		res.Product, res.Version = info.Product, info.Version
+		repo, err := provider.Repo(testCtx, req.Repo)
+		if err != nil {
+			res.Message = "The token works, but " + describeGitError(err)
+		} else {
+			res.OK, res.DefaultBranch = true, repo.DefaultBranch
+			res.Message = "Connected, and the token can read " + req.Repo + "."
+		}
+	}
+	outcome := audit.OutcomeSuccess
+	if !res.OK {
+		outcome = audit.OutcomeFailed
+	}
+	ev := audit.Event{Action: "git.test", TargetType: "git_connection", TargetID: req.BaseURL, Outcome: outcome,
+		Changes: map[string]any{"baseUrl": req.BaseURL, "provider": req.Provider, "repo": req.Repo, "skipTlsVerify": req.SkipTLSVerify, "result": res.Message}}
+	if err := s.audit.Record(ctx, ev); err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// describeGitError turns transport and server failures into one plain sentence.
+func describeGitError(err error) string {
+	var certErr *tls.CertificateVerificationError
+	var unknown x509.UnknownAuthorityError
+	msg := err.Error()
+	switch {
+	case errors.Is(err, gitprovider.ErrUnauthorized):
+		return "the server rejected the access token. Check it hasn't expired and has read access."
+	case errors.Is(err, gitprovider.ErrNotFound):
+		return "the repo wasn't found, or the token can't see it."
+	case errors.As(err, &certErr), errors.As(err, &unknown), strings.Contains(msg, "certificate"):
+		return "the server's certificate isn't trusted. Use a trusted certificate, or turn on Skip certificate checks."
+	case strings.Contains(msg, "no such host"):
+		return "that server name couldn't be found."
+	case strings.Contains(msg, "connection refused"), strings.Contains(msg, "deadline exceeded"), strings.Contains(msg, "timeout"):
+		return "the server couldn't be reached from ek8s."
+	}
+	return "the request failed: " + msg
 }
 
 func (s *Server) deleteGitConnection(w http.ResponseWriter, r *http.Request) {
@@ -254,23 +455,34 @@ type repoRequest struct {
 
 // linkRepo connects a new app to its repo. The poller then queues the first build.
 func (s *Server) linkRepo(ctx context.Context, q *store.Queries, env store.Environment, app store.App, req *repoRequest) error {
-	if req.Branch == "" {
-		req.Branch = "main"
-	}
-	if req.Dockerfile == "" {
-		req.Dockerfile = "Dockerfile"
+	var err error
+	if req.Dockerfile, err = cleanDockerfile(req.Dockerfile); err != nil {
+		return err
 	}
 	c, err := q.GetGitConnection(ctx, req.ConnectionID)
 	if err != nil {
 		return badRequest("that Git connection no longer exists")
 	}
-	provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek)
+	provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.SkipTlsVerify)
 	if err != nil {
 		return err
 	}
+	if req.Repo, err = gitprovider.RepoFromURL(c.Provider, c.BaseUrl, req.Repo); err != nil {
+		return badRequest(err.Error())
+	}
+	info, err := provider.Repo(ctx, req.Repo)
+	if err != nil {
+		return badRequest("we couldn't open that repo: " + err.Error())
+	}
+	if req.Branch == "" {
+		req.Branch = info.DefaultBranch
+	}
+	if req.Branch == "" {
+		return badRequest("that repo has no default branch yet. Enter a branch")
+	}
 	found, err := provider.HasFile(ctx, req.Repo, req.Branch, req.Dockerfile)
 	if err != nil {
-		return badRequest("we couldn't reach that repo: " + err.Error())
+		return badRequest("we couldn't read that repo: " + err.Error())
 	}
 	if !found {
 		return badRequest(fmt.Sprintf("there's no %s on %s in that repo", req.Dockerfile, req.Branch))
@@ -280,12 +492,12 @@ func (s *Server) linkRepo(ctx context.Context, q *store.Queries, env store.Envir
 	})
 }
 
-func (s *Server) gitProvider(kind, base, name string, cipher, dek []byte) (gitprovider.Provider, error) {
+func (s *Server) gitProvider(kind, base, name string, cipher, dek []byte, skipTLSVerify bool) (gitprovider.Provider, error) {
 	token, err := s.keys.DecryptSecret(cipher, dek, aad("git-token", name))
 	if err != nil {
 		return nil, err
 	}
-	return gitprovider.New(kind, base, string(token))
+	return gitprovider.New(kind, base, string(token), skipTLSVerify)
 }
 
 // buildCluster picks where an app's builds run: its cluster, or that cluster's build cluster.
@@ -366,7 +578,7 @@ func (s *Server) pollRepos(ctx context.Context) {
 			if err != nil {
 				continue
 			}
-			provider, err := s.gitProvider(l.Provider, l.BaseUrl, conn.Name, l.TokenCipher, l.TokenDek)
+			provider, err := s.gitProvider(l.Provider, l.BaseUrl, conn.Name, l.TokenCipher, l.TokenDek, l.SkipTlsVerify)
 			if err != nil {
 				slog.Error("builds: opening token", "error", err)
 				continue
@@ -425,7 +637,12 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 	if err != nil {
 		return err
 	}
-	provider, err := s.gitProvider(conn.Provider, conn.BaseUrl, conn.Name, conn.TokenCipher, conn.TokenDek)
+	provider, err := s.gitProvider(conn.Provider, conn.BaseUrl, conn.Name, conn.TokenCipher, conn.TokenDek, conn.SkipTlsVerify)
+	if err != nil {
+		return err
+	}
+	// The server says how to clone, rather than ek8s guessing the URL layout.
+	repoInfo, err := provider.Repo(ctx, link.Repo)
 	if err != nil {
 		return err
 	}
@@ -455,8 +672,8 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 		return err
 	}
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(&agentv1.BuildPayload{
-		BuildId: b.ID.String(), ClusterId: clusterID.String(), CloneUrl: provider.CloneURL(link.Repo), Branch: link.Branch,
-		Commit: b.CommitSha, Dockerfile: link.DockerfilePath, Image: b.Image, InsecureRegistry: reg.Insecure, GitUsername: provider.GitUsername(),
+		BuildId: b.ID.String(), ClusterId: clusterID.String(), CloneUrl: repoInfo.CloneURL, Branch: link.Branch,
+		Commit: b.CommitSha, Dockerfile: link.DockerfilePath, Image: b.Image, InsecureRegistry: reg.Insecure, GitUsername: provider.GitUsername(), SkipTlsVerify: conn.SkipTlsVerify, GitAuth: gitAuth(conn.Provider),
 	})
 	if err != nil {
 		return err
@@ -563,18 +780,11 @@ func (s *Server) deployBuild(ctx context.Context, q *store.Queries, envID uuid.U
 	if err := newRevisionBy(ctx, q, app.ID, number, next, b.TriggeredBy); err != nil {
 		return err
 	}
-	if err := q.SetDeployedRevision(ctx, store.SetDeployedRevisionParams{ID: app.ID, DeployedRevision: &number}); err != nil {
-		return err
+	app.LatestRevision = number
+	if locked.RequireApproval {
+		return requestApp(ctx, q, locked, app, fmt.Sprintf("Deploy %s at %s", app.Name, b.CommitSha[:min(12, len(b.CommitSha))]), b.TriggeredBy)
 	}
-	project, err := q.GetProject(ctx, env.ProjectID)
-	if err != nil {
-		return err
-	}
-	bundle, err := s.buildEnvironmentBundle(ctx, q, locked, project)
-	if err != nil {
-		return err
-	}
-	_, err = q.CreateDeployment(ctx, store.CreateDeploymentParams{AppID: app.ID, AppRevision: number, BundleID: bundle.ID, TriggeredBy: b.TriggeredBy})
+	_, err = s.shipApp(ctx, q, locked, app, b.TriggeredBy, "")
 	return err
 }
 
@@ -624,4 +834,92 @@ func (s *Server) startBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// gitAuth picks how the build sends the token. Bitbucket HTTP access tokens go in an
+// Authorization header; GitHub keeps basic auth with the token as the password.
+func gitAuth(provider string) string {
+	if provider == "bitbucket_dc" {
+		return "bearer"
+	}
+	return "basic"
+}
+
+// cleanDockerfile accepts a path relative to the repo root, such as docker/api.Dockerfile.
+// The build context stays the repo root.
+func cleanDockerfile(p string) (string, error) {
+	p = strings.TrimPrefix(strings.TrimSpace(p), "./")
+	if p == "" {
+		return "Dockerfile", nil
+	}
+	clean := path.Clean(p)
+	if strings.HasPrefix(p, "/") || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasSuffix(p, "/") {
+		return "", badRequest("enter the Dockerfile path relative to the repo root, such as docker/Dockerfile")
+	}
+	return clean, nil
+}
+
+type repoUpdate struct {
+	Branch     string `json:"branch"`
+	Dockerfile string `json:"dockerfile"`
+}
+
+// updateRepo changes the branch or Dockerfile a repo app builds from. The next commit
+// check picks up the branch; Build now uses the new settings at once.
+func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var req repoUpdate
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	if req.Dockerfile, err = cleanDockerfile(req.Dockerfile); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	req.Branch = strings.TrimSpace(req.Branch)
+	link, err := s.q.GetRepoLink(ctx, app.ID)
+	if err != nil {
+		s.fail(w, r, conflict("this app isn't linked to a repo"))
+		return
+	}
+	if req.Branch == "" {
+		req.Branch = link.Branch
+	}
+	c, err := s.q.GetGitConnection(ctx, link.GitConnectionID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.SkipTlsVerify)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	found, err := provider.HasFile(ctx, link.Repo, req.Branch, req.Dockerfile)
+	if err != nil {
+		s.fail(w, r, badRequest("we couldn't read that repo: "+err.Error()))
+		return
+	}
+	if !found {
+		s.fail(w, r, badRequest(fmt.Sprintf("there's no %s on %s in that repo", req.Dockerfile, req.Branch)))
+		return
+	}
+	ev := audit.Event{Action: "app.repo.update", TargetType: "app", TargetID: app.ID.String(), Changes: map[string]any{
+		"branch":     map[string]string{"from": link.Branch, "to": req.Branch},
+		"dockerfile": map[string]string{"from": link.DockerfilePath, "to": req.Dockerfile},
+	}}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		return q.UpdateRepoLink(ctx, store.UpdateRepoLinkParams{AppID: app.ID, Branch: req.Branch, DockerfilePath: req.Dockerfile})
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

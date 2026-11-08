@@ -25,6 +25,7 @@ type clusterView struct {
 	store.Cluster
 	Connected bool                  `json:"connected"`
 	Enrolled  bool                  `json:"enrolled"`
+	Outdated  bool                  `json:"outdated"`
 	Domains   []store.ClusterDomain `json:"domains"`
 }
 
@@ -55,6 +56,7 @@ func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
 	out := make([]clusterView, len(rows))
 	for i, c := range rows {
 		out[i] = toClusterView(c, byCluster[c.ID])
+		out[i].Outdated = c.AgentVersion != "" && c.AgentVersion != s.cfg.AgentVersion
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"clusters": out})
 }
@@ -372,7 +374,7 @@ func (s *Server) deleteClusterDomain(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-var installTemplate = template.Must(template.New("install").Parse(`# Installs ek8s-agent. The token inside is single-use and expires in one hour.
+var installTemplate = template.Must(template.New("install").Parse(`# Installs or upgrades ek8s-agent. A token, when present, is single-use and expires in one hour.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -396,7 +398,7 @@ rules:
     resources: [namespaces, services, serviceaccounts, configmaps, secrets, resourcequotas, limitranges]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [""]
-    resources: [pods, events]
+    resources: [pods, pods/log, events]
     verbs: [get, list, watch]
   - apiGroups: [apps]
     resources: [deployments]
@@ -475,6 +477,7 @@ subjects:
     name: ek8s-agent
     namespace: ek8s-system
 ---
+{{- if .Token}}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -483,6 +486,7 @@ metadata:
 stringData:
   token: {{.Token}}
 ---
+{{- end}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -499,6 +503,8 @@ spec:
     metadata:
       labels:
         app: ek8s-agent
+      annotations:
+        ek8s.io/agent-version: "{{.Version}}"
     spec:
       serviceAccountName: ek8s-agent
       securityContext:
@@ -533,6 +539,6 @@ spec:
 
 func (s *Server) installManifest(token string) (string, error) {
 	var b bytes.Buffer
-	err := installTemplate.Execute(&b, map[string]string{"Token": token, "Image": s.cfg.AgentImage, "URL": s.cfg.AgentURL})
+	err := installTemplate.Execute(&b, map[string]string{"Token": token, "Image": s.cfg.AgentImage, "URL": s.cfg.AgentURL, "Version": s.cfg.AgentVersion})
 	return b.String(), err
 }

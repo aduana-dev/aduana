@@ -148,6 +148,30 @@ type Connection struct {
 	CreatedBy     *uuid.UUID `json:"createdBy"`
 }
 
+type CustomDomain struct {
+	ID         uuid.UUID  `json:"id"`
+	AppID      uuid.UUID  `json:"appId"`
+	ClusterID  uuid.UUID  `json:"clusterId"`
+	Host       string     `json:"host"`
+	Target     string     `json:"target"`
+	VerifiedAt *time.Time `json:"verifiedAt"`
+	CreatedAt  time.Time  `json:"createdAt"`
+}
+
+type DeployRequest struct {
+	ID            uuid.UUID  `json:"id"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	AppID         *uuid.UUID `json:"appId"`
+	Fingerprint   string     `json:"fingerprint"`
+	Summary       string     `json:"summary"`
+	Status        string     `json:"status"`
+	RequestedBy   *uuid.UUID `json:"requestedBy"`
+	DecidedBy     *uuid.UUID `json:"decidedBy"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	DecidedAt     *time.Time `json:"decidedAt"`
+	Message       string     `json:"message"`
+}
+
 type Deployment struct {
 	ID          uuid.UUID  `json:"id"`
 	AppID       uuid.UUID  `json:"appId"`
@@ -158,6 +182,8 @@ type Deployment struct {
 	TriggeredBy *uuid.UUID `json:"triggeredBy"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	FinishedAt  *time.Time `json:"finishedAt"`
+	ApprovedBy  *uuid.UUID `json:"approvedBy"`
+	Message     string     `json:"message"`
 }
 
 type EnrollmentToken struct {
@@ -171,14 +197,16 @@ type EnrollmentToken struct {
 }
 
 type Environment struct {
-	ID        uuid.UUID  `json:"id"`
-	ProjectID uuid.UUID  `json:"projectId"`
-	ClusterID uuid.UUID  `json:"clusterId"`
-	Name      string     `json:"name"`
-	Namespace string     `json:"namespace"`
-	CreatedAt time.Time  `json:"createdAt"`
-	UpdatedAt time.Time  `json:"updatedAt"`
-	CreatedBy *uuid.UUID `json:"createdBy"`
+	ID                uuid.UUID  `json:"id"`
+	ProjectID         uuid.UUID  `json:"projectId"`
+	ClusterID         uuid.UUID  `json:"clusterId"`
+	Name              string     `json:"name"`
+	Namespace         string     `json:"namespace"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	UpdatedAt         time.Time  `json:"updatedAt"`
+	CreatedBy         *uuid.UUID `json:"createdBy"`
+	RequireApproval   bool       `json:"requireApproval"`
+	AllowSelfApproval bool       `json:"allowSelfApproval"`
 }
 
 type GitConnection struct {
@@ -193,6 +221,7 @@ type GitConnection struct {
 	PollSeconds   int32      `json:"pollSeconds"`
 	CreatedAt     time.Time  `json:"createdAt"`
 	CreatedBy     *uuid.UUID `json:"createdBy"`
+	SkipTlsVerify bool       `json:"skipTlsVerify"`
 }
 
 type Group struct {
@@ -270,15 +299,18 @@ type Secret struct {
 	CurrentVersion int32      `json:"currentVersion"`
 	UpdatedAt      time.Time  `json:"updatedAt"`
 	UpdatedBy      *uuid.UUID `json:"updatedBy"`
+	Sealed         bool       `json:"sealed"`
 }
 
 type SecretVersion struct {
-	SecretID   uuid.UUID `json:"secretId"`
-	Version    int32     `json:"version"`
-	Ciphertext []byte    `json:"ciphertext"`
-	WrappedDek []byte    `json:"wrappedDek"`
-	KekID      string    `json:"kekId"`
-	CreatedAt  time.Time `json:"createdAt"`
+	SecretID     uuid.UUID `json:"secretId"`
+	Version      int32     `json:"version"`
+	Ciphertext   []byte    `json:"ciphertext"`
+	WrappedDek   []byte    `json:"wrappedDek"`
+	KekID        string    `json:"kekId"`
+	CreatedAt    time.Time `json:"createdAt"`
+	VaultPath    *string   `json:"vaultPath"`
+	VaultVersion *int32    `json:"vaultVersion"`
 }
 
 type Session struct {

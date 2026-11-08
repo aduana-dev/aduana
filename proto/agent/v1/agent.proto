@@ -15,6 +15,8 @@ message ServerMessage {
     Bundle bundle = 4;
     FetchFailed fetch_failed = 5;
     StartBuild start_build = 6;
+    StreamLogs stream_logs = 7;
+    StopLogs stop_logs = 8;
   }
 }
 
@@ -26,6 +28,7 @@ message AgentMessage {
     ApplyResult apply_result = 3;
     StatusUpdate status_update = 4;
     BuildUpdate build_update = 5;
+    LogChunk log_chunk = 6;
   }
 }
 
@@ -159,6 +162,8 @@ message BuildPayload {
   string image = 7;  // Target reference, with tag
   bool insecure_registry = 8;
   string git_username = 9;
+  bool skip_tls_verify = 10;  // Git server certificate isn't checked
+  string git_auth = 11;       // "bearer" sends the token as an Authorization header; otherwise basic
 }
 
 message BuildUpdate {
@@ -167,4 +172,21 @@ message BuildUpdate {
   string digest = 3;  // sha256:..., set on success
   string log = 4;     // New log text
   string message = 5;
+}
+
+// StreamLogs asks for one app's logs while someone is viewing them.
+message StreamLogs {
+  string stream_id = 1;
+  string app_id = 2;
+  int64 tail_lines = 3;
+}
+
+message StopLogs {
+  string stream_id = 1;
+}
+
+message LogChunk {
+  string stream_id = 1;
+  string instance = 2;
+  string text = 3;
 }

@@ -21,6 +21,11 @@ type OIDC struct {
 
 func (o OIDC) Enabled() bool { return o.Issuer != "" }
 
+// Vault is used when the secret store is vault.
+type Vault struct {
+	Addr, Mount, Auth, Role, SecretID, Token string
+}
+
 type Config struct {
 	HTTPAddr             string
 	DatabaseURL          string // ek8s_app: serves requests
@@ -29,6 +34,9 @@ type Config struct {
 	PublicURL            string
 	AgentURL             string // Where agents dial; defaults to PublicURL
 	AgentImage           string
+	AgentVersion         string // What agents should be running
+	SecretStore          string // builtin or vault
+	Vault                Vault
 	AdminEmail           string
 	AdminPassword        string
 	OIDC                 OIDC
@@ -47,8 +55,14 @@ func Load() (Config, error) {
 		PublicURL:          strings.TrimRight(os.Getenv("EK8S_PUBLIC_URL"), "/"),
 		AgentURL:           strings.TrimRight(os.Getenv("EK8S_AGENT_URL"), "/"),
 		AgentImage:         env("EK8S_AGENT_IMAGE", "ek8s-agent:dev"),
-		AdminEmail:         os.Getenv("EK8S_ADMIN_EMAIL"),
-		AdminPassword:      os.Getenv("EK8S_ADMIN_PASSWORD"),
+		AgentVersion:       env("EK8S_AGENT_VERSION", "0.2.3"),
+		SecretStore:        env("EK8S_SECRET_STORE", "builtin"),
+		Vault: Vault{
+			Addr: os.Getenv("EK8S_VAULT_ADDR"), Mount: env("EK8S_VAULT_MOUNT", "secret"), Auth: env("EK8S_VAULT_AUTH", "kubernetes"),
+			Role: os.Getenv("EK8S_VAULT_ROLE"), SecretID: os.Getenv("EK8S_VAULT_SECRET_ID"), Token: os.Getenv("EK8S_VAULT_TOKEN"),
+		},
+		AdminEmail:    os.Getenv("EK8S_ADMIN_EMAIL"),
+		AdminPassword: os.Getenv("EK8S_ADMIN_PASSWORD"),
 		OIDC: OIDC{
 			Issuer:       os.Getenv("EK8S_OIDC_ISSUER"),
 			ClientID:     os.Getenv("EK8S_OIDC_CLIENT_ID"),
@@ -78,6 +92,12 @@ func Load() (Config, error) {
 	c.MasterKey = key
 	if c.OIDC.Enabled() && c.OIDC.ClientID == "" {
 		errs = append(errs, errors.New("EK8S_OIDC_CLIENT_ID is required when EK8S_OIDC_ISSUER is set"))
+	}
+	if c.SecretStore != "builtin" && c.SecretStore != "vault" {
+		errs = append(errs, errors.New("EK8S_SECRET_STORE must be builtin or vault"))
+	}
+	if c.SecretStore == "vault" && c.Vault.Addr == "" {
+		errs = append(errs, errors.New("EK8S_VAULT_ADDR is required when the secret store is vault"))
 	}
 	months, err := strconv.Atoi(env("EK8S_AUDIT_RETENTION_MONTHS", "12"))
 	if err != nil || months < 1 {

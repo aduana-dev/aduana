@@ -21,6 +21,7 @@ import (
 	"ek8s/backend/internal/audit"
 	"ek8s/backend/internal/authz"
 	"ek8s/backend/internal/config"
+	"ek8s/backend/internal/secretstore"
 	"ek8s/backend/internal/secure"
 	"ek8s/backend/internal/store"
 )
@@ -42,10 +43,19 @@ type Server struct {
 	oidc  *oidcClient
 	hub   *hub
 	done  chan struct{}
+
+	secrets     secretstore.Store
+	lookupCNAME func(context.Context, string) (string, error)
 }
 
 func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit.Jobs, keys *secure.Keys) *Server {
 	s := &Server{cfg: cfg, pool: pool, q: store.New(pool), audit: rec, jobs: jobs, keys: keys, hub: newHub(), done: make(chan struct{})}
+	s.secrets = secretstore.Builtin{Keys: keys}
+	s.lookupCNAME = net.DefaultResolver.LookupCNAME
+	if cfg.SecretStore == "vault" {
+		v := cfg.Vault
+		s.secrets = secretstore.NewVault(secretstore.VaultConfig{Addr: v.Addr, Mount: v.Mount, Auth: v.Auth, Role: v.Role, SecretID: v.SecretID, Token: v.Token})
+	}
 	if cfg.OIDC.Enabled() {
 		s.oidc = newOIDCClient(cfg)
 	}
@@ -122,6 +132,8 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/git/webhook/{connectionID}", Access: accessPublic, Handler: s.gitWebhook},
 		{Method: "GET", Path: "/git-connections", Access: accessPerm, Perm: authz.GitConnect, Handler: s.listGitConnections},
 		{Method: "POST", Path: "/git-connections", Access: accessPerm, Perm: authz.GitConnect, Handler: s.createGitConnection},
+		{Method: "POST", Path: "/git-connections/test", Access: accessPerm, Perm: authz.GitConnect, Handler: s.testGitConnection},
+		{Method: "PUT", Path: "/git-connections/{connectionID}", Access: accessPerm, Perm: authz.GitConnect, Handler: s.updateGitConnection},
 		{Method: "DELETE", Path: "/git-connections/{connectionID}", Access: accessPerm, Perm: authz.GitConnect, Handler: s.deleteGitConnection},
 		{Method: "GET", Path: "/registries", Access: accessPerm, Perm: authz.ClusterRead, Handler: s.listRegistries},
 		{Method: "PUT", Path: "/clusters/{clusterID}/registry", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.setRegistry},
@@ -129,6 +141,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: "/clusters", Access: accessPerm, Perm: authz.ClusterRead, Handler: s.listClusters},
 		{Method: "POST", Path: "/clusters", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.createCluster},
 		{Method: "PATCH", Path: "/clusters/{clusterID}", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.updateCluster},
+		{Method: "GET", Path: "/clusters/{clusterID}/upgrade", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.upgradeManifest},
 		{Method: "DELETE", Path: "/clusters/{clusterID}", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.deleteCluster},
 		{Method: "POST", Path: "/clusters/{clusterID}/reenroll", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.reenrollCluster},
 		{Method: "POST", Path: "/clusters/{clusterID}/domains", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.addClusterDomain},
@@ -139,6 +152,8 @@ func (s *Server) Routes() []Route {
 		{Method: "DELETE", Path: envPath, Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.deleteEnvironment},
 		{Method: "PUT", Path: envPath + "/layout", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.saveLayout},
 		{Method: "GET", Path: envPath + "/events", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.environmentEvents},
+		{Method: "GET", Path: envPath + "/changes", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listChanges},
+		{Method: "POST", Path: appPath + "/discard", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.discardChanges},
 		{Method: "POST", Path: envPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployEnvironment},
 		{Method: "POST", Path: envPath + "/connections", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.createConnection},
 		{Method: "DELETE", Path: envPath + "/connections/{connectionID}", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.deleteConnection},
@@ -149,7 +164,21 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: appPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployApp},
 		{Method: "GET", Path: appPath + "/deployments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeployments},
 		{Method: "GET", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listBuilds},
+		{Method: "PUT", Path: appPath + "/repo", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateRepo},
 		{Method: "POST", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.startBuild},
+		{Method: "GET", Path: appPath + "/logs", Access: accessPerm, Perm: authz.AppLogs, Project: "projectID", Handler: s.appLogs},
+		{Method: "POST", Path: appPath + "/rollback", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.rollback},
+		{Method: "GET", Path: appPath + "/domains", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDomains},
+		{Method: "POST", Path: appPath + "/domains", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", Handler: s.addDomain},
+		{Method: "POST", Path: appPath + "/domains/{domainID}/verify", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", Handler: s.verifyDomain},
+		{Method: "DELETE", Path: appPath + "/domains/{domainID}", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", Handler: s.deleteDomain},
+		{Method: "GET", Path: envPath + "/requests", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeployRequests},
+		{Method: "POST", Path: envPath + "/requests/{requestID}/approve", Access: accessPerm, Perm: authz.AppApprove, Project: "projectID", Handler: s.approveDeploy},
+		{Method: "POST", Path: envPath + "/requests/{requestID}/reject", Access: accessPerm, Perm: authz.AppApprove, Project: "projectID", Handler: s.rejectDeploy},
+		{Method: "PUT", Path: envPath + "/approval", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.setApproval},
+		{Method: "PATCH", Path: appPath + "/variables", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.changeVariables},
+		{Method: "GET", Path: appPath + "/secrets/values", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.revealSecrets},
+		{Method: "POST", Path: appPath + "/secrets/{name}/seal", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.sealSecret},
 		{Method: "GET", Path: appPath + "/secrets", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listSecrets},
 		{Method: "PUT", Path: appPath + "/secrets/{name}", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.putSecret},
 		{Method: "DELETE", Path: appPath + "/secrets/{name}", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.deleteSecret},
@@ -334,6 +363,7 @@ func (e *apiError) Error() string { return e.Message }
 
 func badRequest(msg string) *apiError { return &apiError{http.StatusBadRequest, "invalid", msg} }
 func conflict(msg string) *apiError   { return &apiError{http.StatusConflict, "conflict", msg} }
+func forbidden(msg string) *apiError  { return &apiError{http.StatusForbidden, "forbidden", msg} }
 
 var errNotFound = &apiError{http.StatusNotFound, "not_found", "not found"}
 

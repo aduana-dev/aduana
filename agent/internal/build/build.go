@@ -25,19 +25,27 @@ const (
 	cleanup    = int32(600)
 )
 
+// cloneScript reads the token from a mounted file, so it never sits in the Job spec.
+// http.sslVerify=false is added only when the connection is set to skip certificate checks.
 const cloneScript = `set -e
 git config --global --add safe.directory /workspace
+set --
+if [ "$SKIP_TLS_VERIFY" = "true" ]; then set -- -c http.sslVerify=false; fi
+TOKEN=$(cat /creds/git_token)
+if [ "$GIT_AUTH" = "bearer" ]; then
+  git -c "http.extraHeader=Authorization: Bearer $TOKEN" "$@" clone -q --no-checkout --depth 50 --branch "$BRANCH" "$CLONE_URL" /workspace
+else
+  git -c credential.helper='!f() { echo "username=$GIT_USERNAME"; echo "password=$(cat /creds/git_token)"; }; f' "$@" \
+    clone -q --no-checkout --depth 50 --branch "$BRANCH" "$CLONE_URL" /workspace
+fi
 cd /workspace
-git init -q .
-git -c credential.helper='!f() { echo "username=$GIT_USERNAME"; echo "password=$(cat /creds/git_token)"; }; f' \
-  fetch -q --depth 50 "$CLONE_URL" "$BRANCH"
 git checkout -q "$COMMIT"
 echo "Checked out $COMMIT"
 `
 
 const buildScript = `set -e
 buildctl-daemonless.sh build --frontend dockerfile.v0 \
-  --local context=/workspace --local dockerfile=/workspace --opt filename="$DOCKERFILE" \
+  --local context=/workspace --local dockerfile="/workspace/$(dirname "$DOCKERFILE")" --opt filename="$(basename "$DOCKERFILE")" \
   --output "type=image,name=$IMAGE,push=true,registry.insecure=$INSECURE" --metadata-file /tmp/meta.json
 grep -o '"containerimage.digest": *"sha256:[0-9a-f]\{64\}"' /tmp/meta.json | grep -o 'sha256:[0-9a-f]\{64\}' > /dev/termination-log
 `
@@ -105,7 +113,7 @@ func job(name string, p *agentv1.BuildPayload) *batchv1.Job {
 					InitContainers: []corev1.Container{{
 						Name: "clone", Image: gitImage, Command: []string{"sh", "-c", cloneScript},
 						Env: []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}, {Name: "CLONE_URL", Value: p.CloneUrl}, {Name: "BRANCH", Value: p.Branch},
-							{Name: "COMMIT", Value: p.Commit}, {Name: "GIT_USERNAME", Value: p.GitUsername}},
+							{Name: "COMMIT", Value: p.Commit}, {Name: "GIT_USERNAME", Value: p.GitUsername}, {Name: "GIT_AUTH", Value: p.GitAuth}, {Name: "SKIP_TLS_VERIFY", Value: skipTLS(p)}},
 						VolumeMounts: []corev1.VolumeMount{workspace, {Name: "creds", MountPath: "/creds", ReadOnly: true}},
 					}},
 					Containers: []corev1.Container{{
@@ -201,4 +209,12 @@ func finish(ctx context.Context, cs kubernetes.Interface, pod, id string, report
 		}
 	}
 	report(&agentv1.BuildUpdate{BuildId: id, Phase: "failed", Message: "The build's result couldn't be read."})
+}
+
+// skipTLS is "true" only when the connection chose to skip certificate checks.
+func skipTLS(p *agentv1.BuildPayload) string {
+	if p.SkipTlsVerify {
+		return "true"
+	}
+	return "false"
 }

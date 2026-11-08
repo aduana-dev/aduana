@@ -81,14 +81,14 @@ func TestSecretValuesNeverEnterBundles(t *testing.T) {
 func TestConfigHashRollsOnSecretVersionAndVariables(t *testing.T) {
 	base := app(func(a *App) { a.Secrets = []Secret{{ID: "s1", Name: "K", Version: 1}} })
 	bumped := app(func(a *App) { a.Secrets = []Secret{{ID: "s1", Name: "K", Version: 2}} })
-	if configHash(base) == configHash(bumped) {
+	if configHash(base, "") == configHash(bumped, "") {
 		t.Fatal("a new secret version didn't change the hash")
 	}
 	withVar := app(func(a *App) {
 		a.Secrets = []Secret{{ID: "s1", Name: "K", Version: 1}}
 		a.Spec.Variables = map[string]string{"A": "1"}
 	})
-	if configHash(base) == configHash(withVar) {
+	if configHash(base, "") == configHash(withVar, "") {
 		t.Fatal("a new variable didn't change the hash")
 	}
 }
@@ -120,8 +120,8 @@ func TestAutoscalingOwnsReplicas(t *testing.T) {
 }
 
 func TestClusterBundleListenerNamesAreStable(t *testing.T) {
-	one, _ := ClusterBundle("c1", "gc", "issuer", []string{"a.test"}, 1)
-	two, _ := ClusterBundle("c1", "gc", "issuer", []string{"b.test", "a.test"}, 2)
+	one, _ := ClusterBundle("c1", "gc", "issuer", []string{"a.test"}, nil, 1)
+	two, _ := ClusterBundle("c1", "gc", "issuer", []string{"b.test", "a.test"}, nil, 2)
 	first := decodeAll(t, one.Manifests)["Gateway/ek8s"]
 	second := decodeAll(t, two.Manifests)["Gateway/ek8s"]
 	name := first["spec"].(map[string]any)["listeners"].([]any)[0].(map[string]any)["name"]
@@ -186,7 +186,7 @@ func TestConnectionOpensOnlyTheTargetAndAddsAURL(t *testing.T) {
 		t.Fatal("the caller was opened too")
 	}
 	plain := app(func(a *App) { a.ID, a.Name = "a1", "web" })
-	if configHash(caller) == configHash(plain) {
+	if configHash(caller, "") == configHash(plain, "") {
 		t.Fatal("a new connection doesn't restart the caller")
 	}
 }
@@ -198,5 +198,67 @@ func TestDeveloperVariableWinsOverConnectionURL(t *testing.T) {
 	})
 	if a.variables()["PAY_URL"] != "http://custom" {
 		t.Fatal("overrode the developer's value")
+	}
+}
+
+func TestCommandOverride(t *testing.T) {
+	good := AppSpec{Image: "nginx:1", Port: 8080, Instances: Instances{Min: 1, Max: 1}, Size: "small", Command: []string{"node", "server.js", "--port=8080"}}
+	if err := good.Validate(nil); err != nil {
+		t.Fatal(err)
+	}
+	bad := good
+	bad.Command = []string{" ", "x"}
+	if bad.Validate(nil) == nil {
+		t.Fatal("blank program accepted")
+	}
+}
+
+func TestReferencesResolveInTheCluster(t *testing.T) {
+	db := app(func(a *App) {
+		a.ID, a.Name = "app-db", "db"
+		a.Spec.Variables = map[string]string{"PGUSER": "shop"}
+		a.Secrets = []Secret{{ID: "s1", Name: "PGPASSWORD", Version: 3}}
+	})
+	web := app(func(a *App) {
+		a.Spec.Variables = map[string]string{
+			"DB_USER":      "${{ db.PGUSER }}",
+			"DATABASE_URL": "postgres://${{db.PGUSER}}:${{ db.PGPASSWORD }}@db/$(literal)",
+			"PLAIN":        "x",
+		}
+	})
+	p, err := EnvironmentBundle(env, []App{db, web}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := decodeAll(t, p.Manifests)
+	cm := objs["ConfigMap/checkout"]["data"].(map[string]any)
+	if _, ok := cm["DATABASE_URL"]; ok || cm["PLAIN"] != "x" {
+		t.Fatalf("configmap: %v", cm)
+	}
+	tmpl := objs["Deployment/checkout"]["spec"].(map[string]any)["template"].(map[string]any)
+	c := tmpl["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	raw, _ := json.Marshal(c["env"])
+	want := `[{"name":"EK8S_REF_1","valueFrom":{"configMapKeyRef":{"key":"PGUSER","name":"db"}}},` +
+		`{"name":"EK8S_REF_2","valueFrom":{"secretKeyRef":{"key":"PGPASSWORD","name":"db"}}},` +
+		`{"name":"DATABASE_URL","value":"postgres://$(EK8S_REF_1):$(EK8S_REF_2)@db/$$(literal)"},` +
+		`{"name":"DB_USER","valueFrom":{"configMapKeyRef":{"key":"PGUSER","name":"db"}}}]`
+	if string(raw) != want {
+		t.Fatalf("env:\n%s\nwant\n%s", raw, want)
+	}
+
+	// A new secret version in the referenced app rolls the referencing app.
+	before := tmpl["metadata"].(map[string]any)["annotations"].(map[string]any)["ek8s.io/config-hash"]
+	db.Secrets[0].Version = 4
+	p2, _ := EnvironmentBundle(env, []App{db, web}, "c1", 2)
+	tmpl2 := decodeAll(t, p2.Manifests)["Deployment/checkout"]["spec"].(map[string]any)["template"].(map[string]any)
+	if tmpl2["metadata"].(map[string]any)["annotations"].(map[string]any)["ek8s.io/config-hash"] == before {
+		t.Fatal("hash didn't change with the referenced secret")
+	}
+
+	for _, bad := range []string{"${{ nope.X }}", "${{ db.MISSING }}"} {
+		w := app(func(a *App) { a.Spec.Variables = map[string]string{"V": bad} })
+		if _, err := EnvironmentBundle(env, []App{db, w}, "c1", 1); err == nil {
+			t.Errorf("%s rendered", bad)
+		}
 	}
 }

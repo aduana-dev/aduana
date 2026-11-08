@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -13,8 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"ek8s/backend/internal/audit"
+	"ek8s/backend/internal/gitprovider"
 	"ek8s/backend/internal/render"
-	"ek8s/backend/internal/secure"
 	"ek8s/backend/internal/store"
 )
 
@@ -233,8 +234,17 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 	for _, id := range repoApps {
 		built[id.String()] = true
 	}
+	domains, err := q.EnvironmentVerifiedDomains(ctx, env.ID)
+	if err != nil {
+		return store.Bundle{}, err
+	}
+	hosts := map[string][]string{}
+	for _, d := range domains {
+		hosts[d.AppID.String()] = append(hosts[d.AppID.String()], d.Host)
+	}
 	for i := range apps {
 		apps[i].Built = built[apps[i].ID]
+		apps[i].CustomHosts = hosts[apps[i].ID]
 	}
 	revision, err := q.NextBundleRevision(ctx, store.NextBundleRevisionParams{ClusterID: env.ClusterID, Scope: env.ID.String()})
 	if err != nil {
@@ -244,6 +254,10 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 		ID: env.ID.String(), Project: project.Slug, Name: env.Name, Namespace: env.Namespace, GatewayFrom: cluster.GatewayNamespace,
 		RegistryKey: "registry:" + env.ClusterID.String(),
 	}, apps, env.ClusterID.String(), revision)
+	var refErr *render.RefError
+	if errors.As(err, &refErr) {
+		return store.Bundle{}, conflict(refErr.Message)
+	}
 	if err != nil {
 		return store.Bundle{}, err
 	}
@@ -326,7 +340,31 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": links, "connections": connections, "positions": json.RawMessage(positions)})
+	srcRows, err := s.q.EnvironmentRepoSources(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	type repoSource struct {
+		URL        string `json:"url"`
+		Branch     string `json:"branch"`
+		Dockerfile string `json:"dockerfile"`
+	}
+	sources := map[string]repoSource{}
+	for _, row := range srcRows {
+		sources[row.AppID.String()] = repoSource{URL: gitprovider.WebURL(row.Provider, row.BaseUrl, row.Repo), Branch: row.Branch, Dockerfile: row.DockerfilePath}
+	}
+	names, err := s.q.EnvironmentSecretNames(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	// Secret names, never values, so people can pick what to reference.
+	secretNames := map[string][]string{}
+	for _, n := range names {
+		secretNames[n.AppID.String()] = append(secretNames[n.AppID.String()], n.Name)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": links, "repoSources": sources, "secretNames": secretNames, "connections": connections, "positions": json.RawMessage(positions)})
 }
 
 func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {
@@ -470,6 +508,9 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
 		if err := s.checkSpec(ctx, q, env, id, &req.Spec); err != nil {
 			return err
 		}
+		if err := checkReferences(ctx, q, env, app, req.Spec); err != nil {
+			return err
+		}
 		raw, err := json.Marshal(req.Spec)
 		if err != nil {
 			return err
@@ -507,6 +548,9 @@ func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		ev.Changes = map[string]any{"name": app.Name}
+		if err := checkNotReferenced(ctx, q, env.ID, app); err != nil {
+			return err
+		}
 		if err := q.DeleteApp(ctx, id); err != nil {
 			return err
 		}
@@ -525,58 +569,6 @@ func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
-	env, err := s.environmentFrom(r)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	id, err := pathUUID(r, "appID")
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	ctx := r.Context()
-	by := sessionFrom(ctx).UserID
-	var deployment store.Deployment
-	ev := audit.Event{Action: "app.deploy", TargetType: "app", TargetID: id.String(), ProjectID: &env.ProjectID}
-	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		// Locking the Environment gives its bundles one strict order.
-		locked, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: env.ID, ProjectID: env.ProjectID})
-		if err != nil {
-			return err
-		}
-		app, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: id, EnvironmentID: env.ID})
-		if err != nil {
-			return err
-		}
-		if _, err := q.GetRepoLink(ctx, id); err == nil && app.DeployedRevision == nil {
-			return conflict("this app deploys itself after its first build")
-		}
-		if err := q.SetDeployedRevision(ctx, store.SetDeployedRevisionParams{ID: id, DeployedRevision: &app.LatestRevision}); err != nil {
-			return err
-		}
-		project, err := q.GetProject(ctx, env.ProjectID)
-		if err != nil {
-			return err
-		}
-		bundle, err := s.buildEnvironmentBundle(ctx, q, locked, project)
-		if err != nil {
-			return err
-		}
-		ev.Changes = map[string]any{"app": app.Name, "appRevision": app.LatestRevision, "bundleRevision": bundle.Revision}
-		deployment, err = q.CreateDeployment(ctx, store.CreateDeploymentParams{
-			AppID: id, AppRevision: app.LatestRevision, BundleID: bundle.ID, TriggeredBy: &by,
-		})
-		return err
-	})
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, deployment)
 }
 
 func (s *Server) listDeployments(w http.ResponseWriter, r *http.Request) {
@@ -655,12 +647,13 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		ciphertext, wrapped, err := s.keys.EncryptSecret([]byte(req.Value), secretAAD(sec.ID, sec.CurrentVersion))
+		ref, err := s.secrets.Put(ctx, sec.ID, sec.CurrentVersion, []byte(req.Value))
 		if err != nil {
 			return err
 		}
 		if err := q.InsertSecretVersion(ctx, store.InsertSecretVersionParams{
-			SecretID: sec.ID, Version: sec.CurrentVersion, Ciphertext: ciphertext, WrappedDek: wrapped, KekID: secure.KEKID,
+			SecretID: sec.ID, Version: sec.CurrentVersion, Ciphertext: ref.Ciphertext, WrappedDek: ref.WrappedDEK, KekID: ref.KEKID,
+			VaultPath: ref.VaultPath, VaultVersion: ref.VaultVersion,
 		}); err != nil {
 			return err
 		}
@@ -684,11 +677,21 @@ func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 	ctx := r.Context()
 	by := sessionFrom(ctx).UserID
+	var removed uuid.UUID
 	ev := audit.Event{Action: "secret.delete", TargetType: "app", TargetID: app.ID.String(), Changes: map[string]any{"secret": name}}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
 		locked, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: app.ID, EnvironmentID: app.EnvironmentID})
 		if err != nil {
 			return err
+		}
+		rows, err := q.ListAppSecrets(ctx, app.ID)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Name == name {
+				removed = row.ID
+			}
 		}
 		n, err := q.DeleteSecret(ctx, store.DeleteSecretParams{AppID: app.ID, Name: name})
 		if err != nil {
@@ -702,6 +705,9 @@ func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if err := s.secrets.Delete(ctx, removed); err != nil {
+		slog.Error("secrets: removing from the store", "secret", removed, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
