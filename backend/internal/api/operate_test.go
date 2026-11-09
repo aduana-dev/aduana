@@ -210,7 +210,7 @@ func TestCustomDomainGoesLiveOnlyAfterVerification(t *testing.T) {
 	if err := agent.connect(); err != nil {
 		t.Fatal(err)
 	}
-	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", PublicURLs: []string{"web.apps.test"}})
+	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}})
 	path := c.envPath() + "/apps/" + app.ID.String()
 	admin.must(202, "POST", path+"/deploy", map[string]any{})
 	agent.mustRead()

@@ -26,7 +26,7 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type Cluster, type Connection, type DeployRequest, type Environment, type Me, type Positions, type Project } from "@/lib/api"
+import { api, type App, type Cluster, type Connection, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
@@ -110,7 +110,8 @@ function layoutFor(apps: App[], connections: Connection[], positions: Positions,
     const saved = positions[app.id]
     const pos = saved ?? { x: 360 + (i % 3) * 300, y: 80 + Math.floor(i / 3) * 200 }
     nodes.push({ id: app.id, type: "app", position: pos, data: { app, changeCount: changeCounts[app.id] ?? 0 } })
-    app.spec.publicUrls.forEach((url, j) => {
+    app.spec.routes.forEach((route, j) => {
+      const url = routeURL(route)
       const id = `url:${url}`
       nodes.push({ id, type: "url", position: positions[id] ?? { x: pos.x - 300, y: pos.y + j * 44 }, data: { url }, selectable: false })
       edges.push({ id: `${id}->${app.id}`, source: id, target: app.id, animated: app.deployStatus === "pending", selectable: false, deletable: false })

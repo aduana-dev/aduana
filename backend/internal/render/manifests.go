@@ -266,16 +266,49 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 		})
 	}
 
-	hostnames := append(append([]string{}, s.PublicURLs...), a.CustomHosts...)
-	if len(hostnames) > 0 {
-		b.add(obj{
-			"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute", "metadata": meta(a.Name, e.Namespace, labels),
-			"spec": obj{
-				"parentRefs": []obj{{"name": gatewayName, "namespace": gatewayNamespace}},
-				"hostnames":  hostnames,
-				"rules":      []obj{{"backendRefs": []obj{{"name": a.Name, "port": 80}}}},
-			},
-		})
+	routes := append([]Route{}, s.Routes...)
+	for _, h := range a.CustomHosts {
+		routes = append(routes, Route{Host: h, Path: "/"}) // Verified custom domains serve the whole app
+	}
+	if len(routes) > 0 {
+		// One HTTPRoute per host, since a route's rules apply to all of its hostnames.
+		// Routes for the same host from other apps, in any namespace, attach to the same
+		// listener, and the longest matching path wins.
+		byHost := map[string][]Route{}
+		hosts := []string{}
+		for _, r := range routes {
+			if _, ok := byHost[r.Host]; !ok {
+				hosts = append(hosts, r.Host)
+			}
+			byHost[r.Host] = append(byHost[r.Host], r)
+		}
+		sort.Strings(hosts)
+		for _, host := range hosts {
+			list := byHost[host]
+			sort.Slice(list, func(i, j int) bool { return list[i].Path < list[j].Path })
+			rules := []obj{}
+			for _, r := range list {
+				rule := obj{
+					"matches":     []obj{{"path": obj{"type": "PathPrefix", "value": r.Path}}},
+					"backendRefs": []obj{{"name": a.Name, "port": 80}},
+				}
+				if r.StripPrefix {
+					rule["filters"] = []obj{
+						{"type": "URLRewrite", "urlRewrite": obj{"path": obj{"type": "ReplacePrefixMatch", "replacePrefixMatch": "/"}}},
+						{"type": "RequestHeaderModifier", "requestHeaderModifier": obj{"set": []obj{{"name": "X-Forwarded-Prefix", "value": r.Path}}}},
+					}
+				}
+				rules = append(rules, rule)
+			}
+			b.add(obj{
+				"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute", "metadata": meta(a.Name+"-"+listenerID(host), e.Namespace, labels),
+				"spec": obj{
+					"parentRefs": []obj{{"name": gatewayName, "namespace": gatewayNamespace}},
+					"hostnames":  []string{host},
+					"rules":      rules,
+				},
+			})
+		}
 		b.add(obj{
 			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta(a.Name+"-public", e.Namespace, labels),
 			"spec": obj{

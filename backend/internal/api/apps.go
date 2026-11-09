@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -317,7 +318,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	out := make([]appView, len(rows))
 	for i, a := range rows {
 		v := appView{ID: a.ID, Name: a.Name, LatestRevision: a.LatestRevision, DeployedRevision: a.DeployedRevision,
-			Spec: a.Spec, DeployStatus: a.DeployStatus, DeployError: a.DeployError}
+			Spec: normalizedSpec(a.Spec), DeployStatus: a.DeployStatus, DeployError: a.DeployError}
 		if a.Phase != nil {
 			v.Status = &appStatus{Ready: *a.Ready, Desired: *a.Desired, Phase: *a.Phase, Message: plainStatus(*a.Reason, *a.Message)}
 		}
@@ -380,16 +381,7 @@ func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Envi
 	if err := spec.Validate(domains); err != nil {
 		return badRequest(err.Error())
 	}
-	for _, host := range spec.PublicURLs {
-		taken, err := q.HostTaken(ctx, store.HostTakenParams{ClusterID: env.ClusterID, AppID: appID, Host: host})
-		if err != nil {
-			return err
-		}
-		if taken {
-			return conflict(host + " is already used by another app")
-		}
-	}
-	return nil
+	return checkRouteCollisions(ctx, q, env.ClusterID, appID, spec.Routes)
 }
 
 // newRevision stores an immutable spec and pins the app's secret versions alongside it.
@@ -769,4 +761,48 @@ func (s *Server) storeEmptyBundle(ctx context.Context, q *store.Queries, env sto
 	}
 	_, err = s.storeBundle(ctx, q, env.ClusterID, payload)
 	return err
+}
+
+// checkRouteCollisions makes sure no other app on the cluster, in any project, serves
+// the same host and path, in its latest settings or in what is running.
+func checkRouteCollisions(ctx context.Context, q *store.Queries, clusterID, appID uuid.UUID, routes []render.Route) error {
+	if len(routes) == 0 {
+		return nil
+	}
+	others, err := q.ClusterRouteSpecs(ctx, store.ClusterRouteSpecsParams{ClusterID: clusterID, AppID: appID})
+	if err != nil {
+		return err
+	}
+	taken := map[string]store.ClusterRouteSpecsRow{}
+	for _, o := range others {
+		var spec render.AppSpec
+		if err := json.Unmarshal(o.Spec, &spec); err != nil {
+			return err
+		}
+		spec.Normalize()
+		for _, r := range spec.Routes {
+			taken[r.Key()] = o
+		}
+	}
+	for _, r := range routes {
+		if o, ok := taken[r.Key()]; ok {
+			return conflict(fmt.Sprintf("%s is already used by %s in %s (%s)", r.URL(), o.AppName, o.ProjectName, o.EnvironmentName))
+		}
+	}
+	return nil
+}
+
+// normalizedSpec returns a stored spec in its current shape, so clients never see the
+// older one.
+func normalizedSpec(raw []byte) json.RawMessage {
+	var spec render.AppSpec
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return raw
+	}
+	spec.Normalize()
+	out, err := json.Marshal(spec)
+	if err != nil {
+		return raw
+	}
+	return out
 }

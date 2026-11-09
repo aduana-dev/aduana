@@ -49,7 +49,7 @@ var settingFields = []settingField{
 	{"size", "Size", func(s render.AppSpec) any { return s.Size }},
 	{"instances", "Instances", func(s render.AppSpec) any { return s.Instances }},
 	{"healthCheck", "Health check", func(s render.AppSpec) any { return s.HealthCheck }},
-	{"publicUrls", "Public URLs", func(s render.AppSpec) any { return s.PublicURLs }},
+	{"routes", "Routes", func(s render.AppSpec) any { return routeList(s.Routes) }},
 }
 
 func showSetting(v any) string {
@@ -379,7 +379,21 @@ func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
 		spec.Instances = from.Instances
 	case "healthCheck":
 		spec.HealthCheck = from.HealthCheck
-	case "publicUrls":
-		spec.PublicURLs = from.PublicURLs
+	case "routes":
+		spec.Routes = from.Routes
 	}
+}
+
+// routeList shows routes as text, in a stable order.
+func routeList(routes []render.Route) []string {
+	out := make([]string, 0, len(routes))
+	for _, r := range routes {
+		u := r.URL()
+		if r.StripPrefix {
+			u += " (prefix removed)"
+		}
+		out = append(out, u)
+	}
+	sort.Strings(out)
+	return out
 }

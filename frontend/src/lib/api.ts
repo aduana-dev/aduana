@@ -175,6 +175,17 @@ export interface Environment {
   connected: boolean
 }
 
+// Route sends requests for a host, under a path prefix, to an app.
+export interface Route {
+  host: string
+  path: string
+  stripPrefix?: boolean
+}
+
+export function routeURL(r: Route) {
+  return r.path === "/" ? r.host : `${r.host}${r.path}`
+}
+
 export interface AppSpec {
   image: string
   port: number
@@ -182,7 +193,7 @@ export interface AppSpec {
   command?: string[]
   size: "small" | "medium" | "large"
   variables: Record<string, string>
-  publicUrls: string[]
+  routes: Route[]
   healthCheck: string
 }
 

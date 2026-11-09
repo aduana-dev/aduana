@@ -14,7 +14,8 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { api, type App, type AppSpec, type Build, type CustomDomain, type Deployment, type Environment, type Me } from "@/lib/api"
+import { Switch } from "@/components/ui/switch"
+import { api, type App, type AppSpec, type Build, type CustomDomain, type Deployment, type Environment, type Me, type Route, routeURL } from "@/lib/api"
 import { can } from "@/lib/auth"
 
 interface Props {
@@ -127,39 +128,82 @@ function SettingsTab({ spec, setSpec, canWrite, source }: { spec: AppSpec; setSp
   )
 }
 
-function URLsTab({ spec, setSpec, env, app, canWrite }: {
+function normalizePath(p: string) {
+  return "/" + p.split("/").filter(Boolean).join("/")
+}
+
+function RoutesTab({ spec, setSpec, env, app, canWrite }: {
   spec: AppSpec; setSpec: (s: AppSpec) => void; env: Environment; app: App; canWrite: boolean
 }) {
   const [label, setLabel] = useState(`${app.name}-${env.name}`)
   const [domain, setDomain] = useState(env.defaultDomain)
+  const [path, setPath] = useState("/")
+  const [strip, setStrip] = useState(false)
+  const clean = normalizePath(path)
+  const host = `${label.trim().toLowerCase()}.${domain}`
+  const sample = clean === "/" ? "/cart" : `${clean}/cart`
   function add(e: FormEvent) {
     e.preventDefault()
-    const host = `${label}.${domain}`
-    if (!spec.publicUrls.includes(host)) setSpec({ ...spec, publicUrls: [...spec.publicUrls, host] })
+    const route = { host, path: clean, stripPrefix: clean !== "/" && strip }
+    if (spec.routes.some((r) => r.host === route.host && r.path === route.path)) {
+      toast.error(`${routeURL(route)} is already listed`)
+      return
+    }
+    setSpec({ ...spec, routes: [...spec.routes, route] })
+    setPath("/")
+    setStrip(false)
+  }
+  function update(i: number, r: Route) {
+    setSpec({ ...spec, routes: spec.routes.map((x, j) => (j === i ? r : x)) })
   }
   return (
     <div className="grid gap-3">
-      {spec.publicUrls.length === 0 && <p className="text-muted-foreground text-sm">This app has no public address.</p>}
-      {spec.publicUrls.map((u) => (
-        <div key={u} className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
-          <span className="truncate">{u}</span>
-          {canWrite && (
-            <Button variant="ghost" size="icon" aria-label={`Remove ${u}`} onClick={() => setSpec({ ...spec, publicUrls: spec.publicUrls.filter((x) => x !== u) })}><X /></Button>
+      <p className="text-muted-foreground text-xs">
+        Requests for a host and path reach this app. Other apps, even in other projects, can use other paths on the same host. The longest matching path wins.
+      </p>
+      {spec.routes.length === 0 && <p className="text-muted-foreground text-sm">This app has no routes.</p>}
+      {spec.routes.map((r, i) => (
+        <div key={`${r.host}${r.path}`} className="grid gap-2 rounded-md border px-3 py-2 text-sm">
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate font-mono text-xs" title={routeURL(r)}>
+              {r.host}<span className="text-violet-600 dark:text-violet-400">{r.path === "/" ? "/" : r.path + "/*"}</span>
+            </span>
+            {canWrite && (
+              <Button variant="ghost" size="icon" className="size-7" aria-label={`Remove ${routeURL(r)}`}
+                onClick={() => setSpec({ ...spec, routes: spec.routes.filter((_, j) => j !== i) })}><X /></Button>
+            )}
+          </div>
+          {r.path !== "/" && (
+            <label className="flex items-center gap-2 text-xs">
+              <Switch checked={!!r.stripPrefix} disabled={!canWrite} onCheckedChange={(v) => update(i, { ...r, stripPrefix: v })} aria-label={`Remove ${r.path} before it reaches the app`} />
+              <span className="text-muted-foreground">
+                Remove <code>{r.path}</code>: the app receives <code>{r.stripPrefix ? "/cart" : `${r.path}/cart`}</code>
+              </span>
+            </label>
           )}
         </div>
       ))}
       {canWrite && (
-        <form onSubmit={add} className="grid gap-2">
-          <Label htmlFor="url-label">Add an address</Label>
-          <div className="flex items-center gap-2">
-            <Input id="url-label" required value={label} onChange={(e) => setLabel(e.target.value)} />
+        <form onSubmit={add} className="grid gap-2 rounded-md border border-dashed p-3">
+          <Label htmlFor="route-label">Add a route</Label>
+          <div className="flex items-center gap-1">
+            <Input id="route-label" aria-label="Host name" required className="min-w-0" value={label} onChange={(e) => setLabel(e.target.value)} />
             <span className="text-muted-foreground">.</span>
             <Select value={domain} onValueChange={setDomain}>
-              <SelectTrigger aria-label="Base domain"><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label="Base domain" className="min-w-0"><SelectValue /></SelectTrigger>
               <SelectContent>{env.domains.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent>
             </Select>
           </div>
-          <div><Button type="submit" variant="outline" size="sm">Add address</Button></div>
+          <Input aria-label="Path" className="font-mono text-xs" placeholder="/ or /api" value={path} onChange={(e) => setPath(e.target.value)} />
+          {clean !== "/" && (
+            <label className="flex items-center gap-2 text-xs">
+              <Switch checked={strip} onCheckedChange={setStrip} aria-label="Remove the path before it reaches the app" />
+              <span className="text-muted-foreground">
+                Remove <code>{clean}</code>: <code>{host}{sample}</code> arrives as <code>{strip ? "/cart" : sample}</code>
+              </span>
+            </label>
+          )}
+          <div><Button type="submit" variant="outline" size="sm">Add route</Button></div>
         </form>
       )}
     </div>
@@ -380,7 +424,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
             <TabsList className="flex-wrap">
               <TabsTrigger value="settings">Settings</TabsTrigger>
               <TabsTrigger value="variables">Variables</TabsTrigger>
-              <TabsTrigger value="urls">URLs</TabsTrigger>
+              <TabsTrigger value="urls">Routes</TabsTrigger>
               <TabsTrigger value="deploys">Deploys</TabsTrigger>
               {can(me, "app:logs", projectId) && <TabsTrigger value="logs">Logs</TabsTrigger>}
               {app.fromRepo && <TabsTrigger value="builds">Builds</TabsTrigger>}
@@ -389,7 +433,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
               {app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
               <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} /></TabsContent>
             <TabsContent value="variables" className="mt-4"><VariablesTab base={base} spec={app.spec} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
-            <TabsContent value="urls" className="mt-4"><div className="grid gap-4"><URLsTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} /><DomainsSection base={base} canEdit={can(me, "domain:custom", projectId)} /></div></TabsContent>
+            <TabsContent value="urls" className="mt-4"><div className="grid gap-4"><RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} /><DomainsSection base={base} canEdit={can(me, "domain:custom", projectId)} /></div></TabsContent>
             <TabsContent value="deploys" className="mt-4"><DeploysTab base={base} app={app} canDeploy={can(me, "app:deploy", projectId)} onChanged={onChanged} /></TabsContent>
             <TabsContent value="logs" className="mt-4"><LogsTab base={base} /></TabsContent>
             {app.fromRepo && <TabsContent value="builds" className="mt-4"><BuildsTab base={base} canBuild={can(me, "app:deploy", projectId)} /></TabsContent>}

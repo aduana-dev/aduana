@@ -193,6 +193,17 @@ func (e *env) setupCluster(admin *client) *cluster {
 	return c
 }
 
+// createProjectEnv adds another project with an environment on the same cluster, and
+// returns its environment path.
+func (e *env) createProjectEnv(admin *client, c *cluster, name string) string {
+	var p, en struct {
+		ID string `json:"id"`
+	}
+	admin.must(201, "POST", "/projects", nameRequest{name}).json(e.t, &p)
+	admin.must(201, "POST", "/projects/"+p.ID+"/environments", createEnvironmentRequest{"staging", c.ID}).json(e.t, &en)
+	return "/projects/" + p.ID + "/environments/" + en.ID
+}
+
 func (c *cluster) envPath() string {
 	return "/projects/" + c.Project.ID.String() + "/environments/" + c.Env.ID.String()
 }
@@ -278,7 +289,7 @@ func TestDeployReachesAgentAndSecretsStaySealed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", PublicURLs: []string{"web.apps.test"}})
+	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}})
 	appPath := c.envPath() + "/apps/" + app.ID.String()
 	const secretValue = "s3cret-value-for-test"
 	admin.must(204, "PUT", appPath+"/secrets/API_KEY", secretRequest{secretValue})
@@ -515,10 +526,28 @@ func TestPublicURLsAreUniquePerCluster(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	c := e.setupCluster(admin)
-	e.createApp(admin, c, "a", render.AppSpec{Image: "nginx:1", PublicURLs: []string{"web.apps.test"}})
-	r := admin.do("POST", c.envPath()+"/apps", createAppRequest{Name: "b", Spec: render.AppSpec{Image: "nginx:1", PublicURLs: []string{"web.apps.test"}}})
-	if r.Status != 409 {
+	e.createApp(admin, c, "a", render.AppSpec{Image: "nginx:1", Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}})
+	r := admin.do("POST", c.envPath()+"/apps", createAppRequest{Name: "b", Spec: render.AppSpec{Image: "nginx:1", Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}}})
+	if r.Status != 409 || !strings.Contains(string(r.Body), "already used by a") {
 		t.Fatalf("duplicate URL: %d %s", r.Status, r.Body)
+	}
+	// Another path on the same host is fine, even from another project.
+	other := e.createProjectEnv(admin, c, "Other")
+	b := admin.do("POST", other+"/apps", createAppRequest{Name: "b", Spec: render.AppSpec{Image: "nginx:1",
+		Routes: []render.Route{{Host: "web.apps.test", Path: "other/", StripPrefix: true}}}})
+	if b.Status != 201 {
+		t.Fatalf("path route: %d %s", b.Status, b.Body)
+	}
+	// "/other" and "other/" are the same path.
+	d := admin.do("POST", other+"/apps", createAppRequest{Name: "d", Spec: render.AppSpec{Image: "nginx:1",
+		Routes: []render.Route{{Host: "web.apps.test", Path: "/other"}}}})
+	if d.Status != 409 {
+		t.Fatalf("same path: %d %s", d.Status, d.Body)
+	}
+	// Clients that still send publicUrls get a route on /.
+	raw := admin.do("POST", other+"/apps", map[string]any{"name": "legacy", "spec": map[string]any{"image": "nginx:1", "publicUrls": []string{"legacy.apps.test"}}})
+	if raw.Status != 201 {
+		t.Fatalf("legacy: %d %s", raw.Status, raw.Body)
 	}
 }
 
@@ -594,7 +623,7 @@ func TestChangingGatewayNamespaceRerendersEnvironments(t *testing.T) {
 	if err := agent.connect(); err != nil {
 		t.Fatal(err)
 	}
-	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", PublicURLs: []string{"web.apps.test"}})
+	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}})
 	admin.must(202, "POST", c.envPath()+"/apps/"+app.ID.String()+"/deploy", map[string]any{})
 	agent.mustRead()
 

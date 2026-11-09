@@ -69,7 +69,7 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
   const create = useMutation({
     mutationFn: () => api.post<{ id: string }>(`/projects/${projectId}/environments/${env.id}/apps`, {
       name,
-      spec: { image, port: Number(port), publicUrls: isPublic ? [host] : [] },
+      spec: { image, port: Number(port), routes: isPublic ? [{ host, path: "/" }] : [] },
       ...(step === "repo" ? { repo: { connectionId, repo, branch, dockerfile } } : {}),
     }),
     onSuccess: (app) => {

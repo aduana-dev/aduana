@@ -12,6 +12,56 @@ import (
 	"github.com/google/uuid"
 )
 
+const clusterRouteSpecs = `-- name: ClusterRouteSpecs :many
+SELECT a.id, a.name AS app_name, e.name AS environment_name, p.name AS project_name, r.spec
+FROM apps a
+JOIN environments e ON e.id = a.environment_id
+JOIN projects p ON p.id = e.project_id
+JOIN app_revisions r ON r.app_id = a.id AND (r.number = a.latest_revision OR r.number = a.deployed_revision)
+WHERE e.cluster_id = $1 AND a.id <> $2
+`
+
+type ClusterRouteSpecsParams struct {
+	ClusterID uuid.UUID `json:"clusterId"`
+	AppID     uuid.UUID `json:"appId"`
+}
+
+type ClusterRouteSpecsRow struct {
+	ID              uuid.UUID `json:"id"`
+	AppName         string    `json:"appName"`
+	EnvironmentName string    `json:"environmentName"`
+	ProjectName     string    `json:"projectName"`
+	Spec            []byte    `json:"spec"`
+}
+
+// Every app on a cluster, at its latest and its running revision, to find routes that
+// would collide.
+func (q *Queries) ClusterRouteSpecs(ctx context.Context, arg ClusterRouteSpecsParams) ([]ClusterRouteSpecsRow, error) {
+	rows, err := q.db.Query(ctx, clusterRouteSpecs, arg.ClusterID, arg.AppID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClusterRouteSpecsRow{}
+	for rows.Next() {
+		var i ClusterRouteSpecsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AppName,
+			&i.EnvironmentName,
+			&i.ProjectName,
+			&i.Spec,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countEnvironmentApps = `-- name: CountEnvironmentApps :one
 SELECT count(*) FROM apps WHERE environment_id = $1
 `
@@ -581,28 +631,6 @@ func (q *Queries) GetSecretVersion(ctx context.Context, arg GetSecretVersionPara
 		&i.VaultVersion,
 	)
 	return i, err
-}
-
-const hostTaken = `-- name: HostTaken :one
-SELECT EXISTS (
-  SELECT 1 FROM apps a
-  JOIN environments e ON e.id = a.environment_id
-  JOIN app_revisions r ON r.app_id = a.id AND r.number = a.latest_revision
-  WHERE e.cluster_id = $1 AND a.id <> $2 AND r.spec->'publicUrls' @> to_jsonb($3::text)
-)
-`
-
-type HostTakenParams struct {
-	ClusterID uuid.UUID `json:"clusterId"`
-	AppID     uuid.UUID `json:"appId"`
-	Host      string    `json:"host"`
-}
-
-func (q *Queries) HostTaken(ctx context.Context, arg HostTakenParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hostTaken, arg.ClusterID, arg.AppID, arg.Host)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
 }
 
 const insertSecretVersion = `-- name: InsertSecretVersion :exec

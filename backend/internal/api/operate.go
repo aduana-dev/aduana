@@ -545,7 +545,7 @@ func (s *Server) addDomain(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(rev, &spec); err != nil {
 			return err
 		}
-		if len(spec.PublicURLs) == 0 {
+		if len(spec.Routes) == 0 {
 			return badRequest("give this app a public address first, so a custom domain has something to point at")
 		}
 		bases, err := q.ListClusterDomains(ctx, env.ClusterID)
@@ -564,7 +564,7 @@ func (s *Server) addDomain(w http.ResponseWriter, r *http.Request) {
 		if n >= maxCustomDomains {
 			return conflict("this cluster has reached its limit of custom domains")
 		}
-		d, err = q.CreateCustomDomain(ctx, store.CreateCustomDomainParams{AppID: app.ID, ClusterID: env.ClusterID, Host: host, Target: spec.PublicURLs[0]})
+		d, err = q.CreateCustomDomain(ctx, store.CreateCustomDomainParams{AppID: app.ID, ClusterID: env.ClusterID, Host: host, Target: spec.Routes[0].Host})
 		return err
 	})
 	if err != nil {

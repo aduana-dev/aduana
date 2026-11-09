@@ -143,13 +143,15 @@ ON CONFLICT (environment_id) DO UPDATE SET positions = EXCLUDED.positions, updat
 -- name: NotifyAgent :exec
 SELECT pg_notify('ek8s_agent', $1::text);
 
--- name: HostTaken :one
-SELECT EXISTS (
-  SELECT 1 FROM apps a
-  JOIN environments e ON e.id = a.environment_id
-  JOIN app_revisions r ON r.app_id = a.id AND r.number = a.latest_revision
-  WHERE e.cluster_id = @cluster_id AND a.id <> @app_id AND r.spec->'publicUrls' @> to_jsonb(@host::text)
-);
+-- name: ClusterRouteSpecs :many
+-- Every app on a cluster, at its latest and its running revision, to find routes that
+-- would collide.
+SELECT a.id, a.name AS app_name, e.name AS environment_name, p.name AS project_name, r.spec
+FROM apps a
+JOIN environments e ON e.id = a.environment_id
+JOIN projects p ON p.id = e.project_id
+JOIN app_revisions r ON r.app_id = a.id AND (r.number = a.latest_revision OR r.number = a.deployed_revision)
+WHERE e.cluster_id = @cluster_id AND a.id <> @app_id;
 
 -- name: RevisionSpec :one
 SELECT spec FROM app_revisions WHERE app_id = $1 AND number = $2;

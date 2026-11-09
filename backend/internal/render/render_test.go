@@ -45,8 +45,10 @@ func TestEnvironmentIsLockedDownByDefault(t *testing.T) {
 	if _, ok := objs["NetworkPolicy/default-deny-ingress"]; !ok {
 		t.Fatal("no default-deny policy")
 	}
-	if _, ok := objs["HTTPRoute/checkout"]; ok {
-		t.Fatal("app without a Public URL got a route")
+	for key := range objs {
+		if strings.HasPrefix(key, "HTTPRoute/") {
+			t.Fatal("app without a route got an HTTPRoute")
+		}
 	}
 	tmpl := objs["Deployment/checkout"]["spec"].(map[string]any)["template"].(map[string]any)
 	c := tmpl["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
@@ -94,10 +96,10 @@ func TestConfigHashRollsOnSecretVersionAndVariables(t *testing.T) {
 }
 
 func TestPublicURLOpensOnlyThatApp(t *testing.T) {
-	a := app(func(a *App) { a.Spec.PublicURLs = []string{"shop.apps.test"} })
+	a := app(func(a *App) { a.Spec.Routes = []Route{{Host: "shop.apps.test", Path: "/"}} })
 	p, _ := EnvironmentBundle(env, []App{a}, "c1", 1)
 	objs := decodeAll(t, p.Manifests)
-	route := objs["HTTPRoute/checkout"]["spec"].(map[string]any)
+	route := objs["HTTPRoute/checkout-"+listenerID("shop.apps.test")]["spec"].(map[string]any)
 	if route["hostnames"].([]any)[0] != "shop.apps.test" {
 		t.Fatalf("route: %v", route)
 	}
@@ -132,7 +134,7 @@ func TestClusterBundleListenerNamesAreStable(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	domains := []string{"apps.test"}
-	good := AppSpec{Image: "nginx:1", PublicURLs: []string{"web.apps.test"}, Variables: map[string]string{"A_B": "1"}}
+	good := AppSpec{Image: "nginx:1", Routes: []Route{{Host: "web.apps.test", Path: "/"}}, Variables: map[string]string{"A_B": "1"}}
 	good.Normalize()
 	if err := good.Validate(domains); err != nil {
 		t.Fatal(err)
@@ -145,9 +147,13 @@ func TestValidate(t *testing.T) {
 		"too many":        func(s *AppSpec) { s.Instances = Instances{1, 51} },
 		"unknown size":    func(s *AppSpec) { s.Size = "huge" },
 		"bad variable":    func(s *AppSpec) { s.Variables = map[string]string{"A-B": "1"} },
-		"foreign domain":  func(s *AppSpec) { s.PublicURLs = []string{"web.evil.test"} },
-		"two labels deep": func(s *AppSpec) { s.PublicURLs = []string{"a.b.apps.test"} },
-		"bare domain":     func(s *AppSpec) { s.PublicURLs = []string{"apps.test"} },
+		"foreign domain":  func(s *AppSpec) { s.Routes = []Route{{Host: "web.evil.test", Path: "/"}} },
+		"two labels deep": func(s *AppSpec) { s.Routes = []Route{{Host: "a.b.apps.test", Path: "/"}} },
+		"bare domain":     func(s *AppSpec) { s.Routes = []Route{{Host: "apps.test", Path: "/"}} },
+		"bad path":        func(s *AppSpec) { s.Routes = []Route{{Host: "web.apps.test", Path: "/a b"}} },
+		"twice": func(s *AppSpec) {
+			s.Routes = []Route{{Host: "web.apps.test", Path: "/a"}, {Host: "web.apps.test", Path: "/a"}}
+		},
 		"bad health path": func(s *AppSpec) { s.HealthCheck = "healthz" },
 	} {
 		s := good
@@ -259,6 +265,49 @@ func TestReferencesResolveInTheCluster(t *testing.T) {
 		w := app(func(a *App) { a.Spec.Variables = map[string]string{"V": bad} })
 		if _, err := EnvironmentBundle(env, []App{db, w}, "c1", 1); err == nil {
 			t.Errorf("%s rendered", bad)
+		}
+	}
+}
+
+func TestPathRoutesShareAHostAcrossApps(t *testing.T) {
+	site := app(func(a *App) {
+		a.ID, a.Name = "app-site", "site"
+		a.Spec.Routes = []Route{{Host: "www.apps.test", Path: "/"}}
+	})
+	other := app(func(a *App) {
+		a.Spec.Routes = []Route{{Host: "www.apps.test", Path: "/other", StripPrefix: true}, {Host: "api.apps.test", Path: "/"}}
+	})
+	p, err := EnvironmentBundle(env, []App{site, other}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := decodeAll(t, p.Manifests)
+	www := objs["HTTPRoute/checkout-"+listenerID("www.apps.test")]["spec"].(map[string]any)
+	got := mustJSON(t, www["rules"])
+	want := `[{"backendRefs":[{"name":"checkout","port":80}],"filters":[{"type":"URLRewrite","urlRewrite":{"path":{"replacePrefixMatch":"/","type":"ReplacePrefixMatch"}}},` +
+		`{"requestHeaderModifier":{"set":[{"name":"X-Forwarded-Prefix","value":"/other"}]},"type":"RequestHeaderModifier"}],"matches":[{"path":{"type":"PathPrefix","value":"/other"}}]}]`
+	if got != want {
+		t.Fatalf("rules:\n%s\nwant\n%s", got, want)
+	}
+	if _, ok := objs["HTTPRoute/checkout-"+listenerID("api.apps.test")]; !ok {
+		t.Fatal("no route for the second host")
+	}
+	if _, ok := objs["HTTPRoute/site-"+listenerID("www.apps.test")]; !ok {
+		t.Fatal("no route for the site")
+	}
+}
+
+func TestOldRevisionsReadAsRoutes(t *testing.T) {
+	var s AppSpec
+	if err := json.Unmarshal([]byte(`{"image":"nginx:1","publicUrls":["web.apps.test"]}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Routes) != 1 || s.Routes[0] != (Route{Host: "web.apps.test", Path: "/"}) {
+		t.Fatalf("routes: %+v", s.Routes)
+	}
+	for in, want := range map[string]string{"": "/", "/": "/", "api/": "/api", "//a//b/": "/a/b"} {
+		if got := NormalizePath(in); got != want {
+			t.Errorf("%q: %q", in, got)
 		}
 	}
 }
