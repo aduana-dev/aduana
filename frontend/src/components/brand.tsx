@@ -6,7 +6,7 @@ export function Brand() {
       <span className="bg-primary text-primary-foreground flex size-7 items-center justify-center rounded-md">
         <Boxes className="size-4" />
       </span>
-      ek8s
+      aduana
     </div>
   )
 }

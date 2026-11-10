@@ -1,10 +1,10 @@
 syntax = "proto3";
 
-// The contract between the backend and ek8s-agent. Messages travel over one
+// The contract between the backend and aduana-agent. Messages travel over one
 // WebSocket that the agent opens. Nothing ever dials into a cluster.
-package ek8s.agent.v1;
+package aduana.agent.v1;
 
-option go_package = "ek8s/proto/agent/v1;agentv1";
+option go_package = "aduana/proto/agent/v1;agentv1";
 
 // ServerMessage is everything the backend sends.
 message ServerMessage {
@@ -39,7 +39,7 @@ message Challenge {
 
 message Hello {
   string cluster_id = 1;
-  bytes signature = 2;  // Ed25519 over "ek8s-agent-hello-v1" + nonce + cluster_id
+  bytes signature = 2;  // Ed25519 over "aduana-agent-hello-v1" + nonce + cluster_id
   string agent_version = 3;
   string kubernetes_version = 4;
   repeated AppliedRevision applied = 5;
@@ -82,7 +82,7 @@ message FetchFailed {
 // Bundle is immutable desired state for one scope.
 message Bundle {
   bytes payload = 1;    // Serialized BundlePayload, exactly as signed
-  bytes signature = 2;  // Ed25519 over "ek8s-bundle-v1" + SHA-256 of payload
+  bytes signature = 2;  // Ed25519 over "aduana-bundle-v1" + SHA-256 of payload
   SealedSecrets secrets = 3;
 }
 
@@ -107,7 +107,7 @@ message SecretRef {
 // SealedSecrets is encrypted to the agent's public key and tied to one bundle.
 message SealedSecrets {
   bytes sealed = 1;     // NaCl sealed box of serialized SecretValues
-  bytes signature = 2;  // Ed25519 over "ek8s-secrets-v1" + bundle digest + sealed
+  bytes signature = 2;  // Ed25519 over "aduana-secrets-v1" + bundle digest + sealed
 }
 
 message SecretValues {
@@ -148,7 +148,7 @@ message WorkloadStatus {
 // StartBuild is signed like a bundle, so that only the platform can make an agent run one.
 message StartBuild {
   bytes payload = 1;    // Serialized BuildPayload, exactly as signed
-  bytes signature = 2;  // Ed25519 over "ek8s-build-v1" + SHA-256 of payload
+  bytes signature = 2;  // Ed25519 over "aduana-build-v1" + SHA-256 of payload
   SealedSecrets secrets = 3;  // Holds "git_token" and "registry_config"
 }
 
@@ -189,4 +189,6 @@ message LogChunk {
   string stream_id = 1;
   string instance = 2;
   string text = 3;
+  // When the container wrote the line, RFC 3339 with nanoseconds. Empty from older agents.
+  string time = 4;
 }

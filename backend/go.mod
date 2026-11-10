@@ -1,4 +1,4 @@
-module ek8s/backend
+module aduana/backend
 
 go 1.26.0
 
@@ -15,7 +15,7 @@ require (
 )
 
 require (
-	ek8s/proto v0.0.0
+	aduana/proto v0.0.0
 	github.com/boombuler/barcode v1.0.1-0.20190219062509-6c824513bacc // indirect
 	github.com/coder/websocket v1.8.15
 	github.com/go-jose/go-jose/v4 v4.1.4 // indirect
@@ -30,4 +30,4 @@ require (
 	golang.org/x/text v0.43.0 // indirect
 )
 
-replace ek8s/proto => ../proto
+replace aduana/proto => ../proto

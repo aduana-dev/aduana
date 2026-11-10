@@ -117,11 +117,11 @@ func TestRetentionDropsOldMonthsAndChainStillVerifies(t *testing.T) {
 		FOR VALUES FROM ('2020-01-01') TO ('2020-02-01')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.owner.Exec(ctx, "GRANT SELECT, INSERT ON audit_events_2020_01 TO ek8s_app"); err != nil {
+	if _, err := e.owner.Exec(ctx, "GRANT SELECT, INSERT ON audit_events_2020_01 TO aduana_app"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.app.Exec(ctx, `INSERT INTO audit_events (occurred_at, actor_type, actor_label, action, target_type, target_id, outcome)
-		VALUES ('2020-01-15', 'system', 'ek8s', 'old.event', 'x', 'x', 'success')`); err != nil {
+		VALUES ('2020-01-15', 'system', 'aduana', 'old.event', 'x', 'x', 'success')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.rec.Seal(ctx); err != nil {

@@ -26,13 +26,13 @@ type ServerInfo struct {
 	Version string `json:"version"`
 }
 
-// RepoInfo is what ek8s needs to know about one repository.
+// RepoInfo is what aduana needs to know about one repository.
 type RepoInfo struct {
 	DefaultBranch string `json:"defaultBranch"`
 	CloneURL      string `json:"cloneUrl"`
 }
 
-// Provider is what ek8s needs from a Git server.
+// Provider is what aduana needs from a Git server.
 type Provider interface {
 	// Check proves the server answers and accepts the token.
 	Check(ctx context.Context) (ServerInfo, error)

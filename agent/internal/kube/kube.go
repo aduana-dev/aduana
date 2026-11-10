@@ -14,10 +14,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
-	"ek8s/agent/internal/apply"
+	"aduana/agent/internal/apply"
 )
 
-const fieldManager = "ek8s-agent"
+const fieldManager = "aduana-agent"
 
 // Client talks to the cluster the agent runs in.
 type Client struct {

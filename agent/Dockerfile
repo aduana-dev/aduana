@@ -5,8 +5,8 @@ COPY proto/ proto/
 COPY agent/go.mod agent/go.sum agent/
 RUN cd agent && go mod download
 COPY agent/ agent/
-RUN cd agent && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /ek8s-agent ./cmd/ek8s-agent
+RUN cd agent && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /aduana-agent ./cmd/aduana-agent
 
 FROM gcr.io/distroless/static:nonroot
-COPY --from=build /ek8s-agent /ek8s-agent
-ENTRYPOINT ["/ek8s-agent"]
+COPY --from=build /aduana-agent /aduana-agent
+ENTRYPOINT ["/aduana-agent"]

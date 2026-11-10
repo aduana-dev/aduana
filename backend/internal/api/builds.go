@@ -23,12 +23,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/gitprovider"
-	"ek8s/backend/internal/render"
-	"ek8s/backend/internal/secure"
-	"ek8s/backend/internal/store"
-	agentv1 "ek8s/proto/agent/v1"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/gitprovider"
+	"aduana/backend/internal/render"
+	"aduana/backend/internal/secure"
+	"aduana/backend/internal/store"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 const buildTick = 5 * time.Second
@@ -314,7 +314,7 @@ func describeGitError(err error) string {
 	case strings.Contains(msg, "no such host"):
 		return "that server name couldn't be found."
 	case strings.Contains(msg, "connection refused"), strings.Contains(msg, "deadline exceeded"), strings.Contains(msg, "timeout"):
-		return "the server couldn't be reached from ek8s."
+		return "the server couldn't be reached from aduana."
 	}
 	return "the request failed: " + msg
 }
@@ -641,7 +641,7 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 	if err != nil {
 		return err
 	}
-	// The server says how to clone, rather than ek8s guessing the URL layout.
+	// The server says how to clone, rather than aduana guessing the URL layout.
 	repoInfo, err := provider.Repo(ctx, link.Repo)
 	if err != nil {
 		return err

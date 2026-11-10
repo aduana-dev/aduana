@@ -8,9 +8,9 @@ web:
 oauth2:
   skipApprovalScreen: true
 staticClients:
-  - id: ek8s
-    name: ek8s
-    secret: ek8s-dev-secret
+  - id: aduana
+    name: aduana
+    secret: aduana-dev-secret
     redirectURIs:
       - http://localhost:5173/api/v1/auth/oidc/callback
 connectors:

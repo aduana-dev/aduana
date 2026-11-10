@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"ek8s/backend/internal/store"
+	"aduana/backend/internal/store"
 )
 
 const (
@@ -27,7 +27,7 @@ type Actor struct {
 	Label string // Name and email at that moment, kept if the user is later deleted
 }
 
-var System = Actor{Type: "system", Label: "ek8s"}
+var System = Actor{Type: "system", Label: "aduana"}
 
 // Meta is the request context stored with a record.
 type Meta struct {

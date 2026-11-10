@@ -92,14 +92,14 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
           <div className="grid gap-2">
             <Label htmlFor="git-poll">Check for commits every (seconds)</Label>
             <Input id="git-poll" type="number" min={5} className="w-32" value={form.pollSeconds} onChange={(e) => setForm({ ...form, pollSeconds: Number(e.target.value) })} />
-            <p className="text-muted-foreground text-xs">Webhooks are optional. Without them, ek8s checks on this schedule.</p>
+            <p className="text-muted-foreground text-xs">Webhooks are optional. Without them, aduana checks on this schedule.</p>
           </div>
           <div className="flex items-start gap-3 rounded-lg border p-3">
             <Switch id="git-skip-tls" className="mt-0.5" checked={form.skipTlsVerify} onCheckedChange={(skipTlsVerify) => setForm({ ...form, skipTlsVerify })} />
             <Label htmlFor="git-skip-tls" className="grid gap-1 font-normal">
               <span>Skip certificate checks</span>
               <span className="text-muted-foreground text-xs">
-                For servers with self-signed certificates. Traffic stays encrypted, but ek8s can't confirm it's talking to the real server. Prefer a trusted certificate.
+                For servers with self-signed certificates. Traffic stays encrypted, but aduana can't confirm it's talking to the real server. Prefer a trusted certificate.
               </span>
             </Label>
           </div>
@@ -145,7 +145,7 @@ export function GitPage() {
   })
   const add = <ConnectionDialog trigger={<Button><Plus /> Connect Git server</Button>} onWebhook={setHook} />
   return (
-    <Page title="Git" description="Servers that ek8s can build apps from." action={add}>
+    <Page title="Git" description="Servers that aduana can build apps from." action={add}>
       {hook && (
         <Alert>
           <AlertDescription className="grid gap-1 break-all">

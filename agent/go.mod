@@ -1,11 +1,11 @@
-module ek8s/agent
+module aduana/agent
 
 go 1.26.0
 
-replace ek8s/proto => ../proto
+replace aduana/proto => ../proto
 
 require (
-	ek8s/proto v0.0.0
+	aduana/proto v0.0.0
 	github.com/coder/websocket v1.8.15
 	github.com/google/go-containerregistry v0.22.1
 	golang.org/x/crypto v0.58.0

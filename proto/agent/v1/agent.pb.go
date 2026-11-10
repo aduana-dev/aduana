@@ -4,7 +4,7 @@
 // 	protoc        (unknown)
 // source: agent/v1/agent.proto
 
-// The contract between the backend and ek8s-agent. Messages travel over one
+// The contract between the backend and aduana-agent. Messages travel over one
 // WebSocket that the agent opens. Nothing ever dials into a cluster.
 
 package agentv1
@@ -398,7 +398,7 @@ func (x *Challenge) GetNonce() []byte {
 type Hello struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	ClusterId         string                 `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
-	Signature         []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519 over "ek8s-agent-hello-v1" + nonce + cluster_id
+	Signature         []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519 over "aduana-agent-hello-v1" + nonce + cluster_id
 	AgentVersion      string                 `protobuf:"bytes,3,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
 	KubernetesVersion string                 `protobuf:"bytes,4,opt,name=kubernetes_version,json=kubernetesVersion,proto3" json:"kubernetes_version,omitempty"`
 	Applied           []*AppliedRevision     `protobuf:"bytes,5,rep,name=applied,proto3" json:"applied,omitempty"`
@@ -798,7 +798,7 @@ func (x *FetchFailed) GetReason() string {
 type Bundle struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Payload       []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`     // Serialized BundlePayload, exactly as signed
-	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519 over "ek8s-bundle-v1" + SHA-256 of payload
+	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519 over "aduana-bundle-v1" + SHA-256 of payload
 	Secrets       *SealedSecrets         `protobuf:"bytes,3,opt,name=secrets,proto3" json:"secrets,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1020,7 +1020,7 @@ func (x *SecretRef) GetType() string {
 type SealedSecrets struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Sealed        []byte                 `protobuf:"bytes,1,opt,name=sealed,proto3" json:"sealed,omitempty"`       // NaCl sealed box of serialized SecretValues
-	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519 over "ek8s-secrets-v1" + bundle digest + sealed
+	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519 over "aduana-secrets-v1" + bundle digest + sealed
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1406,7 +1406,7 @@ func (x *WorkloadStatus) GetMessage() string {
 type StartBuild struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Payload       []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`     // Serialized BuildPayload, exactly as signed
-	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519 over "ek8s-build-v1" + SHA-256 of payload
+	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519 over "aduana-build-v1" + SHA-256 of payload
 	Secrets       *SealedSecrets         `protobuf:"bytes,3,opt,name=secrets,proto3" json:"secrets,omitempty"`     // Holds "git_token" and "registry_config"
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1769,10 +1769,12 @@ func (x *StopLogs) GetStreamId() string {
 }
 
 type LogChunk struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	StreamId      string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
-	Instance      string                 `protobuf:"bytes,2,opt,name=instance,proto3" json:"instance,omitempty"`
-	Text          string                 `protobuf:"bytes,3,opt,name=text,proto3" json:"text,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	StreamId string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
+	Instance string                 `protobuf:"bytes,2,opt,name=instance,proto3" json:"instance,omitempty"`
+	Text     string                 `protobuf:"bytes,3,opt,name=text,proto3" json:"text,omitempty"`
+	// When the container wrote the line, RFC 3339 with nanoseconds. Empty from older agents.
+	Time          string `protobuf:"bytes,4,opt,name=time,proto3" json:"time,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1828,50 +1830,57 @@ func (x *LogChunk) GetText() string {
 	return ""
 }
 
+func (x *LogChunk) GetTime() string {
+	if x != nil {
+		return x.Time
+	}
+	return ""
+}
+
 var File_agent_v1_agent_proto protoreflect.FileDescriptor
 
 const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x14agent/v1/agent.proto\x12\rek8s.agent.v1\"\x81\x04\n" +
-	"\rServerMessage\x128\n" +
-	"\tchallenge\x18\x01 \x01(\v2\x18.ek8s.agent.v1.ChallengeH\x00R\tchallenge\x122\n" +
-	"\awelcome\x18\x02 \x01(\v2\x16.ek8s.agent.v1.WelcomeH\x00R\awelcome\x12Q\n" +
-	"\x12revision_available\x18\x03 \x01(\v2 .ek8s.agent.v1.RevisionAvailableH\x00R\x11revisionAvailable\x12/\n" +
-	"\x06bundle\x18\x04 \x01(\v2\x15.ek8s.agent.v1.BundleH\x00R\x06bundle\x12?\n" +
-	"\ffetch_failed\x18\x05 \x01(\v2\x1a.ek8s.agent.v1.FetchFailedH\x00R\vfetchFailed\x12<\n" +
-	"\vstart_build\x18\x06 \x01(\v2\x19.ek8s.agent.v1.StartBuildH\x00R\n" +
-	"startBuild\x12<\n" +
-	"\vstream_logs\x18\a \x01(\v2\x19.ek8s.agent.v1.StreamLogsH\x00R\n" +
-	"streamLogs\x126\n" +
-	"\tstop_logs\x18\b \x01(\v2\x17.ek8s.agent.v1.StopLogsH\x00R\bstopLogsB\t\n" +
-	"\amessage\"\x86\x03\n" +
-	"\fAgentMessage\x12,\n" +
-	"\x05hello\x18\x01 \x01(\v2\x14.ek8s.agent.v1.HelloH\x00R\x05hello\x12?\n" +
-	"\ffetch_bundle\x18\x02 \x01(\v2\x1a.ek8s.agent.v1.FetchBundleH\x00R\vfetchBundle\x12?\n" +
-	"\fapply_result\x18\x03 \x01(\v2\x1a.ek8s.agent.v1.ApplyResultH\x00R\vapplyResult\x12B\n" +
-	"\rstatus_update\x18\x04 \x01(\v2\x1b.ek8s.agent.v1.StatusUpdateH\x00R\fstatusUpdate\x12?\n" +
-	"\fbuild_update\x18\x05 \x01(\v2\x1a.ek8s.agent.v1.BuildUpdateH\x00R\vbuildUpdate\x126\n" +
-	"\tlog_chunk\x18\x06 \x01(\v2\x17.ek8s.agent.v1.LogChunkH\x00R\blogChunkB\t\n" +
+	"\x14agent/v1/agent.proto\x12\x0faduana.agent.v1\"\x91\x04\n" +
+	"\rServerMessage\x12:\n" +
+	"\tchallenge\x18\x01 \x01(\v2\x1a.aduana.agent.v1.ChallengeH\x00R\tchallenge\x124\n" +
+	"\awelcome\x18\x02 \x01(\v2\x18.aduana.agent.v1.WelcomeH\x00R\awelcome\x12S\n" +
+	"\x12revision_available\x18\x03 \x01(\v2\".aduana.agent.v1.RevisionAvailableH\x00R\x11revisionAvailable\x121\n" +
+	"\x06bundle\x18\x04 \x01(\v2\x17.aduana.agent.v1.BundleH\x00R\x06bundle\x12A\n" +
+	"\ffetch_failed\x18\x05 \x01(\v2\x1c.aduana.agent.v1.FetchFailedH\x00R\vfetchFailed\x12>\n" +
+	"\vstart_build\x18\x06 \x01(\v2\x1b.aduana.agent.v1.StartBuildH\x00R\n" +
+	"startBuild\x12>\n" +
+	"\vstream_logs\x18\a \x01(\v2\x1b.aduana.agent.v1.StreamLogsH\x00R\n" +
+	"streamLogs\x128\n" +
+	"\tstop_logs\x18\b \x01(\v2\x19.aduana.agent.v1.StopLogsH\x00R\bstopLogsB\t\n" +
+	"\amessage\"\x92\x03\n" +
+	"\fAgentMessage\x12.\n" +
+	"\x05hello\x18\x01 \x01(\v2\x16.aduana.agent.v1.HelloH\x00R\x05hello\x12A\n" +
+	"\ffetch_bundle\x18\x02 \x01(\v2\x1c.aduana.agent.v1.FetchBundleH\x00R\vfetchBundle\x12A\n" +
+	"\fapply_result\x18\x03 \x01(\v2\x1c.aduana.agent.v1.ApplyResultH\x00R\vapplyResult\x12D\n" +
+	"\rstatus_update\x18\x04 \x01(\v2\x1d.aduana.agent.v1.StatusUpdateH\x00R\fstatusUpdate\x12A\n" +
+	"\fbuild_update\x18\x05 \x01(\v2\x1c.aduana.agent.v1.BuildUpdateH\x00R\vbuildUpdate\x128\n" +
+	"\tlog_chunk\x18\x06 \x01(\v2\x19.aduana.agent.v1.LogChunkH\x00R\blogChunkB\t\n" +
 	"\amessage\"!\n" +
 	"\tChallenge\x12\x14\n" +
-	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"\x93\x02\n" +
+	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"\x97\x02\n" +
 	"\x05Hello\x12\x1d\n" +
 	"\n" +
 	"cluster_id\x18\x01 \x01(\tR\tclusterId\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x12#\n" +
 	"\ragent_version\x18\x03 \x01(\tR\fagentVersion\x12-\n" +
-	"\x12kubernetes_version\x18\x04 \x01(\tR\x11kubernetesVersion\x128\n" +
-	"\aapplied\x18\x05 \x03(\v2\x1e.ek8s.agent.v1.AppliedRevisionR\aapplied\x12?\n" +
-	"\fcapabilities\x18\x06 \x01(\v2\x1b.ek8s.agent.v1.CapabilitiesR\fcapabilities\"R\n" +
+	"\x12kubernetes_version\x18\x04 \x01(\tR\x11kubernetesVersion\x12:\n" +
+	"\aapplied\x18\x05 \x03(\v2 .aduana.agent.v1.AppliedRevisionR\aapplied\x12A\n" +
+	"\fcapabilities\x18\x06 \x01(\v2\x1d.aduana.agent.v1.CapabilitiesR\fcapabilities\"R\n" +
 	"\fCapabilities\x12\x1f\n" +
 	"\vgateway_api\x18\x01 \x01(\bR\n" +
 	"gatewayApi\x12!\n" +
 	"\fcert_manager\x18\x02 \x01(\bR\vcertManager\"C\n" +
 	"\x0fAppliedRevision\x12\x14\n" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x1a\n" +
-	"\brevision\x18\x02 \x01(\x03R\brevision\"C\n" +
-	"\aWelcome\x128\n" +
-	"\adesired\x18\x01 \x03(\v2\x1e.ek8s.agent.v1.AppliedRevisionR\adesired\"E\n" +
+	"\brevision\x18\x02 \x01(\x03R\brevision\"E\n" +
+	"\aWelcome\x12:\n" +
+	"\adesired\x18\x01 \x03(\v2 .aduana.agent.v1.AppliedRevisionR\adesired\"E\n" +
 	"\x11RevisionAvailable\x12\x14\n" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x03R\brevision\"?\n" +
@@ -1881,25 +1890,25 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\vFetchFailed\x12\x14\n" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x03R\brevision\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"x\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"z\n" +
 	"\x06Bundle\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
-	"\tsignature\x18\x02 \x01(\fR\tsignature\x126\n" +
-	"\asecrets\x18\x03 \x01(\v2\x1c.ek8s.agent.v1.SealedSecretsR\asecrets\"\xd1\x01\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\x128\n" +
+	"\asecrets\x18\x03 \x01(\v2\x1e.aduana.agent.v1.SealedSecretsR\asecrets\"\xd3\x01\n" +
 	"\rBundlePayload\x12\x14\n" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x03R\brevision\x12\x1d\n" +
 	"\n" +
 	"cluster_id\x18\x03 \x01(\tR\tclusterId\x12\x1c\n" +
-	"\tmanifests\x18\x04 \x03(\fR\tmanifests\x129\n" +
-	"\vsecret_refs\x18\x05 \x03(\v2\x18.ek8s.agent.v1.SecretRefR\n" +
+	"\tmanifests\x18\x04 \x03(\fR\tmanifests\x12;\n" +
+	"\vsecret_refs\x18\x05 \x03(\v2\x1a.aduana.agent.v1.SecretRefR\n" +
 	"secretRefs\x12\x16\n" +
-	"\x06images\x18\x06 \x03(\tR\x06images\"\xc7\x02\n" +
+	"\x06images\x18\x06 \x03(\tR\x06images\"\xcb\x02\n" +
 	"\tSecretRef\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\x12<\n" +
-	"\x06labels\x18\x03 \x03(\v2$.ek8s.agent.v1.SecretRef.LabelsEntryR\x06labels\x12?\n" +
-	"\aentries\x18\x04 \x03(\v2%.ek8s.agent.v1.SecretRef.EntriesEntryR\aentries\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12>\n" +
+	"\x06labels\x18\x03 \x03(\v2&.aduana.agent.v1.SecretRef.LabelsEntryR\x06labels\x12A\n" +
+	"\aentries\x18\x04 \x03(\v2'.aduana.agent.v1.SecretRef.EntriesEntryR\aentries\x12\x12\n" +
 	"\x04type\x18\x05 \x01(\tR\x04type\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
@@ -1909,18 +1918,18 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"E\n" +
 	"\rSealedSecrets\x12\x16\n" +
 	"\x06sealed\x18\x01 \x01(\fR\x06sealed\x12\x1c\n" +
-	"\tsignature\x18\x02 \x01(\fR\tsignature\"\x8a\x01\n" +
-	"\fSecretValues\x12?\n" +
-	"\x06values\x18\x01 \x03(\v2'.ek8s.agent.v1.SecretValues.ValuesEntryR\x06values\x1a9\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\"\x8c\x01\n" +
+	"\fSecretValues\x12A\n" +
+	"\x06values\x18\x01 \x03(\v2).aduana.agent.v1.SecretValues.ValuesEntryR\x06values\x1a9\n" +
 	"\vValuesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"\xa1\x02\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"\xa5\x02\n" +
 	"\vApplyResult\x12\x14\n" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x03R\brevision\x12\x0e\n" +
-	"\x02ok\x18\x03 \x01(\bR\x02ok\x124\n" +
-	"\x06errors\x18\x04 \x03(\v2\x1c.ek8s.agent.v1.ResourceErrorR\x06errors\x12W\n" +
-	"\x0fresolved_images\x18\x05 \x03(\v2..ek8s.agent.v1.ApplyResult.ResolvedImagesEntryR\x0eresolvedImages\x1aA\n" +
+	"\x02ok\x18\x03 \x01(\bR\x02ok\x126\n" +
+	"\x06errors\x18\x04 \x03(\v2\x1e.aduana.agent.v1.ResourceErrorR\x06errors\x12Y\n" +
+	"\x0fresolved_images\x18\x05 \x03(\v20.aduana.agent.v1.ApplyResult.ResolvedImagesEntryR\x0eresolvedImages\x1aA\n" +
 	"\x13ResolvedImagesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"o\n" +
@@ -1928,9 +1937,9 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x18\n" +
-	"\amessage\x18\x04 \x01(\tR\amessage\"K\n" +
-	"\fStatusUpdate\x12;\n" +
-	"\tworkloads\x18\x01 \x03(\v2\x1d.ek8s.agent.v1.WorkloadStatusR\tworkloads\"\xd5\x01\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage\"M\n" +
+	"\fStatusUpdate\x12=\n" +
+	"\tworkloads\x18\x01 \x03(\v2\x1f.aduana.agent.v1.WorkloadStatusR\tworkloads\"\xd5\x01\n" +
 	"\x0eWorkloadStatus\x12\x15\n" +
 	"\x06app_id\x18\x01 \x01(\tR\x05appId\x12\x18\n" +
 	"\adesired\x18\x02 \x01(\x05R\adesired\x12\x14\n" +
@@ -1939,12 +1948,12 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\brestarts\x18\x05 \x01(\x05R\brestarts\x12\x14\n" +
 	"\x05phase\x18\x06 \x01(\tR\x05phase\x12\x16\n" +
 	"\x06reason\x18\a \x01(\tR\x06reason\x12\x18\n" +
-	"\amessage\x18\b \x01(\tR\amessage\"|\n" +
+	"\amessage\x18\b \x01(\tR\amessage\"~\n" +
 	"\n" +
 	"StartBuild\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
-	"\tsignature\x18\x02 \x01(\fR\tsignature\x126\n" +
-	"\asecrets\x18\x03 \x01(\v2\x1c.ek8s.agent.v1.SealedSecretsR\asecrets\"\xde\x02\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\x128\n" +
+	"\asecrets\x18\x03 \x01(\v2\x1e.aduana.agent.v1.SealedSecretsR\asecrets\"\xde\x02\n" +
 	"\fBuildPayload\x12\x19\n" +
 	"\bbuild_id\x18\x01 \x01(\tR\abuildId\x12\x1d\n" +
 	"\n" +
@@ -1974,11 +1983,12 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"tail_lines\x18\x03 \x01(\x03R\ttailLines\"'\n" +
 	"\bStopLogs\x12\x1b\n" +
-	"\tstream_id\x18\x01 \x01(\tR\bstreamId\"W\n" +
+	"\tstream_id\x18\x01 \x01(\tR\bstreamId\"k\n" +
 	"\bLogChunk\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1a\n" +
 	"\binstance\x18\x02 \x01(\tR\binstance\x12\x12\n" +
-	"\x04text\x18\x03 \x01(\tR\x04textB\x1dZ\x1bek8s/proto/agent/v1;agentv1b\x06proto3"
+	"\x04text\x18\x03 \x01(\tR\x04text\x12\x12\n" +
+	"\x04time\x18\x04 \x01(\tR\x04timeB\x1fZ\x1daduana/proto/agent/v1;agentv1b\x06proto3"
 
 var (
 	file_agent_v1_agent_proto_rawDescOnce sync.Once
@@ -1994,63 +2004,63 @@ func file_agent_v1_agent_proto_rawDescGZIP() []byte {
 
 var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
 var file_agent_v1_agent_proto_goTypes = []any{
-	(*ServerMessage)(nil),     // 0: ek8s.agent.v1.ServerMessage
-	(*AgentMessage)(nil),      // 1: ek8s.agent.v1.AgentMessage
-	(*Challenge)(nil),         // 2: ek8s.agent.v1.Challenge
-	(*Hello)(nil),             // 3: ek8s.agent.v1.Hello
-	(*Capabilities)(nil),      // 4: ek8s.agent.v1.Capabilities
-	(*AppliedRevision)(nil),   // 5: ek8s.agent.v1.AppliedRevision
-	(*Welcome)(nil),           // 6: ek8s.agent.v1.Welcome
-	(*RevisionAvailable)(nil), // 7: ek8s.agent.v1.RevisionAvailable
-	(*FetchBundle)(nil),       // 8: ek8s.agent.v1.FetchBundle
-	(*FetchFailed)(nil),       // 9: ek8s.agent.v1.FetchFailed
-	(*Bundle)(nil),            // 10: ek8s.agent.v1.Bundle
-	(*BundlePayload)(nil),     // 11: ek8s.agent.v1.BundlePayload
-	(*SecretRef)(nil),         // 12: ek8s.agent.v1.SecretRef
-	(*SealedSecrets)(nil),     // 13: ek8s.agent.v1.SealedSecrets
-	(*SecretValues)(nil),      // 14: ek8s.agent.v1.SecretValues
-	(*ApplyResult)(nil),       // 15: ek8s.agent.v1.ApplyResult
-	(*ResourceError)(nil),     // 16: ek8s.agent.v1.ResourceError
-	(*StatusUpdate)(nil),      // 17: ek8s.agent.v1.StatusUpdate
-	(*WorkloadStatus)(nil),    // 18: ek8s.agent.v1.WorkloadStatus
-	(*StartBuild)(nil),        // 19: ek8s.agent.v1.StartBuild
-	(*BuildPayload)(nil),      // 20: ek8s.agent.v1.BuildPayload
-	(*BuildUpdate)(nil),       // 21: ek8s.agent.v1.BuildUpdate
-	(*StreamLogs)(nil),        // 22: ek8s.agent.v1.StreamLogs
-	(*StopLogs)(nil),          // 23: ek8s.agent.v1.StopLogs
-	(*LogChunk)(nil),          // 24: ek8s.agent.v1.LogChunk
-	nil,                       // 25: ek8s.agent.v1.SecretRef.LabelsEntry
-	nil,                       // 26: ek8s.agent.v1.SecretRef.EntriesEntry
-	nil,                       // 27: ek8s.agent.v1.SecretValues.ValuesEntry
-	nil,                       // 28: ek8s.agent.v1.ApplyResult.ResolvedImagesEntry
+	(*ServerMessage)(nil),     // 0: aduana.agent.v1.ServerMessage
+	(*AgentMessage)(nil),      // 1: aduana.agent.v1.AgentMessage
+	(*Challenge)(nil),         // 2: aduana.agent.v1.Challenge
+	(*Hello)(nil),             // 3: aduana.agent.v1.Hello
+	(*Capabilities)(nil),      // 4: aduana.agent.v1.Capabilities
+	(*AppliedRevision)(nil),   // 5: aduana.agent.v1.AppliedRevision
+	(*Welcome)(nil),           // 6: aduana.agent.v1.Welcome
+	(*RevisionAvailable)(nil), // 7: aduana.agent.v1.RevisionAvailable
+	(*FetchBundle)(nil),       // 8: aduana.agent.v1.FetchBundle
+	(*FetchFailed)(nil),       // 9: aduana.agent.v1.FetchFailed
+	(*Bundle)(nil),            // 10: aduana.agent.v1.Bundle
+	(*BundlePayload)(nil),     // 11: aduana.agent.v1.BundlePayload
+	(*SecretRef)(nil),         // 12: aduana.agent.v1.SecretRef
+	(*SealedSecrets)(nil),     // 13: aduana.agent.v1.SealedSecrets
+	(*SecretValues)(nil),      // 14: aduana.agent.v1.SecretValues
+	(*ApplyResult)(nil),       // 15: aduana.agent.v1.ApplyResult
+	(*ResourceError)(nil),     // 16: aduana.agent.v1.ResourceError
+	(*StatusUpdate)(nil),      // 17: aduana.agent.v1.StatusUpdate
+	(*WorkloadStatus)(nil),    // 18: aduana.agent.v1.WorkloadStatus
+	(*StartBuild)(nil),        // 19: aduana.agent.v1.StartBuild
+	(*BuildPayload)(nil),      // 20: aduana.agent.v1.BuildPayload
+	(*BuildUpdate)(nil),       // 21: aduana.agent.v1.BuildUpdate
+	(*StreamLogs)(nil),        // 22: aduana.agent.v1.StreamLogs
+	(*StopLogs)(nil),          // 23: aduana.agent.v1.StopLogs
+	(*LogChunk)(nil),          // 24: aduana.agent.v1.LogChunk
+	nil,                       // 25: aduana.agent.v1.SecretRef.LabelsEntry
+	nil,                       // 26: aduana.agent.v1.SecretRef.EntriesEntry
+	nil,                       // 27: aduana.agent.v1.SecretValues.ValuesEntry
+	nil,                       // 28: aduana.agent.v1.ApplyResult.ResolvedImagesEntry
 }
 var file_agent_v1_agent_proto_depIdxs = []int32{
-	2,  // 0: ek8s.agent.v1.ServerMessage.challenge:type_name -> ek8s.agent.v1.Challenge
-	6,  // 1: ek8s.agent.v1.ServerMessage.welcome:type_name -> ek8s.agent.v1.Welcome
-	7,  // 2: ek8s.agent.v1.ServerMessage.revision_available:type_name -> ek8s.agent.v1.RevisionAvailable
-	10, // 3: ek8s.agent.v1.ServerMessage.bundle:type_name -> ek8s.agent.v1.Bundle
-	9,  // 4: ek8s.agent.v1.ServerMessage.fetch_failed:type_name -> ek8s.agent.v1.FetchFailed
-	19, // 5: ek8s.agent.v1.ServerMessage.start_build:type_name -> ek8s.agent.v1.StartBuild
-	22, // 6: ek8s.agent.v1.ServerMessage.stream_logs:type_name -> ek8s.agent.v1.StreamLogs
-	23, // 7: ek8s.agent.v1.ServerMessage.stop_logs:type_name -> ek8s.agent.v1.StopLogs
-	3,  // 8: ek8s.agent.v1.AgentMessage.hello:type_name -> ek8s.agent.v1.Hello
-	8,  // 9: ek8s.agent.v1.AgentMessage.fetch_bundle:type_name -> ek8s.agent.v1.FetchBundle
-	15, // 10: ek8s.agent.v1.AgentMessage.apply_result:type_name -> ek8s.agent.v1.ApplyResult
-	17, // 11: ek8s.agent.v1.AgentMessage.status_update:type_name -> ek8s.agent.v1.StatusUpdate
-	21, // 12: ek8s.agent.v1.AgentMessage.build_update:type_name -> ek8s.agent.v1.BuildUpdate
-	24, // 13: ek8s.agent.v1.AgentMessage.log_chunk:type_name -> ek8s.agent.v1.LogChunk
-	5,  // 14: ek8s.agent.v1.Hello.applied:type_name -> ek8s.agent.v1.AppliedRevision
-	4,  // 15: ek8s.agent.v1.Hello.capabilities:type_name -> ek8s.agent.v1.Capabilities
-	5,  // 16: ek8s.agent.v1.Welcome.desired:type_name -> ek8s.agent.v1.AppliedRevision
-	13, // 17: ek8s.agent.v1.Bundle.secrets:type_name -> ek8s.agent.v1.SealedSecrets
-	12, // 18: ek8s.agent.v1.BundlePayload.secret_refs:type_name -> ek8s.agent.v1.SecretRef
-	25, // 19: ek8s.agent.v1.SecretRef.labels:type_name -> ek8s.agent.v1.SecretRef.LabelsEntry
-	26, // 20: ek8s.agent.v1.SecretRef.entries:type_name -> ek8s.agent.v1.SecretRef.EntriesEntry
-	27, // 21: ek8s.agent.v1.SecretValues.values:type_name -> ek8s.agent.v1.SecretValues.ValuesEntry
-	16, // 22: ek8s.agent.v1.ApplyResult.errors:type_name -> ek8s.agent.v1.ResourceError
-	28, // 23: ek8s.agent.v1.ApplyResult.resolved_images:type_name -> ek8s.agent.v1.ApplyResult.ResolvedImagesEntry
-	18, // 24: ek8s.agent.v1.StatusUpdate.workloads:type_name -> ek8s.agent.v1.WorkloadStatus
-	13, // 25: ek8s.agent.v1.StartBuild.secrets:type_name -> ek8s.agent.v1.SealedSecrets
+	2,  // 0: aduana.agent.v1.ServerMessage.challenge:type_name -> aduana.agent.v1.Challenge
+	6,  // 1: aduana.agent.v1.ServerMessage.welcome:type_name -> aduana.agent.v1.Welcome
+	7,  // 2: aduana.agent.v1.ServerMessage.revision_available:type_name -> aduana.agent.v1.RevisionAvailable
+	10, // 3: aduana.agent.v1.ServerMessage.bundle:type_name -> aduana.agent.v1.Bundle
+	9,  // 4: aduana.agent.v1.ServerMessage.fetch_failed:type_name -> aduana.agent.v1.FetchFailed
+	19, // 5: aduana.agent.v1.ServerMessage.start_build:type_name -> aduana.agent.v1.StartBuild
+	22, // 6: aduana.agent.v1.ServerMessage.stream_logs:type_name -> aduana.agent.v1.StreamLogs
+	23, // 7: aduana.agent.v1.ServerMessage.stop_logs:type_name -> aduana.agent.v1.StopLogs
+	3,  // 8: aduana.agent.v1.AgentMessage.hello:type_name -> aduana.agent.v1.Hello
+	8,  // 9: aduana.agent.v1.AgentMessage.fetch_bundle:type_name -> aduana.agent.v1.FetchBundle
+	15, // 10: aduana.agent.v1.AgentMessage.apply_result:type_name -> aduana.agent.v1.ApplyResult
+	17, // 11: aduana.agent.v1.AgentMessage.status_update:type_name -> aduana.agent.v1.StatusUpdate
+	21, // 12: aduana.agent.v1.AgentMessage.build_update:type_name -> aduana.agent.v1.BuildUpdate
+	24, // 13: aduana.agent.v1.AgentMessage.log_chunk:type_name -> aduana.agent.v1.LogChunk
+	5,  // 14: aduana.agent.v1.Hello.applied:type_name -> aduana.agent.v1.AppliedRevision
+	4,  // 15: aduana.agent.v1.Hello.capabilities:type_name -> aduana.agent.v1.Capabilities
+	5,  // 16: aduana.agent.v1.Welcome.desired:type_name -> aduana.agent.v1.AppliedRevision
+	13, // 17: aduana.agent.v1.Bundle.secrets:type_name -> aduana.agent.v1.SealedSecrets
+	12, // 18: aduana.agent.v1.BundlePayload.secret_refs:type_name -> aduana.agent.v1.SecretRef
+	25, // 19: aduana.agent.v1.SecretRef.labels:type_name -> aduana.agent.v1.SecretRef.LabelsEntry
+	26, // 20: aduana.agent.v1.SecretRef.entries:type_name -> aduana.agent.v1.SecretRef.EntriesEntry
+	27, // 21: aduana.agent.v1.SecretValues.values:type_name -> aduana.agent.v1.SecretValues.ValuesEntry
+	16, // 22: aduana.agent.v1.ApplyResult.errors:type_name -> aduana.agent.v1.ResourceError
+	28, // 23: aduana.agent.v1.ApplyResult.resolved_images:type_name -> aduana.agent.v1.ApplyResult.ResolvedImagesEntry
+	18, // 24: aduana.agent.v1.StatusUpdate.workloads:type_name -> aduana.agent.v1.WorkloadStatus
+	13, // 25: aduana.agent.v1.StartBuild.secrets:type_name -> aduana.agent.v1.SealedSecrets
 	26, // [26:26] is the sub-list for method output_type
 	26, // [26:26] is the sub-list for method input_type
 	26, // [26:26] is the sub-list for extension type_name

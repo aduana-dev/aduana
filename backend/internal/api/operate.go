@@ -14,10 +14,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/render"
-	"ek8s/backend/internal/store"
-	agentv1 "ek8s/proto/agent/v1"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/render"
+	"aduana/backend/internal/store"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 const maxCustomDomains = 50 // A Gateway allows 64 listeners, and base domains need some.
@@ -33,6 +33,10 @@ func environmentFingerprint(ctx context.Context, q *store.Queries, envID uuid.UU
 	if err != nil {
 		return "", "", err
 	}
+	return fingerprintOf(ctx, q, envID, apps)
+}
+
+func fingerprintOf(ctx context.Context, q *store.Queries, envID uuid.UUID, apps []store.App) (string, string, error) {
 	connections, err := q.ListConnections(ctx, envID)
 	if err != nil {
 		return "", "", err
@@ -254,6 +258,13 @@ func (s *Server) deployEnvironment(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
+			waiting, err := q.HasPendingEnvironmentRequest(ctx, store.HasPendingEnvironmentRequestParams{EnvironmentID: env.ID, Fingerprint: fingerprint})
+			if err != nil {
+				return err
+			}
+			if waiting {
+				return conflict("these changes are already waiting for approval")
+			}
 			result.Status = "requested"
 			ev.Action = "deploy.request"
 			ev.Changes = map[string]any{"summary": summary}
@@ -280,12 +291,32 @@ func (s *Server) listDeployRequests(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	rows, err := s.q.ListDeployRequests(r.Context(), env.ID)
+	ctx := r.Context()
+	rows, err := s.q.ListDeployRequests(ctx, env.ID)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"requests": rows, "requireApproval": env.RequireApproval, "allowSelfApproval": env.AllowSelfApproval})
+	// requested tells whether the changes as they are now already wait for approval, so
+	// the UI doesn't offer to request them again.
+	requested := false
+	if len(rows) > 0 {
+		apps, err := s.q.EnvironmentApps(ctx, env.ID)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		fingerprint, _, err := fingerprintOf(ctx, s.q, env.ID, apps)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if requested, err = s.q.HasPendingEnvironmentRequest(ctx, store.HasPendingEnvironmentRequestParams{EnvironmentID: env.ID, Fingerprint: fingerprint}); err != nil {
+			s.internal(w, r, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"requests": rows, "requested": requested, "requireApproval": env.RequireApproval, "allowSelfApproval": env.AllowSelfApproval})
 }
 
 var errStaleRequest = conflict("this changed after it was requested. Ask for a new deploy")
@@ -594,7 +625,7 @@ func (s *Server) refreshDomainBundles(ctx context.Context, q *store.Queries, env
 	return err
 }
 
-// verifyDomain checks the CNAME ek8s asked for, which proves control of the name.
+// verifyDomain checks the CNAME aduana asked for, which proves control of the name.
 func (s *Server) verifyDomain(w http.ResponseWriter, r *http.Request) {
 	app, err := s.appFrom(r)
 	if err != nil {
@@ -723,7 +754,7 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request) {
 		case <-s.done:
 			return
 		case c := <-chunks:
-			raw, err := json.Marshal(map[string]string{"instance": c.Instance, "text": c.Text})
+			raw, err := json.Marshal(map[string]string{"instance": c.Instance, "text": c.Text, "time": c.Time})
 			if err != nil {
 				return
 			}

@@ -14,9 +14,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/authz"
-	"ek8s/backend/internal/store"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/authz"
+	"aduana/backend/internal/store"
 )
 
 var errLastAdmin = conflict("this would leave no active member in the Admin group")
@@ -499,13 +499,130 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	visible := make([]store.Project, 0, len(rows))
-	for i := range rows {
-		if eff.Can(authz.ProjectRead, &rows[i].ID) {
-			visible = append(visible, rows[i])
+	user := sessionFrom(ctx).UserID
+	favorites, err := s.q.ListFavoriteProjects(ctx, user)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	activity, err := s.q.ProjectsLastActivity(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	overview, err := s.q.ProjectsOverview(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	starred := map[uuid.UUID]bool{}
+	for _, id := range favorites {
+		starred[id] = true
+	}
+	last := map[uuid.UUID]time.Time{}
+	for _, a := range activity {
+		last[a.ProjectID] = a.LastActivity
+	}
+	envs := map[uuid.UUID][]*projectEnvironment{}
+	byID := map[uuid.UUID]*projectEnvironment{}
+	for _, row := range overview {
+		e := byID[row.EnvironmentID]
+		if e == nil {
+			e = &projectEnvironment{ID: row.EnvironmentID, Name: row.EnvironmentName, Apps: []projectApp{}}
+			byID[row.EnvironmentID] = e
+			envs[row.ProjectID] = append(envs[row.ProjectID], e)
+		}
+		if row.AppID == nil {
+			continue
+		}
+		app := projectApp{ID: *row.AppID, Name: *row.AppName, Image: row.Image, FromRepo: row.FromRepo, State: appState(row)}
+		e.Apps = append(e.Apps, app)
+		if app.State == "online" {
+			e.Online++
 		}
 	}
+	visible := make([]projectView, 0, len(rows))
+	for i := range rows {
+		p := rows[i]
+		if !eff.Can(authz.ProjectRead, &p.ID) {
+			continue
+		}
+		v := projectView{Project: p, Favorite: starred[p.ID], LastActivity: p.CreatedAt, Environments: []*projectEnvironment{}}
+		if t, ok := last[p.ID]; ok {
+			v.LastActivity = t
+		}
+		if e := envs[p.ID]; e != nil {
+			v.Environments = e
+		}
+		visible = append(visible, v)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"projects": visible})
+}
+
+// The projects page shows each project's apps by environment, with how many are online.
+type projectView struct {
+	store.Project
+	Favorite     bool                  `json:"favorite"`
+	LastActivity time.Time             `json:"lastActivity"`
+	Environments []*projectEnvironment `json:"environments"`
+}
+
+type projectEnvironment struct {
+	ID     uuid.UUID    `json:"id"`
+	Name   string       `json:"name"`
+	Online int          `json:"online"`
+	Apps   []projectApp `json:"apps"`
+}
+
+type projectApp struct {
+	ID       uuid.UUID `json:"id"`
+	Name     string    `json:"name"`
+	Image    string    `json:"image"`
+	FromRepo bool      `json:"fromRepo"`
+	State    string    `json:"state"` // online, deploying, failing, or new
+}
+
+func appState(row store.ProjectsOverviewRow) string {
+	switch {
+	case row.DeployedRevision == nil:
+		return "new"
+	case row.DeployStatus == "failed" || (row.Phase != nil && *row.Phase == "degraded"):
+		return "failing"
+	case row.Phase != nil && *row.Phase == "healthy":
+		return "online"
+	}
+	return "deploying"
+}
+
+// setFavorite stars or unstars a project for the person asking.
+func (s *Server) setFavorite(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r, "projectID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	user := sessionFrom(ctx).UserID
+	star := r.Method == http.MethodPut
+	action := "project.favorite"
+	if !star {
+		action = "project.unfavorite"
+	}
+	ev := audit.Event{Action: action, TargetType: "project", TargetID: id.String(), ProjectID: &id}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		if _, err := q.GetProject(ctx, id); err != nil {
+			return err
+		}
+		if star {
+			return q.AddFavoriteProject(ctx, store.AddFavoriteProjectParams{UserID: user, ProjectID: id})
+		}
+		return q.RemoveFavoriteProject(ctx, store.RemoveFavoriteProjectParams{UserID: user, ProjectID: id})
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 var slugPattern = regexp.MustCompile(`[^a-z0-9]+`)

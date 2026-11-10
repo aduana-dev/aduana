@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"ek8s/backend/internal/store"
+	"aduana/backend/internal/store"
 )
 
 type Permission string

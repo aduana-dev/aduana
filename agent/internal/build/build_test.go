@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	agentv1 "ek8s/proto/agent/v1"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 func cloneEnv(p *agentv1.BuildPayload) map[string]string {

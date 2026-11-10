@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"ek8s/backend/internal/authz"
+	"aduana/backend/internal/authz"
 )
 
 func handlerName(h http.HandlerFunc) string {

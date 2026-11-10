@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/store"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/store"
 )
 
 type connectionRequest struct {

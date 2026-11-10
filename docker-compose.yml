@@ -11,7 +11,7 @@ services:
       - pgdata:/var/lib/postgresql
       - ./deploy/dev/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d ek8s"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d aduana"]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -30,9 +30,9 @@ services:
       dockerfile: backend/Dockerfile.dev
     env_file: .env
     environment:
-      EK8S_HTTP_ADDR: 0.0.0.0:8080
-      EK8S_DATABASE_URL: postgres://ek8s_app:ek8s_app_dev@postgres:5432/ek8s
-      EK8S_MIGRATE_DATABASE_URL: postgres://ek8s_owner:ek8s_owner_dev@postgres:5432/ek8s
+      ADUANA_HTTP_ADDR: 0.0.0.0:8080
+      ADUANA_DATABASE_URL: postgres://aduana_app:aduana_app_dev@postgres:5432/aduana
+      ADUANA_MIGRATE_DATABASE_URL: postgres://aduana_owner:aduana_owner_dev@postgres:5432/aduana
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
@@ -66,7 +66,7 @@ services:
       context: ./frontend
       dockerfile: Dockerfile.dev
     environment:
-      EK8S_API_URL: http://backend:8080
+      ADUANA_API_URL: http://backend:8080
     ports:
       - "127.0.0.1:5173:5173"
     depends_on:

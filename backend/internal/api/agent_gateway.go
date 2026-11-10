@@ -17,12 +17,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/render"
-	"ek8s/backend/internal/secretstore"
-	"ek8s/backend/internal/secure"
-	"ek8s/backend/internal/store"
-	agentv1 "ek8s/proto/agent/v1"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/render"
+	"aduana/backend/internal/secretstore"
+	"aduana/backend/internal/secure"
+	"aduana/backend/internal/store"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 const (
@@ -39,7 +39,7 @@ type enrollRequest struct {
 }
 
 func agentActor(id uuid.UUID, name string) audit.Actor {
-	return audit.Actor{Type: "agent", ID: &id, Label: "ek8s-agent on " + name}
+	return audit.Actor{Type: "agent", ID: &id, Label: "aduana-agent on " + name}
 }
 
 // enroll exchanges a single-use token for an identity. The token is spent here, and from

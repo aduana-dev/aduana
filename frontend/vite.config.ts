@@ -10,6 +10,6 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     // Same origin as the UI, so the session cookie stays first-party.
-    proxy: { "/api": { target: process.env.EK8S_API_URL ?? "http://127.0.0.1:8080", changeOrigin: false } },
+    proxy: { "/api": { target: process.env.ADUANA_API_URL ?? "http://127.0.0.1:8080", changeOrigin: false } },
   },
 })

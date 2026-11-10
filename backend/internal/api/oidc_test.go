@@ -19,7 +19,7 @@ import (
 
 	"crypto"
 
-	"ek8s/backend/internal/config"
+	"aduana/backend/internal/config"
 )
 
 // fakeIdP is a minimal OIDC provider that checks PKCE and signs real RS256 ID tokens.
@@ -73,7 +73,7 @@ func newIdP(t *testing.T) *fakeIdP {
 func (f *fakeIdP) sign() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	aud := "ek8s"
+	aud := "aduana"
 	if f.badAud {
 		aud = "someone-else"
 	}
@@ -100,7 +100,7 @@ func (f *fakeIdP) sign() string {
 
 func withIdP(f *fakeIdP) func(*config.Config) {
 	return func(c *config.Config) {
-		c.OIDC = config.OIDC{Issuer: f.srv.URL, ClientID: "ek8s", ClientSecret: "s", GroupsClaim: "groups", Label: "SSO"}
+		c.OIDC = config.OIDC{Issuer: f.srv.URL, ClientID: "aduana", ClientSecret: "s", GroupsClaim: "groups", Label: "SSO"}
 	}
 }
 
@@ -147,7 +147,7 @@ func TestOIDCSignInMapsGroups(t *testing.T) {
 
 	c := e.client()
 	loc := idp.signIn(c, map[string]any{"sub": "u1", "email": "ada@corp.test", "name": "Ada", "groups": []string{"engineers", "unmapped"}})
-	if loc != "http://ek8s.test/" {
+	if loc != "http://aduana.test/" {
 		t.Fatalf("redirected to %s", loc)
 	}
 	c.refresh()

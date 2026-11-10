@@ -11,14 +11,14 @@ import (
 	"golang.org/x/crypto/nacl/box"
 	"google.golang.org/protobuf/proto"
 
-	agentv1 "ek8s/proto/agent/v1"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 const (
-	bundleDomain = "ek8s-bundle-v1"
-	buildDomain  = "ek8s-build-v1"
-	sealDomain   = "ek8s-secrets-v1"
-	helloDomain  = "ek8s-agent-hello-v1"
+	bundleDomain = "aduana-bundle-v1"
+	buildDomain  = "aduana-build-v1"
+	sealDomain   = "aduana-secrets-v1"
+	helloDomain  = "aduana-agent-hello-v1"
 )
 
 // Identity is everything that makes this agent itself.

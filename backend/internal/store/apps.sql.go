@@ -918,7 +918,7 @@ func (q *Queries) NextBundleRevision(ctx context.Context, arg NextBundleRevision
 }
 
 const notifyAgent = `-- name: NotifyAgent :exec
-SELECT pg_notify('ek8s_agent', $1::text)
+SELECT pg_notify('aduana_agent', $1::text)
 `
 
 func (q *Queries) NotifyAgent(ctx context.Context, dollar_1 string) error {

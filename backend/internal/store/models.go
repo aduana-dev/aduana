@@ -265,6 +265,12 @@ type Project struct {
 	CreatedBy *uuid.UUID `json:"createdBy"`
 }
 
+type ProjectFavorite struct {
+	UserID    uuid.UUID `json:"userId"`
+	ProjectID uuid.UUID `json:"projectId"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 type RecoveryCode struct {
 	ID       uuid.UUID  `json:"id"`
 	UserID   uuid.UUID  `json:"userId"`

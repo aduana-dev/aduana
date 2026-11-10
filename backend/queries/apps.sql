@@ -141,7 +141,7 @@ INSERT INTO canvas_layouts (environment_id, positions) VALUES ($1, $2)
 ON CONFLICT (environment_id) DO UPDATE SET positions = EXCLUDED.positions, updated_at = now();
 
 -- name: NotifyAgent :exec
-SELECT pg_notify('ek8s_agent', $1::text);
+SELECT pg_notify('aduana_agent', $1::text);
 
 -- name: ClusterRouteSpecs :many
 -- Every app on a cluster, at its latest and its running revision, to find routes that

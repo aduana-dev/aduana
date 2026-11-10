@@ -14,7 +14,7 @@ CREATE TABLE connections (
 );
 CREATE INDEX connections_environment ON connections (environment_id);
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON connections TO ek8s_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON connections TO aduana_app;
 
 -- +goose Down
 DROP TABLE connections;

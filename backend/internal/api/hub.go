@@ -13,11 +13,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
 
-	"ek8s/backend/internal/store"
-	agentv1 "ek8s/proto/agent/v1"
+	"aduana/backend/internal/store"
+	agentv1 "aduana/proto/agent/v1"
 )
 
-const agentChannel = "ek8s_agent"
+const agentChannel = "aduana_agent"
 
 // agentEvent crosses replicas through Postgres, because the replica that handled a
 // deploy may not be the one holding that agent's connection.

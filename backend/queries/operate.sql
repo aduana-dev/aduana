@@ -15,6 +15,12 @@ SELECT r.id, r.app_id, r.summary, r.status, r.created_at, r.requested_by, u.emai
 FROM deploy_requests r LEFT JOIN users u ON u.id = r.requested_by
 WHERE r.environment_id = $1 AND r.status = 'pending' ORDER BY r.created_at;
 
+-- name: HasPendingEnvironmentRequest :one
+SELECT EXISTS (
+  SELECT 1 FROM deploy_requests
+  WHERE environment_id = $1 AND app_id IS NULL AND status = 'pending' AND fingerprint = $2
+);
+
 -- name: SetBundleApprover :exec
 UPDATE deployments SET approved_by = $2 WHERE bundle_id = $1;
 

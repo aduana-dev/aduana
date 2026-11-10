@@ -52,7 +52,7 @@ CREATE TABLE builds (
 CREATE INDEX builds_app ON builds (app_id, created_at DESC);
 CREATE INDEX builds_open ON builds (status) WHERE status IN ('queued', 'dispatched', 'running');
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON git_connections, registries, repo_links, builds TO ek8s_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON git_connections, registries, repo_links, builds TO aduana_app;
 
 -- +goose Down
 DROP TABLE builds, repo_links, registries, git_connections;

@@ -4,6 +4,7 @@ package logs
 import (
 	"bufio"
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,9 +16,9 @@ import (
 const rescan = 5 * time.Second
 
 // Follow streams logs until ctx ends, picking up new pods during a rollout. The selector
-// only ever matches pods ek8s manages.
-func Follow(ctx context.Context, cs kubernetes.Interface, appID string, tail int64, send func(instance, text string)) {
-	selector := "ek8s.io/managed=true,ek8s.io/app-id=" + appID
+// only ever matches pods aduana manages.
+func Follow(ctx context.Context, cs kubernetes.Interface, appID string, tail int64, send func(instance, time, text string)) {
+	selector := "aduana.io/managed=true,aduana.io/app-id=" + appID
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	for ctx.Err() == nil {
@@ -45,8 +46,9 @@ func Follow(ctx context.Context, cs kubernetes.Interface, appID string, tail int
 	}
 }
 
-func follow(ctx context.Context, cs kubernetes.Interface, namespace, pod string, tail int64, send func(instance, text string)) {
-	stream, err := cs.CoreV1().Pods(namespace).GetLogs(pod, &corev1.PodLogOptions{Container: "app", Follow: true, TailLines: &tail}).Stream(ctx)
+func follow(ctx context.Context, cs kubernetes.Interface, namespace, pod string, tail int64, send func(instance, time, text string)) {
+	opts := &corev1.PodLogOptions{Container: "app", Follow: true, TailLines: &tail, Timestamps: true}
+	stream, err := cs.CoreV1().Pods(namespace).GetLogs(pod, opts).Stream(ctx)
 	if err != nil {
 		return
 	}
@@ -54,6 +56,20 @@ func follow(ctx context.Context, cs kubernetes.Interface, namespace, pod string,
 	scanner := bufio.NewScanner(stream)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		send(pod, scanner.Text()+"\n")
+		ts, text := splitTimestamp(scanner.Text())
+		send(pod, ts, text+"\n")
 	}
+}
+
+// splitTimestamp separates the RFC 3339 timestamp the kubelet puts before each line when
+// asked for timestamps. A line without one is returned whole.
+func splitTimestamp(line string) (ts, text string) {
+	i := strings.IndexByte(line, ' ')
+	if i <= 0 {
+		return "", line
+	}
+	if _, err := time.Parse(time.RFC3339Nano, line[:i]); err != nil {
+		return "", line
+	}
+	return line[:i], line[i+1:]
 }

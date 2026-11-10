@@ -1,5 +1,5 @@
 // Package apply turns a verified bundle into cluster state. Its rules hold whatever a
-// bundle says: only known kinds, and only inside namespaces ek8s owns.
+// bundle says: only known kinds, and only inside namespaces aduana owns.
 package apply
 
 import (
@@ -13,16 +13,16 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	"ek8s/agent/internal/bundle"
-	agentv1 "ek8s/proto/agent/v1"
+	"aduana/agent/internal/bundle"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 const (
-	labelManaged = "ek8s.io/managed"
-	labelScope   = "ek8s.io/scope"
+	labelManaged = "aduana.io/managed"
+	labelScope   = "aduana.io/scope"
 )
 
-// Kind is one resource type ek8s may touch.
+// Kind is one resource type aduana may touch.
 type Kind struct {
 	GVK        schema.GroupVersionKind
 	Resource   string
@@ -136,7 +136,7 @@ func plan(p *agentv1.BundlePayload, secrets map[string][]byte) ([]planned, error
 		obj := &unstructured.Unstructured{Object: m}
 		k, ok := kindOf(obj.GroupVersionKind())
 		if !ok {
-			return nil, fmt.Errorf("refusing kind %s, which ek8s does not manage", obj.GroupVersionKind())
+			return nil, fmt.Errorf("refusing kind %s, which aduana does not manage", obj.GroupVersionKind())
 		}
 		if k.Resource == "secrets" {
 			return nil, errors.New("refusing a Secret in a manifest; secrets only arrive sealed")
@@ -195,7 +195,7 @@ func checkRules(ctx context.Context, c Cluster, scope string, all []planned, o p
 		}
 		labels := existing.GetLabels()
 		if labels[labelManaged] != "true" {
-			return fmt.Errorf("namespace %s already exists and ek8s doesn't own it", o.obj.GetName())
+			return fmt.Errorf("namespace %s already exists and aduana doesn't own it", o.obj.GetName())
 		}
 		if labels[labelScope] != scope {
 			return fmt.Errorf("namespace %s belongs to another environment", o.obj.GetName())

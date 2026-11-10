@@ -23,13 +23,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
-	"ek8s/agent/internal/bundle"
+	"aduana/agent/internal/bundle"
 )
 
 const (
-	namespace  = "ek8s-system"
-	secretName = "ek8s-agent-identity"
-	stateName  = "ek8s-agent-state"
+	namespace  = "aduana-system"
+	secretName = "aduana-agent-identity"
+	stateName  = "aduana-agent-state"
 )
 
 func tokenHash(token string) string {

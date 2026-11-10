@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"ek8s/backend/internal/store"
+	"aduana/backend/internal/store"
 )
 
 // addUser creates an OIDC-style user with a live full session, in the named groups.

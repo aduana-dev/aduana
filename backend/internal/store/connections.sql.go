@@ -72,6 +72,39 @@ func (q *Queries) DropRemovedConnections(ctx context.Context, environmentID uuid
 	return err
 }
 
+const environmentApps = `-- name: EnvironmentApps :many
+SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by FROM apps WHERE environment_id = $1 ORDER BY name
+`
+
+func (q *Queries) EnvironmentApps(ctx context.Context, environmentID uuid.UUID) ([]App, error) {
+	rows, err := q.db.Query(ctx, environmentApps, environmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []App{}
+	for rows.Next() {
+		var i App
+		if err := rows.Scan(
+			&i.ID,
+			&i.EnvironmentID,
+			&i.Name,
+			&i.LatestRevision,
+			&i.DeployedRevision,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CreatedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const environmentAppsForUpdate = `-- name: EnvironmentAppsForUpdate :many
 SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by FROM apps WHERE environment_id = $1 ORDER BY name FOR UPDATE
 `

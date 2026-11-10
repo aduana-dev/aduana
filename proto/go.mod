@@ -1,4 +1,4 @@
-module ek8s/proto
+module aduana/proto
 
 go 1.24.0
 

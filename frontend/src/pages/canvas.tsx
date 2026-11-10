@@ -6,7 +6,7 @@ import {
 import "@xyflow/react/dist/style.css"
 import { ArrowLeft, Box, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Rocket, Search, Settings2, Trash2 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
-import { Link, useParams } from "react-router-dom"
+import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
 
 import { AppInspector } from "@/components/app-inspector"
@@ -170,12 +170,15 @@ function useLiveEvents(projectId: string, envId: string) {
   }, [projectId, envId, queryClient])
 }
 
-type Requests = { requests: DeployRequest[]; requireApproval: boolean; allowSelfApproval: boolean }
+type Requests = { requests: DeployRequest[]; requested: boolean; requireApproval: boolean; allowSelfApproval: boolean }
 
-function useRequests(base: string | undefined) {
+// useRequests also follows the app list, since an edit changes whether the changes are
+// already waiting for approval.
+function useRequests(base: string | undefined, appsUpdatedAt: number) {
   return useQuery({
-    queryKey: ["requests", base], enabled: !!base, refetchInterval: 5000,
+    queryKey: ["requests", base, appsUpdatedAt], enabled: !!base, refetchInterval: 5000,
     queryFn: () => api.get<Requests>(`${base}/requests`),
+    placeholderData: (prev) => prev,
   })
 }
 
@@ -307,7 +310,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
       )}
       {selected && (
         <AppInspector
-          key={`${selected.id}:${selected.latestRevision}`}
+          key={selected.id}
           me={me} projectId={projectId} env={env} app={selected}
           references={referencesFor(data.data?.apps ?? [], data.data?.secretNames ?? {}, selected.id)}
           tab={inspectorTab} onTabChange={setInspectorTab}
@@ -410,7 +413,8 @@ const NEW_ENV = "__new_environment__"
 export function CanvasPage({ me }: { me: Me }) {
   const { projectId = "" } = useParams()
   const queryClient = useQueryClient()
-  const [chosen, setChosen] = useState<string | null>(null)
+  const [searchParams] = useSearchParams()
+  const [chosen, setChosen] = useState<string | null>(() => searchParams.get("env")) // Set by the projects page
   const [creating, setCreating] = useState(false)
   const [creatingEnv, setCreatingEnv] = useState(false)
   const [createStep, setCreateStep] = useState<CreateStep>("source")
@@ -437,7 +441,7 @@ export function CanvasPage({ me }: { me: Me }) {
   const changeTotal = countChanges(changes.data).total
   const canDeploy = can(me, "app:deploy", projectId)
   const envBase = env ? `/projects/${projectId}/environments/${env.id}` : undefined
-  const requests = useRequests(envBase)
+  const requests = useRequests(envBase, apps.dataUpdatedAt)
   const waiting = requests.data?.requests.length ?? 0
   const startCreate = useCallback((from?: string, step: CreateStep = "source") => { setConnectFrom(from); setCreateStep(step); setCreating(true) }, [])
 
@@ -492,7 +496,7 @@ export function CanvasPage({ me }: { me: Me }) {
             <ConfirmDialog
               trigger={<Button variant="ghost" size="icon" aria-label={`Delete ${env.name}`}><Trash2 /></Button>}
               title={`Delete ${env.name}?`}
-              description="Everything ek8s created for this environment is removed from the cluster. This can't be undone."
+              description="Everything aduana created for this environment is removed from the cluster. This can't be undone."
               confirmLabel="Delete environment"
               onConfirm={deleteEnvironment}
             />
@@ -510,7 +514,7 @@ export function CanvasPage({ me }: { me: Me }) {
             <Search /> <kbd className="text-muted-foreground text-xs">⌘K</kbd>
           </Button>
           {env && waiting > 0 && (
-            <Button size="sm" variant="outline" onClick={() => setReviewing(true)}>
+            <Button size="sm" onClick={() => setReviewing(true)}>
               <Rocket /> {waiting} to approve
             </Button>
           )}
@@ -533,8 +537,11 @@ export function CanvasPage({ me }: { me: Me }) {
             <Canvas me={me} projectId={projectId} env={env} onCreate={startCreate} selectedId={selectedId} setSelectedId={setSelectedId} />
           </ReactFlowProvider>
           <ChangesBar base={`/projects/${projectId}/environments/${env.id}`} changes={changes.data} canDeploy={canDeploy} canWrite={canWrite}
-            requireApproval={!!requests.data?.requireApproval} onDetails={() => setReviewing(true)}
-            onChanged={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })} />
+            requireApproval={!!requests.data?.requireApproval} requested={!!requests.data?.requested} onDetails={() => setReviewing(true)}
+            onChanged={() => Promise.all([
+              queryClient.invalidateQueries({ queryKey: ["apps", env.id] }),
+              queryClient.invalidateQueries({ queryKey: ["requests", envBase] }),
+            ])} />
         </div>
       )}
       {env && (

@@ -1,4 +1,4 @@
-// Package status watches ek8s workloads and reports what changed.
+// Package status watches aduana workloads and reports what changed.
 package status
 
 import (
@@ -14,12 +14,12 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 
-	agentv1 "ek8s/proto/agent/v1"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 const (
-	labelManaged = "ek8s.io/managed"
-	labelAppID   = "ek8s.io/app-id"
+	labelManaged = "aduana.io/managed"
+	labelAppID   = "aduana.io/app-id"
 	flushEvery   = 2 * time.Second
 )
 

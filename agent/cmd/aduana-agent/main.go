@@ -1,4 +1,4 @@
-// Command ek8s-agent runs inside a cluster and applies what the platform signs. It only
+// Command aduana-agent runs inside a cluster and applies what the platform signs. It only
 // ever dials out; nothing connects to it.
 package main
 
@@ -20,14 +20,14 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	"google.golang.org/protobuf/proto"
 
-	"ek8s/agent/internal/apply"
-	"ek8s/agent/internal/build"
-	"ek8s/agent/internal/bundle"
-	"ek8s/agent/internal/identity"
-	"ek8s/agent/internal/kube"
-	"ek8s/agent/internal/logs"
-	"ek8s/agent/internal/status"
-	agentv1 "ek8s/proto/agent/v1"
+	"aduana/agent/internal/apply"
+	"aduana/agent/internal/build"
+	"aduana/agent/internal/bundle"
+	"aduana/agent/internal/identity"
+	"aduana/agent/internal/kube"
+	"aduana/agent/internal/logs"
+	"aduana/agent/internal/status"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 const (
@@ -41,15 +41,15 @@ const (
 
 func main() {
 	if err := run(); err != nil && !errors.Is(err, context.Canceled) {
-		slog.Error("ek8s-agent stopped", "error", err)
+		slog.Error("aduana-agent stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
 func run() error {
-	platform := strings.TrimRight(os.Getenv("EK8S_PLATFORM_URL"), "/")
+	platform := strings.TrimRight(os.Getenv("ADUANA_PLATFORM_URL"), "/")
 	if platform == "" {
-		return errors.New("EK8S_PLATFORM_URL is required")
+		return errors.New("ADUANA_PLATFORM_URL is required")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -61,7 +61,7 @@ func run() error {
 	var id *bundle.Identity
 	retry(ctx, func() error {
 		var err error
-		id, err = identity.Load(ctx, k.Typed, platform, os.Getenv("EK8S_ENROLLMENT_TOKEN"), version)
+		id, err = identity.Load(ctx, k.Typed, platform, os.Getenv("ADUANA_ENROLLMENT_TOKEN"), version)
 		return err
 	})
 	if ctx.Err() != nil {
@@ -152,7 +152,7 @@ func connectURL(platform string) (string, error) {
 	case "http":
 		u.Scheme = "ws"
 	default:
-		return "", errors.New("EK8S_PLATFORM_URL must be http or https")
+		return "", errors.New("ADUANA_PLATFORM_URL must be http or https")
 	}
 	return u.String(), nil
 }
@@ -308,8 +308,8 @@ func (a *agent) startLogs(ctx context.Context, m *agentv1.StreamLogs) {
 	}
 	a.logStreams[m.StreamId] = cancel
 	a.mu.Unlock()
-	go logs.Follow(ctx, a.kube.Typed, m.AppId, m.TailLines, func(instance, text string) {
-		chunk := &agentv1.LogChunk{StreamId: m.StreamId, Instance: instance, Text: text}
+	go logs.Follow(ctx, a.kube.Typed, m.AppId, m.TailLines, func(instance, ts, text string) {
+		chunk := &agentv1.LogChunk{StreamId: m.StreamId, Instance: instance, Text: text, Time: ts}
 		if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_LogChunk{LogChunk: chunk}}); err != nil {
 			a.stopLogs(m.StreamId)
 		}

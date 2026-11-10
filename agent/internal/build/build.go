@@ -1,4 +1,4 @@
-// Package build runs image builds as native Kubernetes Jobs in the ek8s-builds namespace.
+// Package build runs image builds as native Kubernetes Jobs in the aduana-builds namespace.
 package build
 
 import (
@@ -14,11 +14,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
-	agentv1 "ek8s/proto/agent/v1"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 const (
-	namespace  = "ek8s-builds"
+	namespace  = "aduana-builds"
 	gitImage   = "alpine/git:v2.47.2"
 	buildImage = "moby/buildkit:v0.21.1-rootless"
 	deadline   = int64(1800)
@@ -99,7 +99,7 @@ func job(name string, p *agentv1.BuildPayload) *batchv1.Job {
 		Spec: batchv1.JobSpec{
 			BackoffLimit: &noBackoff, ActiveDeadlineSeconds: &deadlineSeconds, TTLSecondsAfterFinished: &ttl,
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"ek8s.io/build": name}},
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"aduana.io/build": name}},
 				Spec: corev1.PodSpec{
 					RestartPolicy: corev1.RestartPolicyNever, AutomountServiceAccountToken: &noToken,
 					SecurityContext: &corev1.PodSecurityContext{RunAsUser: &user, RunAsGroup: &group, FSGroup: &group},
@@ -135,7 +135,7 @@ func job(name string, p *agentv1.BuildPayload) *batchv1.Job {
 
 func waitForPod(ctx context.Context, cs kubernetes.Interface, name string) (string, error) {
 	for range 120 {
-		pods, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: "ek8s.io/build=" + name})
+		pods, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: "aduana.io/build=" + name})
 		if err == nil && len(pods.Items) > 0 {
 			return pods.Items[0].Name, nil
 		}

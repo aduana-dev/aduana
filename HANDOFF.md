@@ -1,8 +1,8 @@
-# ek8s handoff
+# aduana handoff
 
 Context for picking up this project in a new Claude session. Read this, then [README.md](README.md) and the [design doc](https://claude.ai/artifact/HUj1nReXVz7SLTDCC49Em5).
 
-## What ek8s is
+## What aduana is
 
 An internal developer platform that hides Kubernetes from developers. Teams add apps on a visual canvas, connect them, set variables and secrets, and deploy. The platform turns that into plain Kubernetes objects.
 
@@ -13,9 +13,9 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - **Groups:** Developer, Platform and Admin, with fine-grained permissions. Admins can add groups. Only the first Admin is a local account, with MFA required after first sign-in. Everyone else signs in through OIDC.
 - **Audit:** every action is recorded with the user who did it. The record is written in the same transaction as the change and hash-chained. Kept for 1 year, with no export.
 - **Secrets:** envelope-encrypted in Postgres by default. HashiCorp Vault is an option chosen at setup, with Kubernetes or AppRole auth.
-- **Networking:** Gateway API, not Ingress. ek8s owns one shared Gateway per cluster. cert-manager is assumed, and a DNS-01 issuer is available.
+- **Networking:** Gateway API, not Ingress. aduana owns one shared Gateway per cluster. cert-manager is assumed, and a DNS-01 issuer is available.
 - **Approval** is a per-environment setting, off by default. Whether people may approve their own deploys is configurable.
-- **Polling when there are no webhooks.** Expected scale is about 10 clusters and 3,000 workloads. ek8s doesn't correct drift.
+- **Polling when there are no webhooks.** Expected scale is about 10 clusters and 3,000 workloads. aduana doesn't correct drift.
 - **"From a template"** is shown disabled as "Coming soon". Helm-based templates are planned.
 
 **How the user works:**
@@ -29,8 +29,8 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 | Area | What | Where |
 |---|---|---|
 | Backend | Go 1.26, chi, pgx/v5, sqlc v1.31.1, goose migrations | `backend/` |
-| Database | Migrations run as `ek8s_owner`; the app connects as `ek8s_app` | `backend/migrations/` (00001 to 00008), `backend/queries/*.sql` |
-| Agent | Go, Ed25519-signed bundles, server-side apply, pruning by the `ek8s.io/scope` label | `agent/` |
+| Database | Migrations run as `aduana_owner`; the app connects as `aduana_app` | `backend/migrations/` (00001 to 00008), `backend/queries/*.sql` |
+| Agent | Go, Ed25519-signed bundles, server-side apply, pruning by the `aduana.io/scope` label | `agent/` |
 | Protocol | protobuf (buf) over one WebSocket that the agent opens | `proto/agent/v1/agent.proto` |
 | Frontend | React, Vite, TypeScript, shadcn, @xyflow/react, TanStack Query, cmdk, SSE | `frontend/src/{pages,components,lib}` |
 | Local dev | kind, Envoy Gateway, local registry, a stand-in for Bitbucket, Dex for OIDC | `deploy/dev/`, `docker-compose.yml`, `Makefile` |
@@ -53,25 +53,25 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 
 ## Rules for working here
 
-- **The Compose database belongs to the user.** They've completed first-run setup with their own password and MFA and created real data. Never run `docker compose down -v`, never wipe the `pgdata` volume, and never sign in to their stack with scripts. For checks against a running stack, use a separate database (for example `ek8s_verify`, through a Compose override kept outside the repo) and drop it afterwards. Check the audit log before assuming the dev database is empty.
+- **The Compose database belongs to the user.** They've completed first-run setup with their own password and MFA and created real data. Never run `docker compose down -v`, never wipe the `pgdata` volume, and never sign in to their stack with scripts. For checks against a running stack, use a separate database (for example `aduana_verify`, through a Compose override kept outside the repo) and drop it afterwards. Check the audit log before assuming the dev database is empty.
 - **Running Go tests:** set this before running them. They then create and drop their own databases, which is safe.
   ```bash
-  EK8S_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres go test ./...
+  ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres go test ./...
   ```
 - **Node version:** the default Node on this machine is v12, which can't run the frontend tools. Put Node 24 first on the path before `npx tsc -b`:
   ```bash
   export PATH=/Users/bruno/.nvm/versions/node/v24.14.0/bin:$PATH
   ```
 - **ESLint** fails to load its configuration, which is an existing problem. Rely on `tsc -b` for checks.
-- **Verifying in a browser:** use a throwaway kind cluster called `ek8s-verify`. `ek8s-dev` is the user's.
-- **Agent version:** bump it when agent behaviour changes, in two places: `agent/cmd/ek8s-agent/main.go` and the `EK8S_AGENT_VERSION` default in `backend/internal/config/config.go`. It's currently 0.2.3. The user then runs `make agent-image` and clicks Update agent.
+- **Verifying in a browser:** use a throwaway kind cluster called `aduana-verify`. `aduana-dev` is the user's.
+- **Agent version:** bump it when agent behaviour changes, in two places: `agent/cmd/aduana-agent/main.go` and the `ADUANA_AGENT_VERSION` default in `backend/internal/config/config.go`. It's currently 0.2.3. The user then runs `make agent-image` and clicks Update agent.
 - **Git:** commit only when asked. `master` was created at `bb1f66f` (phases 0 to 4). The phase branches are `foundation-phases-0-2`, `phase-3-repo-builds` and `phase-4-operate`.
 
 ## What's built
 
 **Phases 0 to 4** (all gates verified on throwaway clusters):
 - Sign-in, groups, permissions and the audit log.
-- Clusters and agent enrollment. The install and update dialog offers a `kubectl apply -f - <<'EK8S_AGENT_EOF'` command to paste.
+- Clusters and agent enrollment. The install and update dialog offers a `kubectl apply -f - <<'ADUANA_AGENT_EOF'` command to paste.
 - Projects and environments. Creating an environment is inside the environment dropdown. Empty environments can be deleted.
 - Apps from an image or a repo:
   - Repo apps show their repo URL and branch instead of an image.
@@ -92,13 +92,15 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
   - Seal a secret so its value can never be shown again. Secrets that existed before migration 00007 were sealed by it.
   - Raw editor for pasting an env file.
   - `${{ app.NAME }}` references to other apps' variables and secrets, with autocomplete as you type.
-- **How references resolve:** inside the cluster, through `configMapKeyRef` or `secretKeyRef`. Text around a reference uses helper variables named `EK8S_REF_n` and `$(VAR)` expansion. Secret values never pass through ek8s. Code: `backend/internal/render/refs.go`.
+- **How references resolve:** inside the cluster, through `configMapKeyRef` or `secretKeyRef`. Text around a reference uses helper variables named `ADUANA_REF_n` and `$(VAR)` expansion. Secret values never pass through aduana. Code: `backend/internal/render/refs.go`.
 - **References are protected:** an app another app references can't be deleted, and a reference that can't be resolved returns a 409 with a readable message.
 - **Changes collect across apps:**
   - A floating "Apply N changes" bar over the canvas, with Details, Deploy (⇧+Enter) and Discard all.
   - The Details dialog shows per-item changes with current and new values, discard per item or per app, and an optional deploy message.
   - Edited apps show an "Edited" tag on their canvas card.
   - The app panel no longer has its own Deploy button.
+  - The app panel has no Save button either. Settings and Networking save about 0.7s after the last edit, and right away when the panel closes. Each save makes a revision; nothing goes live until "Apply changes". Half-typed values (empty port, bad instance range, health check without `/`) are not sent. Repo branch and Dockerfile save when the field loses focus. The panel is keyed by app id only, so a save does not remount it.
+  - With approval on, once the changes are requested, the bar and the Details dialog show a disabled "Waiting for approval" button until the changes differ. `GET /requests` returns `requested`, and requesting the same environment changes again returns a 409. The "N to approve" button in the top bar uses the primary style.
   - Code: `backend/internal/api/changes.go`, `frontend/src/components/changes.tsx`.
 - **Canvas right-click menu** for New app (from a repo, from an image, template "Soon"). The New app button was removed from the top bar.
 
@@ -128,26 +130,26 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - **Traffic path:** Cloudflare, Imperva and Bunny CDNs → public IP → firewall NAT → F5 BigIP (layer 4, TCP only) → cluster.
 - **Clusters:** `ppd` and `prod`, told apart by subdomain.
 - **TLS:** wildcard certificates per domain, at the ingress and at Cloudflare. An internal CA may come later.
-- **Today:** Istio Gateway with VirtualServices that anyone can add without approval, which is the risk ek8s should remove.
+- **Today:** Istio Gateway with VirtualServices that anyone can add without approval, which is the risk aduana should remove.
 - **Shared hosts:** a specific team owns `/` on hosts like `www.domain.com`. Paths can be stripped or kept.
 
 **Decided for now (built as routes):**
 - Routes are set per app, with collision checks.
-- ek8s renders only the Gateway's listeners and the HTTPRoutes.
+- aduana renders only the Gateway's listeners and the HTTPRoutes.
 - No tickets, no approvals, no checks on the edge.
 - Traffic arrives from something outside the platform, for example an API gateway that receives traffic from all three CDNs and forwards it to the right cluster.
 - Use only standard Kubernetes Gateway API features. The Gateway implementation isn't chosen yet; it needs to support the `HTTPRouteURLRewrite` and `HTTPRouteHeaderModifier` features.
 
 **Ideas discussed but not built:**
 - **Ownership:** Domain → Hostname (with an owning project) → path claims that a team grants to others → Route.
-- **External hostnames:** ek8s generates ticket text for the CDN or DNS team (Jira, filed by hand; the user doesn't want ek8s creating tickets). Optionally record the ticket key, then check the whole path end to end by serving `/.well-known/ek8s/<token>` on the host.
+- **External hostnames:** aduana generates ticket text for the CDN or DNS team (Jira, filed by hand; the user doesn't want aduana creating tickets). Optionally record the ticket key, then check the whole path end to end by serving `/.well-known/aduana/<token>` on the host.
 - **Paths served from another cluster:** forward from one cluster's gateway to the other's (a Service without a selector plus an EndpointSlice), so CDNs only ever map hostnames.
 - **Migrating from Istio:** the agent finds existing VirtualServices, read-only, so new routes can't collide with them, then imports them.
 - **Certificates:** a certificate Secret per domain, with expiry warnings, and a check that each hostname is covered by a certificate.
 
 ## Good next steps
 
-1. Try the routes change in a browser and on a cluster (`ek8s-verify`), then commit it.
+1. Try the routes change in a browser and on a cluster (`aduana-verify`), then commit it.
 2. Update the README for the agent install command and for routes.
 3. Update the design doc with everything added since phase 4: variables, references, sealing, the changes bar, and routes.
 4. Choose a Gateway API implementation and test strip-prefix routes against it.

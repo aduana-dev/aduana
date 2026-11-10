@@ -1,4 +1,4 @@
-// Command ek8s-backend serves the ek8s API.
+// Command aduana-backend serves the aduana API.
 package main
 
 import (
@@ -17,16 +17,16 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
-	"ek8s/backend/internal/api"
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/config"
-	"ek8s/backend/internal/secure"
-	"ek8s/backend/migrations"
+	"aduana/backend/internal/api"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/config"
+	"aduana/backend/internal/secure"
+	"aduana/backend/migrations"
 )
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("ek8s-backend stopped", "error", err)
+		slog.Error("aduana-backend stopped", "error", err)
 		os.Exit(1)
 	}
 }

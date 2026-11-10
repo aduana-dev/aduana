@@ -4,7 +4,7 @@ type Theme = "light" | "dark"
 
 export function initialTheme(): Theme {
   try {
-    const saved = localStorage.getItem("ek8s-theme")
+    const saved = localStorage.getItem("aduana-theme")
     if (saved === "light" || saved === "dark") return saved
   } catch {
     // Storage can be blocked; the system setting still applies.
@@ -17,7 +17,7 @@ export function useTheme() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark")
     try {
-      localStorage.setItem("ek8s-theme", theme)
+      localStorage.setItem("aduana-theme", theme)
     } catch {
       // Not remembered, which is fine.
     }

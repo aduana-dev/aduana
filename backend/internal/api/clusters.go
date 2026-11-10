@@ -10,10 +10,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/render"
-	"ek8s/backend/internal/secure"
-	"ek8s/backend/internal/store"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/render"
+	"aduana/backend/internal/secure"
+	"aduana/backend/internal/store"
 )
 
 const (
@@ -93,7 +93,7 @@ func (s *Server) createCluster(w http.ResponseWriter, r *http.Request) {
 	}
 	gatewayNS := req.GatewayNamespace
 	if gatewayNS == "" {
-		gatewayNS = "ek8s-gateway"
+		gatewayNS = "aduana-gateway"
 	}
 	if render.ValidName(gatewayNS, 63) != nil {
 		s.fail(w, r, badRequest("enter a valid gateway namespace"))
@@ -374,25 +374,25 @@ func (s *Server) deleteClusterDomain(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-var installTemplate = template.Must(template.New("install").Parse(`# Installs or upgrades ek8s-agent. A token, when present, is single-use and expires in one hour.
+var installTemplate = template.Must(template.New("install").Parse(`# Installs or upgrades aduana-agent. A token, when present, is single-use and expires in one hour.
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: ek8s-system
+  name: aduana-system
   labels:
     pod-security.kubernetes.io/enforce: restricted
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: ek8s-agent
-  namespace: ek8s-system
+  name: aduana-agent
+  namespace: aduana-system
 ---
-# Lists only the kinds ek8s renders. No nodes, no RBAC, no CRD definitions.
+# Lists only the kinds aduana renders. No nodes, no RBAC, no CRD definitions.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: ek8s-agent
+  name: aduana-agent
 rules:
   - apiGroups: [""]
     resources: [namespaces, services, serviceaccounts, configmaps, secrets, resourcequotas, limitranges]
@@ -421,7 +421,7 @@ rules:
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: ek8s-builds
+  name: aduana-builds
   labels:
     pod-security.kubernetes.io/enforce: privileged
 ---
@@ -429,7 +429,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: deny-ingress
-  namespace: ek8s-builds
+  namespace: aduana-builds
 spec:
   podSelector: {}
   policyTypes: [Ingress]
@@ -437,8 +437,8 @@ spec:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: ek8s-agent-builds
-  namespace: ek8s-builds
+  name: aduana-agent-builds
+  namespace: aduana-builds
 rules:
   - apiGroups: [batch]
     resources: [jobs]
@@ -453,36 +453,36 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: ek8s-agent-builds
-  namespace: ek8s-builds
+  name: aduana-agent-builds
+  namespace: aduana-builds
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: ek8s-agent-builds
+  name: aduana-agent-builds
 subjects:
   - kind: ServiceAccount
-    name: ek8s-agent
-    namespace: ek8s-system
+    name: aduana-agent
+    namespace: aduana-system
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: ek8s-agent
+  name: aduana-agent
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: ek8s-agent
+  name: aduana-agent
 subjects:
   - kind: ServiceAccount
-    name: ek8s-agent
-    namespace: ek8s-system
+    name: aduana-agent
+    namespace: aduana-system
 ---
 {{- if .Token}}
 apiVersion: v1
 kind: Secret
 metadata:
-  name: ek8s-agent-enrollment
-  namespace: ek8s-system
+  name: aduana-agent-enrollment
+  namespace: aduana-system
 stringData:
   token: {{.Token}}
 ---
@@ -490,23 +490,23 @@ stringData:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: ek8s-agent
-  namespace: ek8s-system
+  name: aduana-agent
+  namespace: aduana-system
 spec:
   replicas: 1
   strategy:
     type: Recreate
   selector:
     matchLabels:
-      app: ek8s-agent
+      app: aduana-agent
   template:
     metadata:
       labels:
-        app: ek8s-agent
+        app: aduana-agent
       annotations:
-        ek8s.io/agent-version: "{{.Version}}"
+        aduana.io/agent-version: "{{.Version}}"
     spec:
-      serviceAccountName: ek8s-agent
+      serviceAccountName: aduana-agent
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -517,12 +517,12 @@ spec:
           image: {{.Image}}
           imagePullPolicy: IfNotPresent
           env:
-            - name: EK8S_PLATFORM_URL
+            - name: ADUANA_PLATFORM_URL
               value: {{.URL}}
-            - name: EK8S_ENROLLMENT_TOKEN
+            - name: ADUANA_ENROLLMENT_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: ek8s-agent-enrollment
+                  name: aduana-agent-enrollment
                   key: token
           resources:
             requests:

@@ -17,14 +17,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/oauth2"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/config"
-	"ek8s/backend/internal/secure"
-	"ek8s/backend/internal/store"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/config"
+	"aduana/backend/internal/secure"
+	"aduana/backend/internal/store"
 )
 
 const (
-	oidcCookie   = "ek8s_oidc"
+	oidcCookie   = "aduana_oidc"
 	oidcStateTTL = 10 * time.Minute
 )
 

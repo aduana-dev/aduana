@@ -12,11 +12,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/authz"
-	"ek8s/backend/internal/render"
-	"ek8s/backend/internal/secretstore"
-	"ek8s/backend/internal/store"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/authz"
+	"aduana/backend/internal/render"
+	"aduana/backend/internal/secretstore"
+	"aduana/backend/internal/store"
 )
 
 // Variables and secrets are one list to people. Plain variables live in the app's spec;

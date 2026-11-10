@@ -6,7 +6,7 @@ CREATE TABLE clusters (
   role               text NOT NULL DEFAULT 'apps' CHECK (role IN ('apps', 'builds')),
   gateway_class      text NOT NULL,
   -- Where the Gateway's proxy pods run. It varies by controller, and NetworkPolicy needs it.
-  gateway_namespace  text NOT NULL DEFAULT 'ek8s-gateway',
+  gateway_namespace  text NOT NULL DEFAULT 'aduana-gateway',
   cluster_issuer     text NOT NULL,
   build_cluster_id   uuid REFERENCES clusters (id) ON DELETE SET NULL,
   agent_signing_key  bytea,  -- Ed25519 public key; proves who is connecting
@@ -146,7 +146,7 @@ CREATE TABLE canvas_layouts (
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON
   clusters, cluster_domains, enrollment_tokens, environments, apps, app_revisions, secrets,
-  secret_versions, bundles, deployments, workload_status, canvas_layouts TO ek8s_app;
+  secret_versions, bundles, deployments, workload_status, canvas_layouts TO aduana_app;
 
 -- +goose Down
 DROP TABLE canvas_layouts, workload_status, deployments, bundles, secret_versions, secrets,

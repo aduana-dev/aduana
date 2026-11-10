@@ -1,5 +1,5 @@
 // Package secretstore keeps app secret values, either encrypted in Postgres or in Vault.
-// The choice is made once at setup; nothing else in ek8s knows which one is in use.
+// The choice is made once at setup; nothing else in aduana knows which one is in use.
 package secretstore
 
 import (
@@ -17,7 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"ek8s/backend/internal/secure"
+	"aduana/backend/internal/secure"
 )
 
 // Ref says where one version of a secret lives. Only one side is ever set.
@@ -162,7 +162,7 @@ func (v *Vault) do(ctx context.Context, method, path string, in, out any) (int, 
 	return 0, errors.New("unreachable")
 }
 
-func (v *Vault) path(id uuid.UUID) string { return "ek8s/secrets/" + id.String() }
+func (v *Vault) path(id uuid.UUID) string { return "aduana/secrets/" + id.String() }
 
 func (v *Vault) Put(ctx context.Context, id uuid.UUID, _ int32, value []byte) (Ref, error) {
 	var out struct {

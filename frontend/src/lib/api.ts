@@ -69,6 +69,24 @@ export interface Project {
   name: string
   slug: string
   createdAt: string
+  favorite: boolean // Starred by the person signed in
+  lastActivity: string
+  environments: ProjectEnvironment[]
+}
+
+export interface ProjectEnvironment {
+  id: string
+  name: string
+  online: number
+  apps: ProjectApp[]
+}
+
+export interface ProjectApp {
+  id: string
+  name: string
+  image: string
+  fromRepo: boolean
+  state: "online" | "deploying" | "failing" | "new"
 }
 
 export interface User {

@@ -12,10 +12,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/authz"
-	"ek8s/backend/internal/render"
-	"ek8s/backend/internal/store"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/authz"
+	"aduana/backend/internal/render"
+	"aduana/backend/internal/store"
 )
 
 // Changes that aren't live yet, item by item, so people can review them all together and

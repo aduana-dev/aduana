@@ -14,10 +14,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"ek8s/backend/internal/render"
-	"ek8s/backend/internal/secretstore"
-	"ek8s/backend/internal/store"
-	agentv1 "ek8s/proto/agent/v1"
+	"aduana/backend/internal/render"
+	"aduana/backend/internal/secretstore"
+	"aduana/backend/internal/store"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 type requestRow struct {
@@ -121,6 +121,38 @@ func TestChangesAfterARequestMakeItStale(t *testing.T) {
 	if len(admin.requests(c.envPath())) != 0 {
 		t.Fatal("stale request is still open")
 	}
+}
+
+// Once the changes wait for approval they can't be requested again, until they change.
+func TestRequestedChangesCanOnlyBeRequestedOnce(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	dev, _ := e.addUser("dev@test.local", "Developer")
+	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1"})
+	admin.must(204, "PUT", c.envPath()+"/approval", approvalSettings{RequireApproval: true})
+	requested := func() bool {
+		var out struct {
+			Requested bool `json:"requested"`
+		}
+		admin.must(200, "GET", c.envPath()+"/requests", nil).json(t, &out)
+		return out.Requested
+	}
+	if requested() {
+		t.Fatal("requested before any request")
+	}
+	dev.must(202, "POST", c.envPath()+"/deploy", map[string]any{})
+	if !requested() {
+		t.Fatal("the request doesn't cover the current changes")
+	}
+	if r := dev.do("POST", c.envPath()+"/deploy", map[string]any{}); r.Status != 409 {
+		t.Fatalf("requested the same changes twice: %d", r.Status)
+	}
+	dev.must(204, "PUT", c.envPath()+"/apps/"+app.ID.String(), updateAppRequest{render.AppSpec{Image: "nginx:2"}})
+	if requested() {
+		t.Fatal("new changes still count as requested")
+	}
+	dev.must(202, "POST", c.envPath()+"/deploy", map[string]any{})
 }
 
 func TestEnvironmentDeployRequestCoversConnections(t *testing.T) {

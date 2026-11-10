@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils"
 export type ChangeItem = { key: string; kind: "variable" | "secret" | "setting"; op: "add" | "change" | "remove"; name: string; from: string; to: string }
 export type AppChanges = { appId: string; name: string; new: boolean; items: ChangeItem[] }
 export type Changes = { apps: AppChanges[]; connections: Connection[] }
-type Requests = { requests: DeployRequest[]; requireApproval: boolean; allowSelfApproval: boolean }
+type Requests = { requests: DeployRequest[]; requested: boolean; requireApproval: boolean; allowSelfApproval: boolean }
 
 // useChanges follows the app list: whenever apps refresh, so does the list of changes.
 export function useChanges(base: string | undefined, appsUpdatedAt: number) {
@@ -42,23 +42,26 @@ function plural(n: number, word: string) {
   return `${n} ${word}${n === 1 ? "" : "s"}`
 }
 
-function useDeploy(base: string, onDone: () => void) {
+// useDeploy stays pending until onDone's refresh finishes, so the button can't be pressed
+// again before the bar knows the changes wait for approval.
+function useDeploy(base: string, onDone: () => unknown) {
   return useMutation({
     mutationFn: (message: string) => api.post<{ status: string }>(`${base}/deploy`, message ? { message } : {}),
-    onSuccess: (r) => { toast.success(r.status === "requested" ? "Sent for approval" : "Deploying"); onDone() },
+    onSuccess: (r) => { toast.success(r.status === "requested" ? "Sent for approval" : "Deploying"); return onDone() },
     onError: (e) => toast.error(e.message),
   })
 }
 
 // ChangesBar floats over the canvas while there are changes that aren't live.
-export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval, onDetails, onChanged }: {
+export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval, requested, onDetails, onChanged }: {
   base: string
   changes: Changes | undefined
   canDeploy: boolean
   canWrite: boolean
   requireApproval: boolean
+  requested: boolean // These exact changes already wait for approval
   onDetails: () => void
-  onChanged: () => void
+  onChanged: () => unknown
 }) {
   const { total } = countChanges(changes)
   const deploy = useDeploy(base, onChanged)
@@ -73,7 +76,7 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
 
   // Shift+Enter deploys from anywhere on the canvas, except while typing.
   useEffect(() => {
-    if (!canDeploy || total === 0) return
+    if (!canDeploy || total === 0 || requested) return
     function onKey(e: KeyboardEvent) {
       const t = e.target as HTMLElement
       if (e.key !== "Enter" || !e.shiftKey || t.closest("input, textarea, select, [contenteditable], [role=dialog]")) return
@@ -82,7 +85,7 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [canDeploy, total, deploy])
+  }, [canDeploy, total, requested, deploy])
 
   if (total === 0) return null
   const hasNew = changes?.apps.some((a) => a.new)
@@ -92,9 +95,13 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
       <span className="text-sm font-medium whitespace-nowrap text-violet-600 dark:text-violet-400">Apply {plural(total, "change")}</span>
       <Button variant="outline" size="sm" onClick={onDetails}>Details</Button>
       {canDeploy && (
-        <Button size="sm" className="bg-violet-600 text-white hover:bg-violet-700" disabled={deploy.isPending} onClick={() => deploy.mutate("")}>
-          {requireApproval ? "Request deploy" : "Deploy"} <kbd className="ml-1 text-[10px] opacity-75">⇧+Enter</kbd>
-        </Button>
+        requested ? (
+          <Button size="sm" className="bg-violet-600 text-white hover:bg-violet-700" disabled>Waiting for approval</Button>
+        ) : (
+          <Button size="sm" className="bg-violet-600 text-white hover:bg-violet-700" disabled={deploy.isPending} onClick={() => deploy.mutate("")}>
+            {requireApproval ? "Request deploy" : "Deploy"} <kbd className="ml-1 text-[10px] opacity-75">⇧+Enter</kbd>
+          </Button>
+        )
       )}
       {canWrite && (
         <DropdownMenu>
@@ -239,7 +246,7 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
             <Input aria-label="Deploy message" placeholder="Deploy message (optional)" maxLength={500}
               className="border-0 bg-transparent px-0 shadow-none focus-visible:ring-0 dark:bg-transparent" value={message}
               onChange={(e) => setMessage(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && e.shiftKey && !deploy.isPending) { e.preventDefault(); deploy.mutate(message) } }} />
+              onKeyDown={(e) => { if (e.key === "Enter" && e.shiftKey && !deploy.isPending && !requests?.requested) { e.preventDefault(); deploy.mutate(message) } }} />
           </div>
         )}
         <div className="grid min-h-40 flex-1 content-start gap-3 overflow-y-auto px-6 py-4">
@@ -290,8 +297,8 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
               <span className="truncate"><span className="text-foreground font-medium">{redeploy.join(", ")}</span> will redeploy</span>
             </span>
             {canDeploy && (
-              <Button className="bg-violet-600 text-white hover:bg-violet-700" disabled={deploy.isPending} onClick={() => deploy.mutate(message)}>
-                <Check /> {requests?.requireApproval ? "Request deploy" : "Deploy changes"}
+              <Button className="bg-violet-600 text-white hover:bg-violet-700" disabled={deploy.isPending || !!requests?.requested} onClick={() => deploy.mutate(message)}>
+                <Check /> {requests?.requested ? "Waiting for approval" : requests?.requireApproval ? "Request deploy" : "Deploy changes"}
               </Button>
             )}
           </footer>

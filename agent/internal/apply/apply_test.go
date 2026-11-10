@@ -10,8 +10,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"ek8s/agent/internal/bundle"
-	agentv1 "ek8s/proto/agent/v1"
+	"aduana/agent/internal/bundle"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 type fakeCluster struct {

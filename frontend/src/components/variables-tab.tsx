@@ -292,7 +292,7 @@ export function VariablesTab({ base, spec, canWrite, canSecrets, references, onC
   const canChange = (r: Row) => (r.kind === "variable" ? canWrite : canSecrets)
 
   return (
-    <div className="grid min-w-0 gap-3">
+    <div className="grid min-w-0 gap-4">
       <div className="flex flex-wrap items-center gap-2">
         {searching ? (
           <Input autoFocus aria-label="Search variables" placeholder="Search" className="h-8 w-40" value={query}
@@ -317,7 +317,7 @@ export function VariablesTab({ base, spec, canWrite, canSecrets, references, onC
           const value = shown[r.name]
           const isRef = r.kind === "variable" && refPattern.test(r.value ?? "")
           return (
-            <div key={r.name} className="group hover:bg-muted/60 grid grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2 rounded-md px-2 py-1.5">
+            <div key={r.name} className="group hover:bg-muted/60 grid grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-3 rounded-md px-2 py-2">
               <KindIcon kind={r.kind} />
               <span className="truncate font-mono text-xs" title={r.name}>{r.name}</span>
               <span className="flex min-w-0 items-center gap-1">

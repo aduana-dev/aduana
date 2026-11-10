@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"ek8s/backend/internal/render"
+	"aduana/backend/internal/render"
 )
 
 func TestReferencedAppCantBeDeleted(t *testing.T) {

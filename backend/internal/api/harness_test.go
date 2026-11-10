@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -25,10 +24,10 @@ import (
 	"github.com/pquerna/otp/totp"
 	"github.com/pressly/goose/v3"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/config"
-	"ek8s/backend/internal/secure"
-	"ek8s/backend/migrations"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/config"
+	"aduana/backend/internal/secure"
+	"aduana/backend/migrations"
 )
 
 const (
@@ -54,9 +53,9 @@ type env struct {
 // app role, exactly as production does.
 func newEnv(t *testing.T, mutate ...func(*config.Config)) *env {
 	t.Helper()
-	adminURL := os.Getenv("EK8S_TEST_ADMIN_URL")
+	adminURL := os.Getenv("ADUANA_TEST_ADMIN_URL")
 	if adminURL == "" {
-		t.Skip("EK8S_TEST_ADMIN_URL is not set")
+		t.Skip("ADUANA_TEST_ADMIN_URL is not set")
 	}
 	ctx := context.Background()
 	admin, err := pgx.Connect(ctx, adminURL)
@@ -65,14 +64,23 @@ func newEnv(t *testing.T, mutate ...func(*config.Config)) *env {
 	}
 	suffix := make([]byte, 6)
 	_, _ = rand.Read(suffix)
-	name := "ek8s_test_" + hex.EncodeToString(suffix)
-	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name+" OWNER ek8s_owner"); err != nil {
+	name := "aduana_test_" + hex.EncodeToString(suffix)
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name+" OWNER aduana_owner"); err != nil {
+		t.Fatal(err)
+	}
+	// Test databases live on the same server as the admin URL, so the host, port and
+	// TLS settings follow it. Hardcoding a port here would point tests at a dev server.
+	adminParsed, err := url.Parse(adminURL)
+	if err != nil {
 		t.Fatal(err)
 	}
 	dsn := func(user, pass string) string {
-		return fmt.Sprintf("postgres://%s:%s@127.0.0.1:5432/%s", user, pass, name)
+		u := *adminParsed
+		u.User = url.UserPassword(user, pass)
+		u.Path = "/" + name
+		return u.String()
 	}
-	ownerURL, appURL := dsn("ek8s_owner", "ek8s_owner_dev"), dsn("ek8s_app", "ek8s_app_dev")
+	ownerURL, appURL := dsn("aduana_owner", "aduana_owner_dev"), dsn("aduana_app", "aduana_app_dev")
 
 	db, err := sql.Open("pgx", ownerURL)
 	if err != nil {
@@ -108,7 +116,7 @@ func newEnv(t *testing.T, mutate ...func(*config.Config)) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Config{PublicURL: "http://ek8s.test", AdminEmail: adminEmail, AdminPassword: adminPassword, AuditRetentionMonths: 12}
+	cfg := config.Config{PublicURL: "http://aduana.test", AdminEmail: adminEmail, AdminPassword: adminPassword, AuditRetentionMonths: 12}
 	for _, m := range mutate {
 		m(&cfg)
 	}

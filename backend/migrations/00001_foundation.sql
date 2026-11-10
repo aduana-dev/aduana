@@ -3,8 +3,8 @@
 -- +goose StatementBegin
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ek8s_app') THEN
-    RAISE EXCEPTION 'role ek8s_app must exist before migrating';
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aduana_app') THEN
+    RAISE EXCEPTION 'role aduana_app must exist before migrating';
   END IF;
 END $$;
 -- +goose StatementEnd
@@ -198,7 +198,7 @@ BEGIN
       EXECUTE format(
         'CREATE TABLE %I PARTITION OF audit_events FOR VALUES FROM (%L) TO (%L)',
         name, m::timestamp AT TIME ZONE 'UTC', (m + interval '1 month')::timestamp AT TIME ZONE 'UTC');
-      EXECUTE format('GRANT SELECT, INSERT ON %I TO ek8s_app', name);
+      EXECUTE format('GRANT SELECT, INSERT ON %I TO aduana_app', name);
     END IF;
     m := (m + interval '1 month')::date;
   END LOOP;
@@ -239,9 +239,9 @@ SELECT audit_ensure_partitions(2);
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON
   users, sessions, recovery_codes, projects, groups, group_permissions,
-  group_members, group_scopes, oidc_group_mappings TO ek8s_app;
-GRANT SELECT, INSERT ON audit_events, audit_events_default, audit_seals TO ek8s_app;
-GRANT USAGE ON SEQUENCE audit_events_seq, audit_seals_seal_no_seq TO ek8s_app;
+  group_members, group_scopes, oidc_group_mappings TO aduana_app;
+GRANT SELECT, INSERT ON audit_events, audit_events_default, audit_seals TO aduana_app;
+GRANT USAGE ON SEQUENCE audit_events_seq, audit_seals_seal_no_seq TO aduana_app;
 
 -- +goose Down
 DROP TABLE audit_seals, audit_events, oidc_group_mappings, group_scopes, group_members,

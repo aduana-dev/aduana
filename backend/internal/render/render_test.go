@@ -124,8 +124,8 @@ func TestAutoscalingOwnsReplicas(t *testing.T) {
 func TestClusterBundleListenerNamesAreStable(t *testing.T) {
 	one, _ := ClusterBundle("c1", "gc", "issuer", []string{"a.test"}, nil, 1)
 	two, _ := ClusterBundle("c1", "gc", "issuer", []string{"b.test", "a.test"}, nil, 2)
-	first := decodeAll(t, one.Manifests)["Gateway/ek8s"]
-	second := decodeAll(t, two.Manifests)["Gateway/ek8s"]
+	first := decodeAll(t, one.Manifests)["Gateway/aduana"]
+	second := decodeAll(t, two.Manifests)["Gateway/aduana"]
 	name := first["spec"].(map[string]any)["listeners"].([]any)[0].(map[string]any)["name"]
 	if !strings.Contains(mustJSON(t, second), name.(string)) {
 		t.Fatal("adding a domain renamed an existing listener")
@@ -244,20 +244,20 @@ func TestReferencesResolveInTheCluster(t *testing.T) {
 	tmpl := objs["Deployment/checkout"]["spec"].(map[string]any)["template"].(map[string]any)
 	c := tmpl["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
 	raw, _ := json.Marshal(c["env"])
-	want := `[{"name":"EK8S_REF_1","valueFrom":{"configMapKeyRef":{"key":"PGUSER","name":"db"}}},` +
-		`{"name":"EK8S_REF_2","valueFrom":{"secretKeyRef":{"key":"PGPASSWORD","name":"db"}}},` +
-		`{"name":"DATABASE_URL","value":"postgres://$(EK8S_REF_1):$(EK8S_REF_2)@db/$$(literal)"},` +
+	want := `[{"name":"ADUANA_REF_1","valueFrom":{"configMapKeyRef":{"key":"PGUSER","name":"db"}}},` +
+		`{"name":"ADUANA_REF_2","valueFrom":{"secretKeyRef":{"key":"PGPASSWORD","name":"db"}}},` +
+		`{"name":"DATABASE_URL","value":"postgres://$(ADUANA_REF_1):$(ADUANA_REF_2)@db/$$(literal)"},` +
 		`{"name":"DB_USER","valueFrom":{"configMapKeyRef":{"key":"PGUSER","name":"db"}}}]`
 	if string(raw) != want {
 		t.Fatalf("env:\n%s\nwant\n%s", raw, want)
 	}
 
 	// A new secret version in the referenced app rolls the referencing app.
-	before := tmpl["metadata"].(map[string]any)["annotations"].(map[string]any)["ek8s.io/config-hash"]
+	before := tmpl["metadata"].(map[string]any)["annotations"].(map[string]any)["aduana.io/config-hash"]
 	db.Secrets[0].Version = 4
 	p2, _ := EnvironmentBundle(env, []App{db, web}, "c1", 2)
 	tmpl2 := decodeAll(t, p2.Manifests)["Deployment/checkout"]["spec"].(map[string]any)["template"].(map[string]any)
-	if tmpl2["metadata"].(map[string]any)["annotations"].(map[string]any)["ek8s.io/config-hash"] == before {
+	if tmpl2["metadata"].(map[string]any)["annotations"].(map[string]any)["aduana.io/config-hash"] == before {
 		t.Fatal("hash didn't change with the referenced secret")
 	}
 

@@ -13,10 +13,10 @@ import (
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/authz"
-	"ek8s/backend/internal/secure"
-	"ek8s/backend/internal/store"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/authz"
+	"aduana/backend/internal/secure"
+	"aduana/backend/internal/store"
 )
 
 const (
@@ -33,7 +33,7 @@ const (
 
 // A real hash to compare against when the account is unknown, so that timing does
 // not reveal whether an email exists.
-var dummyHash, _ = secure.HashPassword("ek8s-unknown-account")
+var dummyHash, _ = secure.HashPassword("aduana-unknown-account")
 
 var errBadCredentials = &apiError{http.StatusUnauthorized, "bad_credentials", "that email or password is wrong"}
 var errBadCode = &apiError{http.StatusUnauthorized, "bad_code", "that code is wrong or was already used"}
@@ -273,7 +273,7 @@ func (s *Server) mfaEnroll(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, conflict("MFA can't be set up at this step"))
 		return
 	}
-	key, err := totp.Generate(totp.GenerateOpts{Issuer: "ek8s", AccountName: u.Email, Period: totpPeriod, Digits: otp.DigitsSix})
+	key, err := totp.Generate(totp.GenerateOpts{Issuer: "aduana", AccountName: u.Email, Period: totpPeriod, Digits: otp.DigitsSix})
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -454,7 +454,7 @@ func (s *Server) Bootstrap(ctx context.Context) error {
 		return err
 	}
 	if s.cfg.AdminEmail == "" || s.cfg.AdminPassword == "" {
-		return errors.New("EK8S_ADMIN_EMAIL and EK8S_ADMIN_PASSWORD are required on first start")
+		return errors.New("ADUANA_ADMIN_EMAIL and ADUANA_ADMIN_PASSWORD are required on first start")
 	}
 	hash, err := secure.HashPassword(s.cfg.AdminPassword)
 	if err != nil {

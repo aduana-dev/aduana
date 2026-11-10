@@ -21,7 +21,7 @@ import { can } from "@/lib/auth"
 // applyCommand wraps the manifest in a heredoc that can be pasted into a shell. The
 // quoted delimiter stops the shell from expanding anything inside the YAML.
 function applyCommand(manifest: string) {
-  let delim = "EK8S_AGENT_EOF"
+  let delim = "ADUANA_AGENT_EOF"
   while (manifest.split("\n").includes(delim)) delim += "_"
   return `kubectl apply -f - <<'${delim}'\n${manifest.replace(/\n*$/, "")}\n${delim}\n`
 }
@@ -41,7 +41,7 @@ function InstallDialog({ manifest, onClose }: { manifest: string | null; onClose
     const url = URL.createObjectURL(new Blob([manifest ?? ""], { type: "application/yaml" }))
     const a = document.createElement("a")
     a.href = url
-    a.download = "ek8s-agent.yaml"
+    a.download = "aduana-agent.yaml"
     a.click()
     URL.revokeObjectURL(url)
   }
@@ -55,7 +55,7 @@ function InstallDialog({ manifest, onClose }: { manifest: string | null; onClose
           </DialogDescription>
         </DialogHeader>
         <pre className="bg-muted max-h-64 overflow-auto rounded-md p-3 text-xs">{command}</pre>
-        <p className="text-muted-foreground text-xs">Or download the YAML and run <code>kubectl apply -f ek8s-agent.yaml</code>.</p>
+        <p className="text-muted-foreground text-xs">Or download the YAML and run <code>kubectl apply -f aduana-agent.yaml</code>.</p>
         <DialogFooter>
           <Button variant="outline" onClick={download}><Download /> Download YAML</Button>
           <Button variant="outline" onClick={() => copy("yaml")}>{copied === "yaml" ? <Check /> : <Copy />} Copy YAML</Button>
@@ -96,7 +96,7 @@ function RegisterDialog({ onManifest }: { onManifest: (m: string) => void }) {
         <form onSubmit={submit} className="grid gap-4">
           <DialogHeader>
             <DialogTitle>Register a cluster</DialogTitle>
-            <DialogDescription>ek8s never connects to the cluster. You'll install an agent that connects out to ek8s.</DialogDescription>
+            <DialogDescription>aduana never connects to the cluster. You'll install an agent that connects out to aduana.</DialogDescription>
           </DialogHeader>
           {save.error && <Alert variant="destructive"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
           {field("name", "Name")}
@@ -289,7 +289,7 @@ export function ClustersPage({ me }: { me: Me }) {
                   <ConfirmDialog
                     trigger={<Button variant="ghost" size="icon" aria-label={`Delete ${c.name}`}><Trash2 /></Button>}
                     title={`Delete ${c.name}?`}
-                    description="ek8s forgets this cluster. Nothing on the cluster is removed."
+                    description="aduana forgets this cluster. Nothing on the cluster is removed."
                     confirmLabel="Delete cluster"
                     onConfirm={() => api.delete(`/clusters/${c.id}`).then(refresh)}
                   />

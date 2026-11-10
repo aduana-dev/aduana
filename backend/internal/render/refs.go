@@ -80,7 +80,7 @@ func keyRef(src source, key string) obj {
 // The values are resolved in the cluster: a whole-value reference reads the other app's
 // ConfigMap or Secret directly, and a value with text around references reads each one
 // into a helper variable and combines them with Kubernetes $(VAR) expansion. Secret
-// values never pass through ek8s. It also returns a digest input that changes whenever a
+// values never pass through aduana. It also returns a digest input that changes whenever a
 // referenced value changes, so the Deployment rolls.
 func referenceEnv(a App, l lookup, vars map[string]string) ([]obj, string, error) {
 	names := make([]string, 0, len(vars))
@@ -119,7 +119,7 @@ func referenceEnv(a App, l lookup, vars map[string]string) ([]obj, string, error
 				if err != nil {
 					return nil, "", err
 				}
-				helper = "EK8S_REF_" + strconv.Itoa(len(helperFor)+1)
+				helper = "ADUANA_REF_" + strconv.Itoa(len(helperFor)+1)
 				helperFor[r] = helper
 				helpers = append(helpers, obj{"name": helper, "valueFrom": keyRef(src, r.Name)})
 				fmt.Fprintf(&digest, "%s<-%s.%s@%s\x00", helper, r.App, r.Name, src.version)

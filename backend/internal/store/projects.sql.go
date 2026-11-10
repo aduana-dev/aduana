@@ -7,9 +7,24 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
+
+const addFavoriteProject = `-- name: AddFavoriteProject :exec
+INSERT INTO project_favorites (user_id, project_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
+`
+
+type AddFavoriteProjectParams struct {
+	UserID    uuid.UUID `json:"userId"`
+	ProjectID uuid.UUID `json:"projectId"`
+}
+
+func (q *Queries) AddFavoriteProject(ctx context.Context, arg AddFavoriteProjectParams) error {
+	_, err := q.db.Exec(ctx, addFavoriteProject, arg.UserID, arg.ProjectID)
+	return err
+}
 
 const createProject = `-- name: CreateProject :one
 INSERT INTO projects (name, slug, created_by) VALUES ($1, $2, $3) RETURNING id, name, slug, created_at, updated_at, created_by
@@ -62,6 +77,30 @@ func (q *Queries) GetProject(ctx context.Context, id uuid.UUID) (Project, error)
 	return i, err
 }
 
+const listFavoriteProjects = `-- name: ListFavoriteProjects :many
+SELECT project_id FROM project_favorites WHERE user_id = $1
+`
+
+func (q *Queries) ListFavoriteProjects(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listFavoriteProjects, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var project_id uuid.UUID
+		if err := rows.Scan(&project_id); err != nil {
+			return nil, err
+		}
+		items = append(items, project_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjects = `-- name: ListProjects :many
 SELECT id, name, slug, created_at, updated_at, created_by FROM projects ORDER BY lower(name)
 `
@@ -91,4 +130,111 @@ func (q *Queries) ListProjects(ctx context.Context) ([]Project, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const projectsLastActivity = `-- name: ProjectsLastActivity :many
+SELECT p.id AS project_id,
+       COALESCE((SELECT e.occurred_at FROM audit_events e
+        WHERE e.project_id = p.id AND e.action NOT IN ('project.favorite', 'project.unfavorite')
+        ORDER BY e.occurred_at DESC LIMIT 1), p.created_at)::timestamptz AS last_activity
+FROM projects p
+`
+
+type ProjectsLastActivityRow struct {
+	ProjectID    uuid.UUID `json:"projectId"`
+	LastActivity time.Time `json:"lastActivity"`
+}
+
+// The latest audited change in each project, not counting stars.
+func (q *Queries) ProjectsLastActivity(ctx context.Context) ([]ProjectsLastActivityRow, error) {
+	rows, err := q.db.Query(ctx, projectsLastActivity)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProjectsLastActivityRow{}
+	for rows.Next() {
+		var i ProjectsLastActivityRow
+		if err := rows.Scan(&i.ProjectID, &i.LastActivity); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const projectsOverview = `-- name: ProjectsOverview :many
+SELECT e.project_id, e.id AS environment_id, e.name AS environment_name,
+       a.id AS app_id, a.name AS app_name, COALESCE(r.spec->>'image', '')::text AS image,
+       (l.app_id IS NOT NULL)::boolean AS from_repo, a.deployed_revision, s.phase,
+       COALESCE(d.status, '')::text AS deploy_status
+FROM environments e
+LEFT JOIN apps a ON a.environment_id = e.id
+LEFT JOIN app_revisions r ON r.app_id = a.id AND r.number = a.latest_revision
+LEFT JOIN repo_links l ON l.app_id = a.id
+LEFT JOIN workload_status s ON s.app_id = a.id
+LEFT JOIN LATERAL (SELECT status FROM deployments WHERE app_id = a.id ORDER BY created_at DESC LIMIT 1) d ON true
+ORDER BY e.created_at, a.name
+`
+
+type ProjectsOverviewRow struct {
+	ProjectID        uuid.UUID  `json:"projectId"`
+	EnvironmentID    uuid.UUID  `json:"environmentId"`
+	EnvironmentName  string     `json:"environmentName"`
+	AppID            *uuid.UUID `json:"appId"`
+	AppName          *string    `json:"appName"`
+	Image            string     `json:"image"`
+	FromRepo         bool       `json:"fromRepo"`
+	DeployedRevision *int32     `json:"deployedRevision"`
+	Phase            *string    `json:"phase"`
+	DeployStatus     string     `json:"deployStatus"`
+}
+
+// Every environment's apps, for the project cards.
+func (q *Queries) ProjectsOverview(ctx context.Context) ([]ProjectsOverviewRow, error) {
+	rows, err := q.db.Query(ctx, projectsOverview)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProjectsOverviewRow{}
+	for rows.Next() {
+		var i ProjectsOverviewRow
+		if err := rows.Scan(
+			&i.ProjectID,
+			&i.EnvironmentID,
+			&i.EnvironmentName,
+			&i.AppID,
+			&i.AppName,
+			&i.Image,
+			&i.FromRepo,
+			&i.DeployedRevision,
+			&i.Phase,
+			&i.DeployStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const removeFavoriteProject = `-- name: RemoveFavoriteProject :exec
+DELETE FROM project_favorites WHERE user_id = $1 AND project_id = $2
+`
+
+type RemoveFavoriteProjectParams struct {
+	UserID    uuid.UUID `json:"userId"`
+	ProjectID uuid.UUID `json:"projectId"`
+}
+
+func (q *Queries) RemoveFavoriteProject(ctx context.Context, arg RemoveFavoriteProjectParams) error {
+	_, err := q.db.Exec(ctx, removeFavoriteProject, arg.UserID, arg.ProjectID)
+	return err
 }

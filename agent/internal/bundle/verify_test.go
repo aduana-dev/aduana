@@ -10,7 +10,7 @@ import (
 	"golang.org/x/crypto/nacl/box"
 	"google.golang.org/protobuf/proto"
 
-	agentv1 "ek8s/proto/agent/v1"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 type platform struct {

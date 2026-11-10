@@ -14,10 +14,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/gitprovider"
-	"ek8s/backend/internal/render"
-	"ek8s/backend/internal/store"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/gitprovider"
+	"aduana/backend/internal/render"
+	"aduana/backend/internal/store"
 )
 
 const maxSecretBytes = 64 * 1024
@@ -118,7 +118,7 @@ func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) {
 			return badRequest("that cluster only runs builds")
 		}
 		namespace := project.Slug + "-" + req.Name
-		if strings.HasPrefix(namespace, "kube-") || strings.HasPrefix(namespace, "ek8s-") {
+		if strings.HasPrefix(namespace, "kube-") || strings.HasPrefix(namespace, "aduana-") {
 			return badRequest("that name is reserved. Rename the environment or project")
 		}
 		env, err = q.CreateEnvironment(ctx, store.CreateEnvironmentParams{

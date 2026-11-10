@@ -19,12 +19,12 @@ import (
 	"golang.org/x/crypto/nacl/box"
 	"google.golang.org/protobuf/proto"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/render"
-	agentv1 "ek8s/proto/agent/v1"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/render"
+	agentv1 "aduana/proto/agent/v1"
 )
 
-// fakeBitbucket answers the Bitbucket Data Center REST calls ek8s makes.
+// fakeBitbucket answers the Bitbucket Data Center REST calls aduana makes.
 type fakeBitbucket struct {
 	*httptest.Server
 	mu     sync.Mutex

@@ -19,9 +19,9 @@ import (
 	"golang.org/x/crypto/nacl/box"
 	"google.golang.org/protobuf/proto"
 
-	"ek8s/backend/internal/render"
-	"ek8s/backend/internal/store"
-	agentv1 "ek8s/proto/agent/v1"
+	"aduana/backend/internal/render"
+	"aduana/backend/internal/store"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 // fakeAgent speaks the real protocol over a real WebSocket.
@@ -81,7 +81,7 @@ func (a *fakeAgent) connect() error {
 		return err
 	}
 	nonce := m.GetChallenge().GetNonce()
-	sig := ed25519.Sign(a.signing, append(append([]byte("ek8s-agent-hello-v1"), nonce...), a.clusterID...))
+	sig := ed25519.Sign(a.signing, append(append([]byte("aduana-agent-hello-v1"), nonce...), a.clusterID...))
 	a.send(&agentv1.AgentMessage{Message: &agentv1.AgentMessage_Hello{Hello: &agentv1.Hello{
 		ClusterId: a.clusterID, Signature: sig, AgentVersion: "test", KubernetesVersion: "v1.33",
 		Capabilities: &agentv1.Capabilities{GatewayApi: true, CertManager: true},
@@ -136,7 +136,7 @@ func (a *fakeAgent) fetch(scope string, revision int64) (*agentv1.BundlePayload,
 		a.t.Fatal("no bundle returned")
 	}
 	sum := sha256.Sum256(b.Payload)
-	if !ed25519.Verify(a.platform, append([]byte("ek8s-bundle-v1"), sum[:]...), b.Signature) {
+	if !ed25519.Verify(a.platform, append([]byte("aduana-bundle-v1"), sum[:]...), b.Signature) {
 		a.t.Fatal("bundle signature did not verify")
 	}
 	p := &agentv1.BundlePayload{}

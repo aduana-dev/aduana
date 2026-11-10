@@ -40,7 +40,7 @@ func NewKeys(master []byte) (*Keys, error) {
 
 func derive(master []byte, purpose string) []byte {
 	m := hmac.New(sha256.New, master)
-	m.Write([]byte("ek8s/" + purpose))
+	m.Write([]byte("aduana/" + purpose))
 	return m.Sum(nil)
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A development stand-in for Bitbucket Data Center: the REST calls ek8s makes, and real
+"""A development stand-in for Bitbucket Data Center: the REST calls aduana makes, and real
 Git over HTTP through git http-backend. Not a test of real Bitbucket behaviour.
 
 Usage: fake-bitbucket.py <directory> [port]. Serves project DEMO, repo app, branch main,

@@ -270,6 +270,25 @@ func (q *Queries) GetRevision(ctx context.Context, arg GetRevisionParams) (AppRe
 	return i, err
 }
 
+const hasPendingEnvironmentRequest = `-- name: HasPendingEnvironmentRequest :one
+SELECT EXISTS (
+  SELECT 1 FROM deploy_requests
+  WHERE environment_id = $1 AND app_id IS NULL AND status = 'pending' AND fingerprint = $2
+)
+`
+
+type HasPendingEnvironmentRequestParams struct {
+	EnvironmentID uuid.UUID `json:"environmentId"`
+	Fingerprint   string    `json:"fingerprint"`
+}
+
+func (q *Queries) HasPendingEnvironmentRequest(ctx context.Context, arg HasPendingEnvironmentRequestParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasPendingEnvironmentRequest, arg.EnvironmentID, arg.Fingerprint)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listAppDomains = `-- name: ListAppDomains :many
 SELECT id, app_id, cluster_id, host, target, verified_at, created_at FROM custom_domains WHERE app_id = $1 ORDER BY host
 `

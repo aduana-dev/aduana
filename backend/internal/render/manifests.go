@@ -9,23 +9,23 @@ import (
 	"strconv"
 	"strings"
 
-	agentv1 "ek8s/proto/agent/v1"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 const (
-	labelManaged = "ek8s.io/managed"
-	labelScope   = "ek8s.io/scope"
-	labelProject = "ek8s.io/project"
-	labelEnv     = "ek8s.io/environment"
-	labelApp     = "ek8s.io/app"
-	labelAppID   = "ek8s.io/app-id"
+	labelManaged = "aduana.io/managed"
+	labelScope   = "aduana.io/scope"
+	labelProject = "aduana.io/project"
+	labelEnv     = "aduana.io/environment"
+	labelApp     = "aduana.io/app"
+	labelAppID   = "aduana.io/app-id"
 
 	// ClusterScope is the bundle line for cluster-wide objects such as the Gateway.
 	ClusterScope = "cluster"
 
-	gatewayName      = "ek8s"
-	pullSecret       = "ek8s-registry"
-	gatewayNamespace = "ek8s-gateway"
+	gatewayName      = "aduana"
+	pullSecret       = "aduana-registry"
+	gatewayNamespace = "aduana-gateway"
 )
 
 type obj = map[string]any
@@ -60,7 +60,7 @@ type App struct {
 	ConnectsTo  []string // Apps this one may call
 	AllowFrom   []string // Apps that may call this one
 	CustomHosts []string // Verified custom domains
-	Built       bool     // Its image comes from ek8s builds, so it pulls with registry credentials
+	Built       bool     // Its image comes from aduana builds, so it pulls with registry credentials
 }
 
 // variables adds a <NAME>_URL for each connection. A variable the developer set wins.
@@ -103,11 +103,11 @@ func EnvironmentBundle(e Environment, apps []App, clusterID string, revision int
 	nsLabels["pod-security.kubernetes.io/enforce"] = "restricted"
 	b.add(obj{"apiVersion": "v1", "kind": "Namespace", "metadata": meta(e.Namespace, "", nsLabels)})
 	b.add(obj{
-		"apiVersion": "v1", "kind": "ResourceQuota", "metadata": meta("ek8s", e.Namespace, labels),
+		"apiVersion": "v1", "kind": "ResourceQuota", "metadata": meta("aduana", e.Namespace, labels),
 		"spec": obj{"hard": obj{"requests.cpu": "8", "requests.memory": "16Gi", "pods": "100"}},
 	})
 	b.add(obj{
-		"apiVersion": "v1", "kind": "LimitRange", "metadata": meta("ek8s", e.Namespace, labels),
+		"apiVersion": "v1", "kind": "LimitRange", "metadata": meta("aduana", e.Namespace, labels),
 		"spec": obj{"limits": []obj{{
 			"type":           "Container",
 			"default":        obj{"cpu": "500m", "memory": "256Mi"},
@@ -218,7 +218,7 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 		"spec": obj{
 			"selector": obj{"matchLabels": selector},
 			"template": obj{
-				"metadata": obj{"labels": labels, "annotations": map[string]string{"ek8s.io/config-hash": configHash(a, refDigest)}},
+				"metadata": obj{"labels": labels, "annotations": map[string]string{"aduana.io/config-hash": configHash(a, refDigest)}},
 				"spec":     obj{"serviceAccountName": a.Name, "containers": []obj{container}},
 			},
 		},

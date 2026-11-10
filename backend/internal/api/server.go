@@ -1,4 +1,4 @@
-// Package api serves the ek8s REST API.
+// Package api serves the aduana REST API.
 package api
 
 import (
@@ -18,16 +18,16 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"ek8s/backend/internal/audit"
-	"ek8s/backend/internal/authz"
-	"ek8s/backend/internal/config"
-	"ek8s/backend/internal/secretstore"
-	"ek8s/backend/internal/secure"
-	"ek8s/backend/internal/store"
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/authz"
+	"aduana/backend/internal/config"
+	"aduana/backend/internal/secretstore"
+	"aduana/backend/internal/secure"
+	"aduana/backend/internal/store"
 )
 
 const (
-	sessionCookie  = "ek8s_session"
+	sessionCookie  = "aduana_session"
 	maxBodyBytes   = 1 << 20
 	partialSession = 15 * time.Minute
 	fullSession    = 12 * time.Hour
@@ -125,6 +125,8 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: "/projects", Access: accessSelf, Handler: s.listProjects}, // Filters by project:read itself
 		{Method: "POST", Path: "/projects", Access: accessPerm, Perm: authz.ProjectCreate, Handler: s.createProject},
 		{Method: "DELETE", Path: "/projects/{projectID}", Access: accessPerm, Perm: authz.ProjectDelete, Project: "projectID", Handler: s.deleteProject},
+		{Method: "PUT", Path: "/projects/{projectID}/favorite", Access: accessPerm, Perm: authz.ProjectRead, Project: "projectID", Handler: s.setFavorite},
+		{Method: "DELETE", Path: "/projects/{projectID}/favorite", Access: accessPerm, Perm: authz.ProjectRead, Project: "projectID", Handler: s.setFavorite},
 
 		{Method: "POST", Path: "/agent/enroll", Access: accessPublic, Handler: s.enroll},
 		{Method: "GET", Path: "/agent/connect", Access: accessPublic, Handler: s.agentConnect},

@@ -39,7 +39,7 @@ ALTER TABLE secret_versions
   ADD COLUMN vault_path text,
   ADD COLUMN vault_version integer;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON deploy_requests, custom_domains TO ek8s_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON deploy_requests, custom_domains TO aduana_app;
 
 -- +goose Down
 ALTER TABLE secret_versions DROP COLUMN vault_path, DROP COLUMN vault_version;
