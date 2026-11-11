@@ -644,7 +644,7 @@ func TestChangingGatewayNamespaceRerendersEnvironments(t *testing.T) {
 	}
 }
 
-func TestConnectionsGoLiveOnlyOnDeploy(t *testing.T) {
+func TestIngressRulesGoLiveOnDeployAndDrawLinks(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	c := e.setupCluster(admin)
@@ -655,53 +655,47 @@ func TestConnectionsGoLiveOnlyOnDeploy(t *testing.T) {
 	}
 	web := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1"})
 	pay := e.createApp(admin, c, "pay", render.AppSpec{Image: "nginx:1"})
-	var conn store.Connection
-	admin.must(201, "POST", c.envPath()+"/connections", connectionRequest{web.ID, pay.ID}).json(t, &conn)
+	admin.must(202, "POST", c.envPath()+"/deploy", map[string]any{})
+	agent.mustRead()
+
+	fromWeb := render.NetworkSpec{Ingress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerApp, App: "web"}}}}}
+	admin.must(204, "PUT", c.envPath()+"/apps/"+pay.ID.String()+"/network", fromWeb)
+	links := func() []linkView {
+		var v struct {
+			Links []linkView `json:"links"`
+		}
+		admin.must(200, "GET", c.envPath()+"/apps", nil).json(t, &v)
+		return v.Links
+	}
+	if l := links(); len(l) != 1 || l[0].From != web.ID || l[0].To != pay.ID || l[0].State != "open" || l[0].LiveState != "" {
+		t.Fatalf("pending link: %+v", l)
+	}
 
 	admin.must(202, "POST", c.envPath()+"/deploy", map[string]any{})
 	nudge := agent.mustRead().GetRevisionAvailable()
 	payload, _ := agent.fetch(nudge.Scope, nudge.Revision)
-	if !strings.Contains(string(joined(payload)), "pay-connections") {
-		t.Fatal("deploy didn't open the connection")
+	if !strings.Contains(string(joined(payload)), "pay-ingress") {
+		t.Fatal("deploy didn't open the path")
+	}
+	if l := links(); len(l) != 1 || l[0].LiveState != "open" {
+		t.Fatalf("live link: %+v", l)
 	}
 	if r := admin.do("POST", c.envPath()+"/deploy", map[string]any{}); r.Status != 409 {
 		t.Fatalf("empty deploy: %d", r.Status)
 	}
-
-	// Removal stays pending: a single app's deploy must keep the path open.
-	admin.must(204, "DELETE", c.envPath()+"/connections/"+conn.ID.String(), nil)
-	admin.must(202, "POST", c.envPath()+"/apps/"+web.ID.String()+"/deploy", map[string]any{})
-	nudge = agent.mustRead().GetRevisionAvailable()
-	payload, _ = agent.fetch(nudge.Scope, nudge.Revision)
-	if !strings.Contains(string(joined(payload)), "pay-connections") {
-		t.Fatal("a pending removal took effect early")
-	}
-	admin.must(202, "POST", c.envPath()+"/deploy", map[string]any{})
-	nudge = agent.mustRead().GetRevisionAvailable()
-	payload, _ = agent.fetch(nudge.Scope, nudge.Revision)
-	if strings.Contains(string(joined(payload)), "pay-connections") {
-		t.Fatal("deploy didn't close the connection")
-	}
-	if !hasEvent(admin.audit("&action=environment."), "environment.deploy", "success") {
-		t.Fatal("deploy was not audited")
-	}
 }
 
-func TestConnectionsCannotCrossEnvironments(t *testing.T) {
+func TestNetworkRulesNameAppsInTheSameEnvironment(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	c := e.setupCluster(admin)
 	web := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1"})
-	var other store.Environment
-	admin.must(201, "POST", "/projects/"+c.Project.ID.String()+"/environments", createEnvironmentRequest{"prod", c.ID}).json(t, &other)
-	var foreign store.App
-	admin.must(201, "POST", "/projects/"+c.Project.ID.String()+"/environments/"+other.ID.String()+"/apps", createAppRequest{Name: "pay", Spec: render.AppSpec{Image: "nginx:1"}}).json(t, &foreign)
-	if r := admin.do("POST", c.envPath()+"/connections", connectionRequest{web.ID, foreign.ID}); r.Status != 404 {
-		t.Fatalf("crossed environments: %d", r.Status)
+	path := c.envPath() + "/apps/" + web.ID.String() + "/network"
+	rule := func(app string) render.NetworkSpec {
+		return render.NetworkSpec{Ingress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerApp, App: app}}}}}
 	}
-	if r := admin.do("POST", c.envPath()+"/connections", connectionRequest{web.ID, web.ID}); r.Status != 400 {
-		t.Fatalf("self connection: %d", r.Status)
-	}
+	admin.must(400, "PUT", path, rule("pay")) // Not in this environment
+	admin.must(400, "PUT", path, rule("web")) // Itself
 }
 
 func TestEventsFireWhenAnEnvironmentChanges(t *testing.T) {

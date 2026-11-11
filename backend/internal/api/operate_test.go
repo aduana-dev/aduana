@@ -155,19 +155,20 @@ func TestRequestedChangesCanOnlyBeRequestedOnce(t *testing.T) {
 	dev.must(202, "POST", c.envPath()+"/deploy", map[string]any{})
 }
 
-func TestEnvironmentDeployRequestCoversConnections(t *testing.T) {
+func TestEnvironmentDeployRequestCoversNetworkChanges(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	c := e.setupCluster(admin)
 	dev, _ := e.addUser("dev@test.local", "Developer")
-	a := e.createApp(admin, c, "a", render.AppSpec{Image: "nginx:1"})
+	e.createApp(admin, c, "a", render.AppSpec{Image: "nginx:1"})
 	b := e.createApp(admin, c, "b", render.AppSpec{Image: "nginx:1"})
 	admin.must(204, "PUT", c.envPath()+"/approval", approvalSettings{RequireApproval: true})
 	dev.must(202, "POST", c.envPath()+"/deploy", map[string]any{})
 	id := admin.requests(c.envPath())[0].ID
-	dev.must(201, "POST", c.envPath()+"/connections", connectionRequest{a.ID, b.ID})
+	dev.must(204, "PUT", c.envPath()+"/apps/"+b.ID.String()+"/network",
+		render.NetworkSpec{Ingress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerApp, App: "a"}}}}})
 	if r := admin.do("POST", c.envPath()+"/requests/"+id.String()+"/approve", map[string]any{}); r.Status != 409 {
-		t.Fatalf("a new connection rode along: %d", r.Status)
+		t.Fatalf("a new network rule rode along: %d", r.Status)
 	}
 }
 

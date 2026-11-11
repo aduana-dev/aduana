@@ -37,21 +37,11 @@ func environmentFingerprint(ctx context.Context, q *store.Queries, envID uuid.UU
 }
 
 func fingerprintOf(ctx context.Context, q *store.Queries, envID uuid.UUID, apps []store.App) (string, string, error) {
-	connections, err := q.ListConnections(ctx, envID)
-	if err != nil {
-		return "", "", err
-	}
 	parts, summary := []string{}, []string{}
 	for _, a := range apps {
 		parts = append(parts, appFingerprint(a))
 		if a.DeployedRevision == nil || *a.DeployedRevision != a.LatestRevision {
 			summary = append(summary, a.Name)
-		}
-	}
-	for _, c := range connections {
-		if c.State != "live" {
-			parts = append(parts, c.ID.String()+":"+c.State)
-			summary = append(summary, fmt.Sprintf("%s to %s", c.FromName, c.ToName))
 		}
 	}
 	sort.Strings(parts)
@@ -83,10 +73,6 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 	if err != nil {
 		return none, err
 	}
-	connections, err := q.ListConnections(ctx, env.ID)
-	if err != nil {
-		return none, err
-	}
 	// A repo app deploys itself after its first build; until then it has no image.
 	linked, err := q.EnvironmentRepoApps(ctx, env.ID)
 	if err != nil {
@@ -103,28 +89,15 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 		}
 	}
 	apps = ready
-	// Apps whose running configuration changes, by revision or by a connection.
+	// Apps whose running configuration changes.
 	changed := map[uuid.UUID]bool{}
 	for _, a := range apps {
 		if a.DeployedRevision == nil || *a.DeployedRevision != a.LatestRevision {
 			changed[a.ID] = true
 		}
 	}
-	described := []string{}
-	for _, c := range connections {
-		if c.State != "live" {
-			changed[c.FromAppID] = true
-			described = append(described, fmt.Sprintf("%s %s -> %s", c.State, c.FromName, c.ToName))
-		}
-	}
 	if len(changed) == 0 {
 		return none, conflict("there's nothing to deploy")
-	}
-	if err := q.DropRemovedConnections(ctx, env.ID); err != nil {
-		return none, err
-	}
-	if err := q.ActivateConnections(ctx, env.ID); err != nil {
-		return none, err
 	}
 	names := []string{}
 	for _, a := range apps {
@@ -154,7 +127,7 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 			}
 		}
 	}
-	changes := map[string]any{"apps": names, "connections": described, "bundleRevision": bundle.Revision}
+	changes := map[string]any{"apps": names, "bundleRevision": bundle.Revision}
 	if message != "" {
 		changes["message"] = message
 	}

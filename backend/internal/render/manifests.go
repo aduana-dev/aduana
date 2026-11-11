@@ -38,6 +38,8 @@ type Environment struct {
 	Namespace   string
 	GatewayFrom string // Namespace the Gateway's proxy pods run in
 	RegistryKey string // Sealed value holding the registry's pull credentials
+	// Destinations maps the ID of each admin-kept network destination to its CIDRs.
+	Destinations map[string][]string
 }
 
 // Secret is a secret reference. It carries a version, never a value.
@@ -57,18 +59,14 @@ type App struct {
 	Spec        AppSpec
 	Image       string // Pinned image if already resolved, otherwise the spec's image
 	Secrets     []Secret
-	ConnectsTo  []string // Apps this one may call
-	AllowFrom   []string // Apps that may call this one
 	CustomHosts []string // Verified custom domains
 	Built       bool     // Its image comes from aduana builds, so it pulls with registry credentials
+	RestartedAt string   // Set by a rolling restart. A new value replaces the pods
 }
 
-// variables adds a <NAME>_URL for each connection. A variable the developer set wins.
+// variables is a copy of the app's variables.
 func (a App) variables() map[string]string {
 	out := map[string]string{}
-	for _, target := range a.ConnectsTo {
-		out[strings.ToUpper(strings.ReplaceAll(target, "-", "_"))+"_URL"] = "http://" + target
-	}
 	for k, v := range a.Spec.Variables {
 		out[k] = v
 	}
@@ -110,8 +108,8 @@ func EnvironmentBundle(e Environment, apps []App, clusterID string, revision int
 		"apiVersion": "v1", "kind": "LimitRange", "metadata": meta("aduana", e.Namespace, labels),
 		"spec": obj{"limits": []obj{{
 			"type":           "Container",
-			"default":        obj{"cpu": "500m", "memory": "256Mi"},
-			"defaultRequest": obj{"cpu": "100m", "memory": "128Mi"},
+			"default":        obj{"memory": "256Mi"},
+			"defaultRequest": obj{"cpu": "100m", "memory": "256Mi"},
 		}}},
 	})
 	// Inbound traffic is denied by default, so a Connection or Public URL is what opens a path.
@@ -145,6 +143,12 @@ type builder struct {
 	err     error
 }
 
+func (b *builder) fail(err error) {
+	if b.err == nil {
+		b.err = err
+	}
+}
+
 func (b *builder) add(o obj) {
 	raw, err := json.Marshal(o)
 	if err != nil {
@@ -161,7 +165,7 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 
 	b.add(obj{
 		"apiVersion": "v1", "kind": "ServiceAccount", "metadata": meta(a.Name, e.Namespace, labels),
-		"automountServiceAccountToken": false,
+		"automountServiceAccountToken": s.Security.AutomountServiceAccountToken,
 	})
 
 	envFrom := []obj{}
@@ -193,16 +197,13 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 
 	selector := map[string]string{labelApp: a.Name}
 	container := obj{
-		"name": "app", "image": a.Image, "ports": []obj{{"name": "http", "containerPort": s.Port}},
+		"name": "app", "image": a.Image, "ports": containerPorts(s),
 		"envFrom": envFrom,
 		"resources": obj{
 			"requests": obj{"cpu": size.cpu, "memory": size.memory},
-			"limits":   obj{"cpu": size.cpuLimit, "memory": size.memoryLimit},
+			"limits":   obj{"memory": size.memory},
 		},
-		"securityContext": obj{
-			"allowPrivilegeEscalation": false, "runAsNonRoot": true,
-			"capabilities": obj{"drop": []string{"ALL"}}, "seccompProfile": obj{"type": "RuntimeDefault"},
-		},
+		"securityContext": containerSecurity(s.Security),
 	}
 	if len(s.Command) > 0 {
 		container["command"] = s.Command
@@ -218,8 +219,8 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 		"spec": obj{
 			"selector": obj{"matchLabels": selector},
 			"template": obj{
-				"metadata": obj{"labels": labels, "annotations": map[string]string{"aduana.io/config-hash": configHash(a, refDigest)}},
-				"spec":     obj{"serviceAccountName": a.Name, "containers": []obj{container}},
+				"metadata": obj{"labels": labels, "annotations": podAnnotations(a, refDigest)},
+				"spec":     podSpec(a.Name, s.Security, container),
 			},
 		},
 	}
@@ -248,23 +249,10 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 
 	b.add(obj{
 		"apiVersion": "v1", "kind": "Service", "metadata": meta(a.Name, e.Namespace, labels),
-		"spec": obj{"selector": selector, "ports": []obj{{"name": "http", "port": 80, "targetPort": "http"}}},
+		"spec": obj{"selector": selector, "ports": servicePorts(s)},
 	})
 
-	if len(a.AllowFrom) > 0 {
-		sorted := append([]string(nil), a.AllowFrom...)
-		sort.Strings(sorted)
-		b.add(obj{
-			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta(a.Name+"-connections", e.Namespace, labels),
-			"spec": obj{
-				"podSelector": obj{"matchLabels": selector}, "policyTypes": []string{"Ingress"},
-				"ingress": []obj{{
-					"from":  []obj{{"podSelector": obj{"matchExpressions": []obj{{"key": labelApp, "operator": "In", "values": sorted}}}}},
-					"ports": []obj{{"port": s.Port}},
-				}},
-			},
-		})
-	}
+	b.networkPolicies(e, a, labels, selector)
 
 	routes := append([]Route{}, s.Routes...)
 	for _, h := range a.CustomHosts {
@@ -290,7 +278,7 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 			for _, r := range list {
 				rule := obj{
 					"matches":     []obj{{"path": obj{"type": "PathPrefix", "value": r.Path}}},
-					"backendRefs": []obj{{"name": a.Name, "port": 80}},
+					"backendRefs": []obj{{"name": a.Name, "port": s.servicePortFor(r)}},
 				}
 				if r.StripPrefix {
 					rule["filters"] = []obj{
@@ -315,11 +303,81 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 				"podSelector": obj{"matchLabels": selector}, "policyTypes": []string{"Ingress"},
 				"ingress": []obj{{
 					"from":  []obj{{"namespaceSelector": obj{"matchLabels": obj{"kubernetes.io/metadata.name": e.GatewayFrom}}}},
-					"ports": []obj{{"port": s.Port}},
+					"ports": s.publicPorts(routes),
 				}},
 			},
 		})
 	}
+}
+
+func containerPorts(s AppSpec) []obj {
+	out := []obj{{"name": "http", "containerPort": s.Port}}
+	for _, p := range s.Ports {
+		out = append(out, obj{"name": p.Name, "containerPort": p.Port, "protocol": p.Protocol})
+	}
+	return out
+}
+
+// servicePorts serves the main port on 80, and each extra port on its own number.
+func servicePorts(s AppSpec) []obj {
+	out := []obj{{"name": "http", "port": 80, "targetPort": "http"}}
+	for _, p := range s.Ports {
+		out = append(out, obj{"name": p.Name, "port": p.Port, "targetPort": p.Name, "protocol": p.Protocol})
+	}
+	return out
+}
+
+func podAnnotations(a App, refDigest string) map[string]string {
+	out := map[string]string{"aduana.io/config-hash": configHash(a, refDigest)}
+	if a.RestartedAt != "" {
+		// The same annotation kubectl rollout restart sets.
+		out["kubectl.kubernetes.io/restartedAt"] = a.RestartedAt
+	}
+	return out
+}
+
+func containerSecurity(sec SecuritySpec) obj {
+	caps := obj{"drop": []string{"ALL"}}
+	if len(sec.AddCapabilities) > 0 {
+		caps["add"] = sec.AddCapabilities
+	}
+	seccomp := sec.SeccompProfile
+	if seccomp == "" {
+		seccomp = SeccompRuntimeDefault
+	}
+	out := obj{
+		"allowPrivilegeEscalation": sec.AllowPrivilegeEscalation, "runAsNonRoot": !sec.RunAsRoot,
+		"capabilities": caps, "seccompProfile": obj{"type": seccomp},
+	}
+	if sec.Privileged {
+		out["privileged"] = true
+	}
+	if sec.ReadOnlyRootFilesystem {
+		out["readOnlyRootFilesystem"] = true
+	}
+	if sec.RunAsUser != nil {
+		out["runAsUser"] = *sec.RunAsUser
+	}
+	if sec.RunAsGroup != nil {
+		out["runAsGroup"] = *sec.RunAsGroup
+	}
+	return out
+}
+
+func podSpec(name string, sec SecuritySpec, container obj) obj {
+	spec := obj{"serviceAccountName": name, "containers": []obj{container}}
+	if sec.AutomountServiceAccountToken {
+		spec["automountServiceAccountToken"] = true
+	}
+	if sec.FSGroup != nil {
+		spec["securityContext"] = obj{"fsGroup": *sec.FSGroup}
+	}
+	// A read-only root filesystem still needs somewhere to write temporary files.
+	if sec.ReadOnlyRootFilesystem {
+		container["volumeMounts"] = []obj{{"name": "tmp", "mountPath": "/tmp"}}
+		spec["volumes"] = []obj{{"name": "tmp", "emptyDir": obj{}}}
+	}
+	return spec
 }
 
 // configHash changes whenever variables or secret versions change, which rolls the

@@ -46,10 +46,13 @@ var settingFields = []settingField{
 	{"image", "Image", func(s render.AppSpec) any { return s.Image }},
 	{"command", "Start command", func(s render.AppSpec) any { return s.Command }},
 	{"port", "Port", func(s render.AppSpec) any { return s.Port }},
+	{"ports", "Extra ports", func(s render.AppSpec) any { return portList(s.Ports) }},
 	{"size", "Size", func(s render.AppSpec) any { return s.Size }},
 	{"instances", "Instances", func(s render.AppSpec) any { return s.Instances }},
 	{"healthCheck", "Health check", func(s render.AppSpec) any { return s.HealthCheck }},
 	{"routes", "Routes", func(s render.AppSpec) any { return routeList(s.Routes) }},
+	{"security", "Security", func(s render.AppSpec) any { return securityList(s.Security) }},
+	{"network", "Network policies", func(s render.AppSpec) any { return networkList(s.Network) }},
 }
 
 func showSetting(v any) string {
@@ -199,18 +202,7 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, c)
 	}
-	connections, err := s.q.ListConnections(ctx, env.ID)
-	if err != nil {
-		s.internal(w, r, err)
-		return
-	}
-	pending := []store.ListConnectionsRow{}
-	for _, c := range connections {
-		if c.State != "live" {
-			pending = append(pending, c)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "connections": pending})
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out})
 }
 
 type discardRequest struct {
@@ -269,6 +261,18 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 
 		// Start from the latest state and put back what was picked.
 		spec := latest.spec
+		if pick("setting:security") || pick("setting:network") {
+			perms, err := authz.Load(ctx, q, by)
+			if err != nil {
+				return err
+			}
+			if pick("setting:security") && !sameSetting(securityList(deployed.spec.Security), securityList(latest.spec.Security)) && !perms.Can(authz.AppSecurity, &env.ProjectID) {
+				return forbidden("discarding includes security changes, which you can't make")
+			}
+			if pick("setting:network") && !sameSetting(networkList(deployed.spec.Network), networkList(latest.spec.Network)) && !perms.Can(authz.AppNetworkPolicies, &env.ProjectID) {
+				return forbidden("discarding includes network policy changes, which you can't make")
+			}
+		}
 		for _, f := range settingFields {
 			if pick("setting:" + f.key) {
 				restoreSetting(&spec, deployed.spec, f.key)
@@ -373,6 +377,8 @@ func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
 		spec.Command = from.Command
 	case "port":
 		spec.Port = from.Port
+	case "ports":
+		spec.Ports = from.Ports
 	case "size":
 		spec.Size = from.Size
 	case "instances":
@@ -381,6 +387,10 @@ func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
 		spec.HealthCheck = from.HealthCheck
 	case "routes":
 		spec.Routes = from.Routes
+	case "security":
+		spec.Security = from.Security
+	case "network":
+		spec.Network = from.Network
 	}
 }
 
@@ -392,7 +402,19 @@ func routeList(routes []render.Route) []string {
 		if r.StripPrefix {
 			u += " (prefix removed)"
 		}
+		if r.Port != "" {
+			u += " -> port " + r.Port
+		}
 		out = append(out, u)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func portList(ports []render.AppPort) []string {
+	out := make([]string, 0, len(ports))
+	for _, p := range ports {
+		out = append(out, fmt.Sprintf("%s %d/%s", p.Name, p.Port, p.Protocol))
 	}
 	sort.Strings(out)
 	return out

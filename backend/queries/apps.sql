@@ -57,7 +57,7 @@ UPDATE apps SET latest_revision = $2, updated_at = now() WHERE id = $1;
 UPDATE apps SET deployed_revision = $2, updated_at = now() WHERE id = $1;
 
 -- name: DeployedRevisions :many
-SELECT a.id, a.name, r.number, r.spec, r.secrets, r.resolved_image
+SELECT a.id, a.name, r.number, r.spec, r.secrets, r.resolved_image, a.restarted_at
 FROM apps a JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
 WHERE a.environment_id = $1
 ORDER BY a.name;
@@ -169,3 +169,6 @@ UPDATE secrets SET current_version = $2, updated_at = now(), updated_by = $3 WHE
 -- name: DropRevisionsAfter :exec
 -- Revisions after the deployed one were never deployed, so discarding them loses nothing.
 DELETE FROM app_revisions WHERE app_id = $1 AND number > $2;
+
+-- name: MarkAppRestarted :one
+UPDATE apps SET restarted_at = clock_timestamp(), updated_at = now() WHERE id = $1 RETURNING restarted_at;

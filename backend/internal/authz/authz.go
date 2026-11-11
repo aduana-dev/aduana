@@ -12,26 +12,29 @@ import (
 type Permission string
 
 const (
-	ProjectRead       Permission = "project:read"
-	ProjectCreate     Permission = "project:create"
-	ProjectDelete     Permission = "project:delete"
-	EnvironmentManage Permission = "environment:manage"
-	AppRead           Permission = "app:read"
-	AppWrite          Permission = "app:write"
-	AppDelete         Permission = "app:delete"
-	AppDeploy         Permission = "app:deploy"
-	AppApprove        Permission = "app:approve"
-	AppLogs           Permission = "app:logs"
-	AppManifests      Permission = "app:manifests"
-	SecretWrite       Permission = "secret:write"
-	DomainCustom      Permission = "domain:custom"
-	GitConnect        Permission = "git:connect"
-	ClusterRead       Permission = "cluster:read"
-	ClusterManage     Permission = "cluster:manage"
-	RegistryManage    Permission = "registry:manage"
-	AuditRead         Permission = "audit:read"
-	UserManage        Permission = "user:manage"
-	GroupManage       Permission = "group:manage"
+	ProjectRead         Permission = "project:read"
+	ProjectCreate       Permission = "project:create"
+	ProjectDelete       Permission = "project:delete"
+	EnvironmentManage   Permission = "environment:manage"
+	AppRead             Permission = "app:read"
+	AppWrite            Permission = "app:write"
+	AppDelete           Permission = "app:delete"
+	AppDeploy           Permission = "app:deploy"
+	AppApprove          Permission = "app:approve"
+	AppLogs             Permission = "app:logs"
+	AppManifests        Permission = "app:manifests"
+	AppSecurity         Permission = "app:security"
+	AppNetworkPolicies  Permission = "app:network_policies"
+	SecretWrite         Permission = "secret:write"
+	DomainCustom        Permission = "domain:custom"
+	GitConnect          Permission = "git:connect"
+	ClusterRead         Permission = "cluster:read"
+	ClusterManage       Permission = "cluster:manage"
+	RegistryManage      Permission = "registry:manage"
+	NetworkDestinations Permission = "network:destinations"
+	AuditRead           Permission = "audit:read"
+	UserManage          Permission = "user:manage"
+	GroupManage         Permission = "group:manage"
 )
 
 type Scope string
@@ -60,12 +63,15 @@ var Catalog = []Definition{
 	{AppApprove, ScopeProject, "Approve deploy requests"},
 	{AppLogs, ScopeProject, "Read app logs"},
 	{AppManifests, ScopeProject, "View rendered manifests"},
+	{AppSecurity, ScopeProject, "Edit app security settings"},
+	{AppNetworkPolicies, ScopeProject, "Edit app network policies"},
 	{SecretWrite, ScopeProject, "Set app secrets"},
 	{DomainCustom, ScopeProject, "Add custom domains"},
 	{GitConnect, ScopeGlobal, "Connect Git repositories"},
 	{ClusterRead, ScopeGlobal, "See clusters"},
 	{ClusterManage, ScopeGlobal, "Register and manage clusters"},
 	{RegistryManage, ScopeGlobal, "Manage container registries"},
+	{NetworkDestinations, ScopeGlobal, "Manage named network destinations"},
 	{AuditRead, ScopeGlobal, "Read the audit log"},
 	{UserManage, ScopeGlobal, "Manage users"},
 	{GroupManage, ScopeGlobal, "Manage groups and permissions"},

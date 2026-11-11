@@ -198,21 +198,106 @@ export interface Route {
   host: string
   path: string
   stripPrefix?: boolean
+  port?: string // Name of an extra TCP port. Empty is the HTTP port
 }
 
 export function routeURL(r: Route) {
   return r.path === "/" ? r.host : `${r.host}${r.path}`
 }
 
+// AppPort is an extra port beside the main HTTP port. Other apps reach it on the same number.
+export interface AppPort {
+  name: string
+  port: number
+  protocol: "TCP" | "UDP"
+}
+
 export interface AppSpec {
   image: string
   port: number
+  ports?: AppPort[]
   instances: { min: number; max: number }
   command?: string[]
   size: "small" | "medium" | "large"
   variables: Record<string, string>
   routes: Route[]
   healthCheck: string
+  security?: SecuritySpec
+  network?: NetworkSpec
+}
+
+// SecuritySpec is an app's workload security. Changing it needs app:security.
+export interface SecuritySpec {
+  runAsRoot: boolean
+  runAsUser?: number
+  runAsGroup?: number
+  fsGroup?: number
+  allowPrivilegeEscalation: boolean
+  privileged: boolean
+  readOnlyRootFilesystem: boolean
+  addCapabilities: string[]
+  seccompProfile: "RuntimeDefault" | "Unconfined"
+  automountServiceAccountToken: boolean
+}
+
+export type LinkState = "open" | "ingress-only" | "egress-only"
+
+// Link is traffic between two apps that their network policies allow. State is what the
+// latest settings allow; liveState is what the cluster enforces now.
+export interface Link {
+  from: string
+  to: string
+  state: LinkState | ""
+  liveState: LinkState | ""
+}
+
+export interface LabelExpression {
+  key: string
+  operator: "In" | "NotIn" | "Exists" | "DoesNotExist"
+  values?: string[]
+}
+
+export interface LabelSelector {
+  matchLabels?: Record<string, string>
+  matchExpressions?: LabelExpression[]
+}
+
+export type PeerKind = "app" | "selector" | "cidr" | "destination"
+
+export interface Peer {
+  kind: PeerKind
+  app?: string
+  podSelector?: LabelSelector
+  namespaceSelector?: LabelSelector
+  cidr?: string
+  except?: string[]
+  destination?: string
+  ports?: PolicyPort[] // None means every port
+}
+
+export interface PolicyPort {
+  protocol: "TCP" | "UDP" | "SCTP"
+  port: number
+  endPort?: number
+}
+
+export interface PolicyRule {
+  peers: Peer[]
+}
+
+// NetworkSpec mirrors Kubernetes NetworkPolicy. Changing it needs app:network_policies.
+export interface NetworkSpec {
+  ingress: PolicyRule[]
+  egressRestricted: boolean
+  egress: PolicyRule[]
+}
+
+// NetworkDestination is a named address, such as nexus.local, kept by an admin.
+export interface NetworkDestination {
+  id: string
+  name: string
+  description: string
+  cidrs: string[]
 }
 
 export interface App {
@@ -248,14 +333,6 @@ export interface Deployment {
 
 export type Positions = Record<string, { x: number; y: number }>
 
-export interface Connection {
-  id: string
-  fromAppId: string
-  toAppId: string
-  state: "added" | "live" | "removing"
-  fromName: string
-  toName: string
-}
 
 export interface GitConnection {
   id: string

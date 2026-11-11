@@ -1,0 +1,142 @@
+package render
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func named(name string, n NetworkSpec) App {
+	return app(func(a *App) { a.ID, a.Name, a.Spec.Network = "id-"+name, name, n })
+}
+
+func TestPoliciesRenderLikeKubernetes(t *testing.T) {
+	e := env
+	e.Destinations = map[string][]string{"11111111-1111-1111-1111-111111111111": {"10.9.0.10/32", "10.9.0.11/32"}}
+	a := named("checkout", NetworkSpec{
+		Ingress: []PolicyRule{{
+			Peers: []Peer{{Kind: PeerApp, App: "web", Ports: []PolicyPort{{Protocol: "TCP", Port: 8080}, {Protocol: "TCP", Port: 9000, EndPort: 9100}}}, {Kind: PeerSelector, NamespaceSelector: &LabelSelector{MatchLabels: map[string]string{"team": "ops"}},
+				PodSelector: &LabelSelector{MatchExpressions: []LabelExpression{{Key: "tier", Operator: "In", Values: []string{"monitoring"}}}}}},
+		}},
+		EgressRestricted: true,
+		Egress: []PolicyRule{
+			{Peers: []Peer{{Kind: PeerCIDR, CIDR: "10.0.0.0/8", Except: []string{"10.1.0.0/16"}}}},
+			{Peers: []Peer{{Kind: PeerDestination, Destination: "11111111-1111-1111-1111-111111111111", Ports: []PolicyPort{{Protocol: "TCP", Port: 8081}}}}},
+		},
+	})
+	p, err := EnvironmentBundle(e, []App{a}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := decodeAll(t, p.Manifests)
+	in, _ := json.Marshal(objs["NetworkPolicy/checkout-ingress"]["spec"])
+	for _, want := range []string{`"app.kubernetes.io/name":"web"`, `"team":"ops"`, `"operator":"In"`, `"endPort":9100`} {
+		if !strings.Contains(string(in), strings.ReplaceAll(want, "app.kubernetes.io/name", labelApp)) {
+			t.Errorf("ingress is missing %s: %s", want, in)
+		}
+	}
+	out, _ := json.Marshal(objs["NetworkPolicy/checkout-egress"]["spec"])
+	for _, want := range []string{"kube-dns", `"except":["10.1.0.0/16"]`, "10.9.0.10/32", "10.9.0.11/32", `"port":8081`} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("egress is missing %s: %s", want, out)
+		}
+	}
+
+	// A destination that's gone fails the render instead of silently opening nothing.
+	e.Destinations = nil
+	if _, err := EnvironmentBundle(e, []App{a}, "c1", 1); err == nil {
+		t.Fatal("rendered a missing destination")
+	}
+}
+
+func TestLinksFollowWhatTheClusterEnforces(t *testing.T) {
+	web := named("web", NetworkSpec{})
+	api := named("api", NetworkSpec{Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerApp, App: "web"}}}}})
+	// Every pod in the namespace, by an empty pod selector.
+	db := named("db", NetworkSpec{Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerSelector, PodSelector: &LabelSelector{}}}}}})
+	// Restricted egress that doesn't name db.
+	worker := named("worker", NetworkSpec{EgressRestricted: true, Egress: []PolicyRule{{Peers: []Peer{{Kind: PeerApp, App: "api"}}}}})
+	// A selector for another namespace doesn't match apps here.
+	cache := named("cache", NetworkSpec{Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerSelector, NamespaceSelector: &LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "other"}}}}}}})
+
+	got := map[string]string{}
+	for _, l := range Links(env, []App{web, api, db, worker, cache}) {
+		got[l.From+">"+l.To] = l.State
+	}
+	want := map[string]string{
+		"web>api": "open", "web>db": "open", "api>db": "open", "cache>db": "open",
+		"worker>db": "ingress-only", "worker>api": "egress-only",
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: got %q, want %q", k, got[k], v)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("links: %v", got)
+	}
+}
+
+func TestOldNetworkSettingsStillRead(t *testing.T) {
+	var n NetworkSpec
+	if err := json.Unmarshal([]byte(`{"allowFromEnvironment":true,"restrictEgress":true,"egressAllow":[{"cidr":"10.0.0.0/8","port":5432}]}`), &n); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.Ingress) != 1 || !n.EgressRestricted || len(n.Egress) != 1 || n.Egress[0].Peers[0].Ports[0].Port != 5432 {
+		t.Fatalf("converted: %+v", n)
+	}
+}
+
+func TestNetworkValidation(t *testing.T) {
+	bad := map[string]NetworkSpec{
+		"no peers":          {Ingress: []PolicyRule{{}}},
+		"bad cidr":          {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerCIDR, CIDR: "10.0.0.1"}}}}},
+		"except outside":    {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerCIDR, CIDR: "10.0.0.0/8", Except: []string{"192.168.0.0/16"}}}}}},
+		"except not small":  {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerCIDR, CIDR: "10.0.0.0/8", Except: []string{"10.0.0.0/8"}}}}}},
+		"bad range":         {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerApp, App: "web", Ports: []PolicyPort{{Port: 9000, EndPort: 8000}}}}}}},
+		"bad operator":      {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerSelector, PodSelector: &LabelSelector{MatchExpressions: []LabelExpression{{Key: "a", Operator: "Is"}}}}}}}},
+		"in without values": {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerSelector, PodSelector: &LabelSelector{MatchExpressions: []LabelExpression{{Key: "a", Operator: "In"}}}}}}}},
+		"empty selector":    {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerSelector}}}}},
+		"bad destination":   {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerDestination, Destination: "nexus"}}}}},
+		"egress unused":     {Egress: []PolicyRule{{Peers: []Peer{{Kind: PeerApp, App: "web"}}}}},
+		"bad kind":          {Ingress: []PolicyRule{{Peers: []Peer{{Kind: "everyone"}}}}},
+	}
+	for name, n := range bad {
+		s := AppSpec{Image: "nginx", Network: n}
+		s.Normalize()
+		if err := s.Validate(nil); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestPortsArePerPeer(t *testing.T) {
+	// Saved when ports belonged to the rule: they move onto each peer.
+	var r PolicyRule
+	if err := json.Unmarshal([]byte(`{"peers":[{"kind":"app","app":"a"},{"kind":"app","app":"b","ports":[{"protocol":"UDP","port":53}]}],"ports":[{"protocol":"TCP","port":80}]}`), &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Peers[0].Ports[0].Port != 80 || r.Peers[1].Ports[0].Port != 53 {
+		t.Fatalf("legacy ports: %+v", r)
+	}
+
+	// Peers with different ports become separate Kubernetes rules; equal ones share one.
+	tcp := []PolicyPort{{Protocol: "TCP", Port: 5432}}
+	a := named("checkout", NetworkSpec{Ingress: []PolicyRule{{Peers: []Peer{
+		{Kind: PeerApp, App: "web", Ports: tcp},
+		{Kind: PeerApp, App: "api"},
+		{Kind: PeerApp, App: "jobs", Ports: tcp},
+	}}}})
+	p, err := EnvironmentBundle(env, []App{a}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := decodeAll(t, p.Manifests)["NetworkPolicy/checkout-ingress"]["spec"].(map[string]any)["ingress"].([]any)
+	if len(rules) != 2 {
+		t.Fatalf("rules: %v", rules)
+	}
+	first := rules[0].(map[string]any)
+	if len(first["from"].([]any)) != 2 || first["ports"] == nil || rules[1].(map[string]any)["ports"] != nil {
+		t.Fatalf("grouping: %v", rules)
+	}
+}

@@ -1,3 +1,4 @@
+import { NetworkPage } from "@/pages/network"
 import { Navigate, Route, Routes } from "react-router-dom"
 
 import { AppShell } from "@/components/app-shell"
@@ -51,6 +52,7 @@ export default function App() {
         {can(user, "group:manage") && <Route path="/groups" element={<GroupsPage />} />}
         {can(user, "group:manage") && <Route path="/groups/:id" element={<GroupDetailPage me={user} />} />}
         {can(user, "audit:read") && <Route path="/audit" element={<AuditPage />} />}
+        {can(user, "network:destinations") && <Route path="/network" element={<NetworkPage />} />}
         <Route path="*" element={<Navigate to="/projects" replace />} />
       </Route>
     </Routes>

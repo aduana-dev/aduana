@@ -1,0 +1,560 @@
+package render
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// NetworkSpec is an app's network policies, shaped like Kubernetes NetworkPolicy. Inbound
+// traffic is denied unless an ingress rule allows it. Outbound traffic is open until
+// EgressRestricted is on; then only DNS and the egress rules are allowed.
+type NetworkSpec struct {
+	Ingress          []PolicyRule `json:"ingress"`
+	EgressRestricted bool         `json:"egressRestricted"`
+	Egress           []PolicyRule `json:"egress"`
+}
+
+// PolicyRule groups peers. Traffic from (ingress) or to (egress) any of them is allowed,
+// each on its own ports.
+type PolicyRule struct {
+	Peers []Peer `json:"peers"`
+}
+
+// UnmarshalJSON also reads rules saved when ports applied to the whole rule. Those ports
+// move onto each peer, which allows exactly the same traffic.
+func (r *PolicyRule) UnmarshalJSON(data []byte) error {
+	var v struct {
+		Peers []Peer       `json:"peers"`
+		Ports []PolicyPort `json:"ports"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	r.Peers = v.Peers
+	if len(v.Ports) > 0 {
+		for i := range r.Peers {
+			if len(r.Peers[i].Ports) == 0 {
+				r.Peers[i].Ports = append([]PolicyPort(nil), v.Ports...)
+			}
+		}
+	}
+	return nil
+}
+
+// Peer kinds.
+const (
+	PeerApp         = "app"         // An app in the same environment, by name
+	PeerSelector    = "selector"    // Pods and namespaces by labels
+	PeerCIDR        = "cidr"        // An IP block, with exceptions
+	PeerDestination = "destination" // A named destination kept by an admin
+)
+
+type Peer struct {
+	Kind string `json:"kind"`
+	// App is the app's name, for PeerApp.
+	App string `json:"app,omitempty"`
+	// PodSelector and NamespaceSelector, for PeerSelector. A missing NamespaceSelector
+	// means the app's own namespace; an empty one means every namespace.
+	PodSelector       *LabelSelector `json:"podSelector,omitempty"`
+	NamespaceSelector *LabelSelector `json:"namespaceSelector,omitempty"`
+	// CIDR and Except, for PeerCIDR.
+	CIDR   string   `json:"cidr,omitempty"`
+	Except []string `json:"except,omitempty"`
+	// Destination is the ID of an admin-kept destination, for PeerDestination.
+	Destination string `json:"destination,omitempty"`
+	// Ports this peer may use. None means every port.
+	Ports []PolicyPort `json:"ports"`
+}
+
+type LabelSelector struct {
+	MatchLabels      map[string]string `json:"matchLabels,omitempty"`
+	MatchExpressions []LabelExpression `json:"matchExpressions,omitempty"`
+}
+
+type LabelExpression struct {
+	Key      string   `json:"key"`
+	Operator string   `json:"operator"` // In, NotIn, Exists, DoesNotExist
+	Values   []string `json:"values,omitempty"`
+}
+
+// PolicyPort is one port, or a range from Port to EndPort.
+type PolicyPort struct {
+	Protocol string `json:"protocol"` // TCP, UDP, or SCTP
+	Port     int32  `json:"port"`
+	EndPort  int32  `json:"endPort,omitempty"`
+}
+
+// UnmarshalJSON also reads the earlier, simpler settings.
+func (n *NetworkSpec) UnmarshalJSON(data []byte) error {
+	type plain NetworkSpec
+	var v struct {
+		plain
+		AllowFromEnvironment bool `json:"allowFromEnvironment"`
+		RestrictEgress       bool `json:"restrictEgress"`
+		EgressAllow          []struct {
+			CIDR string `json:"cidr"`
+			Port int32  `json:"port"`
+		} `json:"egressAllow"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*n = NetworkSpec(v.plain)
+	if v.AllowFromEnvironment {
+		n.Ingress = append(n.Ingress, PolicyRule{Peers: []Peer{{Kind: PeerSelector, PodSelector: &LabelSelector{}}}})
+	}
+	if v.RestrictEgress {
+		n.EgressRestricted = true
+		for _, r := range v.EgressAllow {
+			peer := Peer{Kind: PeerCIDR, CIDR: r.CIDR}
+			if r.Port != 0 {
+				peer.Ports = []PolicyPort{{Protocol: "TCP", Port: r.Port}}
+			}
+			n.Egress = append(n.Egress, PolicyRule{Peers: []Peer{peer}})
+		}
+	}
+	return nil
+}
+
+func (n *NetworkSpec) normalize() {
+	n.Ingress = normalizeRules(n.Ingress)
+	n.Egress = normalizeRules(n.Egress)
+}
+
+func normalizeRules(rules []PolicyRule) []PolicyRule {
+	out := make([]PolicyRule, 0, len(rules))
+	for _, r := range rules {
+		if r.Peers == nil {
+			r.Peers = []Peer{}
+		}
+		for i := range r.Peers {
+			p := &r.Peers[i]
+			p.Kind = strings.TrimSpace(p.Kind)
+			p.App = strings.TrimSpace(p.App)
+			p.CIDR = strings.TrimSpace(p.CIDR)
+			for j := range p.Except {
+				p.Except[j] = strings.TrimSpace(p.Except[j])
+			}
+			p.Destination = strings.TrimSpace(p.Destination)
+			if p.Ports == nil {
+				p.Ports = []PolicyPort{}
+			}
+			for j := range p.Ports {
+				p.Ports[j].Protocol = strings.ToUpper(strings.TrimSpace(p.Ports[j].Protocol))
+				if p.Ports[j].Protocol == "" {
+					p.Ports[j].Protocol = "TCP"
+				}
+			}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+var (
+	labelKeyPattern   = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$`)
+	labelValuePattern = regexp.MustCompile(`^([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$`)
+	uuidPattern       = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+)
+
+func (n *NetworkSpec) validate() error {
+	if err := validateRules("ingress", n.Ingress); err != nil {
+		return err
+	}
+	if len(n.Egress) > 0 && !n.EgressRestricted {
+		return errors.New("egress rules only apply when outbound traffic is restricted")
+	}
+	return validateRules("egress", n.Egress)
+}
+
+func validateRules(dir string, rules []PolicyRule) error {
+	if len(rules) > 50 {
+		return fmt.Errorf("an app can have at most 50 %s rules", dir)
+	}
+	for i, r := range rules {
+		where := fmt.Sprintf("%s rule %d", dir, i+1)
+		if len(r.Peers) == 0 {
+			return fmt.Errorf("%s needs at least one source or destination", where)
+		}
+		if len(r.Peers) > 20 {
+			return fmt.Errorf("%s can have at most 20 peers", where)
+		}
+		for _, p := range r.Peers {
+			if err := p.validate(); err != nil {
+				return fmt.Errorf("%s: %w", where, err)
+			}
+			if len(p.Ports) > 20 {
+				return fmt.Errorf("%s: a peer can have at most 20 ports", where)
+			}
+			for _, port := range p.Ports {
+				if err := port.validate(); err != nil {
+					return fmt.Errorf("%s: %w", where, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (p Peer) validate() error {
+	switch p.Kind {
+	case PeerApp:
+		if ValidName(p.App, 40) != nil {
+			return fmt.Errorf("%q isn't an app name", p.App)
+		}
+	case PeerSelector:
+		if p.PodSelector == nil && p.NamespaceSelector == nil {
+			return errors.New("a selector needs pod labels, namespace labels, or both")
+		}
+		for _, sel := range []*LabelSelector{p.PodSelector, p.NamespaceSelector} {
+			if err := sel.validate(); err != nil {
+				return err
+			}
+		}
+	case PeerCIDR:
+		_, block, err := net.ParseCIDR(p.CIDR)
+		if err != nil {
+			return fmt.Errorf("%q isn't a valid CIDR. Use something like 10.0.0.0/8", p.CIDR)
+		}
+		ones, _ := block.Mask.Size()
+		for _, ex := range p.Except {
+			ip, sub, err := net.ParseCIDR(ex)
+			if err != nil {
+				return fmt.Errorf("the exception %q isn't a valid CIDR", ex)
+			}
+			exOnes, _ := sub.Mask.Size()
+			if !block.Contains(ip) || exOnes <= ones || (block.IP.To4() == nil) != (ip.To4() == nil) {
+				return fmt.Errorf("the exception %s must be a smaller range inside %s", ex, p.CIDR)
+			}
+		}
+	case PeerDestination:
+		if !uuidPattern.MatchString(p.Destination) {
+			return errors.New("choose a destination from the list")
+		}
+	default:
+		return fmt.Errorf("%q isn't a kind of peer. Use app, selector, cidr, or destination", p.Kind)
+	}
+	return nil
+}
+
+func (s *LabelSelector) validate() error {
+	if s == nil {
+		return nil
+	}
+	for k, v := range s.MatchLabels {
+		if !labelKeyPattern.MatchString(k) || len(k) > 253 {
+			return fmt.Errorf("%q isn't a valid label key", k)
+		}
+		if !labelValuePattern.MatchString(v) {
+			return fmt.Errorf("%q isn't a valid label value", v)
+		}
+	}
+	for _, e := range s.MatchExpressions {
+		if !labelKeyPattern.MatchString(e.Key) {
+			return fmt.Errorf("%q isn't a valid label key", e.Key)
+		}
+		switch e.Operator {
+		case "In", "NotIn":
+			if len(e.Values) == 0 {
+				return fmt.Errorf("%s %s needs at least one value", e.Key, e.Operator)
+			}
+		case "Exists", "DoesNotExist":
+			if len(e.Values) > 0 {
+				return fmt.Errorf("%s %s takes no values", e.Key, e.Operator)
+			}
+		default:
+			return fmt.Errorf("%q isn't an operator. Use In, NotIn, Exists, or DoesNotExist", e.Operator)
+		}
+		for _, v := range e.Values {
+			if !labelValuePattern.MatchString(v) {
+				return fmt.Errorf("%q isn't a valid label value", v)
+			}
+		}
+	}
+	return nil
+}
+
+func (p PolicyPort) validate() error {
+	if p.Protocol != "TCP" && p.Protocol != "UDP" && p.Protocol != "SCTP" {
+		return errors.New("a port's protocol must be TCP, UDP, or SCTP")
+	}
+	if p.Port < 1 || p.Port > 65535 {
+		return errors.New("ports must be between 1 and 65535")
+	}
+	if p.EndPort != 0 && (p.EndPort < p.Port || p.EndPort > 65535) {
+		return fmt.Errorf("the range %d-%d must end at or after it starts, and no higher than 65535", p.Port, p.EndPort)
+	}
+	return nil
+}
+
+// Destinations returns the IDs of the admin-kept destinations the spec uses.
+func (n NetworkSpec) Destinations() []string {
+	seen := map[string]bool{}
+	for _, rules := range [][]PolicyRule{n.Ingress, n.Egress} {
+		for _, r := range rules {
+			for _, p := range r.Peers {
+				if p.Kind == PeerDestination {
+					seen[p.Destination] = true
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Apps returns the app names the spec's rules name.
+func (n NetworkSpec) Apps() []string {
+	seen := map[string]bool{}
+	for _, rules := range [][]PolicyRule{n.Ingress, n.Egress} {
+		for _, r := range rules {
+			for _, p := range r.Peers {
+				if p.Kind == PeerApp {
+					seen[p.App] = true
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for a := range seen {
+		out = append(out, a)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// --- Rendering ---
+
+func (s *LabelSelector) render() obj {
+	out := obj{}
+	if len(s.MatchLabels) > 0 {
+		out["matchLabels"] = s.MatchLabels
+	}
+	if len(s.MatchExpressions) > 0 {
+		exprs := []obj{}
+		for _, e := range s.MatchExpressions {
+			x := obj{"key": e.Key, "operator": e.Operator}
+			if len(e.Values) > 0 {
+				x["values"] = e.Values
+			}
+			exprs = append(exprs, x)
+		}
+		out["matchExpressions"] = exprs
+	}
+	return out
+}
+
+func (e Environment) renderPeers(peers []Peer) ([]obj, error) {
+	out := []obj{}
+	for _, p := range peers {
+		switch p.Kind {
+		case PeerApp:
+			out = append(out, obj{"podSelector": obj{"matchLabels": obj{labelApp: p.App}}})
+		case PeerSelector:
+			x := obj{}
+			if p.PodSelector != nil {
+				x["podSelector"] = p.PodSelector.render()
+			}
+			if p.NamespaceSelector != nil {
+				x["namespaceSelector"] = p.NamespaceSelector.render()
+			}
+			out = append(out, x)
+		case PeerCIDR:
+			block := obj{"cidr": p.CIDR}
+			if len(p.Except) > 0 {
+				block["except"] = p.Except
+			}
+			out = append(out, obj{"ipBlock": block})
+		case PeerDestination:
+			cidrs, ok := e.Destinations[p.Destination]
+			if !ok {
+				return nil, fmt.Errorf("a network rule uses a destination that no longer exists")
+			}
+			for _, c := range cidrs {
+				out = append(out, obj{"ipBlock": obj{"cidr": c}})
+			}
+		}
+	}
+	return out, nil
+}
+
+func renderPorts(ports []PolicyPort) []obj {
+	out := []obj{}
+	for _, p := range ports {
+		x := obj{"protocol": p.Protocol, "port": p.Port}
+		if p.EndPort > p.Port {
+			x["endPort"] = p.EndPort
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// renderRules writes one Kubernetes rule per group of peers that share the same ports,
+// since Kubernetes applies a rule's ports to all of its peers.
+func (e Environment) renderRules(rules []PolicyRule, peerKey string) ([]obj, error) {
+	out := []obj{}
+	for _, r := range rules {
+		groups := map[string][]Peer{}
+		order := []string{}
+		for _, p := range r.Peers {
+			raw, _ := json.Marshal(p.Ports)
+			key := string(raw)
+			if len(p.Ports) == 0 {
+				key = ""
+			}
+			if _, ok := groups[key]; !ok {
+				order = append(order, key)
+			}
+			groups[key] = append(groups[key], p)
+		}
+		for _, key := range order {
+			peers, err := e.renderPeers(groups[key])
+			if err != nil {
+				return nil, err
+			}
+			x := obj{peerKey: peers}
+			if ports := groups[key][0].Ports; len(ports) > 0 {
+				x["ports"] = renderPorts(ports)
+			}
+			out = append(out, x)
+		}
+	}
+	return out, nil
+}
+
+// networkPolicies renders an app's ingress and egress rules.
+func (b *builder) networkPolicies(e Environment, a App, labels, selector map[string]string) {
+	n := a.Spec.Network
+	if len(n.Ingress) > 0 {
+		rules, err := e.renderRules(n.Ingress, "from")
+		if err != nil {
+			b.fail(err)
+			return
+		}
+		b.add(obj{
+			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta(a.Name+"-ingress", e.Namespace, labels),
+			"spec": obj{"podSelector": obj{"matchLabels": selector}, "policyTypes": []string{"Ingress"}, "ingress": rules},
+		})
+	}
+	if n.EgressRestricted {
+		rules, err := e.renderRules(n.Egress, "to")
+		if err != nil {
+			b.fail(err)
+			return
+		}
+		dns := obj{
+			"to":    []obj{{"namespaceSelector": obj{}, "podSelector": obj{"matchLabels": obj{"k8s-app": "kube-dns"}}}},
+			"ports": []obj{{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}},
+		}
+		b.add(obj{
+			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta(a.Name+"-egress", e.Namespace, labels),
+			"spec": obj{"podSelector": obj{"matchLabels": selector}, "policyTypes": []string{"Egress"}, "egress": append([]obj{dns}, rules...)},
+		})
+	}
+}
+
+// --- Links between apps ---
+
+// Link is traffic from one app to another that the policies allow.
+type Link struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	// State is "open" when both sides allow it, "ingress-only" when the caller's egress
+	// blocks it, and "egress-only" when the target's ingress doesn't allow it.
+	State string `json:"state"`
+}
+
+// Links works out which apps in an environment may reach which others, the way the
+// cluster would enforce it. Ports aren't considered: any allowed port makes a link.
+func Links(e Environment, apps []App) []Link {
+	nsLabels := envLabels(e)
+	nsLabels["kubernetes.io/metadata.name"] = e.Namespace
+	out := []Link{}
+	for _, from := range apps {
+		for _, to := range apps {
+			if from.Name == to.Name {
+				continue
+			}
+			in := allows(to.Spec.Network.Ingress, from, appLabels(e, from), nsLabels)
+			eg := !from.Spec.Network.EgressRestricted || allows(from.Spec.Network.Egress, to, appLabels(e, to), nsLabels)
+			egExplicit := from.Spec.Network.EgressRestricted && eg
+			switch {
+			case in && eg:
+				out = append(out, Link{From: from.Name, To: to.Name, State: "open"})
+			case in:
+				out = append(out, Link{From: from.Name, To: to.Name, State: "ingress-only"})
+			case egExplicit:
+				out = append(out, Link{From: from.Name, To: to.Name, State: "egress-only"})
+			}
+		}
+	}
+	return out
+}
+
+func allows(rules []PolicyRule, peer App, podLabels, nsLabels map[string]string) bool {
+	for _, r := range rules {
+		for _, p := range r.Peers {
+			switch p.Kind {
+			case PeerApp:
+				if p.App == peer.Name {
+					return true
+				}
+			case PeerSelector:
+				// No namespace selector means the app's own namespace, which every app shares.
+				if p.NamespaceSelector != nil && !p.NamespaceSelector.matches(nsLabels) {
+					continue
+				}
+				if p.PodSelector == nil || p.PodSelector.matches(podLabels) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (s *LabelSelector) matches(labels map[string]string) bool {
+	for k, v := range s.MatchLabels {
+		if labels[k] != v {
+			return false
+		}
+	}
+	for _, e := range s.MatchExpressions {
+		v, ok := labels[e.Key]
+		in := false
+		for _, x := range e.Values {
+			if x == v {
+				in = true
+			}
+		}
+		switch e.Operator {
+		case "In":
+			if !ok || !in {
+				return false
+			}
+		case "NotIn":
+			if ok && in {
+				return false
+			}
+		case "Exists":
+			if !ok {
+				return false
+			}
+		case "DoesNotExist":
+			if ok {
+				return false
+			}
+		}
+	}
+	return true
+}

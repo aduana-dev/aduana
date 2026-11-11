@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Background, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState,
-  useReactFlow, type Connection as FlowConnection, type Edge, type FinalConnectionState, type Node, type NodeProps,
+  useReactFlow, type Edge, type Node, type NodeProps,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import { ArrowLeft, Box, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Rocket, Search, Settings2, Trash2 } from "lucide-react"
@@ -26,7 +26,7 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type Cluster, type Connection, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL } from "@/lib/api"
+import { api, type App, type Cluster, type Link as PolicyLink, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
@@ -66,8 +66,9 @@ function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
         </span>
       )}
       {rolling && <span aria-hidden className="pointer-events-none absolute -inset-1 animate-pulse rounded-2xl border-2 border-amber-500/60 motion-reduce:animate-none" />}
-      <Handle type="source" position={Position.Right} className="!bg-primary !size-3 opacity-0 transition-opacity duration-150 group-hover:opacity-100" />
-      <Handle type="target" position={Position.Left} className="!bg-primary !size-3 opacity-0 transition-opacity duration-150 group-hover:opacity-100" />
+      {/* Links come from network policies, so handles only anchor them. */}
+      <Handle type="source" position={Position.Right} className="!opacity-0" isConnectable={false} />
+      <Handle type="target" position={Position.Left} className="!opacity-0" isConnectable={false} />
       <div className="flex items-center gap-2">
         <Box className="text-muted-foreground size-4 shrink-0" />
         <span className="truncate font-medium">{app.name}</span>
@@ -103,7 +104,7 @@ function URLNode({ data }: NodeProps<Node<URLNodeData>>) {
 
 const nodeTypes = { app: AppNode, url: URLNode }
 
-function layoutFor(apps: App[], connections: Connection[], positions: Positions, changeCounts: Record<string, number> = {}) {
+function layoutFor(apps: App[], links: PolicyLink[], positions: Positions, changeCounts: Record<string, number> = {}) {
   const nodes: Node[] = []
   const edges: Edge[] = []
   apps.forEach((app, i) => {
@@ -117,13 +118,25 @@ function layoutFor(apps: App[], connections: Connection[], positions: Positions,
       edges.push({ id: `${id}->${app.id}`, source: id, target: app.id, animated: app.deployStatus === "pending", selectable: false, deletable: false })
     })
   })
-  connections.forEach((c) => {
-    const color = c.state === "removing" ? "var(--destructive)" : c.state === "added" ? "#f59e0b" : "#10b981"
+  const names = new Map(apps.map((a) => [a.id, a.name]))
+  links.forEach((l) => {
+    const from = names.get(l.from) ?? "?", to = names.get(l.to) ?? "?"
+    const state = l.state || l.liveState
+    const pending = l.state !== l.liveState
+    const removing = l.state === "" && l.liveState !== ""
+    const partial = state !== "open"
+    const color = removing ? "var(--destructive)" : partial ? "#f59e0b" : pending ? "#8b5cf6" : "#10b981"
+    const why = state === "ingress-only" ? `${from}'s egress rules block it` : state === "egress-only" ? `${to}'s ingress rules don't allow it` : ""
     edges.push({
-      id: c.id, source: c.fromAppId, target: c.toAppId, animated: c.state === "added",
+      id: `link:${l.from}->${l.to}`, source: l.from, target: l.to, animated: pending && !removing,
+      selectable: false, deletable: false, focusable: false,
       markerEnd: { type: MarkerType.ArrowClosed, color },
-      style: { stroke: color, strokeWidth: 2, strokeDasharray: c.state === "live" ? undefined : "6 4" },
-      ariaLabel: `${c.fromName} calls ${c.toName}`,
+      style: { stroke: color, strokeWidth: 2, strokeDasharray: partial || removing ? "6 4" : undefined },
+      label: removing ? "closing on deploy" : partial ? "blocked" : undefined,
+      labelStyle: { fontSize: 10 },
+      ariaLabel: removing ? `${from} to ${to} closes on the next deploy`
+        : partial ? `${from} to ${to} is blocked: ${why}`
+        : `${from} can reach ${to}${pending ? " after the next deploy" : ""}`,
     })
   })
   return { nodes, edges }
@@ -147,7 +160,7 @@ function useApps(projectId: string, envId: string | undefined) {
   return useQuery({
     queryKey: ["apps", envId],
     enabled: !!envId,
-    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, { url: string; branch: string; dockerfile: string }>; secretNames?: Record<string, string[]>; connections: Connection[]; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
+    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, { url: string; branch: string; dockerfile: string }>; secretNames?: Record<string, string[]>; links: PolicyLink[]; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
       .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id] })) })),
     refetchInterval: 15_000, // A safety net; live events do the real work.
   })
@@ -183,7 +196,7 @@ function useRequests(base: string | undefined, appsUpdatedAt: number) {
 }
 
 function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
-  me: Me; projectId: string; env: Environment; onCreate: (connectFrom?: string, step?: CreateStep) => void
+  me: Me; projectId: string; env: Environment; onCreate: (step?: CreateStep) => void
   selectedId: string | null; setSelectedId: (id: string | null) => void
 }) {
   const queryClient = useQueryClient()
@@ -201,7 +214,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
 
   const changes = useChanges(base, data.dataUpdatedAt)
   const layout = useMemo(
-    () => layoutFor(data.data?.apps ?? [], data.data?.connections ?? [], data.data?.positions ?? {}, countChanges(changes.data).byApp),
+    () => layoutFor(data.data?.apps ?? [], data.data?.links ?? [], data.data?.positions ?? {}, countChanges(changes.data).byApp),
     [data.data, changes.data],
   )
 
@@ -245,18 +258,6 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     }, 800)
   }, [save, setNodes])
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })
-  const connect = (c: FlowConnection) => {
-    api.post(`${base}/connections`, { from: c.source, to: c.target }).then(refresh, (e: Error) => toast.error(e.message))
-  }
-  // Dropping a connection on empty space offers a new app, already connected.
-  const onConnectEnd = (_: MouseEvent | TouchEvent, state: FinalConnectionState) => {
-    if (!state.isValid && !state.toNode && state.fromNode?.type === "app") onCreate(state.fromNode.id)
-  }
-  const removeEdges = (removed: Edge[]) => {
-    Promise.all(removed.map((e) => api.delete(`${base}/connections/${e.id}`))).then(refresh, (e: Error) => toast.error(e.message))
-  }
-
   if (data.isError) return <div className="p-6"><ErrorNotice error={data.error} /></div>
   const apps = data.data?.apps ?? []
   const selected = apps.find((a) => a.id === selectedId) ?? null
@@ -271,15 +272,13 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-52">
           <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">New app</DropdownMenuLabel>
-          <DropdownMenuItem onSelect={() => onCreate(undefined, "repo")}><GitBranch /> From a repo</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => onCreate(undefined, "image")}><Package /> From an image</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => onCreate("repo")}><GitBranch /> From a repo</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => onCreate("image")}><Package /> From an image</DropdownMenuItem>
           <DropdownMenuItem disabled><LayoutTemplate /> From a template <span className="ml-auto text-[10px]">Soon</span></DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <ReactFlow
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
-        onConnect={connect} onConnectEnd={onConnectEnd} onEdgesDelete={removeEdges}
-        isValidConnection={(c) => c.source !== c.target && !c.source.startsWith("url:")}
         onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => n.type === "app" && setSelectedId(n.id)}
         onPaneContextMenu={(e) => {
           if (!canWrite) return
@@ -287,7 +286,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           const box = (e.currentTarget as HTMLElement).closest(".react-flow")?.getBoundingClientRect()
           setMenuAt({ x: e.clientX - (box?.left ?? 0), y: e.clientY - (box?.top ?? 0) })
         }}
-        onPaneClick={() => setSelectedId(null)} nodesConnectable={canWrite} edgesFocusable={canWrite} zoomOnDoubleClick={false}
+        onPaneClick={() => setSelectedId(null)} nodesConnectable={false} edgesFocusable={false} zoomOnDoubleClick={false}
         deleteKeyCode={canWrite ? ["Backspace", "Delete"] : null}
         onDoubleClick={(e) => { if (canWrite && (e.target as HTMLElement).classList.contains("react-flow__pane")) onCreate() }}
         colorMode={dark ? "dark" : "light"} proOptions={{ hideAttribution: true }} minZoom={0.3} maxZoom={1.5}
@@ -312,6 +311,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
         <AppInspector
           key={selected.id}
           me={me} projectId={projectId} env={env} app={selected}
+          appNames={apps.map((a) => a.name)}
           references={referencesFor(data.data?.apps ?? [], data.data?.secretNames ?? {}, selected.id)}
           tab={inspectorTab} onTabChange={setInspectorTab}
           onClose={() => setSelectedId(null)}
@@ -418,7 +418,6 @@ export function CanvasPage({ me }: { me: Me }) {
   const [creating, setCreating] = useState(false)
   const [creatingEnv, setCreatingEnv] = useState(false)
   const [createStep, setCreateStep] = useState<CreateStep>("source")
-  const [connectFrom, setConnectFrom] = useState<string | undefined>()
   const [reviewing, setReviewing] = useState(false)
   const [palette, setPalette] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -443,7 +442,7 @@ export function CanvasPage({ me }: { me: Me }) {
   const envBase = env ? `/projects/${projectId}/environments/${env.id}` : undefined
   const requests = useRequests(envBase, apps.dataUpdatedAt)
   const waiting = requests.data?.requests.length ?? 0
-  const startCreate = useCallback((from?: string, step: CreateStep = "source") => { setConnectFrom(from); setCreateStep(step); setCreating(true) }, [])
+  const startCreate = useCallback((step: CreateStep = "source") => { setCreateStep(step); setCreating(true) }, [])
 
   async function deleteEnvironment() {
     await api.delete(`/projects/${projectId}/environments/${env?.id}`)
@@ -538,6 +537,7 @@ export function CanvasPage({ me }: { me: Me }) {
           </ReactFlowProvider>
           <ChangesBar base={`/projects/${projectId}/environments/${env.id}`} changes={changes.data} canDeploy={canDeploy} canWrite={canWrite}
             requireApproval={!!requests.data?.requireApproval} requested={!!requests.data?.requested} onDetails={() => setReviewing(true)}
+            hidden={reviewing || creating || palette}
             onChanged={() => Promise.all([
               queryClient.invalidateQueries({ queryKey: ["apps", env.id] }),
               queryClient.invalidateQueries({ queryKey: ["requests", envBase] }),
@@ -547,9 +547,7 @@ export function CanvasPage({ me }: { me: Me }) {
       {env && (
         <CreateAppDialog
           open={creating} onOpenChange={setCreating} projectId={projectId} env={env} initialStep={createStep}
-          onCreated={async (appId) => {
-            if (connectFrom) await api.post(`/projects/${projectId}/environments/${env.id}/connections`, { from: connectFrom, to: appId })
-            setConnectFrom(undefined)
+          onCreated={async () => {
             await queryClient.invalidateQueries({ queryKey: ["apps", env.id] })
           }}
         />

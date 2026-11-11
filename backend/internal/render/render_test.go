@@ -173,40 +173,6 @@ func mustJSON(t *testing.T, v any) string {
 	return string(b)
 }
 
-func TestConnectionOpensOnlyTheTargetAndAddsAURL(t *testing.T) {
-	caller := app(func(a *App) { a.ID, a.Name, a.ConnectsTo = "a1", "web", []string{"pay-api"} })
-	target := app(func(a *App) { a.ID, a.Name, a.AllowFrom = "a2", "pay-api", []string{"web"} })
-	p, err := EnvironmentBundle(env, []App{caller, target}, "c1", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	objs := decodeAll(t, p.Manifests)
-	if objs["ConfigMap/web"]["data"].(map[string]any)["PAY_API_URL"] != "http://pay-api" {
-		t.Fatalf("configmap: %v", objs["ConfigMap/web"])
-	}
-	np := mustJSON(t, objs["NetworkPolicy/pay-api-connections"]["spec"])
-	if !strings.Contains(np, `"values":["web"]`) {
-		t.Fatalf("policy: %s", np)
-	}
-	if _, ok := objs["NetworkPolicy/web-connections"]; ok {
-		t.Fatal("the caller was opened too")
-	}
-	plain := app(func(a *App) { a.ID, a.Name = "a1", "web" })
-	if configHash(caller, "") == configHash(plain, "") {
-		t.Fatal("a new connection doesn't restart the caller")
-	}
-}
-
-func TestDeveloperVariableWinsOverConnectionURL(t *testing.T) {
-	a := app(func(a *App) {
-		a.ConnectsTo = []string{"pay"}
-		a.Spec.Variables = map[string]string{"PAY_URL": "http://custom"}
-	})
-	if a.variables()["PAY_URL"] != "http://custom" {
-		t.Fatal("overrode the developer's value")
-	}
-}
-
 func TestCommandOverride(t *testing.T) {
 	good := AppSpec{Image: "nginx:1", Port: 8080, Instances: Instances{Min: 1, Max: 1}, Size: "small", Command: []string{"node", "server.js", "--port=8080"}}
 	if err := good.Validate(nil); err != nil {

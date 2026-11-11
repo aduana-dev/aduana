@@ -85,7 +85,7 @@ func (q *Queries) CountProjectEnvironments(ctx context.Context, projectID uuid.U
 }
 
 const createApp = `-- name: CreateApp :one
-INSERT INTO apps (environment_id, name, created_by) VALUES ($1, $2, $3) RETURNING id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by
+INSERT INTO apps (environment_id, name, created_by) VALUES ($1, $2, $3) RETURNING id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at
 `
 
 type CreateAppParams struct {
@@ -106,6 +106,7 @@ func (q *Queries) CreateApp(ctx context.Context, arg CreateAppParams) (App, erro
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CreatedBy,
+		&i.RestartedAt,
 	)
 	return i, err
 }
@@ -281,19 +282,20 @@ func (q *Queries) DeleteSecret(ctx context.Context, arg DeleteSecretParams) (int
 }
 
 const deployedRevisions = `-- name: DeployedRevisions :many
-SELECT a.id, a.name, r.number, r.spec, r.secrets, r.resolved_image
+SELECT a.id, a.name, r.number, r.spec, r.secrets, r.resolved_image, a.restarted_at
 FROM apps a JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
 WHERE a.environment_id = $1
 ORDER BY a.name
 `
 
 type DeployedRevisionsRow struct {
-	ID            uuid.UUID `json:"id"`
-	Name          string    `json:"name"`
-	Number        int32     `json:"number"`
-	Spec          []byte    `json:"spec"`
-	Secrets       []byte    `json:"secrets"`
-	ResolvedImage *string   `json:"resolvedImage"`
+	ID            uuid.UUID  `json:"id"`
+	Name          string     `json:"name"`
+	Number        int32      `json:"number"`
+	Spec          []byte     `json:"spec"`
+	Secrets       []byte     `json:"secrets"`
+	ResolvedImage *string    `json:"resolvedImage"`
+	RestartedAt   *time.Time `json:"restartedAt"`
 }
 
 func (q *Queries) DeployedRevisions(ctx context.Context, environmentID uuid.UUID) ([]DeployedRevisionsRow, error) {
@@ -312,6 +314,7 @@ func (q *Queries) DeployedRevisions(ctx context.Context, environmentID uuid.UUID
 			&i.Spec,
 			&i.Secrets,
 			&i.ResolvedImage,
+			&i.RestartedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -444,7 +447,7 @@ func (q *Queries) FinishDeployments(ctx context.Context, arg FinishDeploymentsPa
 }
 
 const getApp = `-- name: GetApp :one
-SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by FROM apps WHERE id = $1 AND environment_id = $2
+SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at FROM apps WHERE id = $1 AND environment_id = $2
 `
 
 type GetAppParams struct {
@@ -464,12 +467,13 @@ func (q *Queries) GetApp(ctx context.Context, arg GetAppParams) (App, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CreatedBy,
+		&i.RestartedAt,
 	)
 	return i, err
 }
 
 const getAppForUpdate = `-- name: GetAppForUpdate :one
-SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by FROM apps WHERE id = $1 AND environment_id = $2 FOR UPDATE
+SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at FROM apps WHERE id = $1 AND environment_id = $2 FOR UPDATE
 `
 
 type GetAppForUpdateParams struct {
@@ -489,6 +493,7 @@ func (q *Queries) GetAppForUpdate(ctx context.Context, arg GetAppForUpdateParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CreatedBy,
+		&i.RestartedAt,
 	)
 	return i, err
 }
@@ -732,7 +737,7 @@ func (q *Queries) ListAppSecrets(ctx context.Context, appID uuid.UUID) ([]ListAp
 }
 
 const listApps = `-- name: ListApps :many
-SELECT a.id, a.environment_id, a.name, a.latest_revision, a.deployed_revision, a.created_at, a.updated_at, a.created_by, r.spec,
+SELECT a.id, a.environment_id, a.name, a.latest_revision, a.deployed_revision, a.created_at, a.updated_at, a.created_by, a.restarted_at, r.spec,
        s.ready, s.desired, s.phase, s.reason, s.message, s.observed_at,
        COALESCE(d.status, '')::text AS deploy_status, COALESCE(d.error, '')::text AS deploy_error
 FROM apps a
@@ -752,6 +757,7 @@ type ListAppsRow struct {
 	CreatedAt        time.Time  `json:"createdAt"`
 	UpdatedAt        time.Time  `json:"updatedAt"`
 	CreatedBy        *uuid.UUID `json:"createdBy"`
+	RestartedAt      *time.Time `json:"restartedAt"`
 	Spec             []byte     `json:"spec"`
 	Ready            *int32     `json:"ready"`
 	Desired          *int32     `json:"desired"`
@@ -781,6 +787,7 @@ func (q *Queries) ListApps(ctx context.Context, environmentID uuid.UUID) ([]List
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CreatedBy,
+			&i.RestartedAt,
 			&i.Spec,
 			&i.Ready,
 			&i.Desired,
@@ -899,6 +906,17 @@ func (q *Queries) ListEnvironments(ctx context.Context, projectID uuid.UUID) ([]
 		return nil, err
 	}
 	return items, nil
+}
+
+const markAppRestarted = `-- name: MarkAppRestarted :one
+UPDATE apps SET restarted_at = clock_timestamp(), updated_at = now() WHERE id = $1 RETURNING restarted_at
+`
+
+func (q *Queries) MarkAppRestarted(ctx context.Context, id uuid.UUID) (*time.Time, error) {
+	row := q.db.QueryRow(ctx, markAppRestarted, id)
+	var restarted_at *time.Time
+	err := row.Scan(&restarted_at)
+	return restarted_at, err
 }
 
 const nextBundleRevision = `-- name: NextBundleRevision :one

@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { ChevronsUpDown, FolderKanban, GitBranch, LogOut, Moon, ScrollText, Server, Sun, UserCog, Users } from "lucide-react"
+import { ChevronsUpDown, FolderKanban, GitBranch, LogOut, Moon, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 
 import { Brand } from "@/components/brand"
@@ -41,7 +41,7 @@ export function AppShell({ me }: { me: Me }) {
     onSuccess: () => queryClient.clear(),
     onSettled: () => window.location.assign("/login"),
   })
-  const admin = can(me, "group:manage") || can(me, "user:manage") || can(me, "audit:read") || can(me, "cluster:read")
+  const admin = can(me, "group:manage") || can(me, "user:manage") || can(me, "audit:read") || can(me, "cluster:read") || can(me, "network:destinations")
 
   return (
     <SidebarProvider>
@@ -64,6 +64,7 @@ export function AppShell({ me }: { me: Me }) {
               <SidebarGroupContent>
                 <SidebarMenu>
                   {can(me, "cluster:read") && <NavItem to="/clusters" icon={Server} label="Clusters" />}
+                  {can(me, "network:destinations") && <NavItem to="/network" icon={Network} label="Network destinations" />}
                   {can(me, "user:manage") && <NavItem to="/users" icon={UserCog} label="Users" />}
                   {can(me, "group:manage") && <NavItem to="/groups" icon={Users} label="Groups" />}
                   {can(me, "audit:read") && <NavItem to="/audit" icon={ScrollText} label="Audit log" />}

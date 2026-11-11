@@ -19,6 +19,7 @@ type App struct {
 	CreatedAt        time.Time  `json:"createdAt"`
 	UpdatedAt        time.Time  `json:"updatedAt"`
 	CreatedBy        *uuid.UUID `json:"createdBy"`
+	RestartedAt      *time.Time `json:"restartedAt"`
 }
 
 type AppRevision struct {
@@ -138,16 +139,6 @@ type ClusterDomain struct {
 	IsDefault bool      `json:"isDefault"`
 }
 
-type Connection struct {
-	ID            uuid.UUID  `json:"id"`
-	EnvironmentID uuid.UUID  `json:"environmentId"`
-	FromAppID     uuid.UUID  `json:"fromAppId"`
-	ToAppID       uuid.UUID  `json:"toAppId"`
-	State         string     `json:"state"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	CreatedBy     *uuid.UUID `json:"createdBy"`
-}
-
 type CustomDomain struct {
 	ID         uuid.UUID  `json:"id"`
 	AppID      uuid.UUID  `json:"appId"`
@@ -248,6 +239,16 @@ type GroupPermission struct {
 type GroupScope struct {
 	GroupID   uuid.UUID `json:"groupId"`
 	ProjectID uuid.UUID `json:"projectId"`
+}
+
+type NetworkDestination struct {
+	ID          uuid.UUID  `json:"id"`
+	Name        string     `json:"name"`
+	Description string     `json:"description"`
+	Cidrs       []string   `json:"cidrs"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
+	CreatedBy   *uuid.UUID `json:"createdBy"`
 }
 
 type OidcGroupMapping struct {

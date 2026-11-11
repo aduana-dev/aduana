@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowDownToLine, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Cpu, EllipsisVertical, GitBranch, GitCommitHorizontal, Globe, Hammer, LoaderCircle, Package, RotateCcw, ScrollText, Search, Server, Trash2, X } from "lucide-react"
+import { ArrowDownToLine, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Cpu, EllipsisVertical, GitBranch, GitCommitHorizontal, Globe, Hammer, LoaderCircle, Package, Plus, RefreshCw, RotateCcw, ScrollText, Search, Server, Trash2, X } from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
+import { NetworkPolicies } from "@/components/network-policies"
+import { SecurityTab } from "@/components/security-tab"
 import { VariablesTab } from "@/components/variables-tab"
 import { toast } from "sonner"
 
@@ -17,7 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
-import { api, type App, type AppSpec, type Build, type CustomDomain, type Deployment, type Environment, type Me, type Route, routeURL } from "@/lib/api"
+import { api, type App, type AppPort, type AppSpec, type Build, type CustomDomain, type Deployment, type Environment, type Me, type Route, routeURL } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
@@ -29,6 +31,7 @@ interface Props {
   onClose: () => void
   onChanged: () => void
   references?: string[] // app.NAME pairs this app may reference
+  appNames?: string[] // Every app in the environment, for network rules
   tab?: string // Kept by the parent, so a new revision doesn't jump back to Settings
   onTabChange?: (tab: string) => void
 }
@@ -81,6 +84,43 @@ function StartCommand({ spec, setSpec }: { spec: AppSpec; setSpec: (s: AppSpec) 
   )
 }
 
+// ExtraPorts edits the ports beside the main HTTP port, such as gRPC or metrics.
+function ExtraPorts({ spec, setSpec, canWrite }: { spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean }) {
+  const ports = spec.ports ?? []
+  const update = (i: number, p: AppPort) => setSpec({ ...spec, ports: ports.map((x, j) => (j === i ? p : x)) })
+  return (
+    <div className="grid gap-2">
+      <Label>Extra ports</Label>
+      <p className="text-muted-foreground text-xs">
+        Other apps reach these on the same number. Public routes and the health check use the HTTP port.
+      </p>
+      {ports.map((p, i) => (
+        <div key={i} className="flex items-center gap-2">
+          <Input aria-label="Port name" className="font-mono text-xs" placeholder="grpc" value={p.name}
+            onChange={(e) => update(i, { ...p, name: e.target.value })} />
+          <Input aria-label="Port number" type="number" className="w-28" placeholder="9090" value={p.port || ""}
+            onChange={(e) => update(i, { ...p, port: Number(e.target.value) })} />
+          <Select value={p.protocol} onValueChange={(v) => update(i, { ...p, protocol: v as AppPort["protocol"] })} disabled={!canWrite}>
+            <SelectTrigger aria-label="Protocol" className="w-24"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="TCP">TCP</SelectItem>
+              <SelectItem value="UDP">UDP</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button variant="ghost" size="icon" aria-label={`Remove port ${p.name}`}
+            onClick={() => setSpec({ ...spec, ports: ports.filter((_, j) => j !== i) })}><Trash2 /></Button>
+        </div>
+      ))}
+      {canWrite && (
+        <Button variant="outline" size="sm" className="justify-self-start"
+          onClick={() => setSpec({ ...spec, ports: [...ports, { name: "", port: 0, protocol: "TCP" }] })}>
+          <Plus />Add port
+        </Button>
+      )}
+    </div>
+  )
+}
+
 function SettingsTab({ spec, setSpec, canWrite, source }: { spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean; source?: App["source"] }) {
   const autoscale = spec.instances.min !== spec.instances.max
   return (
@@ -99,7 +139,7 @@ function SettingsTab({ spec, setSpec, canWrite, source }: { spec: AppSpec; setSp
       <StartCommand spec={spec} setSpec={setSpec} />
       <div className="grid grid-cols-2 gap-4">
         <div className="grid gap-2">
-          <Label htmlFor="port">Port</Label>
+          <Label htmlFor="port">HTTP port</Label>
           <Input id="port" type="number" value={spec.port} onChange={(e) => setSpec({ ...spec, port: Number(e.target.value) })} />
         </div>
         <div className="grid gap-2">
@@ -114,6 +154,7 @@ function SettingsTab({ spec, setSpec, canWrite, source }: { spec: AppSpec; setSp
           </Select>
         </div>
       </div>
+      <ExtraPorts spec={spec} setSpec={setSpec} canWrite={canWrite} />
       <div className="grid gap-2">
       <div className="grid grid-cols-2 gap-4">
         <div className="grid gap-2">
@@ -143,6 +184,28 @@ function normalizePath(p: string) {
   return "/" + p.split("/").filter(Boolean).join("/")
 }
 
+// PortPicker chooses which port serves a route. It only shows when the app has extra TCP ports.
+function PortPicker({ spec, ports, value, onChange, disabled }: {
+  spec: AppSpec; ports: AppPort[]; value: string; onChange: (v: string) => void; disabled?: boolean
+}) {
+  const missing = value !== "" && !ports.some((p) => p.name === value)
+  if (ports.length === 0 && !missing) return null
+  return (
+    <label className="flex items-center gap-2 text-xs">
+      <span className="text-muted-foreground">Sends to port</span>
+      <Select value={value || "http"} onValueChange={(v) => onChange(v === "http" ? "" : v)} disabled={disabled}>
+        <SelectTrigger aria-label="Port" size="sm" className="h-7 w-auto font-mono text-xs"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="http">http ({spec.port})</SelectItem>
+          {ports.map((p) => <SelectItem key={p.name} value={p.name}>{p.name} ({p.port})</SelectItem>)}
+          {missing && <SelectItem value={value}>{value} (removed)</SelectItem>}
+        </SelectContent>
+      </Select>
+      {missing && <span className="text-destructive">This port no longer exists. Choose another.</span>}
+    </label>
+  )
+}
+
 function RoutesTab({ spec, setSpec, env, app, canWrite }: {
   spec: AppSpec; setSpec: (s: AppSpec) => void; env: Environment; app: App; canWrite: boolean
 }) {
@@ -150,12 +213,14 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
   const [domain, setDomain] = useState(env.defaultDomain)
   const [path, setPath] = useState("/")
   const [strip, setStrip] = useState(false)
+  const [port, setPort] = useState("")
   const clean = normalizePath(path)
+  const tcpPorts = (spec.ports ?? []).filter((p) => p.protocol === "TCP" && p.name.trim())
   const host = `${label.trim().toLowerCase()}.${domain}`
   const sample = clean === "/" ? "/cart" : `${clean}/cart`
   function add(e: FormEvent) {
     e.preventDefault()
-    const route = { host, path: clean, stripPrefix: clean !== "/" && strip }
+    const route: Route = { host, path: clean, stripPrefix: clean !== "/" && strip, ...(port ? { port } : {}) }
     if (spec.routes.some((r) => r.host === route.host && r.path === route.path)) {
       toast.error(`${routeURL(route)} is already listed`)
       return
@@ -163,6 +228,7 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
     setSpec({ ...spec, routes: [...spec.routes, route] })
     setPath("/")
     setStrip(false)
+    setPort("")
   }
   function update(i: number, r: Route) {
     setSpec({ ...spec, routes: spec.routes.map((x, j) => (j === i ? r : x)) })
@@ -184,6 +250,8 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
                 onClick={() => setSpec({ ...spec, routes: spec.routes.filter((_, j) => j !== i) })}><X /></Button>
             )}
           </div>
+          <PortPicker spec={spec} ports={tcpPorts} value={r.port ?? ""} disabled={!canWrite}
+            onChange={(v) => update(i, { ...r, port: v || undefined })} />
           {r.path !== "/" && (
             <label className="flex items-center gap-2 text-xs">
               <Switch checked={!!r.stripPrefix} disabled={!canWrite} onCheckedChange={(v) => update(i, { ...r, stripPrefix: v })} aria-label={`Remove ${r.path} before it reaches the app`} />
@@ -214,6 +282,7 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
               </span>
             </label>
           )}
+          <PortPicker spec={spec} ports={tcpPorts} value={port} onChange={setPort} />
           <div className="pt-1"><Button type="submit" variant="outline" size="sm">Add route</Button></div>
         </form>
       )}
@@ -675,6 +744,12 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
     onError: (e) => toast.error(e.message),
   })
 
+  const restart = useMutation({
+    mutationFn: () => api.post<{ status: string }>(`${base}/restart`),
+    onSuccess: () => { toast.success("Restarting: new instances replace the old ones one by one"); onChanged(); void deployments.refetch() },
+    onError: (e) => toast.error(e.message),
+  })
+
   const all = deployments.data ?? []
   const active = all.find((d) => d.status === "applied" && d.appRevision === app.deployedRevision)
   const inFlight = all.filter((d) => d.status === "pending" && (!active || d.createdAt > active.createdAt))
@@ -699,6 +774,12 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
         meta={<>{timeAgo(d.createdAt)}{d.triggeredByEmail ? ` by ${d.triggeredByEmail}` : ""} · revision {d.appRevision}</>}
         actions={<>
           {isActive && canLogs && <Button variant="outline" size="sm" onClick={onViewLogs}>View logs</Button>}
+          {isActive && canDeploy && (
+            <Button variant="outline" size="sm" disabled={restart.isPending} onClick={() => restart.mutate()}
+              title="Replace the running instances with fresh ones, keeping this revision">
+              <RefreshCw className={cn(restart.isPending && "animate-spin")} />Redeploy
+            </Button>
+          )}
           <DeployMenu items={menu} />
         </>}>
         {d.error && <p className="text-destructive border-t px-4 py-3 text-xs break-words">{d.error}</p>}
@@ -888,6 +969,10 @@ function specKey(s: AppSpec) {
 function specProblem(s: AppSpec): string | null {
   if (!s.image.trim()) return "enter an image"
   if (!Number.isInteger(s.port) || s.port < 1 || s.port > 65535) return "the port must be between 1 and 65535"
+  for (const p of s.ports ?? []) {
+    if (!p.name.trim()) return "name every extra port"
+    if (!Number.isInteger(p.port) || p.port < 1 || p.port > 65535) return `port ${p.name} must be between 1 and 65535`
+  }
   const { min, max } = s.instances
   if (!Number.isInteger(min) || !Number.isInteger(max) || min < 1 || max > 50 || min > max)
     return "instances must be between 1 and 50, with the minimum no higher than the maximum"
@@ -960,7 +1045,7 @@ function useAutosave(base: string, app: App, onChanged: () => void) {
   return { spec, setSpec, status }
 }
 
-export function AppInspector({ me, projectId, env, app, onClose, onChanged, references = [], tab, onTabChange }: Props) {
+export function AppInspector({ me, projectId, env, app, onClose, onChanged, references = [], appNames = [], tab, onTabChange }: Props) {
   const base = `/projects/${projectId}/environments/${env.id}/apps/${app.id}`
   const canWrite = can(me, "app:write", projectId)
   const canSecrets = can(me, "secret:write", projectId)
@@ -1005,6 +1090,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
                 ["variables", "Variables", true],
                 ["urls", "Networking", true],
                 ["logs", "Logs", canLogs],
+                ["security", "Security", true],
                 ["settings", "Settings", true],
               ].filter(([, , show]) => show).map(([value, label]) => (
                 <TabsTrigger key={value as string} value={value as string}
@@ -1027,8 +1113,18 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
             </TabsContent>
             {app.fromRepo && <TabsContent value="builds"><BuildsTab base={base} canBuild={can(me, "app:deploy", projectId)} /></TabsContent>}
             <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
-            <TabsContent value="urls"><div className="grid gap-6"><RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} /><DomainsSection base={base} canEdit={can(me, "domain:custom", projectId)} /></div></TabsContent>
+            <TabsContent value="urls">
+              <div className="grid gap-6">
+                <RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} />
+                <DomainsSection base={base} canEdit={can(me, "domain:custom", projectId)} />
+                <NetworkPolicies base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}
+                  canEdit={can(me, "app:network_policies", projectId)} />
+              </div>
+            </TabsContent>
             <TabsContent value="logs"><LogsTab base={base} /></TabsContent>
+            <TabsContent value="security">
+              <SecurityTab base={base} spec={app.spec} onChanged={onChanged} canSecurity={can(me, "app:security", projectId)} />
+            </TabsContent>
             <TabsContent value="settings" className="grid gap-6">
               {app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
               <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} />

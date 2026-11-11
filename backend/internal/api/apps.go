@@ -190,23 +190,6 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 	if err != nil {
 		return store.Bundle{}, err
 	}
-	connections, err := q.ListConnections(ctx, env.ID)
-	if err != nil {
-		return store.Bundle{}, err
-	}
-	deployed := map[uuid.UUID]bool{}
-	for _, row := range rows {
-		deployed[row.ID] = true
-	}
-	targets, sources := map[uuid.UUID][]string{}, map[uuid.UUID][]string{}
-	for _, c := range connections {
-		// Added connections wait for a deploy of the whole Environment. Removing ones stay
-		// open until then.
-		if c.State != "added" && deployed[c.FromAppID] && deployed[c.ToAppID] {
-			targets[c.FromAppID] = append(targets[c.FromAppID], c.ToName)
-			sources[c.ToAppID] = append(sources[c.ToAppID], c.FromName)
-		}
-	}
 	apps := make([]render.App, 0, len(rows))
 	for _, row := range rows {
 		var spec render.AppSpec
@@ -217,10 +200,12 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 		if err := json.Unmarshal(row.Secrets, &secrets); err != nil {
 			return store.Bundle{}, err
 		}
-		a := render.App{ID: row.ID.String(), Name: row.Name, Spec: spec, Image: spec.Image,
-			ConnectsTo: targets[row.ID], AllowFrom: sources[row.ID]}
+		a := render.App{ID: row.ID.String(), Name: row.Name, Spec: spec, Image: spec.Image}
 		if row.ResolvedImage != nil {
 			a.Image = *row.ResolvedImage
+		}
+		if row.RestartedAt != nil {
+			a.RestartedAt = row.RestartedAt.UTC().Format(time.RFC3339)
 		}
 		for _, sec := range secrets {
 			a.Secrets = append(a.Secrets, render.Secret{ID: sec.ID, Name: sec.Name, Version: sec.Version})
@@ -251,9 +236,13 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 	if err != nil {
 		return store.Bundle{}, err
 	}
+	destinations, err := destinationCIDRs(ctx, q, apps)
+	if err != nil {
+		return store.Bundle{}, err
+	}
 	payload, err := render.EnvironmentBundle(render.Environment{
 		ID: env.ID.String(), Project: project.Slug, Name: env.Name, Namespace: env.Namespace, GatewayFrom: cluster.GatewayNamespace,
-		RegistryKey: "registry:" + env.ClusterID.String(),
+		RegistryKey: "registry:" + env.ClusterID.String(), Destinations: destinations,
 	}, apps, env.ClusterID.String(), revision)
 	var refErr *render.RefError
 	if errors.As(err, &refErr) {
@@ -331,12 +320,12 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	connections, err := s.q.ListConnections(ctx, env.ID)
+	links, err := s.environmentLinks(ctx, env, rows)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	links, err := s.q.EnvironmentRepoApps(ctx, env.ID)
+	repoApps, err := s.q.EnvironmentRepoApps(ctx, env.ID)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -365,7 +354,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	for _, n := range names {
 		secretNames[n.AppID.String()] = append(secretNames[n.AppID.String()], n.Name)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": links, "repoSources": sources, "secretNames": secretNames, "connections": connections, "positions": json.RawMessage(positions)})
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": repoApps, "repoSources": sources, "secretNames": secretNames, "links": links, "positions": json.RawMessage(positions)})
 }
 
 func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {
@@ -441,6 +430,9 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 			}
 			req.Spec.Image = reg.Host + "/building/" + req.Name + ":first-build"
 		}
+		// New apps start locked down. Security and network settings have their own permissions.
+		req.Spec.Security = render.SecuritySpec{}
+		req.Spec.Network = render.NetworkSpec{}
 		if err := s.checkSpec(ctx, q, env, uuid.Nil, &req.Spec); err != nil {
 			return err
 		}
@@ -497,6 +489,12 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		// Security and network settings change only through their own routes and permissions.
+		latest, err := latestSpec(ctx, q, id, app.LatestRevision)
+		if err != nil {
+			return err
+		}
+		req.Spec.Security, req.Spec.Network = latest.Security, latest.Network
 		if err := s.checkSpec(ctx, q, env, id, &req.Spec); err != nil {
 			return err
 		}

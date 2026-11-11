@@ -18,8 +18,10 @@ type Instances struct {
 
 // AppSpec is what the canvas edits and what each revision stores.
 type AppSpec struct {
-	Image     string            `json:"image"`
-	Port      int32             `json:"port"`
+	Image string `json:"image"`
+	Port  int32  `json:"port"`
+	// Ports are extra ports beside Port, the main HTTP port.
+	Ports     []AppPort         `json:"ports,omitempty"`
 	Instances Instances         `json:"instances"`
 	Size      string            `json:"size"`
 	Variables map[string]string `json:"variables"`
@@ -28,6 +30,10 @@ type AppSpec struct {
 	HealthCheck string  `json:"healthCheck"`
 	// Command replaces the image's entrypoint and arguments when set, in exec form.
 	Command []string `json:"command,omitempty"`
+	// Security is the workload security settings, changed only with app:security.
+	Security SecuritySpec `json:"security"`
+	// Network is the network policy settings, changed only with app:network_policies.
+	Network NetworkSpec `json:"network"`
 }
 
 // Route sends requests for a host, under a path, to the app. Path is a prefix that
@@ -38,6 +44,8 @@ type Route struct {
 	// StripPrefix removes Path before the request reaches the app, so /api/users
 	// arrives as /users. The original prefix is sent in X-Forwarded-Prefix.
 	StripPrefix bool `json:"stripPrefix,omitempty"`
+	// Port is the name of the extra TCP port that serves the route. Empty is the HTTP port.
+	Port string `json:"port,omitempty"`
 }
 
 // Key identifies the host and path a route claims.
@@ -102,10 +110,12 @@ func ValidSecretName(name string) error {
 	return nil
 }
 
-var sizes = map[string]struct{ cpu, memory, cpuLimit, memoryLimit string }{
-	"small":  {"100m", "128Mi", "500m", "256Mi"},
-	"medium": {"250m", "256Mi", "1", "512Mi"},
-	"large":  {"500m", "512Mi", "2", "1Gi"},
+// Apps get a CPU request and no CPU limit, so they can use idle CPU without throttling.
+// Memory is guaranteed: the request equals the limit, so nodes are never overcommitted on it.
+var sizes = map[string]struct{ cpu, memory string }{
+	"small":  {"100m", "256Mi"},
+	"medium": {"250m", "512Mi"},
+	"large":  {"500m", "1Gi"},
 }
 
 // Normalize fills in defaults so that every stored spec is complete.
@@ -135,7 +145,15 @@ func (s *AppSpec) Normalize() {
 		if s.Routes[i].Path == "/" {
 			s.Routes[i].StripPrefix = false // Nothing to strip
 		}
+		if p := strings.ToLower(strings.TrimSpace(s.Routes[i].Port)); p == "http" {
+			s.Routes[i].Port = ""
+		} else {
+			s.Routes[i].Port = p
+		}
 	}
+	s.Ports = normalizePorts(s.Ports)
+	s.Security.normalize()
+	s.Network.normalize()
 }
 
 // Validate checks a normalized spec. domains are the base domains of the app's cluster.
@@ -158,6 +176,9 @@ func (s *AppSpec) Validate(domains []string) error {
 	}
 	if s.Port < 1 || s.Port > 65535 {
 		return errors.New("the port must be between 1 and 65535")
+	}
+	if err := validatePorts(s.Port, s.Ports); err != nil {
+		return err
 	}
 	if s.Instances.Min < 1 || s.Instances.Max > 50 || s.Instances.Min > s.Instances.Max {
 		return errors.New("instances must be between 1 and 50, with the minimum no higher than the maximum")
@@ -188,11 +209,17 @@ func (s *AppSpec) Validate(domains []string) error {
 		if !hostMatchesDomain(r.Host, domains) {
 			return fmt.Errorf("%s must be one name under a base domain, such as my-app.%s", r.Host, firstOr(domains, "apps.example.com"))
 		}
+		if r.Port != "" && !s.hasTCPPort(r.Port) {
+			return fmt.Errorf("%s points to port %q, which isn't one of the app's TCP ports", r.URL(), r.Port)
+		}
 		if len(r.Path) > 256 || !pathPattern.MatchString(r.Path) {
 			return fmt.Errorf("%q isn't a valid path. Use something like /api", r.Path)
 		}
 	}
-	return nil
+	if err := s.Security.validate(); err != nil {
+		return err
+	}
+	return s.Network.validate()
 }
 
 // A wildcard listener matches exactly one label under the base domain.

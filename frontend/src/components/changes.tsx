@@ -1,5 +1,6 @@
+import { createPortal } from "react-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Box, Braces, Check, ChevronDown, CircleAlert, KeyRound, Link2, MoreVertical, Settings2, Undo2, X } from "lucide-react"
+import { Box, Braces, Check, ChevronDown, CircleAlert, KeyRound, MoreVertical, Settings2, Undo2, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
@@ -8,12 +9,12 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
-import { api, type Connection, type DeployRequest, type Me } from "@/lib/api"
+import { api, type DeployRequest, type Me } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 export type ChangeItem = { key: string; kind: "variable" | "secret" | "setting"; op: "add" | "change" | "remove"; name: string; from: string; to: string }
 export type AppChanges = { appId: string; name: string; new: boolean; items: ChangeItem[] }
-export type Changes = { apps: AppChanges[]; connections: Connection[] }
+export type Changes = { apps: AppChanges[] }
 type Requests = { requests: DeployRequest[]; requested: boolean; requireApproval: boolean; allowSelfApproval: boolean }
 
 // useChanges follows the app list: whenever apps refresh, so does the list of changes.
@@ -26,10 +27,10 @@ export function useChanges(base: string | undefined, appsUpdatedAt: number) {
   })
 }
 
-// countChanges counts what the bar reports: each item, each new app, and each connection.
+// countChanges counts what the bar reports: each item and each new app.
 export function countChanges(c: Changes | undefined): { total: number; byApp: Record<string, number> } {
   const byApp: Record<string, number> = {}
-  let total = c?.connections.length ?? 0
+  let total = 0
   for (const a of c?.apps ?? []) {
     const n = Math.max(a.items.length, 1)
     byApp[a.appId] = n
@@ -53,7 +54,8 @@ function useDeploy(base: string, onDone: () => unknown) {
 }
 
 // ChangesBar floats over the canvas while there are changes that aren't live.
-export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval, requested, onDetails, onChanged }: {
+export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval, requested, onDetails, onChanged, hidden }: {
+  hidden?: boolean // While a dialog is open, so the bar doesn't float over it
   base: string
   changes: Changes | undefined
   canDeploy: boolean
@@ -68,7 +70,6 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
   const discardAll = useMutation({
     mutationFn: async () => {
       for (const a of changes?.apps ?? []) if (!a.new) await api.post(`${base}/apps/${a.appId}/discard`)
-      for (const c of changes?.connections ?? []) if (c.state === "added") await api.delete(`${base}/connections/${c.id}`)
     },
     onSuccess: () => { toast.success("Discarded"); onChanged() },
     onError: (e) => { toast.error(e.message); onChanged() },
@@ -87,11 +88,12 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
     return () => window.removeEventListener("keydown", onKey)
   }, [canDeploy, total, requested, deploy])
 
-  if (total === 0) return null
+  if (total === 0 || hidden) return null
   const hasNew = changes?.apps.some((a) => a.new)
-  return (
+  // Rendered into the body and above the app panel (z-50), so it stays reachable while an app is open.
+  return createPortal(
     <div role="region" aria-label="Changes to apply"
-      className="bg-card/95 animate-in fade-in slide-in-from-top-2 absolute top-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-violet-500/40 py-1.5 pr-1.5 pl-4 shadow-lg backdrop-blur">
+      className="bg-card/95 animate-in fade-in slide-in-from-top-2 fixed top-3 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-xl border border-violet-500/40 py-1.5 pr-1.5 pl-4 shadow-lg backdrop-blur">
       <span className="text-sm font-medium whitespace-nowrap text-violet-600 dark:text-violet-400">Apply {plural(total, "change")}</span>
       <Button variant="outline" size="sm" onClick={onDetails}>Details</Button>
       {canDeploy && (
@@ -108,7 +110,7 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" className="size-8" aria-label="More change actions"><MoreVertical /></Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
+          <DropdownMenuContent align="end" className="z-[70]">
             <DropdownMenuItem variant="destructive" disabled={discardAll.isPending} onSelect={() => discardAll.mutate()}>
               <Undo2 /> Discard all changes
             </DropdownMenuItem>
@@ -116,7 +118,8 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -225,12 +228,7 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
     onSuccess: refresh,
     onError: (e) => { toast.error(e.message); return refresh() },
   })
-  const removeConnection = useMutation({
-    mutationFn: (id: string) => api.delete(`${base}/connections/${id}`),
-    onSuccess: onChanged,
-    onError: (e) => toast.error(e.message),
-  })
-  const redeploy = [...new Set([...(changes?.apps ?? []).map((a) => a.name), ...(changes?.connections ?? []).map((c) => c.fromName)])]
+  const redeploy = [...new Set((changes?.apps ?? []).map((a) => a.name))]
   const initials = (me.user.displayName || me.user.email).slice(0, 2).toUpperCase()
 
   return (
@@ -253,25 +251,6 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
           {deploy.error && <Alert variant="destructive"><AlertDescription>{deploy.error.message}</AlertDescription></Alert>}
           {total === 0 && <p className="text-muted-foreground text-sm">Everything is live.</p>}
           {changes?.apps.map((a) => <AppSection key={a.appId} base={base} app={a} canWrite={canWrite} onChanged={onChanged} />)}
-          {!!changes?.connections.length && (
-            <section className="rounded-lg border">
-              <header className="flex items-center gap-2 px-3 py-2.5 text-sm">
-                <Link2 className="text-muted-foreground size-4" /> <span className="font-medium">Connections</span>
-              </header>
-              <div className="border-t px-3 py-2">
-                {changes.connections.map((c) => (
-                  <div key={c.id} className="flex items-center gap-2 py-1 text-sm">
-                    <span className={c.state === "added" ? opStyle.add.text : opStyle.remove.text}>{c.state === "added" ? "+" : "−"}</span>
-                    <span className="min-w-0 flex-1 truncate">{c.fromName} {c.state === "added" ? "can call" : "can no longer call"} {c.toName}</span>
-                    {canWrite && c.state === "added" && (
-                      <Button variant="ghost" size="icon" className="size-7" aria-label={`Discard connection from ${c.fromName} to ${c.toName}`}
-                        disabled={removeConnection.isPending} onClick={() => removeConnection.mutate(c.id)}><X /></Button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
           {!!requests?.requests.length && (
             <section className="grid gap-2">
               <h3 className="text-sm font-medium">Waiting for approval</h3>
