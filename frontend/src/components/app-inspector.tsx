@@ -1068,7 +1068,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
         className="flex flex-col gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-none data-[side=right]:md:w-[60vw] data-[side=right]:md:min-w-[36rem]"
         onInteractOutside={(e) => e.preventDefault()}>
         <Tabs value={currentTab} onValueChange={setTab} className="min-h-0 flex-1 gap-0">
-          <div className="px-6 pt-6 sm:px-8 sm:pt-8">
+          <div className="px-6 pt-16 sm:px-8">{/* Room for the floating Apply bar */}
             <SheetHeader className="flex-row items-center gap-4 p-0">
               <span className="bg-muted flex size-11 shrink-0 items-center justify-center rounded-xl border">
                 {app.fromRepo ? <GitBranch className="size-5" /> : <Package className="size-5" />}

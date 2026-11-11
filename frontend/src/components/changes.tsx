@@ -22,7 +22,8 @@ export function useChanges(base: string | undefined, appsUpdatedAt: number) {
   return useQuery({
     queryKey: ["changes", base, appsUpdatedAt],
     enabled: !!base,
-    queryFn: () => api.get<Changes>(`${base}/changes`),
+    // Older backends sent null for an app without visible differences.
+    queryFn: () => api.get<Changes>(`${base}/changes`).then((c) => ({ apps: (c.apps ?? []).map((a) => ({ ...a, items: a.items ?? [] })) })),
     placeholderData: (prev) => prev,
   })
 }

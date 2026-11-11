@@ -50,7 +50,7 @@ func (r *PolicyRule) UnmarshalJSON(data []byte) error {
 const (
 	PeerApp         = "app"         // An app in the same environment, by name
 	PeerSelector    = "selector"    // Pods and namespaces by labels
-	PeerCIDR        = "cidr"        // An IP block, with exceptions
+	PeerCIDR        = "cidr"        // An IP block, with exceptions. Only read from older revisions; apps can't add one
 	PeerDestination = "destination" // A named destination kept by an admin
 )
 

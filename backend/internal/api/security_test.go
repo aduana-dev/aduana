@@ -1,6 +1,7 @@
 package api
 
 import (
+	"strings"
 	"testing"
 
 	"aduana/backend/internal/render"
@@ -19,8 +20,9 @@ func TestSecurityAndNetworkHaveTheirOwnPermissions(t *testing.T) {
 	if r := dev.do("PUT", path+"/security", render.SecuritySpec{ReadOnlyRootFilesystem: true}); r.Status != 403 {
 		t.Fatalf("developer changed security: %d", r.Status)
 	}
-	dev.must(204, "PUT", path+"/network", render.NetworkSpec{EgressRestricted: true, Egress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerCIDR, CIDR: "10.0.0.0/8", Ports: []render.PolicyPort{{Protocol: "TCP", Port: 5432}}}}}}})
-	dev.must(400, "PUT", path+"/network", render.NetworkSpec{EgressRestricted: true, Egress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerCIDR, CIDR: "nope"}}}}})
+	dev.must(204, "PUT", path+"/network", render.NetworkSpec{EgressRestricted: true, Egress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerSelector, PodSelector: &render.LabelSelector{MatchLabels: map[string]string{"tier": "db"}}, Ports: []render.PolicyPort{{Protocol: "TCP", Port: 5432}}}}}}})
+	// IP blocks are only for admins, through named destinations.
+	dev.must(400, "PUT", path+"/network", render.NetworkSpec{EgressRestricted: true, Egress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerCIDR, CIDR: "10.0.0.0/8"}}}}})
 
 	// app:write can't change security through the whole spec.
 	dev.must(204, "PUT", path, updateAppRequest{Spec: render.AppSpec{Image: "nginx:1", Security: render.SecuritySpec{ReadOnlyRootFilesystem: true}}})
@@ -38,7 +40,7 @@ func TestSecurityAndNetworkHaveTheirOwnPermissions(t *testing.T) {
 		t.Fatalf("items: %+v", keys)
 	}
 	// The network setting survived the developer's whole-spec update and the admin's security update.
-	if keys["setting:network"].To != "egress restricted, out: 10.0.0.0/8 on 5432/TCP" {
+	if !strings.HasPrefix(keys["setting:network"].To, "egress restricted, out: selector") || !strings.HasSuffix(keys["setting:network"].To, "on 5432/TCP") {
 		t.Fatalf("network: %+v", keys["setting:network"])
 	}
 

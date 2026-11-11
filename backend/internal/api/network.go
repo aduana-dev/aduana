@@ -209,8 +209,19 @@ func destinationCIDRs(ctx context.Context, q *store.Queries, apps []render.App) 
 	return out, nil
 }
 
-// checkNetworkRefs makes sure the apps and destinations a spec's rules name exist.
+// checkNetworkRefs makes sure the apps and destinations a spec's rules name exist. Apps
+// can't list raw IP blocks: addresses outside the cluster come from the destinations an
+// admin keeps.
 func checkNetworkRefs(ctx context.Context, q *store.Queries, env store.Environment, self string, n render.NetworkSpec) error {
+	for _, rules := range [][]render.PolicyRule{n.Ingress, n.Egress} {
+		for _, r := range rules {
+			for _, p := range r.Peers {
+				if p.Kind == render.PeerCIDR {
+					return badRequest("IP blocks can't be set on an app. Pick a named destination, or ask an admin to add one")
+				}
+			}
+		}
+	}
 	if names := n.Apps(); len(names) > 0 {
 		rows, err := q.EnvironmentApps(ctx, env.ID)
 		if err != nil {

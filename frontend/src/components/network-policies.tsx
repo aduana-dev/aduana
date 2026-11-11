@@ -17,7 +17,6 @@ const emptyNetwork: NetworkSpec = { ingress: [], egressRestricted: false, egress
 const peerKinds: { value: PeerKind; label: string }[] = [
   { value: "app", label: "App in this environment" },
   { value: "destination", label: "Named destination" },
-  { value: "cidr", label: "IP block (CIDR)" },
   { value: "selector", label: "Label selector" },
 ]
 
@@ -117,8 +116,6 @@ function ParsedInput<T>({ value, format, parse, onChange, onProblem, ...props }:
   )
 }
 
-const parseList = (t: string) => t.split(",").map((x) => x.trim()).filter(Boolean)
-const formatList = (l: string[] | undefined) => (l ?? []).join(", ")
 
 type NamespaceScope = "same" | "all" | "match"
 
@@ -135,6 +132,18 @@ interface Ctx {
 
 function PeerEditor({ peer, onChange, onRemove, ctx }: { peer: Peer; onChange: (p: Peer) => void; onRemove: () => void; ctx: Ctx }) {
   const scope = scopeOf(peer)
+  // IP blocks from older settings. Apps can't set them any more; addresses come from named destinations.
+  if (peer.kind === "cidr") {
+    return (
+      <div className="border-destructive/40 flex items-center gap-2 rounded-md border bg-muted/30 p-3 text-xs">
+        <span className="min-w-0 flex-1">
+          <span className="font-mono">{peer.cidr}{peer.except?.length ? ` except ${peer.except.join(", ")}` : ""}</span>
+          <span className="text-destructive block">IP blocks can't be set on apps any more. Remove it and pick a named destination, or ask an admin to add one.</span>
+        </span>
+        <Button variant="ghost" size="icon" className="size-8 shrink-0" aria-label="Remove IP block" onClick={onRemove}><Trash2 /></Button>
+      </div>
+    )
+  }
   return (
     <div className="grid gap-2 rounded-md border bg-muted/30 p-3">
       <div className="flex items-center gap-2">
@@ -161,10 +170,6 @@ function PeerEditor({ peer, onChange, onRemove, ctx }: { peer: Peer; onChange: (
             </SelectContent>
           </Select>
         )}
-        {peer.kind === "cidr" && (
-          <Input aria-label="CIDR" className="min-w-0 flex-1 font-mono text-xs" placeholder="10.0.0.0/8" value={peer.cidr ?? ""}
-            onChange={(e) => onChange({ ...peer, cidr: e.target.value })} />
-        )}
         {peer.kind === "selector" && <span className="flex-1" />}
         <div className="w-44 shrink-0">
           <ParsedInput aria-label="Ports" className="font-mono text-xs" placeholder="All ports"
@@ -174,14 +179,6 @@ function PeerEditor({ peer, onChange, onRemove, ctx }: { peer: Peer; onChange: (
         </div>
         <Button variant="ghost" size="icon" className="size-8 shrink-0" aria-label="Remove peer" onClick={onRemove}><Trash2 /></Button>
       </div>
-      {peer.kind === "cidr" && (
-        <label className="flex items-center gap-2 text-xs">
-          <span className="text-muted-foreground w-16 shrink-0">Except</span>
-          <ParsedInput aria-label="Except" className="font-mono text-xs" placeholder="10.1.0.0/16, 10.2.0.0/16 (optional)"
-            value={peer.except ?? []} format={formatList} parse={parseList} onProblem={ctx.onProblem}
-            onChange={(except) => onChange({ ...peer, except: except.length ? except : undefined })} />
-        </label>
-      )}
       {peer.kind === "selector" && (
         <>
           <label className="flex items-center gap-2 text-xs">
@@ -271,7 +268,7 @@ function incompleteRule(n: NetworkSpec): string | null {
       for (const p of r.peers) {
         if (p.kind === "app" && !p.app) return `choose an app in ${dir} rule ${i + 1}`
         if (p.kind === "destination" && !p.destination) return `choose a destination in ${dir} rule ${i + 1}`
-        if (p.kind === "cidr" && !p.cidr?.trim()) return `enter a CIDR in ${dir} rule ${i + 1}`
+        if (p.kind === "cidr") return `replace the IP block in ${dir} rule ${i + 1} with a named destination`
       }
     }
   }

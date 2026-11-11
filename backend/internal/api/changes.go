@@ -112,7 +112,7 @@ func loadRevision(ctx context.Context, q *store.Queries, appID uuid.UUID, number
 // diffRevisions lists what changes going from the deployed state to the latest one.
 // Secret values are never included, only whether one was added, replaced, or removed.
 func diffRevisions(from, to revisionState) []changeItem {
-	var items []changeItem
+	items := []changeItem{} // Never null: the canvas reads its length
 	for _, f := range settingFields {
 		a, b := f.get(from.spec), f.get(to.spec)
 		if !sameSetting(a, b) {
