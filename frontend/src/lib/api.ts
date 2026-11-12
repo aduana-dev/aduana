@@ -189,6 +189,7 @@ export interface Environment {
   id: string
   projectId: string
   name: string
+  namespace: string // The Kubernetes namespace its apps run in
   domains: string[]
   defaultDomain: string
   connected: boolean
@@ -213,18 +214,63 @@ export interface AppPort {
   protocol: "TCP" | "UDP"
 }
 
+// HealthSpec is an app's readiness check. It never restarts an instance; it only
+// decides whether the instance receives traffic.
+export interface HealthSpec {
+  type?: "http" | "tcp" | "exec"
+  path?: string
+  port?: number
+  command?: string[]
+  initialDelaySeconds?: number
+  periodSeconds?: number
+  timeoutSeconds?: number
+  failureThreshold?: number
+}
+
+// Instance is one running copy (pod) of an app. outdated means it still runs a previous
+// revision and the current rollout will replace it.
+export interface Instance {
+  name: string
+  state: "ready" | "starting" | "failed" | "terminating"
+  outdated: boolean
+  restarts: number
+  message: string
+}
+
 export interface AppSpec {
   image: string
   port: number
   ports?: AppPort[]
   instances: { min: number; max: number }
   command?: string[]
-  size: "small" | "medium" | "large"
+  resources: Resources
   variables: Record<string, string>
   routes: Route[]
-  healthCheck: string
+  health?: HealthSpec
   security?: SecuritySpec
   network?: NetworkSpec
+}
+
+// Resources is what each instance gets: a CPU request with no limit, and guaranteed memory.
+// Values are the Kubernetes quantities in cpuSteps and memorySteps.
+export interface Resources {
+  cpu: string
+  memory: string
+}
+
+export const cpuSteps = ["50m", "100m", "250m", "500m", "1", "1500m", "2", "2500m", "3", "4"]
+export const memorySteps = ["64Mi", "128Mi", "256Mi", "512Mi", "1Gi", "1536Mi", "2Gi", "2560Mi", "3Gi", "4Gi", "6Gi", "8Gi"]
+export const defaultResources: Resources = { cpu: "100m", memory: "256Mi" }
+
+// cpuLabel and memoryLabel show a quantity the way people read it: 1.5 CPU, 1.5 GiB.
+export function cpuLabel(q: string) {
+  const cores = q.endsWith("m") ? Number(q.slice(0, -1)) / 1000 : Number(q)
+  return cores < 1 ? `${q}` : `${cores} CPU`
+}
+export function memoryLabel(q: string) {
+  if (q.endsWith("Gi")) return `${q.slice(0, -2)} GiB`
+  const mi = Number(q.slice(0, -2))
+  return mi >= 1024 ? `${mi / 1024} GiB` : `${mi} MiB`
 }
 
 // SecuritySpec is an app's workload security. Changing it needs app:security.
@@ -343,7 +389,14 @@ export interface App {
   latestRevision: number
   deployedRevision: number | null
   spec: AppSpec
-  status: { ready: number; desired: number; phase: "healthy" | "progressing" | "degraded"; message: string } | null
+  status: {
+    // updated counts instances already on the latest revision; it trails desired mid-rollout.
+    ready: number; updated: number; desired: number; phase: "healthy" | "progressing" | "degraded"; message: string
+    // Live usage summed over running instances; null when the cluster has no metrics-server.
+    usage: { cpuMillicores: number; cpuRequestedMillicores: number; memoryBytes: number; memoryLimitBytes: number } | null
+    // One per pod. Empty until the cluster's agent reports pods.
+    instances: Instance[]
+  } | null
   deployStatus: "" | "pending" | "applied" | "failed"
   deployError: string
   fromRepo?: boolean

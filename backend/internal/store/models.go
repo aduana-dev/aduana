@@ -369,13 +369,18 @@ type User struct {
 }
 
 type WorkloadStatus struct {
-	AppID      uuid.UUID `json:"appId"`
-	Desired    int32     `json:"desired"`
-	Ready      int32     `json:"ready"`
-	Updated    int32     `json:"updated"`
-	Restarts   int32     `json:"restarts"`
-	Phase      string    `json:"phase"`
-	Reason     string    `json:"reason"`
-	Message    string    `json:"message"`
-	ObservedAt time.Time `json:"observedAt"`
+	AppID                uuid.UUID `json:"appId"`
+	Desired              int32     `json:"desired"`
+	Ready                int32     `json:"ready"`
+	Updated              int32     `json:"updated"`
+	Restarts             int32     `json:"restarts"`
+	Phase                string    `json:"phase"`
+	Reason               string    `json:"reason"`
+	Message              string    `json:"message"`
+	ObservedAt           time.Time `json:"observedAt"`
+	CpuMillicores        *int64    `json:"cpuMillicores"`
+	MemoryBytes          *int64    `json:"memoryBytes"`
+	CpuRequestMillicores int64     `json:"cpuRequestMillicores"`
+	MemoryLimitBytes     int64     `json:"memoryLimitBytes"`
+	Instances            []byte    `json:"instances"`
 }

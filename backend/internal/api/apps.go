@@ -266,10 +266,58 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 }
 
 type appStatus struct {
-	Ready   int32  `json:"ready"`
-	Desired int32  `json:"desired"`
-	Phase   string `json:"phase"`
-	Message string `json:"message"`
+	Ready int32 `json:"ready"`
+	// Updated counts instances already on the latest revision; during a rollout it
+	// trails Desired, which tells the UI which instances are still being replaced.
+	Updated int32     `json:"updated"`
+	Desired int32     `json:"desired"`
+	Phase   string    `json:"phase"`
+	Message string    `json:"message"`
+	Usage   *appUsage `json:"usage"`
+	// Instances lists each pod. It's empty until an agent that reports pods sends status.
+	Instances []instanceView `json:"instances"`
+}
+
+// instanceRecord is one pod as stored in workload_status.instances.
+type instanceRecord struct {
+	Name     string `json:"name"`
+	State    string `json:"state"`
+	Outdated bool   `json:"outdated"`
+	Restarts int32  `json:"restarts"`
+	Reason   string `json:"reason"`
+	Message  string `json:"message"`
+}
+
+// instanceView is one pod as the UI sees it: Kubernetes reasons become plain words.
+type instanceView struct {
+	Name     string `json:"name"`
+	State    string `json:"state"` // ready, starting, failed, terminating
+	Outdated bool   `json:"outdated"`
+	Restarts int32  `json:"restarts"`
+	Message  string `json:"message"`
+}
+
+func instanceViews(raw []byte) []instanceView {
+	var recs []instanceRecord
+	_ = json.Unmarshal(raw, &recs) // Rows written before instances existed hold '[]'.
+	out := make([]instanceView, len(recs))
+	for i, r := range recs {
+		msg := plainStatus(r.Reason, r.Message)
+		if msg == "" {
+			msg = r.Reason // Better a Kubernetes word than no hint at all.
+		}
+		out[i] = instanceView{Name: r.Name, State: r.State, Outdated: r.Outdated, Restarts: r.Restarts, Message: msg}
+	}
+	return out
+}
+
+// appUsage is live usage over all running instances. Requested is the CPU request and
+// Limit the memory limit, both summed, so the UI can show usage as a share.
+type appUsage struct {
+	CPUMillicores    int64 `json:"cpuMillicores"`
+	CPURequested     int64 `json:"cpuRequestedMillicores"`
+	MemoryBytes      int64 `json:"memoryBytes"`
+	MemoryLimitBytes int64 `json:"memoryLimitBytes"`
 }
 
 type appView struct {
@@ -291,7 +339,7 @@ func plainStatus(reason, message string) string {
 	case "CrashLoopBackOff":
 		return "The app keeps crashing on start. Check its logs."
 	case "OOMKilled":
-		return "The app ran out of memory. Try a larger size."
+		return "The app ran out of memory. Give it more memory in its settings."
 	case "CreateContainerConfigError":
 		if strings.Contains(message, "runAsNonRoot") || strings.Contains(message, "non-root") {
 			return "This image runs as root, which isn't allowed here. Use an image that runs as a normal user."
@@ -320,7 +368,12 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		v := appView{ID: a.ID, Name: a.Name, LatestRevision: a.LatestRevision, DeployedRevision: a.DeployedRevision,
 			Spec: normalizedSpec(a.Spec), DeployStatus: a.DeployStatus, DeployError: a.DeployError}
 		if a.Phase != nil {
-			v.Status = &appStatus{Ready: *a.Ready, Desired: *a.Desired, Phase: *a.Phase, Message: plainStatus(*a.Reason, *a.Message)}
+			v.Status = &appStatus{Ready: *a.Ready, Updated: deref(a.Updated), Desired: *a.Desired, Phase: *a.Phase, Message: plainStatus(*a.Reason, *a.Message),
+				Instances: instanceViews(a.Instances)}
+			if a.CpuMillicores != nil && a.MemoryBytes != nil {
+				v.Status.Usage = &appUsage{CPUMillicores: *a.CpuMillicores, MemoryBytes: *a.MemoryBytes,
+					CPURequested: deref(a.CpuRequestMillicores), MemoryLimitBytes: deref(a.MemoryLimitBytes)}
+			}
 		}
 		out[i] = v
 	}
@@ -825,4 +878,12 @@ func normalizedSpec(raw []byte) json.RawMessage {
 		return raw
 	}
 	return out
+}
+
+func deref[T any](p *T) T {
+	var zero T
+	if p == nil {
+		return zero
+	}
+	return *p
 }

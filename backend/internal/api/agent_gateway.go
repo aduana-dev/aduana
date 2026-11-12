@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -365,6 +366,19 @@ func (s *Server) recordApplyResult(ctx context.Context, cluster store.Cluster, r
 	})
 }
 
+// maxInstances caps what one report stores, since the agent's input isn't trusted.
+const maxInstances = 200
+
+// instancesFrom keeps what the agent reported about each pod, bounded in size.
+func instancesFrom(in []*agentv1.Instance) []instanceRecord {
+	out := make([]instanceRecord, 0, min(len(in), maxInstances))
+	for _, i := range in[:min(len(in), maxInstances)] {
+		out = append(out, instanceRecord{Name: truncate(i.Name, 253), State: truncate(i.State, 16), Outdated: i.Outdated,
+			Restarts: i.Restarts, Reason: truncate(i.Reason, 128), Message: truncate(i.Message, 500)})
+	}
+	return out
+}
+
 func (s *Server) recordStatus(ctx context.Context, cluster store.Cluster, update *agentv1.StatusUpdate) error {
 	changed := map[uuid.UUID]bool{}
 	for _, wl := range update.Workloads {
@@ -374,9 +388,16 @@ func (s *Server) recordStatus(ctx context.Context, cluster store.Cluster, update
 		}
 		// The query only matches apps on this agent's own cluster, so one cluster can't
 		// report status for another's apps.
+		instances, err := json.Marshal(instancesFrom(wl.Instances))
+		if err != nil {
+			return err
+		}
 		n, err := s.q.UpsertWorkloadStatus(ctx, store.UpsertWorkloadStatusParams{
 			AppID: id, ClusterID: cluster.ID, Desired: wl.Desired, Ready: wl.Ready, Updated: wl.Updated, Restarts: wl.Restarts,
 			Phase: truncate(wl.Phase, 32), Reason: truncate(wl.Reason, 128), Message: truncate(wl.Message, 1000),
+			CpuMillicores: wl.CpuMillicores, MemoryBytes: wl.MemoryBytes,
+			CpuRequestMillicores: wl.CpuRequestMillicores, MemoryLimitBytes: wl.MemoryLimitBytes,
+			Instances: instances,
 		})
 		if err != nil {
 			return err

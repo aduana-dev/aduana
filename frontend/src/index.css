@@ -128,3 +128,36 @@
     @apply font-sans;
     }
 }
+/* A blue arc that sweeps around an app's border while it deploys. The element sits
+   over the card's border box and is masked down to just the border ring. */
+@property --deploy-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes deploy-sweep {
+  to { --deploy-angle: 360deg; }
+}
+
+.deploy-border {
+  position: absolute;
+  inset: -2px;
+  padding: 2px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(from var(--deploy-angle),
+    transparent 0deg 200deg,
+    color-mix(in oklab, var(--color-blue-500) 40%, transparent) 280deg,
+    var(--color-blue-500) 345deg,
+    var(--color-sky-300) 360deg);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: deploy-sweep 1.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .deploy-border {
+    animation: none;
+    background: var(--color-blue-500);
+  }
+}

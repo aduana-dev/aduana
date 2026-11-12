@@ -56,6 +56,7 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
   const [image, setImage] = useState("")
   const [port, setPort] = useState("8080")
   const [isPublic, setIsPublic] = useState(true)
+  const [networking, setNetworking] = useState(true) // Off for workers nothing connects to
   const host = `${name || "my-app"}-${env.name}.${env.defaultDomain}`
 
   function reset() {
@@ -64,12 +65,13 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
     setImage("")
     setPort("8080")
     setIsPublic(true)
+    setNetworking(true)
     create.reset()
   }
   const create = useMutation({
     mutationFn: () => api.post<{ id: string }>(`/projects/${projectId}/environments/${env.id}/apps`, {
       name,
-      spec: { image, port: Number(port), routes: isPublic ? [{ host, path: "/" }] : [] },
+      spec: { image, port: networking ? Number(port) : 0, routes: networking && isPublic ? [{ host, path: "/" }] : [] },
       ...(step === "repo" ? { repo: { connectionId, repo, branch, dockerfile } } : {}),
     }),
     onSuccess: (app) => {
@@ -142,17 +144,28 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
                 <p className="text-muted-foreground text-xs">The built image must run as a normal user, not as root.</p>
               </>
             )}
-            <div className="grid gap-2">
-              <Label htmlFor="app-port">Port your app listens on</Label>
-              <Input id="app-port" type="number" min={1} max={65535} required className="w-32" value={port} onChange={(e) => setPort(e.target.value)} />
-            </div>
             <div className="flex items-start gap-3 rounded-lg border p-3">
-              <Switch id="app-public" checked={isPublic} onCheckedChange={setIsPublic} className="mt-0.5" />
-              <Label htmlFor="app-public" className="grid gap-1 font-normal">
-                <span>Give it a public address</span>
-                {isPublic && <span className="text-muted-foreground text-xs break-all">{host}</span>}
+              <Switch id="app-networking" checked={networking} onCheckedChange={setNetworking} className="mt-0.5" />
+              <Label htmlFor="app-networking" className="grid gap-1 font-normal">
+                <span>It accepts connections</span>
+                <span className="text-muted-foreground text-xs">Turn off for workers that only make outbound connections.</span>
               </Label>
             </div>
+            {networking && (
+              <>
+                <div className="grid gap-2">
+                  <Label htmlFor="app-port">Port your app listens on</Label>
+                  <Input id="app-port" type="number" min={1} max={65535} required className="w-32" value={port} onChange={(e) => setPort(e.target.value)} />
+                </div>
+                <div className="flex items-start gap-3 rounded-lg border p-3">
+                  <Switch id="app-public" checked={isPublic} onCheckedChange={setIsPublic} className="mt-0.5" />
+                  <Label htmlFor="app-public" className="grid gap-1 font-normal">
+                    <span>Give it a public address</span>
+                    {isPublic && <span className="text-muted-foreground text-xs break-all">{host}</span>}
+                  </Label>
+                </div>
+              </>
+            )}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setStep("source")}>Back</Button>
               <Button type="submit" disabled={create.isPending || (step === "repo" && !connectionId)}>Add to canvas</Button>

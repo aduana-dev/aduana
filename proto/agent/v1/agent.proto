@@ -144,6 +144,24 @@ message WorkloadStatus {
   string phase = 6;   // progressing, healthy, degraded
   string reason = 7;  // Kubernetes reason, translated to plain words by the backend
   string message = 8;
+  // Usage summed over the app's pods, from metrics-server. Unset when it isn't available.
+  optional int64 cpu_millicores = 9;
+  optional int64 memory_bytes = 10;
+  // What the running pods asked for, summed: the CPU request and the memory limit.
+  int64 cpu_request_millicores = 11;
+  int64 memory_limit_bytes = 12;
+  // One entry per pod, so people can tell which instance is starting, failing or old.
+  repeated Instance instances = 13;
+}
+
+// Instance is one pod of an app.
+message Instance {
+  string name = 1;
+  string state = 2;    // ready, starting, failed, terminating
+  bool outdated = 3;   // runs a previous revision; the rollout replaces it
+  int32 restarts = 4;
+  string reason = 5;   // Kubernetes reason when the pod is failing
+  string message = 6;
 }
 
 // NetworkPolicyReport is every NetworkPolicy in the cluster that can let traffic cross

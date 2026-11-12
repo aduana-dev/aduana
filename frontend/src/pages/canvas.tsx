@@ -13,6 +13,8 @@ import { AppInspector } from "@/components/app-inspector"
 import type { FocusTarget, PolicyFocus } from "@/components/network-policies"
 import { ChangesBar, ChangesDialog, countChanges, useChanges } from "@/components/changes"
 import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
+import { InstanceDot } from "@/components/instance-dot"
+import { dotOrder, dotState, type DotState } from "@/lib/instances"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { ConfirmDialog } from "@/components/name-dialog"
 import { EmptyState, ErrorNotice } from "@/components/page"
@@ -112,7 +114,38 @@ const ringColor = (app: App) => {
   if (app.deployedRevision === null) return "border-dashed border-muted-foreground/50"
   if (app.deployStatus === "failed" || app.status?.phase === "degraded") return "border-destructive"
   if (app.status?.phase === "healthy") return "border-emerald-500"
-  return "border-amber-500"
+  return "border-blue-500/25"
+}
+
+// replicaDots is one dot per instance. Agents that report pods give each one's real
+// state; for older agents it's guessed from the Deployment's counts: before every
+// instance runs the new revision, the slot after the updated ones is the one being
+// replaced and the rest still serve the old revision. After that, whichever instances
+// aren't ready yet are the ones starting.
+function replicaDots(app: App, rolling: boolean): { key: string; state: DotState }[] {
+  const instances = app.status?.instances ?? []
+  if (instances.length > 0) {
+    return instances.map((i) => ({ key: i.name, state: dotState(i) }))
+      .sort((a, b) => dotOrder[a.state] - dotOrder[b.state] || a.key.localeCompare(b.key))
+      .slice(0, 12)
+  }
+  return guessDots(app, rolling).map((state, i) => ({ key: String(i), state }))
+}
+
+function guessDots(app: App, rolling: boolean): DotState[] {
+  const desired = Math.min(app.status?.desired ?? app.spec.instances.min, 12)
+  const ready = app.status?.ready ?? 0
+  const updated = app.status?.updated ?? 0
+  return Array.from({ length: desired }, (_, i): DotState => {
+    if (!rolling) return i < ready ? "ready" : "idle"
+    if (updated < desired) {
+      const current = Math.max(updated - 1, 0)
+      if (i < current) return "ready"
+      if (i === current) return "updating"
+      return i < ready ? "old" : "idle"
+    }
+    return i < ready ? "ready" : "updating"
+  })
 }
 
 function statusLine(app: App) {
@@ -124,23 +157,49 @@ function statusLine(app: App) {
   return "Starting…"
 }
 
+const formatCPU = (m: number) => (m >= 1000 ? `${(m / 1000).toFixed(m >= 10000 ? 0 : 1)} cores` : `${m}m`)
+
+function formatBytes(b: number) {
+  const mib = b / 2 ** 20
+  return mib >= 1024 ? `${(mib / 1024).toFixed(1)} GiB` : `${Math.round(mib)} MiB`
+}
+
+// UsageMeter shows live usage against what the app reserved. CPU can go past its request,
+// since apps have no CPU limit; memory past ~90% risks the app being killed.
+function UsageMeter({ label, used, of, format, warnAt }: { label: string; used: number; of: number; format: (n: number) => string; warnAt: number }) {
+  const share = of > 0 ? used / of : 0
+  return (
+    <div className="grid gap-1" title={of > 0 ? `${format(used)} of ${format(of)} (${Math.round(share * 100)}%)` : format(used)}>
+      <div className="flex items-baseline justify-between gap-1 text-[10px]">
+        <span className="text-muted-foreground uppercase tracking-wide">{label}</span>
+        <span className="tabular-nums">{format(used)}</span>
+      </div>
+      <div className="bg-muted h-1 overflow-hidden rounded-full">
+        <div className={cn("h-full rounded-full transition-[width] duration-500", share >= warnAt ? "bg-destructive" : share >= warnAt * 0.8 ? "bg-amber-500" : "bg-emerald-500")}
+          style={{ width: `${Math.min(share, 1) * 100}%` }} />
+      </div>
+    </div>
+  )
+}
+
 function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
   const { app, changeCount = 0 } = data
   const desired = app.status?.desired ?? app.spec.instances.min
   const ready = app.status?.ready ?? 0
+  const usage = app.deployedRevision !== null && ready > 0 ? app.status?.usage : null
   const changed = changeCount > 0
   const rolling = app.deployedRevision !== null && (app.deployStatus === "pending" || app.status?.phase === "progressing")
   return (
     <div className={cn(
       "group bg-card text-card-foreground relative w-60 rounded-xl border-2 p-3 shadow-sm transition-[box-shadow,border-color] duration-200",
-      changed ? "border-violet-500/70" : ringColor(app), selected && "ring-ring ring-2 ring-offset-2 ring-offset-background",
+      rolling ? "border-blue-500/25" : changed ? "border-violet-500/70" : ringColor(app), selected && "ring-ring ring-2 ring-offset-2 ring-offset-background",
     )}>
       {changed && (
         <span className="absolute -top-2.5 right-3 rounded border border-violet-500/40 bg-violet-100 px-1.5 py-px text-[10px] font-medium text-violet-700 dark:bg-violet-950 dark:text-violet-300">
           {app.deployedRevision === null ? "New" : "Edited"}
         </span>
       )}
-      {rolling && <span aria-hidden className="pointer-events-none absolute -inset-1 animate-pulse rounded-2xl border-2 border-amber-500/60 motion-reduce:animate-none" />}
+      {rolling && <span aria-hidden className="deploy-border" />}
       {/* Links come from network policies, so handles only anchor them. */}
       <Handle type="source" position={Position.Right} className="!opacity-0" isConnectable={false} />
       <Handle type="target" position={Position.Left} className="!opacity-0" isConnectable={false} />
@@ -152,11 +211,15 @@ function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
       <p className="text-muted-foreground mt-1 truncate font-mono text-xs" title={app.source ? `${app.source.url} @ ${app.source.branch}` : app.spec.image}>
         {app.source ? <>{app.source.url.replace(/^https?:\/\//, "")} <span className="text-foreground/70">@ {app.source.branch}</span></> : app.fromRepo ? "Built from a repo" : app.spec.image}
       </p>
-      <div className="mt-2 flex items-center gap-1" aria-label={`${ready} of ${desired} instances ready`}>
-        {Array.from({ length: Math.min(desired, 12) }, (_, i) => (
-          <span key={i} className={cn("size-2 rounded-full transition-colors duration-300", i < ready ? "bg-emerald-500" : "bg-muted-foreground/30")} />
-        ))}
+      <div className="mt-2 flex items-center gap-1.5" aria-label={`${ready} of ${desired} instances ready`}>
+        {replicaDots(app, rolling).map((d) => <InstanceDot key={d.key} state={d.state} className="size-2.5" />)}
       </div>
+      {usage && (
+        <div className="mt-2 grid grid-cols-2 gap-3">
+          <UsageMeter label="CPU" used={usage.cpuMillicores} of={usage.cpuRequestedMillicores} format={formatCPU} warnAt={1.5} />
+          <UsageMeter label="Memory" used={usage.memoryBytes} of={usage.memoryLimitBytes} format={formatBytes} warnAt={0.9} />
+        </div>
+      )}
       {changed ? (
         <p className="mt-2 flex items-center gap-1.5 text-xs text-violet-600 dark:text-violet-400">
           <CircleAlert className="size-3.5" /> {changeCount} {changeCount === 1 ? "change" : "changes"} to apply
@@ -365,10 +428,10 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   const [policyFocus, setPolicyFocus] = useState<PolicyFocus | undefined>(undefined)
   const openTab = useRef<string | undefined>(undefined) // The tab a click asked for, kept across the switch
   useEffect(() => { setInspectorTab(openTab.current); openTab.current = undefined }, [selectedId])
-  // focusPolicy opens an app's Networking tab at the rules behind a link or node.
+  // focusPolicy opens an app's Network policies tab at the rules behind a link or node.
   const focusPolicy = (appId: string, direction: "ingress" | "egress", target: FocusTarget) => {
-    if (appId === selectedId) setInspectorTab("urls")
-    else openTab.current = "urls"
+    if (appId === selectedId) setInspectorTab("policies")
+    else openTab.current = "policies"
     setSelectedId(appId)
     setPolicyFocus({ direction, target, nonce: Date.now() })
   }
@@ -488,11 +551,12 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     run: (node: ExternalNodeInfo, links: ExternalLink[]) => allowTraffic.mutate({ node, links }),
   }
 
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
+
   if (data.isError) return <div className="p-6"><ErrorNotice error={data.error} /></div>
   const apps = data.data?.apps ?? []
   const selected = apps.find((a) => a.id === selectedId) ?? null
   const canWrite = can(me, "app:write", projectId)
-  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
 
   return (
     <div className="relative min-h-0 flex-1">
@@ -779,7 +843,7 @@ export function CanvasPage({ me }: { me: Me }) {
           </ReactFlowProvider>
           <ChangesBar base={`/projects/${projectId}/environments/${env.id}`} changes={changes.data} canDeploy={canDeploy} canWrite={canWrite}
             requireApproval={!!requests.data?.requireApproval} requested={!!requests.data?.requested} onDetails={() => setReviewing(true)}
-            hidden={reviewing || creating || palette}
+            hidden={reviewing || creating || palette} onAction={() => setSelectedId(null)}
             onChanged={() => Promise.all([
               queryClient.invalidateQueries({ queryKey: ["apps", env.id] }),
               queryClient.invalidateQueries({ queryKey: ["requests", envBase] }),
@@ -799,6 +863,7 @@ export function CanvasPage({ me }: { me: Me }) {
           open={reviewing} onOpenChange={setReviewing} changes={changes.data} base={`/projects/${projectId}/environments/${env.id}`}
           me={me} canDeploy={canDeploy} canWrite={canWrite} canApprove={can(me, "app:approve", projectId)} requests={requests.data}
           onChanged={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })}
+          onAction={() => setSelectedId(null)}
         />
       )}
       <CommandDialog open={palette} onOpenChange={setPalette}>

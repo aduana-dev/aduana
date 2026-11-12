@@ -24,7 +24,7 @@ var env = Environment{ID: "env-1", Project: "shop", Name: "staging", Namespace: 
 
 func app(mutate ...func(*App)) App {
 	a := App{ID: "app-1", Name: "checkout", Image: "ghcr.io/acme/checkout:1"}
-	a.Spec = AppSpec{Image: a.Image}
+	a.Spec = AppSpec{Image: a.Image, Port: DefaultPort}
 	a.Spec.Normalize()
 	for _, m := range mutate {
 		m(&a)
@@ -134,7 +134,7 @@ func TestClusterBundleListenerNamesAreStable(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	domains := []string{"apps.test"}
-	good := AppSpec{Image: "nginx:1", Routes: []Route{{Host: "web.apps.test", Path: "/"}}, Variables: map[string]string{"A_B": "1"}}
+	good := AppSpec{Image: "nginx:1", Port: DefaultPort, Routes: []Route{{Host: "web.apps.test", Path: "/"}}, Variables: map[string]string{"A_B": "1"}}
 	good.Normalize()
 	if err := good.Validate(domains); err != nil {
 		t.Fatal(err)
@@ -145,7 +145,8 @@ func TestValidate(t *testing.T) {
 		"bad port":        func(s *AppSpec) { s.Port = 70000 },
 		"min above max":   func(s *AppSpec) { s.Instances = Instances{5, 2} },
 		"too many":        func(s *AppSpec) { s.Instances = Instances{1, 51} },
-		"unknown size":    func(s *AppSpec) { s.Size = "huge" },
+		"unknown cpu":     func(s *AppSpec) { s.Resources.CPU = "750m" },
+		"unknown memory":  func(s *AppSpec) { s.Resources.Memory = "300Mi" },
 		"bad variable":    func(s *AppSpec) { s.Variables = map[string]string{"A-B": "1"} },
 		"foreign domain":  func(s *AppSpec) { s.Routes = []Route{{Host: "web.evil.test", Path: "/"}} },
 		"two labels deep": func(s *AppSpec) { s.Routes = []Route{{Host: "a.b.apps.test", Path: "/"}} },
@@ -154,7 +155,9 @@ func TestValidate(t *testing.T) {
 		"twice": func(s *AppSpec) {
 			s.Routes = []Route{{Host: "web.apps.test", Path: "/a"}, {Host: "web.apps.test", Path: "/a"}}
 		},
-		"bad health path": func(s *AppSpec) { s.HealthCheck = "healthz" },
+		"bad health path": func(s *AppSpec) { s.Health = HealthSpec{Type: "http", Path: "healthz"}; s.Normalize() },
+		"empty exec":      func(s *AppSpec) { s.Health = HealthSpec{Type: "exec"}; s.Normalize() },
+		"unknown health":  func(s *AppSpec) { s.Health = HealthSpec{Type: "grpc"}; s.Normalize() },
 	} {
 		s := good
 		mutate(&s)
@@ -174,7 +177,7 @@ func mustJSON(t *testing.T, v any) string {
 }
 
 func TestCommandOverride(t *testing.T) {
-	good := AppSpec{Image: "nginx:1", Port: 8080, Instances: Instances{Min: 1, Max: 1}, Size: "small", Command: []string{"node", "server.js", "--port=8080"}}
+	good := AppSpec{Image: "nginx:1", Port: 8080, Instances: Instances{Min: 1, Max: 1}, Resources: DefaultResources, Command: []string{"node", "server.js", "--port=8080"}}
 	if err := good.Validate(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -274,6 +277,63 @@ func TestOldRevisionsReadAsRoutes(t *testing.T) {
 	for in, want := range map[string]string{"": "/", "/": "/", "api/": "/api", "//a//b/": "/a/b"} {
 		if got := NormalizePath(in); got != want {
 			t.Errorf("%q: %q", in, got)
+		}
+	}
+}
+
+func TestLegacySizeBecomesResources(t *testing.T) {
+	var s AppSpec
+	if err := json.Unmarshal([]byte(`{"image":"nginx","size":"medium"}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	s.Normalize()
+	if s.Resources != (Resources{CPU: "250m", Memory: "512Mi"}) {
+		t.Fatalf("medium became %+v", s.Resources)
+	}
+	var fresh AppSpec
+	fresh.Normalize()
+	if fresh.Resources != DefaultResources {
+		t.Fatalf("default resources: %+v", fresh.Resources)
+	}
+}
+
+func TestNetworkingOff(t *testing.T) {
+	var s AppSpec
+	if err := json.Unmarshal([]byte(`{"image":"nginx"}`), &s); err != nil || s.Port != DefaultPort {
+		t.Fatalf("a spec without a port keeps 8080: %d %v", s.Port, err)
+	}
+	if err := json.Unmarshal([]byte(`{"image":"nginx","port":0}`), &s); err != nil || s.Networking() {
+		t.Fatalf("port 0 turns networking off: %d %v", s.Port, err)
+	}
+	a := app(func(a *App) { a.Spec.Port = 0; a.CustomHosts = []string{"shop.example.com"} })
+	if err := a.Spec.Validate(nil); err != nil {
+		t.Fatal(err)
+	}
+	p, err := EnvironmentBundle(env, []App{a}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := decodeAll(t, p.Manifests)
+	if objs["Service/checkout"] != nil {
+		t.Fatal("an app without networking got a Service")
+	}
+	for k := range objs {
+		if strings.HasPrefix(k, "HTTPRoute/") {
+			t.Fatalf("an app without networking got %s", k)
+		}
+	}
+	if _, c, _ := deploymentPod(t, objs); len(c["ports"].([]any)) != 0 {
+		t.Fatalf("container ports: %v", c["ports"])
+	}
+	for name, mutate := range map[string]func(*AppSpec){
+		"route":      func(s *AppSpec) { s.Routes = []Route{{Host: "web.apps.test", Path: "/"}} },
+		"extra port": func(s *AppSpec) { s.Ports = []AppPort{{Name: "grpc", Port: 9090}} },
+		"http check": func(s *AppSpec) { s.Health = HealthSpec{Type: HealthHTTP, Path: "/"}; s.Normalize() },
+	} {
+		s := a.Spec
+		mutate(&s)
+		if s.Validate([]string{"apps.test"}) == nil {
+			t.Errorf("%s accepted without networking", name)
 		}
 	}
 }

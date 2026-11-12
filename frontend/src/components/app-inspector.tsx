@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowDownToLine, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Cpu, EllipsisVertical, GitBranch, GitCommitHorizontal, Globe, Hammer, LoaderCircle, Package, Plus, RefreshCw, RotateCcw, ScrollText, Search, Server, Trash2, X } from "lucide-react"
+import { ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, Layers, LoaderCircle, Lock, Network, Package, Plus, RefreshCw, RotateCcw, ScrollText, Search, Server, Trash2, TriangleAlert, X } from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
@@ -8,10 +8,15 @@ import { VariablesTab } from "@/components/variables-tab"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { ConfirmDialog } from "@/components/name-dialog"
+import { InstanceDot } from "@/components/instance-dot"
+import { dotLabel, dotOrder, dotState, type DotState } from "@/lib/instances"
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -19,7 +24,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
-import { api, type App, type AppPort, type AppSpec, type Build, type CustomDomain, type Deployment, type Environment, type Me, type Route, routeURL } from "@/lib/api"
+import { Slider } from "@/components/ui/slider"
+import { api, type App, type AppPort, type AppSpec, type Build, type Deployment, type Environment, type HealthSpec, type Instance, type Me, type Route, routeURL, cpuLabel, cpuSteps, defaultResources, memoryLabel, memorySteps } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
@@ -93,7 +99,7 @@ function ExtraPorts({ spec, setSpec, canWrite }: { spec: AppSpec; setSpec: (s: A
     <div className="grid gap-2">
       <Label>Extra ports</Label>
       <p className="text-muted-foreground text-xs">
-        Other apps reach these on the same number. Public routes and the health check use the HTTP port.
+        Other apps reach these on the same number. A public route can send to any TCP port here; the health check uses the HTTP port unless you choose another.
       </p>
       {ports.map((p, i) => (
         <div key={i} className="flex items-center gap-2">
@@ -122,62 +128,393 @@ function ExtraPorts({ spec, setSpec, canWrite }: { spec: AppSpec; setSpec: (s: A
   )
 }
 
-function SettingsTab({ spec, setSpec, canWrite, source }: { spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean; source?: App["source"] }) {
-  const autoscale = spec.instances.min !== spec.instances.max
+// switchHealth changes the check type, keeping only what applies to it and filling the
+// defaults the server would, so the editor and the server agree on what is saved.
+function switchHealth(h: HealthSpec, type: NonNullable<HealthSpec["type"]>): HealthSpec {
+  return {
+    type,
+    path: type === "http" ? h.path : undefined,
+    port: type === "exec" ? undefined : h.port,
+    command: type === "exec" ? h.command : undefined,
+    initialDelaySeconds: h.initialDelaySeconds ?? 30,
+    periodSeconds: h.periodSeconds ?? 60,
+    timeoutSeconds: h.timeoutSeconds ?? 1,
+    failureThreshold: h.failureThreshold ?? 2,
+  }
+}
+
+// HealthTab edits the readiness check. It only decides whether an instance receives
+// traffic; failing it never restarts the instance.
+function HealthTab({ spec, setSpec, canWrite }: { spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean }) {
+  const h = spec.health ?? {}
+  const type = h.type ?? "none"
+  const set = (patch: Partial<HealthSpec>) => setSpec({ ...spec, health: { ...h, ...patch } })
+  const num = (v: string) => (v === "" || v === "0" ? undefined : Number(v))
+  const [text, setText] = useState(() => joinCommand(h.command))
+  const command = JSON.stringify(h.command ?? [])
+  useEffect(() => {
+    if (JSON.stringify(splitCommand(text)) !== command) setText(joinCommand(h.command))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [command])
+  const timing: [keyof HealthSpec, string, string][] = [
+    ["initialDelaySeconds", "Initial delay (s)", "30"],
+    ["periodSeconds", "Interval (s)", "60"],
+    ["timeoutSeconds", "Timeout (s)", "1"],
+    ["failureThreshold", "Failures before unready", "2"],
+  ]
   return (
     <fieldset disabled={!canWrite} className="grid gap-6">
-      {source ? (
+      <div className="grid gap-2">
+        <Label htmlFor="health-type">Readiness check</Label>
+        <Select value={type} onValueChange={(v) => setSpec({ ...spec, health: v === "none" ? undefined : switchHealth(h, v as NonNullable<HealthSpec["type"]>) })}>
+          <SelectTrigger id="health-type" className="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="none">None</SelectItem>
+            <SelectItem value="http">HTTP request</SelectItem>
+            <SelectItem value="tcp">TCP connection</SelectItem>
+            <SelectItem value="exec">Command</SelectItem>
+          </SelectContent>
+        </Select>
+        <p className="text-muted-foreground text-xs">
+          An instance gets traffic only while the check passes. It is a readiness check only: a failing instance is taken out of rotation, never restarted.
+        </p>
+      </div>
+      {type === "http" && (
         <div className="grid gap-2">
-          <Label>Repository</Label>
-          <p className="bg-muted/50 rounded-md border px-3 py-2 font-mono text-xs break-all">{source.url}</p>
-        </div>
-      ) : (
-        <div className="grid gap-2">
-          <Label htmlFor="image">Image</Label>
-          <Input id="image" value={spec.image} onChange={(e) => setSpec({ ...spec, image: e.target.value })} />
+          <Label htmlFor="health-path">Path</Label>
+          <Input id="health-path" className="font-mono" placeholder="/healthz" value={h.path ?? ""} onChange={(e) => set({ path: e.target.value })} />
+          <p className="text-muted-foreground text-xs">Ready when the response status is 200 to 399.</p>
         </div>
       )}
-      <StartCommand spec={spec} setSpec={setSpec} />
-      <div className="grid grid-cols-2 gap-4">
+      {type === "exec" && (
         <div className="grid gap-2">
-          <Label htmlFor="port">HTTP port</Label>
-          <Input id="port" type="number" value={spec.port} onChange={(e) => setSpec({ ...spec, port: Number(e.target.value) })} />
+          <Label htmlFor="health-command">Command</Label>
+          <Input id="health-command" className="font-mono" placeholder="cat /tmp/ready" value={text}
+            onChange={(e) => {
+              setText(e.target.value)
+              const parts = splitCommand(e.target.value)
+              set({ command: parts.length ? parts : undefined })
+            }} />
+          <p className="text-muted-foreground text-xs">
+            Runs inside the container without a shell, and is ready when it exits with 0. For pipes or <code>&amp;&amp;</code>, use <code>sh -c '…'</code>.
+          </p>
         </div>
+      )}
+      {(type === "http" || type === "tcp") && (
         <div className="grid gap-2">
-          <Label>Size</Label>
-          <Select value={spec.size} onValueChange={(v) => setSpec({ ...spec, size: v as AppSpec["size"] })} disabled={!canWrite}>
-            <SelectTrigger aria-label="Size"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="small">Small</SelectItem>
-              <SelectItem value="medium">Medium</SelectItem>
-              <SelectItem value="large">Large</SelectItem>
-            </SelectContent>
-          </Select>
+          <Label htmlFor="health-port">Port</Label>
+          <Input id="health-port" type="number" min={1} max={65535} placeholder={spec.port ? `${spec.port} (main port)` : "Required: networking is off"}
+            value={h.port || ""} onChange={(e) => set({ port: num(e.target.value) })} />
         </div>
-      </div>
-      <ExtraPorts spec={spec} setSpec={setSpec} canWrite={canWrite} />
-      <div className="grid gap-2">
-      <div className="grid grid-cols-2 gap-4">
-        <div className="grid gap-2">
-          <Label htmlFor="min">Instances, at least</Label>
-          <Input id="min" type="number" min={1} max={50} value={spec.instances.min}
-            onChange={(e) => setSpec({ ...spec, instances: { ...spec.instances, min: Number(e.target.value) } })} />
+      )}
+      {type !== "none" && (
+        <div className="grid grid-cols-2 gap-4">
+          {timing.map(([key, label, placeholder]) => (
+            <div key={key} className="grid gap-2">
+              <Label htmlFor={`health-${key}`}>{label}</Label>
+              <Input id={`health-${key}`} type="number" min={0} placeholder={placeholder}
+                value={(h[key] as number | undefined) ?? ""} onChange={(e) => set({ [key]: key === "initialDelaySeconds" && e.target.value !== "" ? Number(e.target.value) : num(e.target.value) })} />
+            </div>
+          ))}
         </div>
-        <div className="grid gap-2">
-          <Label htmlFor="max">At most</Label>
-          <Input id="max" type="number" min={1} max={50} value={spec.instances.max}
-            onChange={(e) => setSpec({ ...spec, instances: { ...spec.instances, max: Number(e.target.value) } })} />
-        </div>
-      </div>
-      <p className="text-muted-foreground text-xs">
-        {autoscale ? "Scales automatically with load." : "Keeps a fixed number of instances running."}
-      </p>
-      </div>
-      <div className="grid gap-2">
-        <Label htmlFor="health">Health check path</Label>
-        <Input id="health" placeholder="/healthz" value={spec.healthCheck} onChange={(e) => setSpec({ ...spec, healthCheck: e.target.value })} />
-      </div>
+      )}
     </fieldset>
+  )
+}
+
+// StepSlider picks one of a fixed list of quantities. Unknown values snap to the first step.
+function StepSlider({ id, label, steps, value, format, onChange, disabled }: {
+  id: string; label: string; steps: string[]; value: string; format: (q: string) => string; onChange: (q: string) => void; disabled?: boolean
+}) {
+  const index = Math.max(0, steps.indexOf(value))
+  return (
+    <div className="grid gap-3">
+      <div className="flex items-baseline justify-between">
+        <Label id={id}>{label}</Label>
+        <span className="font-mono text-sm tabular-nums">{format(steps[index])}</span>
+      </div>
+      <Slider aria-labelledby={id} min={0} max={steps.length - 1} step={1} value={[index]} disabled={disabled}
+        onValueChange={([i]) => onChange(steps[i])} />
+      <div className="text-muted-foreground flex justify-between text-xs">
+        <span>{format(steps[0])}</span>
+        <span>{format(steps[steps.length - 1])}</span>
+      </div>
+    </div>
+  )
+}
+
+// ResourcesField sets the CPU and memory each instance gets.
+function ResourcesField({ spec, setSpec, canWrite }: { spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean }) {
+  const res = spec.resources ?? defaultResources
+  return (
+    <div className="grid gap-5 rounded-md border px-4 py-4">
+      <StepSlider id="cpu-label" label="CPU" steps={cpuSteps} value={res.cpu} format={cpuLabel} disabled={!canWrite}
+        onChange={(cpu) => setSpec({ ...spec, resources: { ...res, cpu } })} />
+      <StepSlider id="memory-label" label="Memory" steps={memorySteps} value={res.memory} format={memoryLabel} disabled={!canWrite}
+        onChange={(memory) => setSpec({ ...spec, resources: { ...res, memory } })} />
+      <p className="text-muted-foreground text-xs">
+        Per instance. CPU is reserved but not capped, so the app can use spare CPU when there is some. Memory is a hard limit: going over it restarts the instance.
+      </p>
+    </div>
+  )
+}
+
+interface SettingsSection {
+  id: string
+  title: string
+  icon: typeof Cpu
+  keywords: string // Extra words the filter matches besides the title
+  danger?: boolean
+  action?: ReactNode // Shown beside the title, such as an on/off switch
+  content: ReactNode
+}
+
+const defaultPort = 8080
+
+// PortInput edits the main port. It keeps what is typed while it isn't a valid port yet,
+// so clearing the field to type a new number never turns networking off.
+function PortInput({ spec, setSpec }: { spec: AppSpec; setSpec: (s: AppSpec) => void }) {
+  const [text, setText] = useState(String(spec.port))
+  useEffect(() => { if (Number(text) !== spec.port) setText(String(spec.port)) }, // Follow outside changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [spec.port])
+  return (
+    <Input id="port" type="number" min={1} max={65535} className="max-w-40" value={text}
+      onChange={(e) => {
+        setText(e.target.value)
+        const n = Number(e.target.value)
+        if (Number.isInteger(n) && n >= 1 && n <= 65535) setSpec({ ...spec, port: n })
+      }} />
+  )
+}
+
+// NetworkingSwitch turns networking on with the default port, or off, dropping the ports,
+// routes, and a health check that needs the main port. It asks first when that removes something.
+function NetworkingSwitch({ spec, setSpec, disabled }: { spec: AppSpec; setSpec: (s: AppSpec) => void; disabled?: boolean }) {
+  const [confirming, setConfirming] = useState(false)
+  const h = spec.health
+  const dropsHealth = !!h && (h.type === "http" || h.type === "tcp") && !h.port
+  const off = () => setSpec({ ...spec, port: 0, ports: [], routes: [], health: dropsHealth ? undefined : h })
+  const lost = [
+    spec.routes.length && `${spec.routes.length} ${spec.routes.length === 1 ? "route" : "routes"}`,
+    spec.ports?.length && `${spec.ports.length} extra ${spec.ports.length === 1 ? "port" : "ports"}`,
+    dropsHealth && "the health check",
+  ].filter(Boolean)
+  return (
+    <>
+      <Switch checked={!!spec.port} disabled={disabled} aria-label="Networking" title={spec.port ? "Turn networking off" : "Turn networking on"}
+        onCheckedChange={(on) => {
+          if (on) setSpec({ ...spec, port: defaultPort })
+          else if (lost.length) setConfirming(true)
+          else off()
+        }} />
+      <Dialog open={confirming} onOpenChange={setConfirming}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Turn networking off?</DialogTitle>
+            <DialogDescription>
+              This removes {lost.join(", ")}. Nothing will be able to connect to the app. The change applies with the others from the canvas.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirming(false)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => { off(); setConfirming(false) }}>Turn off</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+// SettingItem is one titled setting inside a section.
+function SettingItem({ title, description, htmlFor, children }: { title: string; description?: ReactNode; htmlFor?: string; children: ReactNode }) {
+  return (
+    <div className="grid gap-2">
+      <div className="grid gap-1">
+        <Label htmlFor={htmlFor} className="text-sm font-medium">{title}</Label>
+        {description && <p className="text-muted-foreground text-xs leading-relaxed">{description}</p>}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+// SettingsTab lays the settings out as a timeline of sections, with a filter and a
+// side navigation that follows the section being read.
+function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, routes, internal, danger, focus }: {
+  spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean; source?: App["source"]
+  repoSettings?: ReactNode; routes?: ReactNode; internal?: ReactNode; danger?: ReactNode
+  focus?: { id: string; nonce: number } // A section to scroll to, such as Networking from "View routes"
+}) {
+  const autoscale = spec.instances.min !== spec.instances.max
+  const [filter, setFilter] = useState("")
+  const [active, setActive] = useState("source")
+  const refs = useRef(new Map<string, HTMLElement>())
+
+  const sections: SettingsSection[] = [
+    {
+      id: "source", title: "Source", icon: Code, keywords: "repository repo branch dockerfile image start command entrypoint",
+      content: (
+        <>
+          {source ? (
+            <SettingItem title="Repository">
+              <div className="bg-muted/50 flex items-center gap-3 rounded-md border px-3 py-2.5">
+                <GitBranch className="text-muted-foreground size-4 shrink-0" />
+                <span className="min-w-0 truncate font-mono text-xs" title={source.url}>{source.url}</span>
+              </div>
+            </SettingItem>
+          ) : (
+            <fieldset disabled={!canWrite}>
+              <SettingItem title="Image" htmlFor="image" description="The container image every instance runs.">
+                <Input id="image" value={spec.image} onChange={(e) => setSpec({ ...spec, image: e.target.value })} />
+              </SettingItem>
+            </fieldset>
+          )}
+          {repoSettings}
+          <fieldset disabled={!canWrite}><StartCommand spec={spec} setSpec={setSpec} /></fieldset>
+        </>
+      ),
+    },
+    {
+      id: "networking", title: "Networking", icon: Network,
+      action: <NetworkingSwitch spec={spec} setSpec={setSpec} disabled={!canWrite} />, keywords: "http port ports grpc tcp udp metrics routes url urls host path public private internal endpoint dns service",
+      content: spec.port ? (
+        <>
+          <fieldset disabled={!canWrite} className="grid gap-6">
+            <SettingItem title="HTTP port" htmlFor="port" description="The port the app listens on. Routes and the health check use it by default.">
+              <PortInput spec={spec} setSpec={setSpec} />
+            </SettingItem>
+            <ExtraPorts spec={spec} setSpec={setSpec} canWrite={canWrite} />
+          </fieldset>
+          {routes}
+          {internal}
+        </>
+      ) : (
+        <p className="text-muted-foreground rounded-md border border-dashed px-4 py-3 text-xs leading-relaxed">
+          Networking is off, so nothing can connect to this app: it has no ports, routes, or internal endpoint. That suits workers that only make outbound connections. Turn it on with the switch above.
+        </p>
+      ),
+    },
+    {
+      id: "health", title: "Healthcheck", icon: HeartPulse, keywords: "health readiness check probe http tcp command",
+      content: <HealthTab spec={spec} setSpec={setSpec} canWrite={canWrite} />,
+    },
+    {
+      id: "resources", title: "Resources", icon: Cpu, keywords: "cpu memory ram size limits",
+      content: <fieldset disabled={!canWrite}><ResourcesField spec={spec} setSpec={setSpec} canWrite={canWrite} /></fieldset>,
+    },
+    {
+      id: "scale", title: "Scale", icon: Layers, keywords: "instances replicas autoscale autoscaling",
+      content: (
+        <fieldset disabled={!canWrite}>
+          <SettingItem title="Instances" description={autoscale ? "Scales automatically with load between these numbers." : "Keeps a fixed number of instances running. Set a higher maximum to scale with load."}>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="grid gap-2">
+                <Label htmlFor="min" className="text-muted-foreground text-xs">At least</Label>
+                <Input id="min" type="number" min={1} max={50} value={spec.instances.min}
+                  onChange={(e) => setSpec({ ...spec, instances: { ...spec.instances, min: Number(e.target.value) } })} />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="max" className="text-muted-foreground text-xs">At most</Label>
+                <Input id="max" type="number" min={1} max={50} value={spec.instances.max}
+                  onChange={(e) => setSpec({ ...spec, instances: { ...spec.instances, max: Number(e.target.value) } })} />
+              </div>
+            </div>
+          </SettingItem>
+        </fieldset>
+      ),
+    },
+  ]
+  if (danger) sections.push({ id: "danger", title: "Danger", icon: TriangleAlert, keywords: "delete remove", danger: true, content: danger })
+
+  const q = filter.trim().toLowerCase()
+  const shown = q ? sections.filter((x) => `${x.title} ${x.keywords}`.toLowerCase().includes(q)) : sections
+  const ids = shown.map((x) => x.id).join(",")
+
+  // Follow the last section whose heading has reached the top of the scrolling pane, or
+  // the last one once the pane is scrolled to the end.
+  const root = useRef<HTMLDivElement>(null)
+  const lockedUntil = useRef(0) // A jump picks its section; ignore scrolling until it lands
+  useEffect(() => {
+    let pane = root.current?.parentElement ?? null
+    while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement
+    if (!pane) return
+    const order = ids.split(",").filter(Boolean)
+    const onScroll = () => {
+      if (Date.now() < lockedUntil.current) return
+      const top = pane.getBoundingClientRect().top + 96
+      let current = order[0]
+      if (pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 4) current = order[order.length - 1]
+      else for (const id of order) if ((refs.current.get(id)?.getBoundingClientRect().top ?? Infinity) <= top) current = id
+      if (current) setActive(current)
+    }
+    onScroll()
+    pane.addEventListener("scroll", onScroll, { passive: true })
+    return () => pane.removeEventListener("scroll", onScroll)
+  }, [ids])
+
+  const jump = (id: string) => {
+    setActive(id)
+    lockedUntil.current = Date.now() + 800
+    refs.current.get(id)?.scrollIntoView({ behavior: "smooth", block: "start" })
+  }
+  useEffect(() => {
+    if (!focus) return
+    setFilter("")
+    const frame = requestAnimationFrame(() => jump(focus.id))
+    return () => cancelAnimationFrame(frame)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus?.nonce])
+
+  return (
+    <div ref={root} className="@container">
+      <div className="flex gap-10">
+        <div className="grid min-w-0 flex-1 content-start gap-8">
+          <div className="relative">
+            <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
+            <Input aria-label="Filter settings" placeholder="Filter settings…" className="pl-9" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          </div>
+          {shown.length === 0 && <p className="text-muted-foreground text-sm">No settings match “{filter}”.</p>}
+          <div>
+            {shown.map((x, i) => {
+              const Icon = x.icon
+              return (
+                <section key={x.id} data-section={x.id} aria-labelledby={`settings-${x.id}`}
+                  ref={(el) => { if (el) refs.current.set(x.id, el); else refs.current.delete(x.id) }}
+                  className="relative grid scroll-mt-2 grid-cols-[2.5rem_minmax(0,1fr)] gap-x-5 pb-12 last:pb-2">
+                  {i < shown.length - 1 && <span aria-hidden className="bg-border absolute top-10 bottom-0 left-5 w-px" />}
+                  <span className={cn("bg-background text-muted-foreground relative flex size-10 items-center justify-center rounded-full border",
+                    x.danger && "border-destructive/40 text-destructive")}>
+                    <Icon className="size-4" />
+                  </span>
+                  <div className="grid min-w-0 content-start gap-6">
+                    <div className="flex h-10 items-center gap-3">
+                      <h3 id={`settings-${x.id}`} className={cn("text-lg font-medium", x.danger && "text-destructive")}>{x.title}</h3>
+                      {x.action}
+                    </div>
+                    {x.content}
+                  </div>
+                </section>
+              )
+            })}
+          </div>
+        </div>
+        <nav aria-label="Settings sections" className="hidden w-36 shrink-0 @3xl:block">
+          <ul className="sticky top-0 grid gap-0.5 pt-16">
+            {shown.map((x) => (
+              <li key={x.id}>
+                <button type="button" onClick={() => jump(x.id)} aria-current={active === x.id ? "true" : undefined}
+                  className={cn("hover:text-foreground w-full rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                    active === x.id ? "bg-muted text-foreground font-medium" : "text-muted-foreground",
+                    x.danger && active !== x.id && "hover:text-destructive")}>
+                  {x.title}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      </div>
+    </div>
   )
 }
 
@@ -185,28 +522,35 @@ function normalizePath(p: string) {
   return "/" + p.split("/").filter(Boolean).join("/")
 }
 
-// PortPicker chooses which port serves a route. It only shows when the app has extra TCP ports.
-function PortPicker({ spec, ports, value, onChange, disabled }: {
-  spec: AppSpec; ports: AppPort[]; value: string; onChange: (v: string) => void; disabled?: boolean
+// PortSelect chooses which port serves a route: the HTTP port or one of the extra TCP ports.
+function PortSelect({ spec, ports, value, onChange, disabled, className }: {
+  spec: AppSpec; ports: AppPort[]; value: string; onChange: (v: string) => void; disabled?: boolean; className?: string
 }) {
   const missing = value !== "" && !ports.some((p) => p.name === value)
-  if (ports.length === 0 && !missing) return null
   return (
-    <label className="flex items-center gap-2 text-xs">
-      <span className="text-muted-foreground">Sends to port</span>
-      <Select value={value || "http"} onValueChange={(v) => onChange(v === "http" ? "" : v)} disabled={disabled}>
-        <SelectTrigger aria-label="Port" size="sm" className="h-7 w-auto font-mono text-xs"><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem value="http">http ({spec.port})</SelectItem>
-          {ports.map((p) => <SelectItem key={p.name} value={p.name}>{p.name} ({p.port})</SelectItem>)}
-          {missing && <SelectItem value={value}>{value} (removed)</SelectItem>}
-        </SelectContent>
-      </Select>
-      {missing && <span className="text-destructive">This port no longer exists. Choose another.</span>}
-    </label>
+    <Select value={value || "http"} onValueChange={(v) => onChange(v === "http" ? "" : v)} disabled={disabled}>
+      <SelectTrigger aria-label="Port" className={cn("font-mono text-xs", missing && "border-destructive text-destructive", className)}><SelectValue /></SelectTrigger>
+      <SelectContent>
+        <SelectItem value="http">{spec.port} · http</SelectItem>
+        {ports.map((p) => <SelectItem key={p.name} value={p.name}>{p.port} · {p.name}</SelectItem>)}
+        {missing && <SelectItem value={value}>{value} (removed)</SelectItem>}
+      </SelectContent>
+    </Select>
   )
 }
 
+// CopyButton copies text and says so.
+function CopyButton({ text, label }: { text: string; label: string }) {
+  return (
+    <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={label} title={label}
+      onClick={() => navigator.clipboard.writeText(text).then(() => toast.success("Copied"), () => toast.error("Couldn't copy"))}>
+      <Copy className="size-3.5" />
+    </Button>
+  )
+}
+
+// RoutesTab lists the public routes, each with the port that serves it, and adds new ones
+// from a single row: host label, base domain, path and port.
 function RoutesTab({ spec, setSpec, env, app, canWrite }: {
   spec: AppSpec; setSpec: (s: AppSpec) => void; env: Environment; app: App; canWrite: boolean
 }) {
@@ -215,10 +559,12 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
   const [path, setPath] = useState("/")
   const [strip, setStrip] = useState(false)
   const [port, setPort] = useState("")
+  const [adding, setAdding] = useState(false) // The new-route row shows only after "Add route"
   const clean = normalizePath(path)
   const tcpPorts = (spec.ports ?? []).filter((p) => p.protocol === "TCP" && p.name.trim())
   const host = `${label.trim().toLowerCase()}.${domain}`
   const sample = clean === "/" ? "/cart" : `${clean}/cart`
+  const portOf = (name?: string) => (name ? tcpPorts.find((p) => p.name === name)?.port : spec.port)
   function add(e: FormEvent) {
     e.preventDefault()
     const route: Route = { host, path: clean, stripPrefix: clean !== "/" && strip, ...(port ? { port } : {}) }
@@ -227,6 +573,10 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
       return
     }
     setSpec({ ...spec, routes: [...spec.routes, route] })
+    close()
+  }
+  function close() {
+    setAdding(false)
     setPath("/")
     setStrip(false)
     setPort("")
@@ -235,59 +585,103 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
     setSpec({ ...spec, routes: spec.routes.map((x, j) => (j === i ? r : x)) })
   }
   return (
-    <div className="grid gap-4">
-      <p className="text-muted-foreground text-xs leading-relaxed">
-        Requests for a host and path reach this app. Other apps, even in other projects, can use other paths on the same host. The longest matching path wins.
-      </p>
-      {spec.routes.length === 0 && <p className="text-muted-foreground text-sm">This app has no routes.</p>}
-      {spec.routes.map((r, i) => (
-        <div key={`${r.host}${r.path}`} className="grid gap-3 rounded-md border px-4 py-3 text-sm">
-          <div className="flex items-center justify-between gap-2">
-            <span className="min-w-0 truncate font-mono text-xs" title={routeURL(r)}>
-              {r.host}<span className="text-violet-600 dark:text-violet-400">{r.path === "/" ? "/" : r.path + "/*"}</span>
-            </span>
-            {canWrite && (
-              <Button variant="ghost" size="icon" className="size-7" aria-label={`Remove ${routeURL(r)}`}
-                onClick={() => setSpec({ ...spec, routes: spec.routes.filter((_, j) => j !== i) })}><X /></Button>
+    <SettingItem title="Public networking"
+      description="Reach the app over HTTPS on these routes. Other apps, even in other projects, can use other paths on the same host; the longest matching path wins.">
+      <div className="grid gap-3">
+        {spec.routes.length > 0 && (
+          <div className="divide-y rounded-md border">
+            {spec.routes.map((r, i) => {
+              const missing = !!r.port && portOf(r.port) === undefined
+              return (
+                <div key={`${r.host}${r.path}`} className="flex items-start gap-3 px-4 py-3">
+                  <Globe className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <div className="grid min-w-0 flex-1 gap-2">
+                    <a href={`https://${routeURL(r)}`} target="_blank" rel="noopener noreferrer" title={`Open ${routeURL(r)}`}
+                      className="min-w-0 truncate font-mono text-sm underline-offset-4 hover:underline">
+                      {r.host}<span className="text-violet-600 dark:text-violet-400">{r.path === "/" ? "" : r.path}</span>
+                    </a>
+                    <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                      <span className="flex items-center gap-1.5">
+                        <ArrowRight className="size-3" />Port
+                        <PortSelect spec={spec} ports={tcpPorts} value={r.port ?? ""} disabled={!canWrite} className="h-7 w-auto"
+                          onChange={(v) => update(i, { ...r, port: v || undefined })} />
+                      </span>
+                      {r.path !== "/" && (
+                        <label className="flex items-center gap-2">
+                          <Switch size="sm" checked={!!r.stripPrefix} disabled={!canWrite} onCheckedChange={(v) => update(i, { ...r, stripPrefix: v })}
+                            aria-label={`Remove ${r.path} before it reaches the app`} />
+                          <span>Remove <code>{r.path}</code>: the app receives <code>{r.stripPrefix ? "/cart" : `${r.path}/cart`}</code></span>
+                        </label>
+                      )}
+                    </div>
+                    {missing && <span className="text-destructive text-xs">Port {r.port} no longer exists. Choose another.</span>}
+                  </div>
+                  <div className="flex shrink-0 items-center">
+                    <CopyButton text={`https://${routeURL(r)}`} label={`Copy ${routeURL(r)}`} />
+                    {canWrite && (
+                      <Button variant="ghost" size="icon" className="size-7" aria-label={`Remove ${routeURL(r)}`} title="Remove"
+                        onClick={() => setSpec({ ...spec, routes: spec.routes.filter((_, j) => j !== i) })}><Trash2 className="size-3.5" /></Button>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+        {spec.routes.length === 0 && <p className="text-muted-foreground rounded-md border border-dashed px-4 py-3 text-sm">No public routes. Only other apps can reach this one.</p>}
+        {canWrite && !adding && (
+          <Button variant="outline" size="sm" className="justify-self-start" onClick={() => setAdding(true)}><Plus />Add route</Button>
+        )}
+        {canWrite && adding && (
+          <form onSubmit={add} onKeyDown={(e) => { if (e.key === "Escape") close() }} className="grid gap-2 rounded-md border border-dashed p-3">
+            <div className="flex flex-wrap items-center gap-2 @xl:flex-nowrap">
+              <div className="flex min-w-0 flex-[3] basis-64 items-center gap-1">
+                <Input aria-label="Host name" required autoFocus className="min-w-0 flex-1" value={label} onChange={(e) => setLabel(e.target.value)} />
+                <span className="text-muted-foreground">.</span>
+                <Select value={domain} onValueChange={setDomain}>
+                  <SelectTrigger aria-label="Base domain" className="max-w-48 min-w-0"><SelectValue /></SelectTrigger>
+                  <SelectContent>{env.domains.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              <Input aria-label="Path" className="min-w-0 flex-1 basis-20 font-mono text-xs" placeholder="/ or /api" value={path} onChange={(e) => setPath(e.target.value)} />
+              <PortSelect spec={spec} ports={tcpPorts} value={port} onChange={setPort} className="w-auto shrink-0" />
+              <div className="flex shrink-0 items-center gap-1">
+                <Button type="submit">Add</Button>
+                <Button type="button" variant="ghost" onClick={close}>Cancel</Button>
+              </div>
+            </div>
+            {clean !== "/" && (
+              <label className="flex items-center gap-2 text-xs">
+                <Switch size="sm" checked={strip} onCheckedChange={setStrip} aria-label="Remove the path before it reaches the app" />
+                <span className="text-muted-foreground">
+                  Remove <code>{clean}</code>: <code>{host}{sample}</code> arrives as <code>{strip ? "/cart" : sample}</code>
+                </span>
+              </label>
             )}
-          </div>
-          <PortPicker spec={spec} ports={tcpPorts} value={r.port ?? ""} disabled={!canWrite}
-            onChange={(v) => update(i, { ...r, port: v || undefined })} />
-          {r.path !== "/" && (
-            <label className="flex items-center gap-2 text-xs">
-              <Switch checked={!!r.stripPrefix} disabled={!canWrite} onCheckedChange={(v) => update(i, { ...r, stripPrefix: v })} aria-label={`Remove ${r.path} before it reaches the app`} />
-              <span className="text-muted-foreground">
-                Remove <code>{r.path}</code>: the app receives <code>{r.stripPrefix ? "/cart" : `${r.path}/cart`}</code>
-              </span>
-            </label>
-          )}
+          </form>
+        )}
+      </div>
+    </SettingItem>
+  )
+}
+
+// InternalEndpoint is the app's Kubernetes Service name: how other apps reach it inside
+// the cluster, without leaving it. Network policies still decide who may connect.
+function InternalEndpoint({ env, app }: { env: Environment; app: App }) {
+  const fqdn = `${app.name}.${env.namespace}.svc.cluster.local`
+  return (
+    <SettingItem title="Internal endpoint" description="Reach this app from other apps in the cluster, without going through the internet.">
+      <div className="flex items-start gap-3 rounded-md border px-4 py-3">
+        <Lock className="text-muted-foreground mt-0.5 size-4 shrink-0" />
+        <div className="grid min-w-0 flex-1 gap-1.5">
+          <span className="min-w-0 truncate font-mono text-sm" title={fqdn}>{fqdn}</span>
+          <span className="text-muted-foreground text-xs leading-relaxed">
+            Apps in this environment can also simply call it <code className="bg-muted text-foreground rounded px-1 py-0.5 font-mono">{app.name}</code>, on the same ports. Network policies decide which apps may connect.
+          </span>
         </div>
-      ))}
-      {canWrite && (
-        <form onSubmit={add} className="grid gap-3 rounded-md border border-dashed p-4">
-          <Label htmlFor="route-label">Add a route</Label>
-          <div className="flex items-center gap-1.5">
-            <Input id="route-label" aria-label="Host name" required className="min-w-0" value={label} onChange={(e) => setLabel(e.target.value)} />
-            <span className="text-muted-foreground">.</span>
-            <Select value={domain} onValueChange={setDomain}>
-              <SelectTrigger aria-label="Base domain" className="min-w-0"><SelectValue /></SelectTrigger>
-              <SelectContent>{env.domains.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent>
-            </Select>
-          </div>
-          <Input aria-label="Path" className="font-mono text-xs" placeholder="/ or /api" value={path} onChange={(e) => setPath(e.target.value)} />
-          {clean !== "/" && (
-            <label className="flex items-center gap-2 text-xs">
-              <Switch checked={strip} onCheckedChange={setStrip} aria-label="Remove the path before it reaches the app" />
-              <span className="text-muted-foreground">
-                Remove <code>{clean}</code>: <code>{host}{sample}</code> arrives as <code>{strip ? "/cart" : sample}</code>
-              </span>
-            </label>
-          )}
-          <PortPicker spec={spec} ports={tcpPorts} value={port} onChange={setPort} />
-          <div className="pt-1"><Button type="submit" variant="outline" size="sm">Add route</Button></div>
-        </form>
-      )}
-    </div>
+        <CopyButton text={fqdn} label={`Copy ${fqdn}`} />
+      </div>
+    </SettingItem>
   )
 }
 
@@ -452,7 +846,76 @@ function LogRow({ line, open, onToggle, query, color }: { line: LogLine; open: b
   )
 }
 
-function LogsTab({ base }: { base: string }) {
+// InstancePicker filters logs by instance. Each one shows its live state, and typing
+// narrows the list, for apps with many instances.
+function InstancePicker({ value, onChange, names, instances, colorOf }: {
+  value: string; onChange: (v: string) => void; names: string[]; instances: Instance[]; colorOf: (name: string) => string
+}) {
+  const [open, setOpen] = useState(false)
+  const byName = new Map(instances.map((i) => [i.name, i]))
+  const stateOf = (name: string): DotState => { const i = byName.get(name); return i ? dotState(i) : "gone" }
+  const all = [...new Set([...instances.map((i) => i.name), ...names, ...(value === "all" ? [] : [value])])]
+    .sort((a, b) => dotOrder[stateOf(a)] - dotOrder[stateOf(b)] || a.localeCompare(b))
+  const live = all.filter((n) => byName.has(n)).length
+  const pick = (v: string) => { onChange(v); setOpen(false) }
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button variant="outline" role="combobox" aria-expanded={open} aria-label="Instance" className="w-56 justify-between font-normal">
+          {value === "all" ? (
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="flex -space-x-0.5">
+                {all.slice(0, 4).map((n) => <InstanceDot key={n} state={stateOf(n)} className="ring-background rounded-full ring-1" />)}
+              </span>
+              <span className="truncate">All instances ({live || all.length})</span>
+            </span>
+          ) : (
+            <span className="flex min-w-0 items-center gap-2">
+              <InstanceDot state={stateOf(value)} />
+              <span className={cn("truncate font-mono text-xs", colorOf(value))}>{value}</span>
+            </span>
+          )}
+          <ChevronDown className="text-muted-foreground size-4 shrink-0" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80 p-0">
+        <Command>
+          <CommandInput placeholder="Search instances" />
+          <CommandList>
+            <CommandEmpty>No instance matches.</CommandEmpty>
+            <CommandGroup>
+              <CommandItem value="all instances" data-checked={value === "all"} onSelect={() => pick("all")}>
+                All instances <span className="text-muted-foreground tabular-nums">({all.length})</span>
+              </CommandItem>
+            </CommandGroup>
+            {all.length > 0 && (
+              <CommandGroup heading="Instances">
+                {all.map((n) => {
+                  const state = stateOf(n)
+                  const inst = byName.get(n)
+                  const note = [dotLabel[state], inst?.restarts ? `${inst.restarts} ${inst.restarts === 1 ? "restart" : "restarts"}` : ""].filter(Boolean).join(" · ")
+                  return (
+                    <CommandItem key={n} value={n} data-checked={value === n} onSelect={() => pick(n)} title={inst?.message || undefined}>
+                      <InstanceDot state={state} />
+                      <span className="grid min-w-0">
+                        <span className={cn("truncate font-mono text-xs", colorOf(n))}>{n}</span>
+                        <span className={cn("truncate text-[11px]", state === "failed" ? "text-destructive" : "text-muted-foreground")}>
+                          {inst?.message && state === "failed" ? inst.message : note}
+                        </span>
+                      </span>
+                    </CommandItem>
+                  )
+                })}
+              </CommandGroup>
+            )}
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function LogsTab({ base, instances }: { base: string; instances: Instance[] }) {
   const [lines, setLines] = useState<LogLine[]>([])
   const [state, setState] = useState<"connecting" | "live" | "unavailable">("connecting")
   const [query, setQuery] = useState("")
@@ -523,22 +986,13 @@ function LogsTab({ base }: { base: string }) {
   }
 
   return (
-    <div className="grid min-w-0 gap-3">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-48 flex-1">
           <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
           <Input aria-label="Search logs" placeholder="Search messages and fields" className="pl-8" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
-        <Select value={replica} onValueChange={setReplica}>
-          <SelectTrigger aria-label="Instance" className="w-48"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All instances ({replicas.length})</SelectItem>
-            {replicas.map((r) => (
-              <SelectItem key={r} value={r}><span className={cn("font-mono text-xs", colorOf(r))}>{r}</span></SelectItem>
-            ))}
-            {replica !== "all" && !replicas.includes(replica) && <SelectItem value={replica}>{replica}</SelectItem>}
-          </SelectContent>
-        </Select>
+        <InstancePicker value={replica} onChange={setReplica} names={replicas} instances={instances} colorOf={colorOf} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {chips.map((l) => (
@@ -566,68 +1020,13 @@ function LogsTab({ base }: { base: string }) {
         <p className="text-muted-foreground text-xs">Logs aren't available right now. The cluster may be unreachable.</p>
       )}
       <div ref={box} onScroll={onScroll}
-        className="h-[calc(100dvh-21rem)] min-h-80 min-w-0 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 font-mono text-[12.5px] leading-5 shadow-inner">
+        className="min-h-80 min-w-0 flex-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 font-mono text-[12.5px] leading-5 shadow-inner">
         {shown.length ? shown.map((l) => (
           <LogRow key={l.id} line={l} open={expanded.has(l.id)} onToggle={() => toggle(l.id)} query={q} color={colorOf(l.instance)} />
         )) : (
           <p className="px-4 py-6 text-center text-zinc-500">{lines.length ? "No lines match these filters." : "No output yet."}</p>
         )}
       </div>
-    </div>
-  )
-}
-
-function DomainsSection({ base, canEdit }: { base: string; canEdit: boolean }) {
-  const queryClient = useQueryClient()
-  const [host, setHost] = useState("")
-  const domains = useQuery({
-    queryKey: ["domains", base],
-    queryFn: () => api.get<{ domains: CustomDomain[] }>(`${base}/domains`).then((r) => r.domains),
-  })
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ["domains", base] })
-  const add = useMutation({
-    mutationFn: () => api.post(`${base}/domains`, { host }),
-    onSuccess: () => { setHost(""); return refresh() },
-    onError: (e) => toast.error(e.message),
-  })
-  const verify = useMutation({
-    mutationFn: (id: string) => api.post(`${base}/domains/${id}/verify`),
-    onSuccess: () => { toast.success("Domain verified"); return refresh() },
-    onError: (e) => toast.error(e.message),
-  })
-  const remove = useMutation({
-    mutationFn: (id: string) => api.delete(`${base}/domains/${id}`),
-    onSuccess: refresh,
-    onError: (e) => toast.error(e.message),
-  })
-  function submit(e: FormEvent) {
-    e.preventDefault()
-    add.mutate()
-  }
-  return (
-    <div className="grid gap-3 border-t pt-6">
-      <h3 className="text-sm font-medium">Custom domains</h3>
-      {domains.data?.map((d) => (
-        <div key={d.id} className="grid gap-2 rounded-md border px-4 py-3 text-sm">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate">{d.host}</span>
-            <Badge variant={d.verified ? "secondary" : "outline"}>{d.verified ? "Live" : "Waiting for DNS"}</Badge>
-          </div>
-          {!d.verified && <p className="text-muted-foreground text-xs break-all">Add a CNAME record pointing at {d.target}</p>}
-          {canEdit && (
-            <div className="flex gap-2">
-              {!d.verified && <Button variant="outline" size="sm" disabled={verify.isPending} onClick={() => verify.mutate(d.id)}>Check DNS</Button>}
-              <Button variant="ghost" size="sm" onClick={() => remove.mutate(d.id)}>Remove</Button>
-            </div>
-          )}
-        </div>
-      ))}
-      {canEdit && (
-        <form onSubmit={submit} className="flex gap-2">
-          <Input aria-label="Custom domain" placeholder="shop.example.com" required value={host} onChange={(e) => setHost(e.target.value)} />
-          <Button type="submit" variant="outline" disabled={add.isPending}>Add</Button>
-        </form>
-      )}
     </div>
   )
 }
@@ -734,6 +1133,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
 }) {
   const [stepsOpen, setStepsOpen] = useState(true)
   const [historyOpen, setHistoryOpen] = useState(true)
+  const [confirmRedeploy, setConfirmRedeploy] = useState(false)
   const deployments = useQuery({
     queryKey: ["deployments", base],
     queryFn: () => api.get<{ deployments: Deployment[] }>(`${base}/deployments`).then((r) => r.deployments),
@@ -766,6 +1166,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
         ? [{ label: "Roll back to this", icon: <RotateCcw />, disabled: rollback.isPending, onSelect: () => rollback.mutate(d.appRevision) }]
         : []),
       ...(canLogs && isActive ? [{ label: "View logs", icon: <ScrollText />, onSelect: onViewLogs }] : []),
+      ...(canDeploy && isActive ? [{ label: "Redeploy", icon: <RefreshCw />, disabled: restart.isPending, onSelect: () => setConfirmRedeploy(true) }] : []),
     ]
     return (
       <Row key={d.id} highlight={isActive}
@@ -775,12 +1176,6 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
         meta={<>{timeAgo(d.createdAt)}{d.triggeredByEmail ? ` by ${d.triggeredByEmail}` : ""} · revision {d.appRevision}</>}
         actions={<>
           {isActive && canLogs && <Button variant="outline" size="sm" onClick={onViewLogs}>View logs</Button>}
-          {isActive && canDeploy && (
-            <Button variant="outline" size="sm" disabled={restart.isPending} onClick={() => restart.mutate()}
-              title="Replace the running instances with fresh ones, keeping this revision">
-              <RefreshCw className={cn(restart.isPending && "animate-spin")} />Redeploy
-            </Button>
-          )}
           <DeployMenu items={menu} />
         </>}>
         {d.error && <p className="text-destructive border-t px-4 py-3 text-xs break-words">{d.error}</p>}
@@ -791,20 +1186,38 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
 
   return (
     <div className="grid min-w-0 gap-6">
+      <Dialog open={confirmRedeploy} onOpenChange={setConfirmRedeploy}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Redeploy {app.name}?</DialogTitle>
+            <DialogDescription>The running instances are replaced with fresh ones, one by one, keeping the current revision.</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmRedeploy(false)}>Cancel</Button>
+            <Button disabled={restart.isPending} onClick={() => { restart.mutate(); setConfirmRedeploy(false) }}>Redeploy</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <div className="text-muted-foreground flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-sm">
         {routes.length ? (
-          <button type="button" className="hover:text-foreground flex min-w-0 items-center gap-2 text-left" onClick={onViewRoutes}>
+          <div className="flex min-w-0 items-center gap-2">
             <Globe className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-            <span className="text-foreground truncate font-mono text-xs">{routeURL(routes[0])}</span>
-            {routes.length > 1 && <span className="text-xs">+{routes.length - 1} more</span>}
-          </button>
+            <a href={`https://${routeURL(routes[0])}`} target="_blank" rel="noopener noreferrer"
+              className="text-foreground group flex min-w-0 items-center gap-1 font-mono text-xs underline-offset-4 hover:underline">
+              <span className="truncate">{routeURL(routes[0])}</span>
+              <ExternalLink className="text-muted-foreground group-hover:text-foreground size-3 shrink-0" />
+            </a>
+            {routes.length > 1 && (
+              <button type="button" className="hover:text-foreground shrink-0 text-xs" onClick={onViewRoutes}>+{routes.length - 1} more</button>
+            )}
+          </div>
         ) : (
           <button type="button" className="hover:text-foreground flex items-center gap-2" onClick={onViewRoutes}>
-            <Globe className="size-4" /> <span className="text-xs">No public route</span>
+            <Globe className="size-4" /> <span className="text-xs">{app.spec.port ? "No public route" : "Networking off"}</span>
           </button>
         )}
         <div className="flex items-center gap-5 text-xs">
-          <span className="flex items-center gap-1.5 capitalize"><Cpu className="size-4" />{app.spec.size}</span>
+          <span className="flex items-center gap-1.5"><Cpu className="size-4" />{cpuLabel((app.spec.resources ?? defaultResources).cpu)} · {memoryLabel((app.spec.resources ?? defaultResources).memory)}</span>
           <span className="flex items-center gap-1.5">
             <Server className="size-4" />
             {app.status ? `${app.status.ready}/${app.status.desired}` : instances} {(app.status?.desired ?? app.spec.instances.max) === 1 ? "instance" : "instances"}
@@ -962,14 +1375,21 @@ function BuildsTab({ base, canBuild }: { base: string; canBuild: boolean }) {
 
 // specKey compares specs the way the server stores them, leaving out variables, which the
 // Variables tab saves on its own.
+// healthKey puts a check's fields in a fixed order, so it compares equal to what the server returns.
+function healthKey(h: HealthSpec | undefined) {
+  if (!h?.type) return undefined
+  return [h.type, h.path || "", h.port || 0, h.command ?? [], h.initialDelaySeconds ?? null, h.periodSeconds ?? null, h.timeoutSeconds ?? null, h.failureThreshold ?? null]
+}
+
 function specKey(s: AppSpec) {
-  return JSON.stringify({ ...s, image: s.image.trim(), command: s.command?.length ? s.command : undefined, variables: null })
+  return JSON.stringify({ ...s, image: s.image.trim(), command: s.command?.length ? s.command : undefined, health: healthKey(s.health), variables: null })
 }
 
 // specProblem catches values that are only half typed, so they aren't sent to the server.
 function specProblem(s: AppSpec): string | null {
   if (!s.image.trim()) return "enter an image"
-  if (!Number.isInteger(s.port) || s.port < 1 || s.port > 65535) return "the port must be between 1 and 65535"
+  // Port 0 turns networking off; the server checks what else that rules out.
+  if (s.port !== 0 && (!Number.isInteger(s.port) || s.port < 1 || s.port > 65535)) return "the port must be between 1 and 65535"
   for (const p of s.ports ?? []) {
     if (!p.name.trim()) return "name every extra port"
     if (!Number.isInteger(p.port) || p.port < 1 || p.port > 65535) return `port ${p.name} must be between 1 and 65535`
@@ -977,7 +1397,17 @@ function specProblem(s: AppSpec): string | null {
   const { min, max } = s.instances
   if (!Number.isInteger(min) || !Number.isInteger(max) || min < 1 || max > 50 || min > max)
     return "instances must be between 1 and 50, with the minimum no higher than the maximum"
-  if (s.healthCheck && !s.healthCheck.startsWith("/")) return "the health check must be a path such as /healthz"
+  const h = s.health
+  if (h?.type === "http" && !h.path?.startsWith("/")) return "the health check must be a path such as /healthz"
+  if (h?.type === "exec" && !h.command?.length) return "enter a health check command"
+  if (h?.type && h.port !== undefined && (!Number.isInteger(h.port) || h.port < 0 || h.port > 65535)) return "the health check port must be between 1 and 65535"
+  if (h?.type) {
+    const inRange = (v: number | undefined, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && v >= lo && v <= hi)
+    if (!inRange(h.initialDelaySeconds, 0, 600)) return "the health check initial delay must be between 0 and 600 seconds"
+    if (!inRange(h.periodSeconds, 1, 300)) return "the health check interval must be between 1 and 300 seconds"
+    if (!inRange(h.timeoutSeconds, 1, 60)) return "the health check timeout must be between 1 and 60 seconds"
+    if (!inRange(h.failureThreshold, 1, 20)) return "the health check failure threshold must be between 1 and 20"
+  }
   return null
 }
 
@@ -1054,9 +1484,13 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
   const { spec, setSpec, status } = useAutosave(base, app, onChanged)
   const undeployed = app.deployedRevision !== app.latestRevision
 
-  const currentTab = tab ?? (app.fromRepo && app.deployedRevision === null ? "builds" : "deploys")
+  const [logsOpen, setLogsOpen] = useState(false)
+  // Healthcheck used to be its own tab; it is a section of Settings now.
+  // Healthcheck and Networking used to be tabs; Networking's policies keep a tab of their own.
+  const currentTab = tab === "health" ? "settings" : tab === "urls" ? "policies" : tab ?? (app.fromRepo && app.deployedRevision === null ? "builds" : "deploys")
   const setTab = (t: string) => onTabChange?.(t)
-  const editsSpec = currentTab === "settings" || currentTab === "urls"
+  const editsSpec = currentTab === "settings"
+  const [settingsFocus, setSettingsFocus] = useState<{ id: string; nonce: number }>()
 
   const state = app.deployedRevision === null ? { text: "Not deployed yet", dot: "bg-muted-foreground" }
     : undeployed ? { text: "Has changes that aren't live", dot: "bg-amber-500" }
@@ -1089,8 +1523,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
                 ["deploys", "Deployments", true],
                 ["builds", "Builds", !!app.fromRepo],
                 ["variables", "Variables", true],
-                ["urls", "Networking", true],
-                ["logs", "Logs", canLogs],
+                ["policies", "Network policies", true],
                 ["security", "Security", true],
                 ["settings", "Settings", true],
               ].filter(([, , show]) => show).map(([value, label]) => (
@@ -1110,40 +1543,37 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
             )}
             <TabsContent value="deploys">
               <DeploysTab base={base} app={app} canDeploy={can(me, "app:deploy", projectId)} onChanged={onChanged}
-                canLogs={canLogs} onViewLogs={() => setTab("logs")} onViewRoutes={() => setTab("urls")} />
+                canLogs={canLogs} onViewLogs={() => setLogsOpen(true)} onViewRoutes={() => { setTab("settings"); setSettingsFocus({ id: "networking", nonce: Date.now() }) }} />
             </TabsContent>
             {app.fromRepo && <TabsContent value="builds"><BuildsTab base={base} canBuild={can(me, "app:deploy", projectId)} /></TabsContent>}
             <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
-            <TabsContent value="urls">
-              <div className="grid gap-6">
-                <RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} />
-                <DomainsSection base={base} canEdit={can(me, "domain:custom", projectId)} />
-                <NetworkPolicies base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}
-                  canEdit={can(me, "app:network_policies", projectId)} focus={policyFocus} />
-              </div>
+            <TabsContent value="policies">
+              <NetworkPolicies base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}
+                canEdit={can(me, "app:network_policies", projectId)} focus={policyFocus} />
             </TabsContent>
-            <TabsContent value="logs"><LogsTab base={base} /></TabsContent>
             <TabsContent value="security">
               <SecurityTab base={base} spec={app.spec} onChanged={onChanged} canSecurity={can(me, "app:security", projectId)} />
             </TabsContent>
-            <TabsContent value="settings" className="grid gap-6">
-              {app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
-              <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} />
-              {can(me, "app:delete", projectId) && (
-                <div className="border-destructive/30 mt-4 flex items-center justify-between gap-4 rounded-lg border p-4">
-                  <div className="grid gap-1">
-                    <span className="text-sm font-medium">Delete app</span>
-                    <span className="text-muted-foreground text-xs">It stops running and its secrets are removed. This can't be undone.</span>
+            <TabsContent value="settings">
+              <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} focus={settingsFocus}
+                routes={<RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} />}
+                internal={<InternalEndpoint env={env} app={app} />}
+                repoSettings={app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
+                danger={can(me, "app:delete", projectId) && (
+                  <div className="border-destructive/30 flex items-center justify-between gap-4 rounded-lg border p-4">
+                    <div className="grid gap-1">
+                      <span className="text-sm font-medium">Delete app</span>
+                      <span className="text-muted-foreground text-xs">It stops running and its secrets are removed. This can't be undone.</span>
+                    </div>
+                    <ConfirmDialog
+                      trigger={<Button variant="destructive" size="sm"><Trash2 />Delete</Button>}
+                      title={`Delete ${app.name}?`}
+                      description="It stops running and its secrets are removed. This can't be undone."
+                      confirmLabel="Delete app"
+                      onConfirm={() => api.delete(base).then(() => { onClose(); onChanged() })}
+                    />
                   </div>
-                  <ConfirmDialog
-                    trigger={<Button variant="destructive" size="sm"><Trash2 />Delete</Button>}
-                    title={`Delete ${app.name}?`}
-                    description="It stops running and its secrets are removed. This can't be undone."
-                    confirmLabel="Delete app"
-                    onConfirm={() => api.delete(base).then(() => { onClose(); onChanged() })}
-                  />
-                </div>
-              )}
+                )} />
             </TabsContent>
           </div>
         </Tabs>
@@ -1155,6 +1585,39 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
               : <><Check className="text-muted-foreground size-3.5" /><span className="text-muted-foreground">Changes save automatically. Apply them with the other changes from the canvas.</span></>}
           </div>
         )}
+        {canLogs && <LogsDrawer open={logsOpen} onOpenChange={setLogsOpen} base={base} app={app} />}
+      </SheetContent>
+    </Sheet>
+  )
+}
+
+// LogsDrawer opens over the app's drawer, wider, so logs get room to read. Closing it
+// (the X, Escape or a click on the dimmed area) leaves the app's drawer where it was.
+function LogsDrawer({ open, onOpenChange, base, app }: { open: boolean; onOpenChange: (v: boolean) => void; base: string; app: App }) {
+  const instances = app.status?.instances ?? []
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent showCloseButton={false}
+        className="flex flex-col gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-none data-[side=right]:md:w-[80vw] data-[side=right]:md:min-w-160">
+        <div className="px-6 pt-16 pb-4 sm:px-8">{/* Room for the floating Apply bar */}
+          <SheetHeader className="flex-row items-center gap-4 p-0">
+            <span className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950 text-zinc-100">
+              <ScrollText className="size-5" />
+            </span>
+            <div className="grid min-w-0 gap-1">
+              <SheetTitle className="truncate text-xl font-semibold">Logs</SheetTitle>
+              <SheetDescription className="truncate text-xs">
+                {app.name} · {instances.length || app.status?.desired || 0} {(instances.length || app.status?.desired) === 1 ? "instance" : "instances"}
+              </SheetDescription>
+            </div>
+            <SheetClose asChild>
+              <Button variant="ghost" size="icon" className="ml-auto self-start" aria-label="Close logs"><X /></Button>
+            </SheetClose>
+          </SheetHeader>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col border-t px-6 py-4 sm:px-8">
+          <LogsTab base={base} instances={instances} />
+        </div>
       </SheetContent>
     </Sheet>
   )

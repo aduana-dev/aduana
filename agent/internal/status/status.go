@@ -3,12 +3,17 @@ package status
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
@@ -20,16 +25,25 @@ import (
 const (
 	labelManaged = "aduana.io/managed"
 	labelAppID   = "aduana.io/app-id"
-	flushEvery   = 2 * time.Second
+	// The Deployment and the ReplicaSet for its current template share this revision.
+	annotationRevision = "deployment.kubernetes.io/revision"
+	flushEvery         = 2 * time.Second
+	// metricsEvery matches metrics-server's default resolution; polling faster sees no change.
+	metricsEvery = 15 * time.Second
 )
+
+// usage is what one pod uses right now.
+type usage struct{ cpuMilli, memBytes int64 }
 
 // Watcher batches changes, so that a rollout sends a few updates rather than one per pod.
 type Watcher struct {
 	deployments cache.Indexer
+	replicaSets cache.Indexer
 	pods        cache.Indexer
 
-	mu   sync.Mutex
-	sent map[string]*agentv1.WorkloadStatus
+	mu    sync.Mutex
+	sent  map[string]*agentv1.WorkloadStatus
+	usage map[string]usage // by namespace/pod; nil until metrics-server answers
 }
 
 // Run watches until ctx ends. send delivers a batch; it fails while disconnected.
@@ -38,10 +52,12 @@ func Run(ctx context.Context, cs kubernetes.Interface, w *Watcher, send func([]*
 		o.LabelSelector = labelManaged + "=true"
 	}))
 	deployments := factory.Apps().V1().Deployments().Informer()
+	replicaSets := factory.Apps().V1().ReplicaSets().Informer()
 	pods := factory.Core().V1().Pods().Informer()
-	w.deployments, w.pods = deployments.GetIndexer(), pods.GetIndexer()
+	w.deployments, w.replicaSets, w.pods = deployments.GetIndexer(), replicaSets.GetIndexer(), pods.GetIndexer()
 	factory.Start(ctx.Done())
 	factory.WaitForCacheSync(ctx.Done())
+	go w.pollMetrics(ctx, cs)
 
 	t := time.NewTicker(flushEvery)
 	defer t.Stop()
@@ -57,6 +73,62 @@ func Run(ctx context.Context, cs kubernetes.Interface, w *Watcher, send func([]*
 			}
 		}
 	}
+}
+
+// pollMetrics reads pod usage from metrics-server. Clusters without it keep working; apps
+// just show no usage.
+func (w *Watcher) pollMetrics(ctx context.Context, cs kubernetes.Interface) {
+	t := time.NewTicker(metricsEvery)
+	defer t.Stop()
+	warned := false
+	for {
+		got, err := readMetrics(ctx, cs)
+		if err != nil && !warned && ctx.Err() == nil {
+			slog.Warn("pod metrics unavailable; is metrics-server installed?", "err", err)
+			warned = true
+		}
+		w.mu.Lock()
+		w.usage = got
+		w.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func readMetrics(ctx context.Context, cs kubernetes.Interface) (map[string]usage, error) {
+	raw, err := cs.CoreV1().RESTClient().Get().AbsPath("/apis/metrics.k8s.io/v1beta1/pods").
+		Param("labelSelector", labelManaged+"=true").DoRaw(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Items []struct {
+			Metadata   struct{ Name, Namespace string }
+			Containers []struct {
+				Usage map[corev1.ResourceName]resource.Quantity
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, err
+	}
+	out := make(map[string]usage, len(list.Items))
+	for _, item := range list.Items {
+		var u usage
+		for _, c := range item.Containers {
+			if q, ok := c.Usage[corev1.ResourceCPU]; ok {
+				u.cpuMilli += q.MilliValue()
+			}
+			if q, ok := c.Usage[corev1.ResourceMemory]; ok {
+				u.memBytes += q.Value()
+			}
+		}
+		out[item.Metadata.Namespace+"/"+item.Metadata.Name] = u
+	}
+	return out, nil
 }
 
 func NewWatcher() *Watcher { return &Watcher{sent: map[string]*agentv1.WorkloadStatus{}} }
@@ -93,11 +165,108 @@ func (w *Watcher) changes() []*agentv1.WorkloadStatus {
 			continue
 		}
 		s := Summarize(d, byApp[id])
+		s.Instances = Instances(byApp[id], w.currentHash(d))
+		if w.usage != nil {
+			addUsage(s, byApp[id], w.usage)
+		}
 		if last, ok := w.sent[id]; !ok || !proto.Equal(last, s) {
 			out = append(out, s)
 		}
 	}
 	return out
+}
+
+// currentHash is the pod-template-hash of the Deployment's newest ReplicaSet, which pods
+// on the latest revision carry. It's empty until that ReplicaSet exists.
+func (w *Watcher) currentHash(d *appsv1.Deployment) string {
+	rev := d.Annotations[annotationRevision]
+	if rev == "" {
+		return ""
+	}
+	for _, item := range w.replicaSets.List() {
+		rs := item.(*appsv1.ReplicaSet)
+		if rs.Namespace == d.Namespace && rs.Annotations[annotationRevision] == rev && metav1.IsControlledBy(rs, d) {
+			return rs.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
+		}
+	}
+	return ""
+}
+
+// Instances describes each pod, sorted by name so that unchanged pods don't look like a
+// change. With no hash, no pod is marked outdated.
+func Instances(pods []*corev1.Pod, hash string) []*agentv1.Instance {
+	out := make([]*agentv1.Instance, 0, len(pods))
+	for _, p := range pods {
+		in := &agentv1.Instance{Name: p.Name, State: "starting",
+			Outdated: hash != "" && p.Labels[appsv1.DefaultDeploymentUniqueLabelKey] != hash}
+		for _, c := range p.Status.ContainerStatuses {
+			in.Restarts += c.RestartCount
+			if c.State.Waiting != nil && degraded[c.State.Waiting.Reason] {
+				in.Reason, in.Message = c.State.Waiting.Reason, c.State.Waiting.Message
+			}
+			if t := c.LastTerminationState.Terminated; t != nil && t.Reason == "OOMKilled" && in.Reason == "CrashLoopBackOff" {
+				in.Reason, in.Message = t.Reason, t.Message
+			}
+		}
+		for _, c := range p.Status.Conditions {
+			if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == "Unschedulable" {
+				in.Reason, in.Message = c.Reason, c.Message
+			}
+			if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+				in.State = "ready"
+			}
+		}
+		switch {
+		case p.DeletionTimestamp != nil:
+			in.State = "terminating"
+		case p.Status.Phase == corev1.PodFailed:
+			in.State = "failed"
+			if in.Reason == "" {
+				in.Reason, in.Message = p.Status.Reason, p.Status.Message
+			}
+		case in.Reason != "" && in.State != "ready":
+			in.State = "failed"
+		}
+		in.Message = truncate(in.Message, 500)
+		out = append(out, in)
+	}
+	slices.SortFunc(out, func(a, b *agentv1.Instance) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+// addUsage sums usage and requests over running pods. Memory is rounded to MiB so that
+// small drift doesn't send an update every scrape.
+func addUsage(s *agentv1.WorkloadStatus, pods []*corev1.Pod, byPod map[string]usage) {
+	var cpu, mem int64
+	for _, p := range pods {
+		if p.Status.Phase != corev1.PodRunning || p.DeletionTimestamp != nil {
+			continue
+		}
+		u, ok := byPod[p.Namespace+"/"+p.Name]
+		if !ok {
+			continue
+		}
+		cpu += u.cpuMilli
+		mem += u.memBytes
+		for _, c := range p.Spec.Containers {
+			if q, ok := c.Resources.Requests[corev1.ResourceCPU]; ok {
+				s.CpuRequestMillicores += q.MilliValue()
+			}
+			if q, ok := c.Resources.Limits[corev1.ResourceMemory]; ok {
+				s.MemoryLimitBytes += q.Value()
+			}
+		}
+	}
+	const mib = 1 << 20
+	mem = (mem + mib/2) / mib * mib
+	s.CpuMillicores, s.MemoryBytes = &cpu, &mem
 }
 
 var degraded = map[string]bool{

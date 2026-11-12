@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -19,15 +20,18 @@ type Instances struct {
 // AppSpec is what the canvas edits and what each revision stores.
 type AppSpec struct {
 	Image string `json:"image"`
-	Port  int32  `json:"port"`
+	// Port is the main HTTP port. Zero turns networking off: the app gets no Service, no
+	// ports, and no routes, which suits workers that only make outbound connections.
+	Port int32 `json:"port"`
 	// Ports are extra ports beside Port, the main HTTP port.
 	Ports     []AppPort         `json:"ports,omitempty"`
 	Instances Instances         `json:"instances"`
-	Size      string            `json:"size"`
+	Resources Resources         `json:"resources"`
 	Variables map[string]string `json:"variables"`
 	// Routes are the public host and path pairs that reach this app.
-	Routes      []Route `json:"routes"`
-	HealthCheck string  `json:"healthCheck"`
+	Routes []Route `json:"routes"`
+	// Health is the readiness check. It is never used as a liveness or startup probe.
+	Health HealthSpec `json:"health"`
 	// Command replaces the image's entrypoint and arguments when set, in exec form.
 	Command []string `json:"command,omitempty"`
 	// Security is the workload security settings, changed only with app:security.
@@ -35,6 +39,16 @@ type AppSpec struct {
 	// Network is the network policy settings, changed only with app:network_policies.
 	Network NetworkSpec `json:"network"`
 }
+
+// Resources is what each instance gets. CPU is a request with no limit; memory is both
+// the request and the limit. Both are one of the steps in CPUSteps and MemorySteps.
+type Resources struct {
+	CPU    string `json:"cpu"`
+	Memory string `json:"memory"`
+}
+
+// Summary is how the change list shows resources.
+func (r Resources) Summary() string { return r.CPU + " CPU, " + r.Memory + " memory" }
 
 // Route sends requests for a host, under a path, to the app. Path is a prefix that
 // matches whole path segments: /api matches /api and /api/users, not /apis.
@@ -66,13 +80,32 @@ func (s *AppSpec) UnmarshalJSON(data []byte) error {
 	var v struct {
 		plain
 		PublicURLs []string `json:"publicUrls"`
+		// HealthCheck is the path of the http check revisions had before health had types.
+		HealthCheck string `json:"healthCheck"`
+		// Size is the named size revisions had before CPU and memory were chosen apart.
+		Size string `json:"size"`
+		// Port shadows the embedded one to tell a missing port, which is 8080 as it always
+		// was, from an explicit 0, which turns networking off.
+		Port *int32 `json:"port"`
 	}
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
 	}
 	*s = AppSpec(v.plain)
+	s.Port = DefaultPort
+	if v.Port != nil {
+		s.Port = *v.Port
+	}
 	for _, h := range v.PublicURLs {
 		s.Routes = append(s.Routes, Route{Host: h, Path: "/"})
+	}
+	if v.HealthCheck != "" && s.Health.Type == "" {
+		// Keep what they had: no initial delay and a 5 second interval.
+		none := int32(0)
+		s.Health = HealthSpec{Type: HealthHTTP, Path: v.HealthCheck, InitialDelaySeconds: &none, PeriodSeconds: 5, FailureThreshold: 3}
+	}
+	if r, ok := legacySizes[v.Size]; ok && s.Resources == (Resources{}) {
+		s.Resources = r
 	}
 	return nil
 }
@@ -112,26 +145,42 @@ func ValidSecretName(name string) error {
 
 // Apps get a CPU request and no CPU limit, so they can use idle CPU without throttling.
 // Memory is guaranteed: the request equals the limit, so nodes are never overcommitted on it.
-var sizes = map[string]struct{ cpu, memory string }{
+// The steps are canonical Kubernetes quantities, so what is applied reads back the same.
+var (
+	CPUSteps    = []string{"50m", "100m", "250m", "500m", "1", "1500m", "2", "2500m", "3", "4"}
+	MemorySteps = []string{"64Mi", "128Mi", "256Mi", "512Mi", "1Gi", "1536Mi", "2Gi", "2560Mi", "3Gi", "4Gi", "6Gi", "8Gi"}
+	// DefaultResources is what a new app gets.
+	DefaultResources = Resources{CPU: "100m", Memory: "256Mi"}
+)
+
+// legacySizes are the named sizes older revisions stored.
+var legacySizes = map[string]Resources{
 	"small":  {"100m", "256Mi"},
 	"medium": {"250m", "512Mi"},
 	"large":  {"500m", "1Gi"},
 }
 
+// DefaultPort is the main port of a spec that doesn't name one.
+const DefaultPort = 8080
+
+// Networking reports whether the app accepts connections: it has a Service and can have
+// ports and routes.
+func (s AppSpec) Networking() bool { return s.Port != 0 }
+
 // Normalize fills in defaults so that every stored spec is complete.
 func (s *AppSpec) Normalize() {
 	s.Image = strings.TrimSpace(s.Image)
-	if s.Port == 0 {
-		s.Port = 8080
-	}
 	if s.Instances.Min == 0 {
 		s.Instances.Min = 1
 	}
 	if s.Instances.Max == 0 {
 		s.Instances.Max = s.Instances.Min
 	}
-	if s.Size == "" {
-		s.Size = "small"
+	if s.Resources.CPU == "" {
+		s.Resources.CPU = DefaultResources.CPU
+	}
+	if s.Resources.Memory == "" {
+		s.Resources.Memory = DefaultResources.Memory
 	}
 	if s.Variables == nil {
 		s.Variables = map[string]string{}
@@ -152,6 +201,7 @@ func (s *AppSpec) Normalize() {
 		}
 	}
 	s.Ports = normalizePorts(s.Ports)
+	s.Health.normalize()
 	s.Security.normalize()
 	s.Network.normalize()
 }
@@ -174,7 +224,14 @@ func (s *AppSpec) Validate(domains []string) error {
 	if len(s.Command) > 0 && strings.TrimSpace(s.Command[0]) == "" {
 		return errors.New("the start command must begin with a program")
 	}
-	if s.Port < 1 || s.Port > 65535 {
+	if !s.Networking() {
+		if len(s.Ports) > 0 || len(s.Routes) > 0 {
+			return errors.New("turn networking on to add ports or routes")
+		}
+		if (s.Health.Type == HealthHTTP || s.Health.Type == HealthTCP) && s.Health.Port == 0 {
+			return errors.New("the health check needs a port: turn networking on, choose a port for the check, or use a command check")
+		}
+	} else if s.Port < 1 || s.Port > 65535 {
 		return errors.New("the port must be between 1 and 65535")
 	}
 	if err := validatePorts(s.Port, s.Ports); err != nil {
@@ -183,8 +240,11 @@ func (s *AppSpec) Validate(domains []string) error {
 	if s.Instances.Min < 1 || s.Instances.Max > 50 || s.Instances.Min > s.Instances.Max {
 		return errors.New("instances must be between 1 and 50, with the minimum no higher than the maximum")
 	}
-	if _, ok := sizes[s.Size]; !ok {
-		return errors.New("size must be small, medium, or large")
+	if !slices.Contains(CPUSteps, s.Resources.CPU) {
+		return fmt.Errorf("CPU must be one of %s", strings.Join(CPUSteps, ", "))
+	}
+	if !slices.Contains(MemorySteps, s.Resources.Memory) {
+		return fmt.Errorf("memory must be one of %s", strings.Join(MemorySteps, ", "))
 	}
 	for k, v := range s.Variables {
 		if !varPattern.MatchString(k) {
@@ -194,8 +254,8 @@ func (s *AppSpec) Validate(domains []string) error {
 			return fmt.Errorf("the value of %s is too long", k)
 		}
 	}
-	if s.HealthCheck != "" && !strings.HasPrefix(s.HealthCheck, "/") {
-		return errors.New("the health check must be a path such as /healthz")
+	if err := s.Health.validate(); err != nil {
+		return err
 	}
 	if len(s.Routes) > 50 {
 		return errors.New("an app can have at most 50 routes")

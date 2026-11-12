@@ -169,7 +169,7 @@ func (b *builder) add(o obj) {
 func (b *builder) app(e Environment, a App, refs lookup) {
 	labels := appLabels(e, a)
 	s := a.Spec
-	size := sizes[s.Size]
+	res := s.Resources
 
 	b.add(obj{
 		"apiVersion": "v1", "kind": "ServiceAccount", "metadata": meta(a.Name, e.Namespace, labels),
@@ -208,8 +208,8 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 		"name": "app", "image": a.Image, "ports": containerPorts(s),
 		"envFrom": envFrom,
 		"resources": obj{
-			"requests": obj{"cpu": size.cpu, "memory": size.memory},
-			"limits":   obj{"memory": size.memory},
+			"requests": obj{"cpu": res.CPU, "memory": res.Memory},
+			"limits":   obj{"memory": res.Memory},
 		},
 		"securityContext": containerSecurity(s.Security),
 	}
@@ -219,8 +219,9 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 	if len(refEnv) > 0 {
 		container["env"] = refEnv
 	}
-	if s.HealthCheck != "" {
-		container["readinessProbe"] = obj{"httpGet": obj{"path": s.HealthCheck, "port": "http"}, "periodSeconds": 5}
+	// Readiness only: a failing check takes an instance out of rotation without restarting it.
+	if probe := s.Health.readinessProbe(); probe != nil {
+		container["readinessProbe"] = probe
 	}
 	deployment := obj{
 		"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta(a.Name, e.Namespace, labels),
@@ -255,16 +256,21 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 		})
 	}
 
-	b.add(obj{
-		"apiVersion": "v1", "kind": "Service", "metadata": meta(a.Name, e.Namespace, labels),
-		"spec": obj{"selector": selector, "ports": servicePorts(s)},
-	})
+	if s.Networking() {
+		b.add(obj{
+			"apiVersion": "v1", "kind": "Service", "metadata": meta(a.Name, e.Namespace, labels),
+			"spec": obj{"selector": selector, "ports": servicePorts(s)},
+		})
+	}
 
 	b.networkPolicies(e, a, labels, selector)
 
 	routes := append([]Route{}, s.Routes...)
 	for _, h := range a.CustomHosts {
 		routes = append(routes, Route{Host: h, Path: "/"}) // Verified custom domains serve the whole app
+	}
+	if !s.Networking() {
+		routes = nil // Nothing to send them to
 	}
 	if len(routes) > 0 {
 		// One HTTPRoute per host, since a route's rules apply to all of its hostnames.
@@ -319,6 +325,9 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 }
 
 func containerPorts(s AppSpec) []obj {
+	if !s.Networking() {
+		return []obj{}
+	}
 	out := []obj{{"name": "http", "containerPort": s.Port}}
 	for _, p := range s.Ports {
 		out = append(out, obj{"name": p.Name, "containerPort": p.Port, "protocol": p.Protocol})

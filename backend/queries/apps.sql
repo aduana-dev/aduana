@@ -35,7 +35,8 @@ SELECT * FROM apps WHERE id = $1 AND environment_id = $2 FOR UPDATE;
 
 -- name: ListApps :many
 SELECT a.*, r.spec,
-       s.ready, s.desired, s.phase, s.reason, s.message, s.observed_at,
+       s.ready, s.updated, s.desired, s.phase, s.reason, s.message, s.observed_at,
+       s.cpu_millicores, s.memory_bytes, s.cpu_request_millicores, s.memory_limit_bytes, s.instances,
        COALESCE(d.status, '')::text AS deploy_status, COALESCE(d.error, '')::text AS deploy_error
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.latest_revision
@@ -125,13 +126,18 @@ FROM deployments d LEFT JOIN users u ON u.id = d.triggered_by
 WHERE d.app_id = $1 ORDER BY d.created_at DESC LIMIT 20;
 
 -- name: UpsertWorkloadStatus :execrows
-INSERT INTO workload_status (app_id, desired, ready, updated, restarts, phase, reason, message, observed_at)
-SELECT a.id, @desired, @ready, @updated, @restarts, @phase, @reason, @message, now()
+INSERT INTO workload_status (app_id, desired, ready, updated, restarts, phase, reason, message,
+  cpu_millicores, memory_bytes, cpu_request_millicores, memory_limit_bytes, instances, observed_at)
+SELECT a.id, @desired, @ready, @updated, @restarts, @phase, @reason, @message,
+  sqlc.narg(cpu_millicores)::bigint, sqlc.narg(memory_bytes)::bigint, @cpu_request_millicores, @memory_limit_bytes,
+  @instances::jsonb, now()
 FROM apps a JOIN environments e ON e.id = a.environment_id
 WHERE a.id = @app_id AND e.cluster_id = @cluster_id
 ON CONFLICT (app_id) DO UPDATE SET desired = EXCLUDED.desired, ready = EXCLUDED.ready, updated = EXCLUDED.updated,
   restarts = EXCLUDED.restarts, phase = EXCLUDED.phase, reason = EXCLUDED.reason, message = EXCLUDED.message,
-  observed_at = now();
+  cpu_millicores = EXCLUDED.cpu_millicores, memory_bytes = EXCLUDED.memory_bytes,
+  cpu_request_millicores = EXCLUDED.cpu_request_millicores, memory_limit_bytes = EXCLUDED.memory_limit_bytes,
+  instances = EXCLUDED.instances, observed_at = now();
 
 -- name: GetCanvasLayout :one
 SELECT positions FROM canvas_layouts WHERE environment_id = $1;

@@ -45,11 +45,16 @@ type settingField struct {
 var settingFields = []settingField{
 	{"image", "Image", func(s render.AppSpec) any { return s.Image }},
 	{"command", "Start command", func(s render.AppSpec) any { return s.Command }},
-	{"port", "Port", func(s render.AppSpec) any { return s.Port }},
+	{"port", "Port", func(s render.AppSpec) any {
+		if !s.Networking() {
+			return "Networking off"
+		}
+		return s.Port
+	}},
 	{"ports", "Extra ports", func(s render.AppSpec) any { return portList(s.Ports) }},
-	{"size", "Size", func(s render.AppSpec) any { return s.Size }},
+	{"resources", "Resources", func(s render.AppSpec) any { return s.Resources.Summary() }},
 	{"instances", "Instances", func(s render.AppSpec) any { return s.Instances }},
-	{"healthCheck", "Health check", func(s render.AppSpec) any { return s.HealthCheck }},
+	{"health", "Health check", func(s render.AppSpec) any { return s.Health.Summary() }},
 	{"routes", "Routes", func(s render.AppSpec) any { return routeList(s.Routes) }},
 	{"security", "Security", func(s render.AppSpec) any { return securityList(s.Security) }},
 	{"network", "Network policies", func(s render.AppSpec) any { return networkList(s.Network) }},
@@ -390,12 +395,12 @@ func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
 		spec.Port = from.Port
 	case "ports":
 		spec.Ports = from.Ports
-	case "size":
-		spec.Size = from.Size
+	case "resources":
+		spec.Resources = from.Resources
 	case "instances":
 		spec.Instances = from.Instances
-	case "healthCheck":
-		spec.HealthCheck = from.HealthCheck
+	case "health":
+		spec.Health = from.Health
 	case "routes":
 		spec.Routes = from.Routes
 	case "security":

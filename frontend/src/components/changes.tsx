@@ -76,18 +76,19 @@ function useStatus(base: string) {
 }
 
 // useDeploy stays pending until onDone's refresh finishes, so the button can't be pressed
-// again before the bar knows the changes wait for approval.
-function useDeploy(base: string, onDone: () => unknown) {
+// again before the bar knows the changes wait for approval. Success means the API accepted the
+// changes, not that apps are live, so the wording says so; each app's card shows its own rollout.
+function useDeploy(base: string, onDone: () => unknown, onStart?: () => void) {
   return useMutation({
     mutationFn: (message: string) => api.post<{ status: string }>(`${base}/deploy`, message ? { message } : {}),
-    onMutate: () => setStatus(base, { tone: "busy", text: "Starting deploy…" }),
-    onSuccess: (r) => { setStatus(base, { tone: "ok", text: r.status === "requested" ? "Sent for approval" : "Deploying" }); return onDone() },
+    onMutate: () => { onStart?.(); setStatus(base, { tone: "busy", text: "Applying…" }) },
+    onSuccess: (r) => { setStatus(base, { tone: "ok", text: r.status === "requested" ? "Sent for approval" : "Applied · apps rolling out" }); return onDone() },
     onError: (e) => setStatus(base, { tone: "error", text: e.message }),
   })
 }
 
 // ChangesBar floats over the canvas while there are changes that aren't live.
-export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval, requested, onDetails, onChanged, hidden }: {
+export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval, requested, onDetails, onChanged, onAction, hidden }: {
   hidden?: boolean // While a dialog is open, so the bar doesn't float over it
   base: string
   changes: Changes | undefined
@@ -97,15 +98,16 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
   requested: boolean // These exact changes already wait for approval
   onDetails: () => void
   onChanged: () => unknown
+  onAction?: () => void // Apply or Discard was pressed: clear the way so the canvas shows each app's progress
 }) {
   const { total } = countChanges(changes)
-  const deploy = useDeploy(base, onChanged)
+  const deploy = useDeploy(base, onChanged, onAction)
   const status = useStatus(base)
   const discardAll = useMutation({
     mutationFn: async () => {
       for (const a of changes?.apps ?? []) if (discardable(a)) await api.post(`${base}/apps/${a.appId}/discard`)
     },
-    onMutate: () => setStatus(base, { tone: "busy", text: "Discarding…" }),
+    onMutate: () => { onAction?.(); setStatus(base, { tone: "busy", text: "Discarding…" }) },
     onSuccess: () => { setStatus(base, { tone: "ok", text: "Discarded" }); onChanged() },
     onError: (e) => { setStatus(base, { tone: "error", text: e.message }); onChanged() },
   })
@@ -265,7 +267,7 @@ function AppSection({ base, app, canWrite, onChanged }: { base: string; app: App
 }
 
 // ChangesDialog lists every change that isn't live, by app, for one deploy.
-export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy, canWrite, canApprove, requests, onChanged }: {
+export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy, canWrite, canApprove, requests, onChanged, onAction }: {
   open: boolean
   onOpenChange: (v: boolean) => void
   base: string
@@ -276,6 +278,7 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
   canApprove: boolean
   requests?: Requests
   onChanged: () => void
+  onAction?: () => void // Deploy was pressed
 }) {
   const queryClient = useQueryClient()
   const [message, setMessage] = useState("")
@@ -284,7 +287,7 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
     onChanged()
     return queryClient.invalidateQueries({ queryKey: ["requests", base] })
   }
-  const deploy = useDeploy(base, () => { setMessage(""); onOpenChange(false); void refresh() })
+  const deploy = useDeploy(base, () => { setMessage(""); onOpenChange(false); void refresh() }, onAction)
   const decide = useMutation({
     mutationFn: ({ id, verb }: { id: string; verb: "approve" | "reject" }) => api.post(`${base}/requests/${id}/${verb}`),
     onSuccess: refresh,

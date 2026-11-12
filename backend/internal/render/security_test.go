@@ -109,8 +109,9 @@ func TestSecurityValidation(t *testing.T) {
 }
 
 func TestResourcesHaveNoCPULimitAndGuaranteedMemory(t *testing.T) {
-	for size, want := range map[string]string{"small": "256Mi", "medium": "512Mi", "large": "1Gi"} {
-		a := app(func(a *App) { a.Spec.Size = size })
+	for _, size := range []Resources{DefaultResources, {CPU: "1500m", Memory: "1536Mi"}, {CPU: "4", Memory: "8Gi"}} {
+		want := size.Memory
+		a := app(func(a *App) { a.Spec.Resources = size })
 		p, err := EnvironmentBundle(env, []App{a}, "c1", 1)
 		if err != nil {
 			t.Fatal(err)
@@ -119,7 +120,7 @@ func TestResourcesHaveNoCPULimitAndGuaranteedMemory(t *testing.T) {
 		_, c, _ := deploymentPod(t, objs)
 		res := c["resources"].(map[string]any)
 		req, lim := res["requests"].(map[string]any), res["limits"].(map[string]any)
-		if lim["cpu"] != nil || req["cpu"] == nil || req["memory"] != want || lim["memory"] != want {
+		if lim["cpu"] != nil || req["cpu"] != size.CPU || req["memory"] != want || lim["memory"] != want {
 			t.Fatalf("%s resources: %v", size, res)
 		}
 		def := objs["LimitRange/aduana"]["spec"].(map[string]any)["limits"].([]any)[0].(map[string]any)["default"].(map[string]any)
@@ -173,13 +174,13 @@ func TestExtraPorts(t *testing.T) {
 		{{Name: "x", Port: 9000, Protocol: "SCTP"}},
 	}
 	for _, ports := range bad {
-		s := AppSpec{Image: "nginx", Ports: ports}
+		s := AppSpec{Image: "nginx", Port: DefaultPort, Ports: ports}
 		s.Normalize()
 		if err := s.Validate(nil); err == nil {
 			t.Errorf("accepted %+v", ports)
 		}
 	}
-	ok := AppSpec{Image: "nginx", Ports: []AppPort{{Name: "dns", Port: 8080, Protocol: "udp"}}}
+	ok := AppSpec{Image: "nginx", Port: DefaultPort, Ports: []AppPort{{Name: "dns", Port: 8080, Protocol: "udp"}}}
 	ok.Normalize()
 	if err := ok.Validate(nil); err != nil {
 		t.Fatalf("UDP on the main port's number: %v", err)
