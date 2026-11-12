@@ -15,20 +15,22 @@ func (s *Server) devAdminEnabled() bool {
 	return s.cfg.DevAdminLogin && s.cfg.IsLocalDev() && s.cfg.AdminEmail != ""
 }
 
-func isLoopback(r *http.Request) bool {
+// isLocalPeer accepts loopback and private addresses: under Docker the host's requests
+// arrive from the bridge gateway, not 127.0.0.1.
+func isLocalPeer(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return false
 	}
 	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate())
 }
 
 // devAdminLogin signs the local Admin straight into a full session, skipping password
 // and MFA. Local development only: see config.DevAdminLogin.
 func (s *Server) devAdminLogin(w http.ResponseWriter, r *http.Request) {
 	// Uses the raw peer address, never proxy headers, so it can't be spoofed.
-	if !s.devAdminEnabled() || !isLoopback(r) {
+	if !s.devAdminEnabled() || !isLocalPeer(r) {
 		http.NotFound(w, r)
 		return
 	}
