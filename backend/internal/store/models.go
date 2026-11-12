@@ -139,6 +139,13 @@ type ClusterDomain struct {
 	IsDefault bool      `json:"isDefault"`
 }
 
+type ClusterLabelCatalog struct {
+	ClusterID  uuid.UUID `json:"clusterId"`
+	Namespaces []byte    `json:"namespaces"`
+	PodLabels  []byte    `json:"podLabels"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
 type CustomDomain struct {
 	ID         uuid.UUID  `json:"id"`
 	AppID      uuid.UUID  `json:"appId"`
@@ -249,6 +256,15 @@ type NetworkDestination struct {
 	CreatedAt   time.Time  `json:"createdAt"`
 	UpdatedAt   time.Time  `json:"updatedAt"`
 	CreatedBy   *uuid.UUID `json:"createdBy"`
+}
+
+type ObservedNetworkPolicy struct {
+	ClusterID       uuid.UUID `json:"clusterId"`
+	Namespace       string    `json:"namespace"`
+	Name            string    `json:"name"`
+	NamespaceLabels []byte    `json:"namespaceLabels"`
+	Spec            []byte    `json:"spec"`
+	ObservedAt      time.Time `json:"observedAt"`
 }
 
 type OidcGroupMapping struct {

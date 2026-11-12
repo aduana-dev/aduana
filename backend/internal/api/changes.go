@@ -199,6 +199,9 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			c.Items = diffRevisions(deployed, latest)
+			if len(c.Items) == 0 {
+				continue // Newer revisions with the same settings: nothing to apply
+			}
 		}
 		out = append(out, c)
 	}

@@ -49,6 +49,112 @@ func (q *Queries) AppsUsingNetworkDestination(ctx context.Context, id string) ([
 	return items, nil
 }
 
+const clearObservedNetworkPolicies = `-- name: ClearObservedNetworkPolicies :exec
+DELETE FROM observed_network_policies WHERE cluster_id = $1
+`
+
+func (q *Queries) ClearObservedNetworkPolicies(ctx context.Context, clusterID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearObservedNetworkPolicies, clusterID)
+	return err
+}
+
+const clusterAppNames = `-- name: ClusterAppNames :many
+SELECT a.environment_id, a.name
+FROM apps a JOIN environments e ON e.id = a.environment_id
+WHERE e.cluster_id = $1
+ORDER BY a.name
+`
+
+type ClusterAppNamesRow struct {
+	EnvironmentID uuid.UUID `json:"environmentId"`
+	Name          string    `json:"name"`
+}
+
+func (q *Queries) ClusterAppNames(ctx context.Context, clusterID uuid.UUID) ([]ClusterAppNamesRow, error) {
+	rows, err := q.db.Query(ctx, clusterAppNames, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClusterAppNamesRow{}
+	for rows.Next() {
+		var i ClusterAppNamesRow
+		if err := rows.Scan(&i.EnvironmentID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const clusterEnvironmentIDs = `-- name: ClusterEnvironmentIDs :many
+SELECT id FROM environments WHERE cluster_id = $1
+`
+
+func (q *Queries) ClusterEnvironmentIDs(ctx context.Context, clusterID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, clusterEnvironmentIDs, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const clusterEnvironments = `-- name: ClusterEnvironments :many
+SELECT e.id, e.name, e.namespace, p.id AS project_id, p.name AS project_name
+FROM environments e JOIN projects p ON p.id = e.project_id
+WHERE e.cluster_id = $1
+ORDER BY p.name, e.name
+`
+
+type ClusterEnvironmentsRow struct {
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	Namespace   string    `json:"namespace"`
+	ProjectID   uuid.UUID `json:"projectId"`
+	ProjectName string    `json:"projectName"`
+}
+
+func (q *Queries) ClusterEnvironments(ctx context.Context, clusterID uuid.UUID) ([]ClusterEnvironmentsRow, error) {
+	rows, err := q.db.Query(ctx, clusterEnvironments, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClusterEnvironmentsRow{}
+	for rows.Next() {
+		var i ClusterEnvironmentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Namespace,
+			&i.ProjectID,
+			&i.ProjectName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createNetworkDestination = `-- name: CreateNetworkDestination :one
 INSERT INTO network_destinations (name, description, cidrs, created_by) VALUES ($1, $2, $3, $4) RETURNING id, name, description, cidrs, created_at, updated_at, created_by
 `
@@ -89,6 +195,22 @@ func (q *Queries) DeleteNetworkDestination(ctx context.Context, id uuid.UUID) er
 	return err
 }
 
+const getClusterLabelCatalog = `-- name: GetClusterLabelCatalog :one
+SELECT namespaces, pod_labels FROM cluster_label_catalog WHERE cluster_id = $1
+`
+
+type GetClusterLabelCatalogRow struct {
+	Namespaces []byte `json:"namespaces"`
+	PodLabels  []byte `json:"podLabels"`
+}
+
+func (q *Queries) GetClusterLabelCatalog(ctx context.Context, clusterID uuid.UUID) (GetClusterLabelCatalogRow, error) {
+	row := q.db.QueryRow(ctx, getClusterLabelCatalog, clusterID)
+	var i GetClusterLabelCatalogRow
+	err := row.Scan(&i.Namespaces, &i.PodLabels)
+	return i, err
+}
+
 const getNetworkDestination = `-- name: GetNetworkDestination :one
 SELECT id, name, description, cidrs, created_at, updated_at, created_by FROM network_destinations WHERE id = $1
 `
@@ -106,6 +228,29 @@ func (q *Queries) GetNetworkDestination(ctx context.Context, id uuid.UUID) (Netw
 		&i.CreatedBy,
 	)
 	return i, err
+}
+
+const insertObservedNetworkPolicy = `-- name: InsertObservedNetworkPolicy :exec
+INSERT INTO observed_network_policies (cluster_id, namespace, name, namespace_labels, spec) VALUES ($1, $2, $3, $4, $5)
+`
+
+type InsertObservedNetworkPolicyParams struct {
+	ClusterID       uuid.UUID `json:"clusterId"`
+	Namespace       string    `json:"namespace"`
+	Name            string    `json:"name"`
+	NamespaceLabels []byte    `json:"namespaceLabels"`
+	Spec            []byte    `json:"spec"`
+}
+
+func (q *Queries) InsertObservedNetworkPolicy(ctx context.Context, arg InsertObservedNetworkPolicyParams) error {
+	_, err := q.db.Exec(ctx, insertObservedNetworkPolicy,
+		arg.ClusterID,
+		arg.Namespace,
+		arg.Name,
+		arg.NamespaceLabels,
+		arg.Spec,
+	)
+	return err
 }
 
 const listNetworkDestinations = `-- name: ListNetworkDestinations :many
@@ -130,6 +275,71 @@ func (q *Queries) ListNetworkDestinations(ctx context.Context) ([]NetworkDestina
 			&i.UpdatedAt,
 			&i.CreatedBy,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listObservedNetworkPolicies = `-- name: ListObservedNetworkPolicies :many
+SELECT namespace, name, namespace_labels, spec FROM observed_network_policies WHERE cluster_id = $1 ORDER BY namespace, name
+`
+
+type ListObservedNetworkPoliciesRow struct {
+	Namespace       string `json:"namespace"`
+	Name            string `json:"name"`
+	NamespaceLabels []byte `json:"namespaceLabels"`
+	Spec            []byte `json:"spec"`
+}
+
+func (q *Queries) ListObservedNetworkPolicies(ctx context.Context, clusterID uuid.UUID) ([]ListObservedNetworkPoliciesRow, error) {
+	rows, err := q.db.Query(ctx, listObservedNetworkPolicies, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListObservedNetworkPoliciesRow{}
+	for rows.Next() {
+		var i ListObservedNetworkPoliciesRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.Name,
+			&i.NamespaceLabels,
+			&i.Spec,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const networkDestinationNames = `-- name: NetworkDestinationNames :many
+SELECT id, name FROM network_destinations
+`
+
+type NetworkDestinationNamesRow struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+func (q *Queries) NetworkDestinationNames(ctx context.Context) ([]NetworkDestinationNamesRow, error) {
+	rows, err := q.db.Query(ctx, networkDestinationNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []NetworkDestinationNamesRow{}
+	for rows.Next() {
+		var i NetworkDestinationNamesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -198,4 +408,20 @@ func (q *Queries) UpdateNetworkDestination(ctx context.Context, arg UpdateNetwor
 		&i.CreatedBy,
 	)
 	return i, err
+}
+
+const upsertClusterLabelCatalog = `-- name: UpsertClusterLabelCatalog :exec
+INSERT INTO cluster_label_catalog (cluster_id, namespaces, pod_labels) VALUES ($1, $2, $3)
+ON CONFLICT (cluster_id) DO UPDATE SET namespaces = EXCLUDED.namespaces, pod_labels = EXCLUDED.pod_labels, updated_at = now()
+`
+
+type UpsertClusterLabelCatalogParams struct {
+	ClusterID  uuid.UUID `json:"clusterId"`
+	Namespaces []byte    `json:"namespaces"`
+	PodLabels  []byte    `json:"podLabels"`
+}
+
+func (q *Queries) UpsertClusterLabelCatalog(ctx context.Context, arg UpsertClusterLabelCatalogParams) error {
+	_, err := q.db.Exec(ctx, upsertClusterLabelCatalog, arg.ClusterID, arg.Namespaces, arg.PodLabels)
+	return err
 }

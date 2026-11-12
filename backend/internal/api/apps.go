@@ -240,9 +240,13 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 	if err != nil {
 		return store.Bundle{}, err
 	}
+	workloads, err := workloadEnvs(ctx, q, env.ClusterID)
+	if err != nil {
+		return store.Bundle{}, err
+	}
 	payload, err := render.EnvironmentBundle(render.Environment{
 		ID: env.ID.String(), Project: project.Slug, Name: env.Name, Namespace: env.Namespace, GatewayFrom: cluster.GatewayNamespace,
-		RegistryKey: "registry:" + env.ClusterID.String(), Destinations: destinations,
+		RegistryKey: "registry:" + env.ClusterID.String(), Destinations: destinations, Workloads: workloads,
 	}, apps, env.ClusterID.String(), revision)
 	var refErr *render.RefError
 	if errors.As(err, &refErr) {
@@ -325,6 +329,11 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	external, err := s.environmentExternal(ctx, env, rows)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	repoApps, err := s.q.EnvironmentRepoApps(ctx, env.ID)
 	if err != nil {
 		s.internal(w, r, err)
@@ -354,7 +363,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	for _, n := range names {
 		secretNames[n.AppID.String()] = append(secretNames[n.AppID.String()], n.Name)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": repoApps, "repoSources": sources, "secretNames": secretNames, "links": links, "positions": json.RawMessage(positions)})
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": repoApps, "repoSources": sources, "secretNames": secretNames, "links": links, "external": external, "positions": json.RawMessage(positions)})
 }
 
 func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {

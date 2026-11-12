@@ -84,7 +84,7 @@ func (s AppSpec) servicePortFor(r Route) int32 {
 	if p, ok := s.routePort(r.Port); ok {
 		return p.Port
 	}
-	return 80
+	return s.Port
 }
 
 // publicPorts are the pod ports that routes reach, for the public network policy.

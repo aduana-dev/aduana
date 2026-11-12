@@ -26,6 +26,7 @@ import (
 	"aduana/agent/internal/identity"
 	"aduana/agent/internal/kube"
 	"aduana/agent/internal/logs"
+	"aduana/agent/internal/netpol"
 	"aduana/agent/internal/status"
 	agentv1 "aduana/proto/agent/v1"
 )
@@ -73,8 +74,9 @@ func run() error {
 	}
 	slog.Info("identity ready", "cluster", id.ClusterID)
 
-	a := &agent{platform: platform, id: id, kube: k, state: state, watcher: status.NewWatcher()}
+	a := &agent{platform: platform, id: id, kube: k, state: state, watcher: status.NewWatcher(), policies: netpol.NewReporter()}
 	go status.Run(ctx, k.Typed, a.watcher, a.sendStatus)
+	go netpol.Run(ctx, k.Typed, a.policies, a.sendPolicies)
 	retry(ctx, func() error { return a.session(ctx) })
 	return ctx.Err()
 }
@@ -111,6 +113,7 @@ type agent struct {
 	kube     *kube.Client
 	state    *identity.State
 	watcher  *status.Watcher
+	policies *netpol.Reporter
 
 	mu      sync.Mutex
 	conn    *websocket.Conn
@@ -139,6 +142,10 @@ func (a *agent) sendStatus(batch []*agentv1.WorkloadStatus) error {
 	return a.send(context.Background(), &agentv1.AgentMessage{Message: &agentv1.AgentMessage_StatusUpdate{
 		StatusUpdate: &agentv1.StatusUpdate{Workloads: batch},
 	}})
+}
+
+func (a *agent) sendPolicies(report *agentv1.NetworkPolicyReport) error {
+	return a.send(context.Background(), &agentv1.AgentMessage{Message: &agentv1.AgentMessage_NetworkPolicies{NetworkPolicies: report}})
 }
 
 func connectURL(platform string) (string, error) {
@@ -204,6 +211,7 @@ func (a *agent) session(ctx context.Context) error {
 		case *agentv1.ServerMessage_Welcome:
 			slog.Info("connected", "platform", a.platform)
 			a.watcher.Reset()
+			a.policies.Reset()
 			for _, d := range m.Welcome.Desired {
 				if err = a.fetch(ctx, d.Scope, d.Revision); err != nil {
 					break

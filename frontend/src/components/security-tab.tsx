@@ -1,9 +1,7 @@
-import { Lock } from "lucide-react"
-import { useEffect, useState, type ReactNode } from "react"
-import { toast } from "sonner"
+import { Check, CircleX, LoaderCircle, Lock } from "lucide-react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
@@ -35,24 +33,45 @@ export function SecurityTab({ base, spec, canSecurity, onChanged }: Props) {
   )
 }
 
+// canonical writes a value so that equal settings always give equal text: keys sorted,
+// and missing values, nulls, and empty lists treated alike, since the server fills those
+// in and orders keys its own way. Comparing raw JSON made every save look like a change,
+// which saved again in a loop.
+export function canonical(v: unknown): string {
+  const clean = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(clean)
+    if (x && typeof x === "object") {
+      const out: Record<string, unknown> = {}
+      for (const k of Object.keys(x).sort()) {
+        const val = (x as Record<string, unknown>)[k]
+        if (val === undefined || val === null || (Array.isArray(val) && val.length === 0)) continue
+        out[k] = clean(val)
+      }
+      return out
+    }
+    return x
+  }
+  return JSON.stringify(clean(v))
+}
+
 // useDraft keeps local edits until saved, and takes server changes when there are none.
 export function useDraft<T>(saved: T) {
-  const savedKey = JSON.stringify(saved)
+  const savedKey = canonical(saved)
   const [draft, setDraft] = useState(saved)
   const [base, setBase] = useState(savedKey)
   useEffect(() => {
-    if (JSON.stringify(draft) === base) {
-      setDraft(JSON.parse(savedKey))
+    if (canonical(draft) === base || canonical(draft) === savedKey) {
+      setDraft(saved)
     }
     setBase(savedKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedKey])
-  return { draft, setDraft, dirty: JSON.stringify(draft) !== savedKey, reset: () => setDraft(JSON.parse(savedKey)) }
+  return { draft, setDraft, dirty: canonical(draft) !== savedKey, reset: () => setDraft(saved) }
 }
 
-// Section shows Save and Reset, or, for sections that save on their own, a status line.
-export function Section({ title, description, canEdit, permission, dirty, saving, onSave, onReset, status, children }: {
-  title: string; description: string; canEdit: boolean; permission: string
-  dirty?: boolean; saving?: boolean; onSave?: () => void; onReset?: () => void; status?: ReactNode; children: ReactNode
+// Section saves on its own, so it shows a status line rather than a Save button.
+export function Section({ title, description, canEdit, permission, status, children }: {
+  title: string; description: string; canEdit: boolean; permission: string; status?: ReactNode; children: ReactNode
 }) {
   return (
     <section className="grid gap-4">
@@ -61,13 +80,8 @@ export function Section({ title, description, canEdit, permission, dirty, saving
           <h3 className="text-sm font-semibold">{title}</h3>
           <p className="text-muted-foreground text-xs">{description}</p>
         </div>
-        {canEdit && status ? (
+        {canEdit ? (
           <div className="shrink-0 text-xs" aria-live="polite">{status}</div>
-        ) : canEdit ? (
-          <div className="flex gap-2">
-            <Button size="sm" variant="ghost" disabled={!dirty || saving} onClick={onReset}>Reset</Button>
-            <Button size="sm" disabled={!dirty || saving} onClick={onSave}>{saving ? "Saving…" : "Save"}</Button>
-          </div>
         ) : (
           <span className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-xs">
             <Lock className="size-3.5" />Requires the <em>{permission}</em> permission
@@ -91,22 +105,52 @@ export function Row({ label, hint, children, locked }: { label: string; hint: st
   )
 }
 
-export function useSave(path: string, onChanged: () => void) {
+// useAutosave saves a drawer section a moment after the last edit, and when the panel
+// closes. Changes go live with the others through Apply, so there's no Save button. A version the server
+// refused isn't sent again until it changes.
+export function useAutosave<T>(path: string, draft: T, dirty: boolean, problem: string | null, onChanged: () => void): ReactNode {
+  const key = canonical(draft)
   const [saving, setSaving] = useState(false)
-  const save = async (body: unknown) => {
+  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null)
+  // The last version this hook saved. It's never sent twice, so a server that writes the
+  // same settings back differently can't start a save loop.
+  const sent = useRef<string | null>(null)
+  const pending = dirty && key !== sent.current
+  const latest = useRef({ path, draft, key, onChanged, ready: false })
+  latest.current = { path, draft, key, onChanged, ready: pending && !problem && failure?.key !== key }
+
+  const flush = useRef(async () => {
+    const { path: p, draft: d, key: k, onChanged: changed, ready } = latest.current
+    if (!ready) return
     setSaving(true)
     try {
-      await api.put(path, body)
-      onChanged()
-      toast.success("Saved. Deploy to apply it.")
+      await api.put(p, d)
+      sent.current = k
+      setFailure(null)
+      changed()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      setFailure({ key: k, message: e instanceof Error ? e.message : String(e) })
     } finally {
       setSaving(false)
     }
-  }
-  return { saving, save }
+  }).current
+
+  useEffect(() => {
+    if (!pending || saving || problem || failure?.key === key) return
+    const t = setTimeout(flush, 700)
+    return () => clearTimeout(t)
+  }, [key, pending, saving, problem, failure, flush])
+
+  // Save what's left when the panel closes.
+  useEffect(() => () => { void flush() }, [flush])
+
+  if (saving) return <span className="text-muted-foreground flex items-center gap-1.5"><LoaderCircle className="size-3.5 animate-spin" />Saving…</span>
+  if (dirty && problem) return <span className="text-muted-foreground">Not saved yet: {problem}</span>
+  if (failure?.key === key) return <span className="text-destructive flex items-center gap-1.5"><CircleX className="size-3.5 shrink-0" />Not saved: {failure.message}</span>
+  if (pending) return <span className="text-muted-foreground">Saving…</span>
+  return <span className="text-muted-foreground flex items-center gap-1.5"><Check className="size-3.5" />Saved. Apply to deploy</span>
 }
+
 
 function idValue(v: number | undefined) {
   return v === undefined ? "" : String(v)
@@ -119,15 +163,14 @@ function parseId(text: string): number | undefined {
 }
 
 function WorkloadSection({ base, saved, canEdit, onChanged }: { base: string; saved: SecuritySpec; canEdit: boolean; onChanged: () => void }) {
-  const { draft: s, setDraft, dirty, reset } = useDraft(saved)
-  const { saving, save } = useSave(base + "/security", onChanged)
+  const { draft: s, setDraft, dirty } = useDraft(saved)
+  const status = useAutosave(base + "/security", s, dirty && canEdit, null, onChanged)
   const set = (patch: Partial<SecuritySpec>) => setDraft({ ...s, ...patch })
   const netBind = s.addCapabilities.includes("NET_BIND_SERVICE")
 
   return (
     <Section title="Workload security" description="How the app's containers run on the node."
-      canEdit={canEdit} permission="Edit app security settings" dirty={dirty} saving={saving}
-      onSave={() => save(s)} onReset={reset}>
+      canEdit={canEdit} permission="Edit app security settings" status={status}>
       <Row label="Run as non-root" hint="The container must not run as user 0." locked>
         <Switch checked={!s.runAsRoot} disabled aria-label="Run as non-root" />
       </Row>

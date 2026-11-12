@@ -250,7 +250,7 @@ func TestPathRoutesShareAHostAcrossApps(t *testing.T) {
 	objs := decodeAll(t, p.Manifests)
 	www := objs["HTTPRoute/checkout-"+listenerID("www.apps.test")]["spec"].(map[string]any)
 	got := mustJSON(t, www["rules"])
-	want := `[{"backendRefs":[{"name":"checkout","port":80}],"filters":[{"type":"URLRewrite","urlRewrite":{"path":{"replacePrefixMatch":"/","type":"ReplacePrefixMatch"}}},` +
+	want := `[{"backendRefs":[{"name":"checkout","port":8080}],"filters":[{"type":"URLRewrite","urlRewrite":{"path":{"replacePrefixMatch":"/","type":"ReplacePrefixMatch"}}},` +
 		`{"requestHeaderModifier":{"set":[{"name":"X-Forwarded-Prefix","value":"/other"}]},"type":"RequestHeaderModifier"}],"matches":[{"path":{"type":"PathPrefix","value":"/other"}}]}]`
 	if got != want {
 		t.Fatalf("rules:\n%s\nwant\n%s", got, want)

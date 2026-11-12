@@ -29,6 +29,7 @@ message AgentMessage {
     StatusUpdate status_update = 4;
     BuildUpdate build_update = 5;
     LogChunk log_chunk = 6;
+    NetworkPolicyReport network_policies = 7;
   }
 }
 
@@ -143,6 +144,35 @@ message WorkloadStatus {
   string phase = 6;   // progressing, healthy, degraded
   string reason = 7;  // Kubernetes reason, translated to plain words by the backend
   string message = 8;
+}
+
+// NetworkPolicyReport is every NetworkPolicy in the cluster that can let traffic cross
+// namespaces, so canvases can show paths that other namespaces open to their apps. It's a
+// full snapshot; it replaces the previous one.
+message NetworkPolicyReport {
+  repeated ObservedNetworkPolicy policies = 1;
+  // namespaces and pod_labels let people pick real labels when they write selectors.
+  repeated NamespaceLabels namespaces = 2;
+  repeated LabelValues pod_labels = 3;
+}
+
+message NamespaceLabels {
+  string name = 1;
+  map<string, string> labels = 2;
+}
+
+// LabelValues is one pod label key and the values pods in the cluster use for it.
+message LabelValues {
+  string key = 1;
+  repeated string values = 2;
+}
+
+message ObservedNetworkPolicy {
+  string namespace = 1;
+  string name = 2;
+  map<string, string> namespace_labels = 3;
+  // spec_json is the policy's networking.k8s.io/v1 NetworkPolicySpec as JSON.
+  string spec_json = 4;
 }
 
 // StartBuild is signed like a bundle, so that only the platform can make an agent run one.

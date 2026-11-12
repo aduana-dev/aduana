@@ -172,6 +172,8 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 			s.hub.deliverLogs(m.LogChunk)
 		case *agentv1.AgentMessage_BuildUpdate:
 			err = s.recordBuildUpdate(ctx, cluster, m.BuildUpdate)
+		case *agentv1.AgentMessage_NetworkPolicies:
+			err = s.recordNetworkPolicies(ctx, cluster, m.NetworkPolicies)
 		}
 		if err != nil {
 			slog.Error("agent: handling message", "cluster", cluster.ID, "error", err)

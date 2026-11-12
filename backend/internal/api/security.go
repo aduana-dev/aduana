@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"aduana/backend/internal/audit"
+	"aduana/backend/internal/authz"
 	"aduana/backend/internal/render"
 	"aduana/backend/internal/store"
 )
@@ -44,7 +46,12 @@ func (s *Server) updateAppNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 	ev := audit.Event{Action: "app.network_update", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID}
 	err := s.audit.Mutate(r.Context(), ev, s.replaceSpecPart(r.Context(), env, app, req, func(spec *render.AppSpec) { spec.Network = req }, func(q *store.Queries) error {
-		return checkNetworkRefs(r.Context(), q, env, app.Name, req)
+		perms, err := authz.Load(r.Context(), q, sessionFrom(r.Context()).UserID)
+		if err != nil {
+			return err
+		}
+		canRead := func(project uuid.UUID) bool { return perms.Can(authz.ProjectRead, &project) }
+		return checkNetworkRefs(r.Context(), q, env, app.Name, req, canRead)
 	}))
 	s.finishSpecPart(w, r, err)
 }
@@ -87,6 +94,11 @@ func (s *Server) replaceSpecPart(ctx context.Context, env store.Environment, app
 		if err != nil {
 			return err
 		}
+		spec.Normalize()
+		before, err := json.Marshal(spec)
+		if err != nil {
+			return err
+		}
 		apply(&spec)
 		if check != nil {
 			if err := check(q); err != nil {
@@ -99,6 +111,10 @@ func (s *Server) replaceSpecPart(ctx context.Context, env store.Environment, app
 		raw, err := json.Marshal(spec)
 		if err != nil {
 			return err
+		}
+		if bytes.Equal(raw, before) {
+			ev.Changes = map[string]any{"unchanged": true}
+			return nil // Saving the same settings again makes no revision and no pending change
 		}
 		ev.Changes = map[string]any{"revision": locked.LatestRevision + 1, "settings": part}
 		return newRevision(ctx, q, app.ID, locked.LatestRevision+1, raw, by)

@@ -252,6 +252,28 @@ export interface Link {
   liveState: LinkState | ""
 }
 
+// ExternalNode is something outside the environment its apps talk to: another namespace,
+// a named destination, an IP block, or a namespace selector.
+export interface ExternalNode {
+  id: string
+  kind: "namespace" | "destination" | "cidr" | "selector"
+  label: string
+  detail?: string
+  environment?: string // Set when the namespace is an aduana environment
+}
+
+// ExternalLink is traffic between an app and an external node. Ours is set when the app's
+// own rules allow it; theirs lists the other namespace's policies that allow it.
+export interface ExternalLink {
+  node: string
+  app: string
+  direction: "in" | "out"
+  ours: boolean
+  theirs?: string[]
+  state: "open" | "blocked" | ""
+  liveState: "open" | "blocked" | ""
+}
+
 export interface LabelExpression {
   key: string
   operator: "In" | "NotIn" | "Exists" | "DoesNotExist"
@@ -263,7 +285,7 @@ export interface LabelSelector {
   matchExpressions?: LabelExpression[]
 }
 
-export type PeerKind = "app" | "selector" | "cidr" | "destination"
+export type PeerKind = "workload" | "app" | "selector" | "cidr" | "destination"
 
 export interface Peer {
   kind: PeerKind
@@ -273,6 +295,7 @@ export interface Peer {
   cidr?: string
   except?: string[]
   destination?: string
+  environment?: string // For workload: an environment ID, with app naming one of its apps or "*" for all
   ports?: PolicyPort[] // None means every port
 }
 
@@ -291,6 +314,15 @@ export interface NetworkSpec {
   ingress: PolicyRule[]
   egressRestricted: boolean
   egress: PolicyRule[]
+}
+
+// NetworkTarget is an environment that network rules can name, with its apps.
+export interface NetworkTarget {
+  projectId: string
+  projectName: string
+  environmentId: string
+  environmentName: string
+  apps: string[]
 }
 
 // NetworkDestination is a named address, such as nexus.local, kept by an admin.

@@ -99,6 +99,7 @@ func TestNetworkValidation(t *testing.T) {
 		"empty selector":    {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerSelector}}}}},
 		"bad destination":   {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerDestination, Destination: "nexus"}}}}},
 		"egress unused":     {Egress: []PolicyRule{{Peers: []Peer{{Kind: PeerApp, App: "web"}}}}},
+		"workload no app":   {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerWorkload, Environment: "11111111-1111-1111-1111-111111111111"}}}}},
 		"bad kind":          {Ingress: []PolicyRule{{Peers: []Peer{{Kind: "everyone"}}}}},
 	}
 	for name, n := range bad {
@@ -138,5 +139,44 @@ func TestPortsArePerPeer(t *testing.T) {
 	first := rules[0].(map[string]any)
 	if len(first["from"].([]any)) != 2 || first["ports"] == nil || rules[1].(map[string]any)["ports"] != nil {
 		t.Fatalf("grouping: %v", rules)
+	}
+}
+
+func TestWorkloadPeersBecomeSelectors(t *testing.T) {
+	const other = "22222222-2222-2222-2222-222222222222"
+	const gone = "33333333-3333-3333-3333-333333333333"
+	e := env
+	e.ID = "11111111-1111-1111-1111-111111111111"
+	e.Workloads = map[string]WorkloadEnv{other: {Namespace: "billing-prod", Label: "Billing / prod"}}
+	web := named("web", NetworkSpec{})
+	api := named("api", NetworkSpec{Ingress: []PolicyRule{
+		{Peers: []Peer{{Kind: PeerWorkload, Environment: e.ID, App: "web"}}},    // Same environment, one app
+		{Peers: []Peer{{Kind: PeerWorkload, Environment: other, App: AllApps}}}, // Another environment, every app
+		{Peers: []Peer{{Kind: PeerWorkload, Environment: gone, App: "x"}}},      // Deleted: must not open anything
+	}})
+	p, err := EnvironmentBundle(e, []App{web, api}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := decodeAll(t, p.Manifests)["NetworkPolicy/api-ingress"]["spec"].(map[string]any)["ingress"].([]any)
+	if len(rules) != 2 {
+		t.Fatalf("a rule for a deleted environment was rendered (it would allow everyone): %v", rules)
+	}
+	raw, _ := json.Marshal(rules)
+	for _, want := range []string{`"podSelector":{"matchLabels":{"` + labelApp + `":"web"}}`, `"kubernetes.io/metadata.name":"billing-prod"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("missing %s in %s", want, raw)
+		}
+	}
+	if strings.Contains(string(raw), `"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"shop-staging"`) {
+		t.Error("the same environment got a namespace selector")
+	}
+	links := Links(e, []App{web, api})
+	if len(links) != 1 || links[0].From != "web" || links[0].State != "open" {
+		t.Fatalf("links: %+v", links)
+	}
+	nodes, ext := ExternalLinks(e, []App{web, api}, nil, nil)
+	if len(nodes) != 1 || nodes[0].Label != "Billing / prod" || nodes[0].Detail != "billing-prod" || len(ext) != 1 || ext[0].State != "open" {
+		t.Fatalf("external: %+v %+v", nodes, ext)
 	}
 }

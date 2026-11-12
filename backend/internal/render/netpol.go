@@ -52,7 +52,11 @@ const (
 	PeerSelector    = "selector"    // Pods and namespaces by labels
 	PeerCIDR        = "cidr"        // An IP block, with exceptions. Only read from older revisions; apps can't add one
 	PeerDestination = "destination" // A named destination kept by an admin
+	PeerWorkload    = "workload"    // An aduana environment, or one app in it, by ID and name
 )
+
+// AllApps, as a workload peer's App, means every app in the environment.
+const AllApps = "*"
 
 type Peer struct {
 	Kind string `json:"kind"`
@@ -67,6 +71,10 @@ type Peer struct {
 	Except []string `json:"except,omitempty"`
 	// Destination is the ID of an admin-kept destination, for PeerDestination.
 	Destination string `json:"destination,omitempty"`
+	// Environment is an environment's ID, for PeerWorkload, with App naming one of its
+	// apps, or AllApps for every app in it. The backend turns these
+	// into namespace and pod selectors, so people never write labels by hand.
+	Environment string `json:"environment,omitempty"`
 	// Ports this peer may use. None means every port.
 	Ports []PolicyPort `json:"ports"`
 }
@@ -141,6 +149,7 @@ func normalizeRules(rules []PolicyRule) []PolicyRule {
 				p.Except[j] = strings.TrimSpace(p.Except[j])
 			}
 			p.Destination = strings.TrimSpace(p.Destination)
+			p.Environment = strings.TrimSpace(p.Environment)
 			if p.Ports == nil {
 				p.Ports = []PolicyPort{}
 			}
@@ -236,8 +245,15 @@ func (p Peer) validate() error {
 		if !uuidPattern.MatchString(p.Destination) {
 			return errors.New("choose a destination from the list")
 		}
+	case PeerWorkload:
+		if !uuidPattern.MatchString(p.Environment) {
+			return errors.New("choose a project and environment")
+		}
+		if p.App != AllApps && ValidName(p.App, 40) != nil {
+			return errors.New("choose an app, or all apps")
+		}
 	default:
-		return fmt.Errorf("%q isn't a kind of peer. Use app, selector, cidr, or destination", p.Kind)
+		return fmt.Errorf("%q isn't a kind of peer. Use workload, app, selector, or destination", p.Kind)
 	}
 	return nil
 }
@@ -312,6 +328,26 @@ func (n NetworkSpec) Destinations() []string {
 	return out
 }
 
+// Environments returns the IDs of the environments the spec's workload rules name.
+func (n NetworkSpec) Environments() []string {
+	seen := map[string]bool{}
+	for _, rules := range [][]PolicyRule{n.Ingress, n.Egress} {
+		for _, r := range rules {
+			for _, p := range r.Peers {
+				if p.Kind == PeerWorkload {
+					seen[p.Environment] = true
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Apps returns the app names the spec's rules name.
 func (n NetworkSpec) Apps() []string {
 	seen := map[string]bool{}
@@ -374,6 +410,20 @@ func (e Environment) renderPeers(peers []Peer) ([]obj, error) {
 				block["except"] = p.Except
 			}
 			out = append(out, obj{"ipBlock": block})
+		case PeerWorkload:
+			pods := obj{}
+			if p.App != AllApps {
+				pods = obj{"matchLabels": obj{labelApp: p.App}}
+			}
+			if p.Environment == e.ID {
+				out = append(out, obj{"podSelector": pods})
+				continue
+			}
+			w, ok := e.Workloads[p.Environment]
+			if !ok {
+				continue // The environment is gone, so nothing may pass
+			}
+			out = append(out, obj{"namespaceSelector": obj{"matchLabels": obj{"kubernetes.io/metadata.name": w.Namespace}}, "podSelector": pods})
 		case PeerDestination:
 			cidrs, ok := e.Destinations[p.Destination]
 			if !ok {
@@ -421,6 +471,9 @@ func (e Environment) renderRules(rules []PolicyRule, peerKey string) ([]obj, err
 			peers, err := e.renderPeers(groups[key])
 			if err != nil {
 				return nil, err
+			}
+			if len(peers) == 0 {
+				continue // An empty list would allow everyone
 			}
 			x := obj{peerKey: peers}
 			if ports := groups[key][0].Ports; len(ports) > 0 {
@@ -485,8 +538,8 @@ func Links(e Environment, apps []App) []Link {
 			if from.Name == to.Name {
 				continue
 			}
-			in := allows(to.Spec.Network.Ingress, from, appLabels(e, from), nsLabels)
-			eg := !from.Spec.Network.EgressRestricted || allows(from.Spec.Network.Egress, to, appLabels(e, to), nsLabels)
+			in := allows(to.Spec.Network.Ingress, from, appLabels(e, from), nsLabels, e.ID)
+			eg := !from.Spec.Network.EgressRestricted || allows(from.Spec.Network.Egress, to, appLabels(e, to), nsLabels, e.ID)
 			egExplicit := from.Spec.Network.EgressRestricted && eg
 			switch {
 			case in && eg:
@@ -501,12 +554,16 @@ func Links(e Environment, apps []App) []Link {
 	return out
 }
 
-func allows(rules []PolicyRule, peer App, podLabels, nsLabels map[string]string) bool {
+func allows(rules []PolicyRule, peer App, podLabels, nsLabels map[string]string, envID string) bool {
 	for _, r := range rules {
 		for _, p := range r.Peers {
 			switch p.Kind {
 			case PeerApp:
 				if p.App == peer.Name {
+					return true
+				}
+			case PeerWorkload:
+				if p.Environment == envID && (p.App == AllApps || p.App == peer.Name) {
 					return true
 				}
 			case PeerSelector:

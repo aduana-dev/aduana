@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowDownToLine, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Cpu, EllipsisVertical, GitBranch, GitCommitHorizontal, Globe, Hammer, LoaderCircle, Package, Plus, RefreshCw, RotateCcw, ScrollText, Search, Server, Trash2, X } from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
-import { NetworkPolicies } from "@/components/network-policies"
+import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
 import { SecurityTab } from "@/components/security-tab"
 import { VariablesTab } from "@/components/variables-tab"
 import { toast } from "sonner"
@@ -32,6 +32,7 @@ interface Props {
   onChanged: () => void
   references?: string[] // app.NAME pairs this app may reference
   appNames?: string[] // Every app in the environment, for network rules
+  policyFocus?: PolicyFocus // Rules to scroll to and highlight, from a canvas click
   tab?: string // Kept by the parent, so a new revision doesn't jump back to Settings
   onTabChange?: (tab: string) => void
 }
@@ -1045,7 +1046,7 @@ function useAutosave(base: string, app: App, onChanged: () => void) {
   return { spec, setSpec, status }
 }
 
-export function AppInspector({ me, projectId, env, app, onClose, onChanged, references = [], appNames = [], tab, onTabChange }: Props) {
+export function AppInspector({ me, projectId, env, app, onClose, onChanged, references = [], appNames = [], policyFocus, tab, onTabChange }: Props) {
   const base = `/projects/${projectId}/environments/${env.id}/apps/${app.id}`
   const canWrite = can(me, "app:write", projectId)
   const canSecrets = can(me, "secret:write", projectId)
@@ -1118,7 +1119,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
                 <RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} />
                 <DomainsSection base={base} canEdit={can(me, "domain:custom", projectId)} />
                 <NetworkPolicies base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}
-                  canEdit={can(me, "app:network_policies", projectId)} />
+                  canEdit={can(me, "app:network_policies", projectId)} focus={policyFocus} />
               </div>
             </TabsContent>
             <TabsContent value="logs"><LogsTab base={base} /></TabsContent>

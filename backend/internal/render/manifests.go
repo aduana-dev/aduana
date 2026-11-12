@@ -40,6 +40,14 @@ type Environment struct {
 	RegistryKey string // Sealed value holding the registry's pull credentials
 	// Destinations maps the ID of each admin-kept network destination to its CIDRs.
 	Destinations map[string][]string
+	// Workloads maps environment IDs that network rules name to where they live.
+	Workloads map[string]WorkloadEnv
+}
+
+// WorkloadEnv is another environment a network rule can name.
+type WorkloadEnv struct {
+	Namespace string
+	Label     string // Project / environment, for people
 }
 
 // Secret is a secret reference. It carries a version, never a value.
@@ -318,9 +326,10 @@ func containerPorts(s AppSpec) []obj {
 	return out
 }
 
-// servicePorts serves the main port on 80, and each extra port on its own number.
+// servicePorts gives every port the same number on the Service as on the container, so
+// the number in a rule, a URL, and the app's settings is always the one that's used.
 func servicePorts(s AppSpec) []obj {
-	out := []obj{{"name": "http", "port": 80, "targetPort": "http"}}
+	out := []obj{{"name": "http", "port": s.Port, "targetPort": "http"}}
 	for _, p := range s.Ports {
 		out = append(out, obj{"name": p.Name, "port": p.Port, "targetPort": p.Name, "protocol": p.Protocol})
 	}
@@ -450,3 +459,6 @@ func listenerID(domain string) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(domain)))
 	return hex.EncodeToString(sum[:])[:10]
 }
+
+// LabelApp is the label every app's pods carry, with the app's name.
+const LabelApp = labelApp

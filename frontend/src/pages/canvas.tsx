@@ -4,12 +4,13 @@ import {
   useReactFlow, type Edge, type Node, type NodeProps,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ArrowLeft, Box, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Rocket, Search, Settings2, Trash2 } from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import { ArrowLeft, Box, Boxes, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Search, Server, Settings2, Tags, Trash2 } from "lucide-react"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
 
 import { AppInspector } from "@/components/app-inspector"
+import type { FocusTarget, PolicyFocus } from "@/components/network-policies"
 import { ChangesBar, ChangesDialog, countChanges, useChanges } from "@/components/changes"
 import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -26,12 +27,86 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type Cluster, type Link as PolicyLink, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL } from "@/lib/api"
+import { api, type App, type Cluster, type ExternalLink, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
 type AppNodeData = { app: App; changeCount?: number }
 type URLNodeData = { url: string }
+type ExternalNodeData = { node: ExternalNodeInfo; blocked: ExternalLink[] }
+type ObservedPolicy = { namespace: string; name: string; spec: unknown }
+type External = { nodes: ExternalNodeInfo[]; links: ExternalLink[]; policies?: ObservedPolicy[] }
+
+// toYaml writes JSON the way kubectl shows it, which is how people know these policies.
+function toYaml(v: unknown, indent = ""): string {
+  if (v === null || v === undefined) return "null"
+  if (Array.isArray(v)) {
+    if (!v.length) return "[]"
+    return v.map((x) => {
+      const inner = toYaml(x, indent + "  ")
+      return `\n${indent}- ${inner.startsWith("\n") ? inner.trimStart().replace(/^/, "") : inner}`
+    }).join("")
+  }
+  if (typeof v === "object") {
+    const entries = Object.entries(v as Record<string, unknown>)
+    if (!entries.length) return "{}"
+    return entries.map(([k, x]) => {
+      const inner = toYaml(x, indent + "  ")
+      return `\n${indent}${k}:${inner.startsWith("\n") ? inner : ` ${inner}`}`
+    }).join("")
+  }
+  return typeof v === "string" && /^[\w./-]+$/.test(v) ? v : JSON.stringify(v)
+}
+
+// ForeignPolicyDialog shows what another namespace configured about this environment.
+// Its owners manage it; here it can only be read, and the apps' own side can be changed.
+function ForeignPolicyDialog({ node, external, appName, canAllow, onAllow, onShowRule, onClose }: {
+  node: ExternalNodeInfo | null; external: External; appName: (id: string) => string; canAllow: boolean
+  onAllow: (node: ExternalNodeInfo, links: ExternalLink[]) => void; onShowRule: (link: ExternalLink) => void; onClose: () => void
+}) {
+  const links = node ? external.links.filter((l) => l.node === node.id) : []
+  const names = new Set(links.flatMap((l) => l.theirs ?? []))
+  const policies = (external.policies ?? []).filter((p) => names.has(`${p.namespace}/${p.name}`))
+  const blocked = links.filter((l) => l.state === "blocked")
+  return (
+    <Dialog open={!!node} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="max-h-[85svh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle className="font-mono">{node?.label}</DialogTitle>
+          <DialogDescription>
+            This namespace is outside this environment. Its policies are managed by whoever owns it, so they can only be read here.
+          </DialogDescription>
+        </DialogHeader>
+        <section className="grid gap-2">
+          <h3 className="text-sm font-medium">Traffic with this environment</h3>
+          {links.map((l) => (
+            <div key={`${l.app}:${l.direction}`} className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm">
+              <span className={cn("size-2 shrink-0 rounded-full", l.state === "blocked" ? "bg-amber-500" : "bg-emerald-500")} />
+              <span className="min-w-0 flex-1">
+                {l.direction === "in" ? <>{node?.label} → <b>{appName(l.app)}</b></> : <><b>{appName(l.app)}</b> → {node?.label}</>}
+                <span className="text-muted-foreground"> · {l.state === "blocked"
+                  ? `blocked by ${appName(l.app)}'s ${l.direction === "in" ? "ingress" : "egress"} rules`
+                  : l.ours && l.theirs?.length ? "allowed by both sides" : l.ours ? `allowed by ${appName(l.app)}'s rules` : "allowed by their policy"}</span>
+              </span>
+              {l.ours && <Button size="sm" variant="ghost" onClick={() => onShowRule(l)}>Show rule</Button>}
+            </div>
+          ))}
+          {canAllow && blocked.length > 0 && node && (
+            <Button size="sm" variant="outline" className="justify-self-start border-amber-500/50" onClick={() => { onAllow(node, blocked); onClose() }}>
+              Allow on this environment's side
+            </Button>
+          )}
+        </section>
+        {policies.map((p) => (
+          <section key={`${p.namespace}/${p.name}`} className="grid gap-2">
+            <h3 className="text-sm font-medium">NetworkPolicy <span className="font-mono">{p.namespace}/{p.name}</span></h3>
+            <pre className="bg-muted overflow-x-auto rounded-md p-3 font-mono text-xs leading-5">{`spec:${toYaml(p.spec, "  ")}`}</pre>
+          </section>
+        ))}
+      </DialogContent>
+    </Dialog>
+  )
+}
 
 const ringColor = (app: App) => {
   if (app.deployedRevision === null) return "border-dashed border-muted-foreground/50"
@@ -69,6 +144,7 @@ function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
       {/* Links come from network policies, so handles only anchor them. */}
       <Handle type="source" position={Position.Right} className="!opacity-0" isConnectable={false} />
       <Handle type="target" position={Position.Left} className="!opacity-0" isConnectable={false} />
+      <Handle id="right-in" type="target" position={Position.Right} className="!opacity-0" isConnectable={false} />
       <div className="flex items-center gap-2">
         <Box className="text-muted-foreground size-4 shrink-0" />
         <span className="truncate font-medium">{app.name}</span>
@@ -102,9 +178,43 @@ function URLNode({ data }: NodeProps<Node<URLNodeData>>) {
   )
 }
 
-const nodeTypes = { app: AppNode, url: URLNode }
+const externalIcons = { namespace: Boxes, destination: Server, cidr: Network, selector: Tags }
+const externalKinds = { namespace: "Namespace", destination: "Destination", cidr: "IP block", selector: "Selector" }
 
-function layoutFor(apps: App[], links: PolicyLink[], positions: Positions, changeCounts: Record<string, number> = {}) {
+// ExternalNode stands for something outside the environment: another namespace, a named
+// destination, an IP block, or a namespace selector.
+// AllowContext lets an external node with blocked traffic add the rules that allow it.
+const AllowContext = createContext<{ can: boolean; pending: boolean; appName: (id: string) => string; run: (node: ExternalNodeInfo, links: ExternalLink[]) => void } | null>(null)
+
+function ExternalNode({ data }: NodeProps<Node<ExternalNodeData>>) {
+  const allow = useContext(AllowContext)
+  const Icon = externalIcons[data.node.kind]
+  return (
+    <div className="bg-muted/60 text-card-foreground flex w-56 cursor-pointer items-center gap-2 rounded-lg border border-dashed px-3 py-2 text-xs shadow-sm"
+      title={data.node.detail ? `${data.node.label} (${data.node.detail})` : data.node.label}>
+      <Handle type="target" position={Position.Left} className="!opacity-0" isConnectable={false} />
+      <Handle type="source" position={Position.Right} className="!opacity-0" isConnectable={false} />
+      <Handle id="left-out" type="source" position={Position.Left} className="!opacity-0" isConnectable={false} />
+      <Icon className="text-muted-foreground size-4 shrink-0" />
+      <div className="grid min-w-0">
+        <span className="text-muted-foreground text-[10px] uppercase tracking-wide">{externalKinds[data.node.kind]}</span>
+        <span className="truncate font-mono">{data.node.label}</span>
+        {data.node.detail && <span className="text-muted-foreground truncate">{data.node.detail}</span>}
+      </div>
+      {allow?.can && data.blocked.length > 0 && (
+        <Button size="sm" variant="outline" className="nodrag ml-auto h-7 shrink-0 border-amber-500/50 px-2 text-xs"
+          disabled={allow.pending} onClick={(e) => { e.stopPropagation(); allow.run(data.node, data.blocked) }}
+          title={`Add a rule to ${[...new Set(data.blocked.map((l) => allow.appName(l.app)))].join(", ")} so this traffic is allowed`}>
+          Allow
+        </Button>
+      )}
+    </div>
+  )
+}
+
+const nodeTypes = { app: AppNode, url: URLNode, external: ExternalNode }
+
+function layoutFor(apps: App[], links: PolicyLink[], external: External, positions: Positions, changeCounts: Record<string, number> = {}) {
   const nodes: Node[] = []
   const edges: Edge[] = []
   apps.forEach((app, i) => {
@@ -128,10 +238,10 @@ function layoutFor(apps: App[], links: PolicyLink[], positions: Positions, chang
     const color = removing ? "var(--destructive)" : partial ? "#f59e0b" : pending ? "#8b5cf6" : "#10b981"
     const why = state === "ingress-only" ? `${from}'s egress rules block it` : state === "egress-only" ? `${to}'s ingress rules don't allow it` : ""
     edges.push({
-      id: `link:${l.from}->${l.to}`, source: l.from, target: l.to, animated: pending && !removing,
+      id: `link:${l.from}->${l.to}`, data: { link: l }, interactionWidth: 16, source: l.from, target: l.to, animated: pending && !removing,
       selectable: false, deletable: false, focusable: false,
       markerEnd: { type: MarkerType.ArrowClosed, color },
-      style: { stroke: color, strokeWidth: 2, strokeDasharray: partial || removing ? "6 4" : undefined },
+      style: policyEdge(color, 2),
       label: removing ? "closing on deploy" : partial ? "blocked" : undefined,
       labelStyle: { fontSize: 10 },
       ariaLabel: removing ? `${from} to ${to} closes on the next deploy`
@@ -139,8 +249,56 @@ function layoutFor(apps: App[], links: PolicyLink[], positions: Positions, chang
         : `${from} can reach ${to}${pending ? " after the next deploy" : ""}`,
     })
   })
+  // Things outside the environment sit in columns: what only calls in on the left, past
+  // the public URLs, and everything the apps call out to on the right.
+  // Destinations and IP blocks are where apps go out to, so they always sit on the right.
+  const inboundOnly = new Set(external.nodes
+    .filter((n) => n.kind === "namespace" || n.kind === "selector")
+    .map((n) => n.id).filter((id) => external.links.every((l) => l.node !== id || l.direction === "in")))
+  const appX = new Map(nodes.filter((n) => n.type === "app").map((n) => [n.id, n.position.x]))
+  const xs = nodes.map((n) => n.position.x), ys = nodes.map((n) => n.position.y)
+  const minX = xs.length ? Math.min(...xs) : 0, maxX = xs.length ? Math.max(...xs) : 0, top = ys.length ? Math.min(...ys) : 80
+  let left = 0, right = 0
+  external.nodes.forEach((n) => {
+    const id = `ext:${n.id}`
+    const fallback = inboundOnly.has(n.id) ? { x: minX - 320, y: top + left++ * 90 } : { x: maxX + 400, y: top + right++ * 90 }
+    nodes.push({ id, type: "external", position: positions[id] ?? fallback, data: { node: n, blocked: external.links.filter((l) => l.node === n.id && l.state === "blocked") }, selectable: false })
+  })
+  const extX = new Map(nodes.filter((n) => n.type === "external").map((n) => [n.id, n.position.x]))
+  const labels = new Map(external.nodes.map((n) => [n.id, n.label]))
+  external.links.forEach((l) => {
+    const app = names.get(l.app) ?? "?", other = labels.get(l.node) ?? "?"
+    const ext = `ext:${l.node}`
+    const state = l.state || l.liveState
+    const pending = l.state !== l.liveState
+    const removing = l.state === "" && l.liveState !== ""
+    const blocked = state === "blocked"
+    const color = removing ? "var(--destructive)" : blocked ? "#f59e0b" : pending ? "#8b5cf6" : "#10b981"
+    const [from, to] = l.direction === "in" ? [other, app] : [app, other]
+    const theirs = l.theirs?.length ? ` Allowed on their side by ${l.theirs.join(", ")}.` : ""
+    edges.push({
+      id: `ext:${l.node}:${l.app}:${l.direction}`, data: { ext: l }, interactionWidth: 16,
+      source: l.direction === "in" ? ext : l.app, target: l.direction === "in" ? l.app : ext,
+      // Traffic from a node on the right comes in on the app's right side, so arrows never loop around.
+      ...(l.direction === "in" && (extX.get(ext) ?? 0) > (appX.get(l.app) ?? 0) ? { sourceHandle: "left-out", targetHandle: "right-in" } : {}),
+      animated: pending && !removing, selectable: false, deletable: false, focusable: false,
+      markerEnd: { type: MarkerType.ArrowClosed, color },
+      style: policyEdge(color, 1.5),
+      label: removing ? "closing on deploy" : blocked ? "blocked" : !l.ours && l.theirs?.length ? "their policy" : undefined,
+      labelStyle: { fontSize: 10 },
+      ariaLabel: (removing ? `${from} to ${to} closes on the next deploy.`
+        : blocked ? `${from} to ${to} is blocked: ${l.direction === "in" ? `${app}'s ingress rules don't allow it` : `${app}'s egress rules don't allow it`}.`
+        : `${from} can reach ${to}${pending ? " after the next deploy" : ""}.`) + theirs,
+    })
+  })
   return { nodes, edges }
 }
+
+// Edges that come from network policies are dotted, so they read differently from the
+// solid lines of public routes. Color carries their state.
+const policyEdge = (color: string, width: number) => ({ stroke: color, strokeWidth: width, strokeDasharray: "1 5", strokeLinecap: "round" as const })
+
+const noExternal: External = { nodes: [], links: [] }
 
 const refPattern = /\$\{\{/
 
@@ -160,7 +318,7 @@ function useApps(projectId: string, envId: string | undefined) {
   return useQuery({
     queryKey: ["apps", envId],
     enabled: !!envId,
-    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, { url: string; branch: string; dockerfile: string }>; secretNames?: Record<string, string[]>; links: PolicyLink[]; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
+    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, { url: string; branch: string; dockerfile: string }>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
       .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id] })) })),
     refetchInterval: 15_000, // A safety net; live events do the real work.
   })
@@ -204,7 +362,50 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   const { fitView } = useReactFlow()
   const data = useApps(projectId, env.id)
   const [inspectorTab, setInspectorTab] = useState<string | undefined>(undefined)
-  useEffect(() => setInspectorTab(undefined), [selectedId])
+  const [policyFocus, setPolicyFocus] = useState<PolicyFocus | undefined>(undefined)
+  const openTab = useRef<string | undefined>(undefined) // The tab a click asked for, kept across the switch
+  useEffect(() => { setInspectorTab(openTab.current); openTab.current = undefined }, [selectedId])
+  // focusPolicy opens an app's Networking tab at the rules behind a link or node.
+  const focusPolicy = (appId: string, direction: "ingress" | "egress", target: FocusTarget) => {
+    if (appId === selectedId) setInspectorTab("urls")
+    else openTab.current = "urls"
+    setSelectedId(appId)
+    setPolicyFocus({ direction, target, nonce: Date.now() })
+  }
+  const focusExternal = (nodeId: string, link?: ExternalLink) => {
+    const ext = data.data?.external
+    const node = ext?.nodes.find((n) => n.id === nodeId)
+    const l = link ?? ext?.links.find((x) => x.node === nodeId && x.state === "blocked") ?? ext?.links.find((x) => x.node === nodeId)
+    if (!node || !l) return
+    const target: FocusTarget = node.kind === "namespace" && node.environment ? { kind: "workload", envId: node.environment }
+      : node.kind === "namespace" ? { kind: "namespace", name: node.detail ?? node.label }
+      : node.kind === "destination" ? { kind: "destination", id: nodeId.replace(/^dest:/, "") }
+      : node.kind === "cidr" ? { kind: "cidr", cidr: node.label }
+      : { kind: "selector", label: node.label }
+    focusPolicy(l.app, l.direction === "in" ? "ingress" : "egress", target)
+  }
+  // Nodes and edges that only another namespace's policy explains open its details, since
+  // there's nothing of ours to edit and its project may be out of reach.
+  const [foreignNode, setForeignNode] = useState<ExternalNodeInfo | null>(null)
+  const isForeign = (nodeId: string, link?: ExternalLink) => {
+    const ext = data.data?.external
+    if (ext?.nodes.find((n) => n.id === nodeId)?.kind !== "namespace") return false
+    if (link) return !link.ours && !!link.theirs?.length
+    return !!ext.links.some((l) => l.node === nodeId && l.theirs?.length)
+  }
+  const openExternal = (nodeId: string, link?: ExternalLink) => {
+    if (isForeign(nodeId, link)) setForeignNode(data.data?.external?.nodes.find((n) => n.id === nodeId) ?? null)
+    else focusExternal(nodeId, link)
+  }
+  const focusLink = (l: PolicyLink) => {
+    const apps = data.data?.apps ?? []
+    const from = apps.find((a) => a.id === l.from), to = apps.find((a) => a.id === l.to)
+    if (!from || !to) return
+    // The target's ingress rule makes the link, unless only the caller's egress names it.
+    const state = l.state || l.liveState
+    if (state === "egress-only") focusPolicy(from.id, "egress", { kind: "app", name: to.name, envId: env.id })
+    else focusPolicy(to.id, "ingress", { kind: "app", name: from.name, envId: env.id })
+  }
   useLiveEvents(projectId, env.id)
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
@@ -214,7 +415,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
 
   const changes = useChanges(base, data.dataUpdatedAt)
   const layout = useMemo(
-    () => layoutFor(data.data?.apps ?? [], data.data?.links ?? [], data.data?.positions ?? {}, countChanges(changes.data).byApp),
+    () => layoutFor(data.data?.apps ?? [], data.data?.links ?? [], data.data?.external ?? noExternal, data.data?.positions ?? {}, countChanges(changes.data).byApp),
     [data.data, changes.data],
   )
 
@@ -258,6 +459,35 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     }, 800)
   }, [save, setNodes])
 
+  // Allow adds, to each app whose rules block the traffic, a rule for the other namespace.
+  // It saves like any other edit and goes live with Apply.
+  const allowTraffic = useMutation({
+    mutationFn: async ({ node, links }: { node: ExternalNodeInfo; links: ExternalLink[] }) => {
+      if (node.kind !== "namespace") throw new Error("Only traffic with another namespace can be allowed from here")
+      // An aduana environment is named by project and environment; other namespaces by label.
+      const peer: Peer = node.environment ? { kind: "workload", environment: node.environment, app: "*", ports: [] }
+        : { kind: "selector", namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": node.detail ?? node.label } }, podSelector: {}, ports: [] }
+      const byApp = new Map<string, ExternalLink[]>()
+      links.forEach((l) => byApp.set(l.app, [...(byApp.get(l.app) ?? []), l]))
+      for (const [appId, ls] of byApp) {
+        const app = data.data?.apps.find((a) => a.id === appId)
+        if (!app) continue
+        const net: NetworkSpec = { ingress: [], egressRestricted: false, egress: [], ...app.spec.network }
+        if (ls.some((l) => l.direction === "in")) net.ingress = [...net.ingress, { peers: [peer] }]
+        if (ls.some((l) => l.direction === "out")) net.egress = [...net.egress, { peers: [peer] }]
+        await api.put(`${base}/apps/${appId}/network`, net)
+      }
+    },
+    onSuccess: (_, { node }) => { toast.success(`Allowed ${node.label}. Apply to deploy it.`); return queryClient.invalidateQueries({ queryKey: ["apps", env.id] }) },
+    onError: (e) => toast.error(e.message),
+  })
+  const allowCtx = {
+    can: can(me, "app:network_policies", projectId),
+    pending: allowTraffic.isPending,
+    appName: (id: string) => data.data?.apps.find((a) => a.id === id)?.name ?? "the app",
+    run: (node: ExternalNodeInfo, links: ExternalLink[]) => allowTraffic.mutate({ node, links }),
+  }
+
   if (data.isError) return <div className="p-6"><ErrorNotice error={data.error} /></div>
   const apps = data.data?.apps ?? []
   const selected = apps.find((a) => a.id === selectedId) ?? null
@@ -277,9 +507,18 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           <DropdownMenuItem disabled><LayoutTemplate /> From a template <span className="ml-auto text-[10px]">Soon</span></DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <AllowContext.Provider value={allowCtx}>
       <ReactFlow
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
-        onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => n.type === "app" && setSelectedId(n.id)}
+        onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => {
+          if (n.type === "app") setSelectedId(n.id)
+          else if (n.type === "external") openExternal(n.id.replace(/^ext:/, ""))
+        }}
+        onEdgeClick={(_, e) => {
+          const d = e.data as { link?: PolicyLink; ext?: ExternalLink } | undefined
+          if (d?.link) focusLink(d.link)
+          else if (d?.ext) openExternal(d.ext.node, d.ext)
+        }}
         onPaneContextMenu={(e) => {
           if (!canWrite) return
           e.preventDefault()
@@ -296,6 +535,9 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
         <Controls showInteractive={false} />
         {apps.length > 6 && <MiniMap pannable zoomable />}
       </ReactFlow>
+      </AllowContext.Provider>
+      <ForeignPolicyDialog node={foreignNode} external={data.data?.external ?? noExternal} appName={allowCtx.appName} canAllow={allowCtx.can}
+        onAllow={allowCtx.run} onShowRule={(l) => { setForeignNode(null); focusExternal(l.node, l) }} onClose={() => setForeignNode(null)} />
       {data.isSuccess && apps.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
           <div className="bg-background/80 pointer-events-auto w-full max-w-md rounded-xl backdrop-blur">
@@ -313,7 +555,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           me={me} projectId={projectId} env={env} app={selected}
           appNames={apps.map((a) => a.name)}
           references={referencesFor(data.data?.apps ?? [], data.data?.secretNames ?? {}, selected.id)}
-          tab={inspectorTab} onTabChange={setInspectorTab}
+          tab={inspectorTab} onTabChange={setInspectorTab} policyFocus={policyFocus}
           onClose={() => setSelectedId(null)}
           onChanged={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })}
         />

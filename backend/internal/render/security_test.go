@@ -212,7 +212,7 @@ func TestRouteToExtraPort(t *testing.T) {
 		path := r["matches"].([]any)[0].(map[string]any)["path"].(map[string]any)["value"].(string)
 		ports[path] = r["backendRefs"].([]any)[0].(map[string]any)["port"].(float64)
 	}
-	if ports["/"] != 80 || ports["/admin"] != 9000 {
+	if ports["/"] != 8080 || ports["/admin"] != 9000 { // The Service uses the container's port
 		t.Fatalf("backend ports: %v", ports)
 	}
 	public := objs["NetworkPolicy/checkout-public"]["spec"].(map[string]any)["ingress"].([]any)[0].(map[string]any)["ports"].([]any)

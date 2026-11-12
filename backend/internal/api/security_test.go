@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -50,5 +51,27 @@ func TestSecurityAndNetworkHaveTheirOwnPermissions(t *testing.T) {
 	dev.must(204, "POST", path+"/discard", discardRequest{Keys: []string{"setting:network"}})
 	if !hasEvent(admin.audit(""), "app.security_update", "success") {
 		t.Fatal("security update not audited")
+	}
+}
+
+func TestSavingTheSameNetworkRulesMakesNoRevision(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	web := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1"})
+	path := c.envPath() + "/apps/" + web.ID.String()
+	rules := render.NetworkSpec{Ingress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerWorkload, Environment: c.Env.ID.String(), App: render.AllApps}}}}}
+	admin.must(204, "PUT", path+"/network", rules)
+	latest := func() (n int32) {
+		if err := e.app.QueryRow(context.Background(), "SELECT latest_revision FROM apps WHERE id = $1", web.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := latest()
+	admin.must(204, "PUT", path+"/network", rules)
+	admin.must(204, "PUT", path+"/network", rules)
+	if after := latest(); after != before {
+		t.Fatalf("identical saves made revisions %d -> %d", before, after)
 	}
 }
