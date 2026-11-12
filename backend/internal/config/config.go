@@ -42,6 +42,22 @@ type Config struct {
 	OIDC                 OIDC
 	TrustProxyHeaders    bool
 	AuditRetentionMonths int
+	// DevAdminLogin lets the local Admin sign in with one click, skipping password and
+	// MFA. Load refuses it unless the platform is served over plain HTTP on localhost.
+	DevAdminLogin bool
+}
+
+// IsLocalDev is true only when the platform is served over plain HTTP on a loopback host.
+func (c Config) IsLocalDev() bool {
+	u, err := url.Parse(c.PublicURL)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
 }
 
 // SecureCookies is true unless the platform is served over plain HTTP in development.
@@ -71,6 +87,7 @@ func Load() (Config, error) {
 			Label:        env("ADUANA_OIDC_LABEL", "Single sign-on"),
 		},
 		TrustProxyHeaders: os.Getenv("ADUANA_TRUST_PROXY_HEADERS") == "true",
+		DevAdminLogin:     os.Getenv("ADUANA_DEV_ADMIN_LOGIN") == "true",
 	}
 	if c.AgentURL == "" {
 		c.AgentURL = c.PublicURL
@@ -92,6 +109,12 @@ func Load() (Config, error) {
 	c.MasterKey = key
 	if c.OIDC.Enabled() && c.OIDC.ClientID == "" {
 		errs = append(errs, errors.New("ADUANA_OIDC_CLIENT_ID is required when ADUANA_OIDC_ISSUER is set"))
+	}
+	if c.DevAdminLogin && !c.IsLocalDev() {
+		errs = append(errs, errors.New("ADUANA_DEV_ADMIN_LOGIN is only allowed when ADUANA_PUBLIC_URL is http://localhost"))
+	}
+	if c.DevAdminLogin && c.AdminEmail == "" {
+		errs = append(errs, errors.New("ADUANA_DEV_ADMIN_LOGIN needs ADUANA_ADMIN_EMAIL"))
 	}
 	if c.SecretStore != "builtin" && c.SecretStore != "vault" {
 		errs = append(errs, errors.New("ADUANA_SECRET_STORE must be builtin or vault"))

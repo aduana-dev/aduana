@@ -39,7 +39,9 @@ var errBadCredentials = &apiError{http.StatusUnauthorized, "bad_credentials", "t
 var errBadCode = &apiError{http.StatusUnauthorized, "bad_code", "that code is wrong or was already used"}
 
 func (s *Server) authConfig(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"oidcEnabled": s.oidc != nil, "oidcLabel": s.cfg.OIDC.Label})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"oidcEnabled": s.oidc != nil, "oidcLabel": s.cfg.OIDC.Label, "devAdminLogin": s.devAdminEnabled(),
+	})
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string, expires time.Time) {

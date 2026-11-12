@@ -62,6 +62,7 @@ export interface Me {
 export interface AuthConfig {
   oidcEnabled: boolean
   oidcLabel: string
+  devAdminLogin: boolean
 }
 
 export interface Project {

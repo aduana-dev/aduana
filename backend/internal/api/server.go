@@ -93,6 +93,7 @@ func (s *Server) Routes() []Route {
 	return []Route{
 		{Method: "GET", Path: "/auth/config", Access: accessPublic, Handler: s.authConfig},
 		{Method: "POST", Path: "/auth/login", Access: accessPublic, Handler: s.login},
+		{Method: "POST", Path: "/auth/dev-admin", Access: accessPublic, Handler: s.devAdminLogin},
 		{Method: "GET", Path: "/auth/oidc/start", Access: accessPublic, Handler: s.oidcStart},
 		{Method: "GET", Path: "/auth/oidc/callback", Access: accessPublic, Handler: s.oidcCallback},
 

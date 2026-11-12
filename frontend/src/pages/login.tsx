@@ -43,6 +43,19 @@ export function LoginPage() {
     }
   }
 
+  async function devAdmin() {
+    setBusy(true)
+    setError("")
+    try {
+      await api.post("/auth/dev-admin", {})
+      await queryClient.invalidateQueries({ queryKey: ["me"] })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "We couldn't sign you in.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <main className="bg-muted/40 flex min-h-svh flex-col items-center justify-center gap-6 p-4">
       <Brand />
@@ -60,6 +73,11 @@ export function LoginPage() {
           {oidc && (
             <Button asChild>
               <a href="/api/v1/auth/oidc/start">Continue with {config.data?.oidcLabel}</a>
+            </Button>
+          )}
+          {config.data?.devAdminLogin && (
+            <Button variant="secondary" onClick={devAdmin} disabled={busy}>
+              Continue as local Admin (dev)
             </Button>
           )}
           {oidc && !showLocal ? (
