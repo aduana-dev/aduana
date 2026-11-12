@@ -33,7 +33,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 | Agent | Go, Ed25519-signed bundles, server-side apply, pruning by the `aduana.io/scope` label | `agent/` |
 | Protocol | protobuf (buf) over one WebSocket that the agent opens | `proto/agent/v1/agent.proto` |
 | Frontend | React, Vite, TypeScript, shadcn, @xyflow/react, TanStack Query, cmdk, SSE | `frontend/src/{pages,components,lib}` |
-| Local dev | kind, Envoy Gateway, local registry, a stand-in for Bitbucket, Dex for OIDC | `deploy/dev/`, `docker-compose.yml`, `Makefile` |
+| Local dev | minikube (Calico), Envoy Gateway, local registry, a stand-in for Bitbucket, Dex for OIDC | `deploy/dev/`, `docker-compose.yml`, `Makefile` |
 
 **Backend packages** (`backend/internal/`):
 - `api`: HTTP handlers.
@@ -49,7 +49,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - `make watch`: runs the whole stack in Docker Compose and reloads on save.
 - `make test`: backend tests against the Compose Postgres. Tests create and drop their own throwaway databases.
 - `make generate`: after changing queries or the protocol.
-- `make cluster`, `make registry`, `make agent-image`, `make tunnel`: set up and use the local kind cluster.
+- `make cluster`, `make registry`, `make agent-image`, `make tunnel`: set up and use the local minikube cluster.
 
 ## Rules for working here
 
@@ -63,7 +63,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
   export PATH=/Users/bruno/.nvm/versions/node/v24.14.0/bin:$PATH
   ```
 - **ESLint** fails to load its configuration, which is an existing problem. Rely on `tsc -b` for checks.
-- **Verifying in a browser:** use a throwaway kind cluster called `aduana-verify`. `aduana-dev` is the user's.
+- **Verifying in a browser:** use a throwaway minikube profile called `aduana-verify`. `aduana-dev` is the user's.
 - **Agent version:** bump it when agent behaviour changes, in two places: `agent/cmd/aduana-agent/main.go` and the `ADUANA_AGENT_VERSION` default in `backend/internal/config/config.go`. It's currently 0.2.3. The user then runs `make agent-image` and clicks Update agent.
 - **Git:** commit only when asked. `master` was created at `bb1f66f` (phases 0 to 4). The phase branches are `foundation-phases-0-2`, `phase-3-repo-builds` and `phase-4-operate`.
 

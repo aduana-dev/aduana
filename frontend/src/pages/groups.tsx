@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, Plus, Trash2, X } from "lucide-react"
 import { useState, type FormEvent } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
-import { toast } from "sonner"
+import { toast } from "@yusufceng1z/ding-react"
 
 import { ConfirmDialog, NameDialog } from "@/components/name-dialog"
 import { ErrorNotice, Page } from "@/components/page"

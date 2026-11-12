@@ -195,16 +195,17 @@ type EnrollmentToken struct {
 }
 
 type Environment struct {
-	ID                uuid.UUID  `json:"id"`
-	ProjectID         uuid.UUID  `json:"projectId"`
-	ClusterID         uuid.UUID  `json:"clusterId"`
-	Name              string     `json:"name"`
-	Namespace         string     `json:"namespace"`
-	CreatedAt         time.Time  `json:"createdAt"`
-	UpdatedAt         time.Time  `json:"updatedAt"`
-	CreatedBy         *uuid.UUID `json:"createdBy"`
-	RequireApproval   bool       `json:"requireApproval"`
-	AllowSelfApproval bool       `json:"allowSelfApproval"`
+	ID                   uuid.UUID   `json:"id"`
+	ProjectID            uuid.UUID   `json:"projectId"`
+	ClusterID            uuid.UUID   `json:"clusterId"`
+	Name                 string      `json:"name"`
+	Namespace            string      `json:"namespace"`
+	CreatedAt            time.Time   `json:"createdAt"`
+	UpdatedAt            time.Time   `json:"updatedAt"`
+	CreatedBy            *uuid.UUID  `json:"createdBy"`
+	RequireApproval      bool        `json:"requireApproval"`
+	AllowSelfApproval    bool        `json:"allowSelfApproval"`
+	DefaultEgressApplied []uuid.UUID `json:"defaultEgressApplied"`
 }
 
 type GitConnection struct {
@@ -249,13 +250,15 @@ type GroupScope struct {
 }
 
 type NetworkDestination struct {
-	ID          uuid.UUID  `json:"id"`
-	Name        string     `json:"name"`
-	Description string     `json:"description"`
-	Cidrs       []string   `json:"cidrs"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	UpdatedAt   time.Time  `json:"updatedAt"`
-	CreatedBy   *uuid.UUID `json:"createdBy"`
+	ID            uuid.UUID  `json:"id"`
+	Name          string     `json:"name"`
+	Description   string     `json:"description"`
+	Cidrs         []string   `json:"cidrs"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+	CreatedBy     *uuid.UUID `json:"createdBy"`
+	DefaultEgress bool       `json:"defaultEgress"`
+	ExceptCidrs   []string   `json:"exceptCidrs"`
 }
 
 type ObservedNetworkPolicy struct {

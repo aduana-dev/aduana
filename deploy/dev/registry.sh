@@ -1,15 +1,16 @@
 #!/bin/sh
-# Runs a password-protected registry on the kind network and lets a cluster pull from it.
+# Runs a password-protected registry on the minikube network and lets a cluster pull from it.
 # Use host aduana-registry:5000, username aduana, password aduana-dev, with plain HTTP on.
 set -eu
 
-CLUSTER="${ADUANA_KIND_NAME:-aduana-dev}"
-NODE="$CLUSTER-control-plane"
+CLUSTER="${ADUANA_CLUSTER_NAME:-aduana-dev}"
+# With the docker driver, the node container and its network are both named after the profile.
+NODE="$CLUSTER"
 
 if ! docker inspect aduana-registry >/dev/null 2>&1; then
   dir=$(mktemp -d)
   docker run --rm --entrypoint htpasswd httpd:2.4-alpine -Bbn aduana aduana-dev > "$dir/htpasswd"
-  docker run -d --name aduana-registry --restart unless-stopped --network kind \
+  docker run -d --name aduana-registry --restart unless-stopped --network "$CLUSTER" \
     -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=aduana -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd \
     registry:2.8.3 >/dev/null
   docker cp "$dir/htpasswd" aduana-registry:/tmp/htpasswd

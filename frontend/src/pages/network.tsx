@@ -12,17 +12,18 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { api, type NetworkDestination } from "@/lib/api"
 
 function DestinationDialog({ existing, trigger }: { existing?: NetworkDestination; trigger: ReactNode }) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
-  const initial = () => ({ name: existing?.name ?? "", description: existing?.description ?? "", cidrs: existing?.cidrs.join("\n") ?? "" })
+  const initial = () => ({ name: existing?.name ?? "", description: existing?.description ?? "", cidrs: existing?.cidrs.join("\n") ?? "", except: existing?.exceptCidrs?.join("\n") ?? "", defaultEgress: existing?.defaultEgress ?? false })
   const [form, setForm] = useState(initial)
   const save = useMutation({
     mutationFn: () => {
-      const body = { name: form.name, description: form.description, cidrs: form.cidrs.split(/[\s,]+/).filter(Boolean) }
+      const body = { name: form.name, description: form.description, cidrs: form.cidrs.split(/[\s,]+/).filter(Boolean), except: form.except.split(/[\s,]+/).filter(Boolean), defaultEgress: form.defaultEgress }
       return existing ? api.put(`/network-destinations/${existing.id}`, body) : api.post("/network-destinations", body)
     },
     onSuccess: () => { setOpen(false); return queryClient.invalidateQueries({ queryKey: ["network-destinations"] }) },
@@ -55,8 +56,23 @@ function DestinationDialog({ existing, trigger }: { existing?: NetworkDestinatio
             <p className="text-muted-foreground text-xs">One per line. A single address becomes a /32.</p>
           </div>
           <div className="grid gap-2">
+            <Label htmlFor="dest-except">Except</Label>
+            <Textarea id="dest-except" rows={3} className="font-mono text-xs" placeholder={"10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16"}
+              value={form.except} onChange={(e) => setForm({ ...form, except: e.target.value })} />
+            <p className="text-muted-foreground text-xs">Optional. Addresses inside the ones above that stay blocked, for example private ranges when the destination is 0.0.0.0/0.</p>
+          </div>
+          <div className="grid gap-2">
             <Label htmlFor="dest-description">Description</Label>
             <Input id="dest-description" placeholder="Optional" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+          </div>
+          <div className="flex items-start gap-3 rounded-lg border p-3">
+            <Switch id="dest-default" checked={form.defaultEgress} onCheckedChange={(v) => setForm({ ...form, defaultEgress: v })} className="mt-0.5" />
+            <Label htmlFor="dest-default" className="grid gap-1 font-normal">
+              <span>Allow by default in new apps</span>
+              <span className="text-muted-foreground text-xs">
+                Every app with restricted outbound traffic may reach it, from its next deploy or redeploy. New apps start restricted to DNS and the default destinations.
+              </span>
+            </Label>
           </div>
           <DialogFooter>
             <Button type="submit" disabled={save.isPending}>{existing ? "Save" : "Add destination"}</Button>
@@ -87,10 +103,19 @@ export function NetworkPage() {
         {destinations.data?.map((d) => (
           <Card key={d.id}>
             <CardHeader>
-              <CardTitle className="font-mono">{d.name}</CardTitle>
+              <CardTitle className="flex items-center gap-2">
+                <span className="font-mono">{d.name}</span>
+                {d.defaultEgress && <Badge variant="secondary">Default egress</Badge>}
+              </CardTitle>
               <CardDescription className="grid gap-2">
                 {d.description && <span>{d.description}</span>}
                 <span className="flex flex-wrap gap-1">{d.cidrs.map((c) => <Badge key={c} variant="outline" className="font-mono">{c}</Badge>)}</span>
+                {!!d.exceptCidrs?.length && (
+                  <span className="flex flex-wrap items-center gap-1">
+                    <span className="text-xs">except</span>
+                    {d.exceptCidrs.map((c) => <Badge key={c} variant="outline" className="font-mono line-through decoration-red-500/60">{c}</Badge>)}
+                  </span>
+                )}
               </CardDescription>
               <CardAction className="flex gap-1">
                 <DestinationDialog existing={d} trigger={<Button variant="ghost" size="icon" aria-label={`Edit ${d.name}`}><Pencil /></Button>} />

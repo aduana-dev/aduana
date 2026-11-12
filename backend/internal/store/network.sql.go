@@ -156,14 +156,16 @@ func (q *Queries) ClusterEnvironments(ctx context.Context, clusterID uuid.UUID) 
 }
 
 const createNetworkDestination = `-- name: CreateNetworkDestination :one
-INSERT INTO network_destinations (name, description, cidrs, created_by) VALUES ($1, $2, $3, $4) RETURNING id, name, description, cidrs, created_at, updated_at, created_by
+INSERT INTO network_destinations (name, description, cidrs, except_cidrs, default_egress, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, description, cidrs, created_at, updated_at, created_by, default_egress, except_cidrs
 `
 
 type CreateNetworkDestinationParams struct {
-	Name        string     `json:"name"`
-	Description string     `json:"description"`
-	Cidrs       []string   `json:"cidrs"`
-	CreatedBy   *uuid.UUID `json:"createdBy"`
+	Name          string     `json:"name"`
+	Description   string     `json:"description"`
+	Cidrs         []string   `json:"cidrs"`
+	ExceptCidrs   []string   `json:"exceptCidrs"`
+	DefaultEgress bool       `json:"defaultEgress"`
+	CreatedBy     *uuid.UUID `json:"createdBy"`
 }
 
 func (q *Queries) CreateNetworkDestination(ctx context.Context, arg CreateNetworkDestinationParams) (NetworkDestination, error) {
@@ -171,6 +173,8 @@ func (q *Queries) CreateNetworkDestination(ctx context.Context, arg CreateNetwor
 		arg.Name,
 		arg.Description,
 		arg.Cidrs,
+		arg.ExceptCidrs,
+		arg.DefaultEgress,
 		arg.CreatedBy,
 	)
 	var i NetworkDestination
@@ -182,8 +186,34 @@ func (q *Queries) CreateNetworkDestination(ctx context.Context, arg CreateNetwor
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CreatedBy,
+		&i.DefaultEgress,
+		&i.ExceptCidrs,
 	)
 	return i, err
+}
+
+const defaultEgressDestinations = `-- name: DefaultEgressDestinations :many
+SELECT id FROM network_destinations WHERE default_egress ORDER BY name
+`
+
+func (q *Queries) DefaultEgressDestinations(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, defaultEgressDestinations)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteNetworkDestination = `-- name: DeleteNetworkDestination :exec
@@ -212,7 +242,7 @@ func (q *Queries) GetClusterLabelCatalog(ctx context.Context, clusterID uuid.UUI
 }
 
 const getNetworkDestination = `-- name: GetNetworkDestination :one
-SELECT id, name, description, cidrs, created_at, updated_at, created_by FROM network_destinations WHERE id = $1
+SELECT id, name, description, cidrs, created_at, updated_at, created_by, default_egress, except_cidrs FROM network_destinations WHERE id = $1
 `
 
 func (q *Queries) GetNetworkDestination(ctx context.Context, id uuid.UUID) (NetworkDestination, error) {
@@ -226,6 +256,8 @@ func (q *Queries) GetNetworkDestination(ctx context.Context, id uuid.UUID) (Netw
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CreatedBy,
+		&i.DefaultEgress,
+		&i.ExceptCidrs,
 	)
 	return i, err
 }
@@ -254,7 +286,7 @@ func (q *Queries) InsertObservedNetworkPolicy(ctx context.Context, arg InsertObs
 }
 
 const listNetworkDestinations = `-- name: ListNetworkDestinations :many
-SELECT id, name, description, cidrs, created_at, updated_at, created_by FROM network_destinations ORDER BY name
+SELECT id, name, description, cidrs, created_at, updated_at, created_by, default_egress, except_cidrs FROM network_destinations ORDER BY name
 `
 
 func (q *Queries) ListNetworkDestinations(ctx context.Context) ([]NetworkDestination, error) {
@@ -274,6 +306,8 @@ func (q *Queries) ListNetworkDestinations(ctx context.Context) ([]NetworkDestina
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CreatedBy,
+			&i.DefaultEgress,
+			&i.ExceptCidrs,
 		); err != nil {
 			return nil, err
 		}
@@ -351,12 +385,13 @@ func (q *Queries) NetworkDestinationNames(ctx context.Context) ([]NetworkDestina
 }
 
 const networkDestinationsByID = `-- name: NetworkDestinationsByID :many
-SELECT id, cidrs FROM network_destinations WHERE id = ANY($1::uuid[])
+SELECT id, cidrs, except_cidrs FROM network_destinations WHERE id = ANY($1::uuid[])
 `
 
 type NetworkDestinationsByIDRow struct {
-	ID    uuid.UUID `json:"id"`
-	Cidrs []string  `json:"cidrs"`
+	ID          uuid.UUID `json:"id"`
+	Cidrs       []string  `json:"cidrs"`
+	ExceptCidrs []string  `json:"exceptCidrs"`
 }
 
 func (q *Queries) NetworkDestinationsByID(ctx context.Context, ids []uuid.UUID) ([]NetworkDestinationsByIDRow, error) {
@@ -368,7 +403,7 @@ func (q *Queries) NetworkDestinationsByID(ctx context.Context, ids []uuid.UUID) 
 	items := []NetworkDestinationsByIDRow{}
 	for rows.Next() {
 		var i NetworkDestinationsByIDRow
-		if err := rows.Scan(&i.ID, &i.Cidrs); err != nil {
+		if err := rows.Scan(&i.ID, &i.Cidrs, &i.ExceptCidrs); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -379,15 +414,31 @@ func (q *Queries) NetworkDestinationsByID(ctx context.Context, ids []uuid.UUID) 
 	return items, nil
 }
 
+const setEnvironmentDefaultEgress = `-- name: SetEnvironmentDefaultEgress :exec
+UPDATE environments SET default_egress_applied = $1::uuid[] WHERE id = $2
+`
+
+type SetEnvironmentDefaultEgressParams struct {
+	Applied []uuid.UUID `json:"applied"`
+	ID      uuid.UUID   `json:"id"`
+}
+
+func (q *Queries) SetEnvironmentDefaultEgress(ctx context.Context, arg SetEnvironmentDefaultEgressParams) error {
+	_, err := q.db.Exec(ctx, setEnvironmentDefaultEgress, arg.Applied, arg.ID)
+	return err
+}
+
 const updateNetworkDestination = `-- name: UpdateNetworkDestination :one
-UPDATE network_destinations SET name = $2, description = $3, cidrs = $4, updated_at = now() WHERE id = $1 RETURNING id, name, description, cidrs, created_at, updated_at, created_by
+UPDATE network_destinations SET name = $2, description = $3, cidrs = $4, except_cidrs = $5, default_egress = $6, updated_at = now() WHERE id = $1 RETURNING id, name, description, cidrs, created_at, updated_at, created_by, default_egress, except_cidrs
 `
 
 type UpdateNetworkDestinationParams struct {
-	ID          uuid.UUID `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Cidrs       []string  `json:"cidrs"`
+	ID            uuid.UUID `json:"id"`
+	Name          string    `json:"name"`
+	Description   string    `json:"description"`
+	Cidrs         []string  `json:"cidrs"`
+	ExceptCidrs   []string  `json:"exceptCidrs"`
+	DefaultEgress bool      `json:"defaultEgress"`
 }
 
 func (q *Queries) UpdateNetworkDestination(ctx context.Context, arg UpdateNetworkDestinationParams) (NetworkDestination, error) {
@@ -396,6 +447,8 @@ func (q *Queries) UpdateNetworkDestination(ctx context.Context, arg UpdateNetwor
 		arg.Name,
 		arg.Description,
 		arg.Cidrs,
+		arg.ExceptCidrs,
+		arg.DefaultEgress,
 	)
 	var i NetworkDestination
 	err := row.Scan(
@@ -406,6 +459,8 @@ func (q *Queries) UpdateNetworkDestination(ctx context.Context, arg UpdateNetwor
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CreatedBy,
+		&i.DefaultEgress,
+		&i.ExceptCidrs,
 	)
 	return i, err
 }

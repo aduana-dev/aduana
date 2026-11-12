@@ -1,4 +1,4 @@
-.PHONY: watch deps backend frontend test generate cluster registry tunnel agent-image
+.PHONY: watch deps backend frontend test generate cluster registry tunnel agent-image clean
 
 watch: .env ## Run the whole stack in Docker and reload on save
 	docker compose watch
@@ -16,19 +16,22 @@ backend: ## Run the API on :8080 (reads .env)
 frontend: ## Run the UI on :5173
 	cd frontend && pnpm dev
 
-cluster: ## Create a local kind cluster with Gateway API and cert-manager
-	sh deploy/dev/kind.sh
+cluster: ## Create a local minikube cluster with Gateway API and cert-manager
+	sh deploy/dev/minikube.sh
 
-registry: ## Run a local registry and let the kind cluster pull from it
+registry: ## Run a local registry and let the cluster pull from it
 	sh deploy/dev/registry.sh
 
-tunnel: ## Open the local cluster's Gateway on port 8443, for Public URLs in a browser
-	kubectl --context kind-aduana-dev -n envoy-gateway-system port-forward \
-	  "$$(kubectl --context kind-aduana-dev -n envoy-gateway-system get svc -l gateway.envoyproxy.io/owning-gateway-name=aduana -o name)" 8443:443
+tunnel: ## Give the Gateway a LoadBalancer address on 127.0.0.1 (asks for sudo), for Public URLs in a browser
+	minikube tunnel -p aduana-dev -c
+
+clean: ## Delete the local minikube cluster and its registry
+	-docker rm -f aduana-registry
+	-minikube delete -p aduana-dev
 
 agent-image: ## Build aduana-agent and load it into the local cluster
 	docker build -f agent/Dockerfile -t aduana-agent:dev .
-	docker save aduana-agent:dev | docker exec -i aduana-dev-control-plane ctr --namespace=k8s.io images import --all-platforms -
+	minikube -p aduana-dev image load aduana-agent:dev
 
 test: ## Run backend tests against the Compose Postgres
 	cd backend && ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres go test ./...

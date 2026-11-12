@@ -27,6 +27,10 @@ type destinationRequest struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	CIDRs       []string `json:"cidrs"`
+	// Except lists addresses inside CIDRs that stay blocked, such as private ranges.
+	Except []string `json:"except"`
+	// DefaultEgress puts the destination in the egress rules of every new app.
+	DefaultEgress bool `json:"defaultEgress"`
 }
 
 var destinationNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,98}[a-z0-9])?$`)
@@ -44,9 +48,35 @@ func (d *destinationRequest) check() error {
 	if len(d.CIDRs) == 0 || len(d.CIDRs) > 50 {
 		return badRequest("enter between 1 and 50 IP addresses or CIDRs")
 	}
+	var err error
+	if d.CIDRs, err = normalizeCIDRs(d.CIDRs); err != nil {
+		return err
+	}
+	if len(d.Except) > 50 {
+		return badRequest("enter at most 50 exceptions")
+	}
+	if d.Except, err = normalizeCIDRs(d.Except); err != nil {
+		return err
+	}
+	// Kubernetes needs each exception strictly inside one of the CIDRs.
+	for _, x := range d.Except {
+		inside := false
+		for _, c := range d.CIDRs {
+			inside = inside || len(render.ExceptsWithin(c, []string{x})) > 0
+		}
+		if !inside {
+			return badRequest(fmt.Sprintf("the exception %s isn't inside any of the destination's addresses", x))
+		}
+	}
+	return nil
+}
+
+// normalizeCIDRs checks addresses, turns a bare IP into a single-address CIDR, and drops
+// repeats.
+func normalizeCIDRs(in []string) ([]string, error) {
 	seen := map[string]bool{}
 	out := []string{}
-	for _, c := range d.CIDRs {
+	for _, c := range in {
 		c = strings.TrimSpace(c)
 		if ip := net.ParseIP(c); ip != nil {
 			if ip.To4() != nil {
@@ -56,15 +86,14 @@ func (d *destinationRequest) check() error {
 			}
 		}
 		if _, _, err := net.ParseCIDR(c); err != nil {
-			return badRequest(fmt.Sprintf("%q isn't an IP address or CIDR", c))
+			return nil, badRequest(fmt.Sprintf("%q isn't an IP address or CIDR", c))
 		}
 		if !seen[c] {
 			seen[c] = true
 			out = append(out, c)
 		}
 	}
-	d.CIDRs = out
-	return nil
+	return out, nil
 }
 
 func (s *Server) listDestinations(w http.ResponseWriter, r *http.Request) {
@@ -90,13 +119,13 @@ func (s *Server) createDestination(w http.ResponseWriter, r *http.Request) {
 	by := sessionFrom(ctx).UserID
 	var out store.NetworkDestination
 	ev := audit.Event{Action: "network_destination.create", TargetType: "network_destination", TargetID: req.Name,
-		Changes: map[string]any{"name": req.Name, "cidrs": req.CIDRs}}
+		Changes: map[string]any{"name": req.Name, "cidrs": req.CIDRs, "except": req.Except, "defaultEgress": req.DefaultEgress}}
 	err := s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		if err := uniqueDestination(ctx, q, req.Name, uuid.Nil); err != nil {
 			return err
 		}
 		var err error
-		out, err = q.CreateNetworkDestination(ctx, store.CreateNetworkDestinationParams{Name: req.Name, Description: req.Description, Cidrs: req.CIDRs, CreatedBy: &by})
+		out, err = q.CreateNetworkDestination(ctx, store.CreateNetworkDestinationParams{Name: req.Name, Description: req.Description, Cidrs: req.CIDRs, ExceptCidrs: req.Except, DefaultEgress: req.DefaultEgress, CreatedBy: &by})
 		ev.TargetID = out.ID.String()
 		return err
 	})
@@ -107,7 +136,8 @@ func (s *Server) createDestination(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, out)
 }
 
-// updateDestination changes a destination. Environments pick up new addresses on their next deploy.
+// updateDestination changes a destination. Environments pick up new addresses on their next
+// deploy. Turning DefaultEgress on or off affects apps created afterwards, not existing ones.
 func (s *Server) updateDestination(w http.ResponseWriter, r *http.Request) {
 	id, err := pathUUID(r, "destinationID")
 	if err != nil {
@@ -126,13 +156,13 @@ func (s *Server) updateDestination(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var out store.NetworkDestination
 	ev := audit.Event{Action: "network_destination.update", TargetType: "network_destination", TargetID: id.String(),
-		Changes: map[string]any{"name": req.Name, "cidrs": req.CIDRs}}
+		Changes: map[string]any{"name": req.Name, "cidrs": req.CIDRs, "except": req.Except, "defaultEgress": req.DefaultEgress}}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
 		if err := uniqueDestination(ctx, q, req.Name, id); err != nil {
 			return err
 		}
 		var err error
-		out, err = q.UpdateNetworkDestination(ctx, store.UpdateNetworkDestinationParams{ID: id, Name: req.Name, Description: req.Description, Cidrs: req.CIDRs})
+		out, err = q.UpdateNetworkDestination(ctx, store.UpdateNetworkDestinationParams{ID: id, Name: req.Name, Description: req.Description, Cidrs: req.CIDRs, ExceptCidrs: req.Except, DefaultEgress: req.DefaultEgress})
 		return err
 	})
 	if err != nil {
@@ -189,8 +219,127 @@ func uniqueDestination(ctx context.Context, q *store.Queries, name string, self 
 	return nil
 }
 
+// defaultNetwork is the network spec a new app starts with. Inbound traffic is denied.
+// When an admin has marked destinations as defaults, outbound traffic is restricted, and
+// each deploy allows DNS and the defaults (see applyDefaultEgress). Otherwise it stays open.
+func defaultNetwork(ctx context.Context, q *store.Queries) (render.NetworkSpec, error) {
+	ids, err := q.DefaultEgressDestinations(ctx)
+	if err != nil {
+		return render.NetworkSpec{}, err
+	}
+	return render.NetworkSpec{EgressRestricted: len(ids) > 0}, nil
+}
+
+// applyDefaultEgress adds the current default destinations to every app with restricted
+// egress. It runs at deploy time, so changing the defaults reaches each app on its
+// environment's next deploy without a new revision. It returns the defaults it applied,
+// which is empty when no app restricts its egress.
+func applyDefaultEgress(ctx context.Context, q *store.Queries, apps []render.App) ([]uuid.UUID, error) {
+	rows, err := q.DefaultEgressDestinations(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(rows))
+	for i, id := range rows {
+		ids[i] = id.String()
+	}
+	applied := []uuid.UUID{}
+	for i := range apps {
+		if apps[i].Spec.Network.EgressRestricted {
+			applied = rows
+			apps[i].Spec.Network = apps[i].Spec.Network.WithDefaultEgress(ids)
+		}
+	}
+	return applied, nil
+}
+
+// egressUpdate is a change to the default destinations that an environment hasn't
+// deployed yet, with the apps it reaches.
+type egressUpdate struct {
+	IDs      []uuid.UUID // The defaults the next deploy applies
+	From, To []string    // Destination names, deployed and next
+	Apps     map[uuid.UUID]string
+}
+
+// pendingDefaultEgress tells whether the defaults changed since the environment's last
+// deploy, for an environment with apps that restrict their egress. It returns nil otherwise.
+func pendingDefaultEgress(ctx context.Context, q *store.Queries, env store.Environment) (*egressUpdate, error) {
+	current, err := q.DefaultEgressDestinations(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if sameUUIDs(current, env.DefaultEgressApplied) {
+		return nil, nil
+	}
+	rows, err := q.DeployedRevisions(ctx, env.ID)
+	if err != nil {
+		return nil, err
+	}
+	u := &egressUpdate{IDs: current, From: []string{}, To: []string{}, Apps: map[uuid.UUID]string{}}
+	for _, row := range rows {
+		var spec render.AppSpec
+		if err := json.Unmarshal(row.Spec, &spec); err != nil {
+			return nil, err
+		}
+		if spec.Network.EgressRestricted {
+			u.Apps[row.ID] = row.Name
+		}
+	}
+	if len(u.Apps) == 0 {
+		return nil, nil
+	}
+	names, err := q.NetworkDestinationNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[uuid.UUID]string{}
+	for _, d := range names {
+		byID[d.ID] = d.Name
+	}
+	name := func(id uuid.UUID) string {
+		if n, ok := byID[id]; ok {
+			return n
+		}
+		return "a deleted destination"
+	}
+	for _, id := range env.DefaultEgressApplied {
+		u.From = append(u.From, name(id))
+	}
+	for _, id := range current {
+		u.To = append(u.To, name(id))
+	}
+	sort.Strings(u.From)
+	sort.Strings(u.To)
+	return u, nil
+}
+
+// reaches tells whether the update reaches an app. It's safe on a nil update.
+func (u *egressUpdate) reaches(app uuid.UUID) (string, bool) {
+	if u == nil {
+		return "", false
+	}
+	name, ok := u.Apps[app]
+	return name, ok
+}
+
+func sameUUIDs(a, b []uuid.UUID) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := map[uuid.UUID]bool{}
+	for _, id := range a {
+		seen[id] = true
+	}
+	for _, id := range b {
+		if !seen[id] {
+			return false
+		}
+	}
+	return true
+}
+
 // destinationCIDRs loads the addresses of every destination the apps use.
-func destinationCIDRs(ctx context.Context, q *store.Queries, apps []render.App) (map[string][]string, error) {
+func destinationCIDRs(ctx context.Context, q *store.Queries, apps []render.App) (map[string]render.Destination, error) {
 	ids := []uuid.UUID{}
 	for _, a := range apps {
 		for _, id := range a.Spec.Network.Destinations() {
@@ -199,7 +348,7 @@ func destinationCIDRs(ctx context.Context, q *store.Queries, apps []render.App) 
 			}
 		}
 	}
-	out := map[string][]string{}
+	out := map[string]render.Destination{}
 	if len(ids) == 0 {
 		return out, nil
 	}
@@ -208,7 +357,7 @@ func destinationCIDRs(ctx context.Context, q *store.Queries, apps []render.App) 
 		return nil, err
 	}
 	for _, row := range rows {
-		out[row.ID.String()] = row.Cidrs
+		out[row.ID.String()] = render.Destination{CIDRs: row.Cidrs, Except: row.ExceptCidrs}
 	}
 	return out, nil
 }
@@ -509,6 +658,12 @@ func (s *Server) environmentExternal(ctx context.Context, env store.Environment,
 		deployed = append(deployed, render.App{ID: row.ID.String(), Name: row.Name, Spec: spec})
 	}
 
+	if _, err := applyDefaultEgress(ctx, s.q, latest); err != nil {
+		return out, err
+	}
+	if _, err := applyDefaultEgress(ctx, s.q, deployed); err != nil {
+		return out, err
+	}
 	nodesNow, linksNow := render.ExternalLinks(renv, latest, observed, destNames)
 	nodesLive, linksLive := render.ExternalLinks(renv, deployed, observed, destNames)
 	seen := map[string]bool{}

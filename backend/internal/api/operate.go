@@ -44,6 +44,23 @@ func fingerprintOf(ctx context.Context, q *store.Queries, envID uuid.UUID, apps 
 			summary = append(summary, a.Name)
 		}
 	}
+	env, err := q.GetEnvironmentByID(ctx, envID)
+	if err != nil {
+		return "", "", err
+	}
+	egress, err := pendingDefaultEgress(ctx, q, env)
+	if err != nil {
+		return "", "", err
+	}
+	if egress != nil {
+		ids := make([]string, len(egress.IDs))
+		for i, id := range egress.IDs {
+			ids[i] = id.String()
+		}
+		sort.Strings(ids)
+		parts = append(parts, "egress:"+strings.Join(ids, ","))
+		summary = append(summary, "default egress")
+	}
 	sort.Strings(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
 	return hex.EncodeToString(sum[:]), "Deploy " + strings.Join(summary, ", "), nil
@@ -96,7 +113,12 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 			changed[a.ID] = true
 		}
 	}
-	if len(changed) == 0 {
+	// A change to the admin's default destinations redeploys the apps it reaches.
+	egress, err := pendingDefaultEgress(ctx, q, env)
+	if err != nil {
+		return none, err
+	}
+	if len(changed) == 0 && egress == nil {
 		return none, conflict("there's nothing to deploy")
 	}
 	names := []string{}
@@ -127,7 +149,27 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 			}
 		}
 	}
+	if egress != nil {
+		for _, a := range apps {
+			if _, ok := egress.Apps[a.ID]; !ok || changed[a.ID] || a.DeployedRevision == nil {
+				continue
+			}
+			msg := message
+			if msg == "" {
+				msg = "Default egress update"
+			}
+			if _, err := q.CreateDeployment(ctx, store.CreateDeploymentParams{
+				AppID: a.ID, AppRevision: *a.DeployedRevision, BundleID: bundle.ID, TriggeredBy: by, Message: msg,
+			}); err != nil {
+				return none, err
+			}
+			names = append(names, a.Name)
+		}
+	}
 	changes := map[string]any{"apps": names, "bundleRevision": bundle.Revision}
+	if egress != nil {
+		changes["defaultEgress"] = egress.To
+	}
 	if message != "" {
 		changes["message"] = message
 	}

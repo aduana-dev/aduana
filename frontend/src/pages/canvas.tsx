@@ -7,7 +7,7 @@ import "@xyflow/react/dist/style.css"
 import { ArrowLeft, Box, Boxes, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Search, Server, Settings2, Tags, Trash2 } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
-import { toast } from "sonner"
+import { toast } from "@yusufceng1z/ding-react"
 
 import { AppInspector } from "@/components/app-inspector"
 import type { FocusTarget, PolicyFocus } from "@/components/network-policies"

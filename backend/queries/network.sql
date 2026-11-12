@@ -5,16 +5,19 @@ SELECT * FROM network_destinations ORDER BY name;
 SELECT * FROM network_destinations WHERE id = $1;
 
 -- name: CreateNetworkDestination :one
-INSERT INTO network_destinations (name, description, cidrs, created_by) VALUES ($1, $2, $3, $4) RETURNING *;
+INSERT INTO network_destinations (name, description, cidrs, except_cidrs, default_egress, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *;
 
 -- name: UpdateNetworkDestination :one
-UPDATE network_destinations SET name = $2, description = $3, cidrs = $4, updated_at = now() WHERE id = $1 RETURNING *;
+UPDATE network_destinations SET name = $2, description = $3, cidrs = $4, except_cidrs = $5, default_egress = $6, updated_at = now() WHERE id = $1 RETURNING *;
 
 -- name: DeleteNetworkDestination :exec
 DELETE FROM network_destinations WHERE id = $1;
 
+-- name: DefaultEgressDestinations :many
+SELECT id FROM network_destinations WHERE default_egress ORDER BY name;
+
 -- name: NetworkDestinationsByID :many
-SELECT id, cidrs FROM network_destinations WHERE id = ANY(@ids::uuid[]);
+SELECT id, cidrs, except_cidrs FROM network_destinations WHERE id = ANY(@ids::uuid[]);
 
 -- name: AppsUsingNetworkDestination :many
 -- Apps whose latest or deployed revision uses the destination.
@@ -60,3 +63,6 @@ SELECT a.environment_id, a.name
 FROM apps a JOIN environments e ON e.id = a.environment_id
 WHERE e.cluster_id = $1
 ORDER BY a.name;
+
+-- name: SetEnvironmentDefaultEgress :exec
+UPDATE environments SET default_egress_applied = @applied::uuid[] WHERE id = @id;

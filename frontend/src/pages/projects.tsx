@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowUpDown, Check, ChevronDown, Database, GitBranch, Globe, LayoutGrid, List, ListFilter, MessagesSquare, Package, Plus, Search, Star, Trash2, Zap } from "lucide-react"
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link } from "react-router-dom"
-import { toast } from "sonner"
+import { toast } from "@yusufceng1z/ding-react"
 
 import { ConfirmDialog, NameDialog } from "@/components/name-dialog"
 import { EmptyState, ErrorNotice, Page } from "@/components/page"

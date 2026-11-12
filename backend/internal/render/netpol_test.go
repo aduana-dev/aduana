@@ -12,7 +12,7 @@ func named(name string, n NetworkSpec) App {
 
 func TestPoliciesRenderLikeKubernetes(t *testing.T) {
 	e := env
-	e.Destinations = map[string][]string{"11111111-1111-1111-1111-111111111111": {"10.9.0.10/32", "10.9.0.11/32"}}
+	e.Destinations = map[string]Destination{"11111111-1111-1111-1111-111111111111": {CIDRs: []string{"10.9.0.10/32", "10.9.0.11/32"}}}
 	a := named("checkout", NetworkSpec{
 		Ingress: []PolicyRule{{
 			Peers: []Peer{{Kind: PeerApp, App: "web", Ports: []PolicyPort{{Protocol: "TCP", Port: 8080}, {Protocol: "TCP", Port: 9000, EndPort: 9100}}}, {Kind: PeerSelector, NamespaceSelector: &LabelSelector{MatchLabels: map[string]string{"team": "ops"}},
@@ -178,5 +178,28 @@ func TestWorkloadPeersBecomeSelectors(t *testing.T) {
 	nodes, ext := ExternalLinks(e, []App{web, api}, nil, nil)
 	if len(nodes) != 1 || nodes[0].Label != "Billing / prod" || nodes[0].Detail != "billing-prod" || len(ext) != 1 || ext[0].State != "open" {
 		t.Fatalf("external: %+v %+v", nodes, ext)
+	}
+}
+
+func TestWithDefaultEgress(t *testing.T) {
+	open := NetworkSpec{}
+	if got := open.WithDefaultEgress([]string{"a"}); len(got.Egress) != 0 {
+		t.Fatalf("open egress changed: %+v", got)
+	}
+	own := Peer{Kind: PeerDestination, Destination: "a", Ports: []PolicyPort{{Protocol: "TCP", Port: 443}}}
+	n := NetworkSpec{EgressRestricted: true, Egress: []PolicyRule{{Peers: []Peer{own}}}}
+	got := n.WithDefaultEgress([]string{"a", "b"})
+	if len(got.Egress) != 2 || len(got.Egress[1].Peers) != 1 || got.Egress[1].Peers[0].Destination != "b" || len(got.Egress[1].Peers[0].Ports) != 0 {
+		t.Fatalf("defaults: %+v", got.Egress)
+	}
+	if len(n.Egress) != 1 {
+		t.Fatal("the original spec was changed")
+	}
+}
+
+func TestExceptsWithin(t *testing.T) {
+	got := ExceptsWithin("10.0.0.0/8", []string{"10.1.0.0/16", "10.0.0.0/8", "192.168.0.0/16", "::1/128"})
+	if len(got) != 1 || got[0] != "10.1.0.0/16" {
+		t.Fatalf("got %v", got)
 	}
 }

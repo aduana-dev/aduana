@@ -331,6 +331,10 @@ export interface NetworkDestination {
   name: string
   description: string
   cidrs: string[]
+  // exceptCidrs are blocks inside cidrs that stay closed, such as private ranges.
+  exceptCidrs: string[]
+  // defaultEgress puts the destination in the egress rules of every new app.
+  defaultEgress: boolean
 }
 
 export interface App {

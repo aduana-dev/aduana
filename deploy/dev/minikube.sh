@@ -3,13 +3,16 @@
 # cert-manager. Stands in for a cluster that already exists; aduana never creates clusters.
 set -eu
 
-NAME="${ADUANA_KIND_NAME:-aduana-dev}"
-NODE_IMAGE="${ADUANA_KIND_IMAGE:-kindest/node:v1.33.1}"
+NAME="${ADUANA_CLUSTER_NAME:-aduana-dev}"
+K8S_VERSION="${ADUANA_K8S_VERSION:-v1.33.1}"
 
-if ! kind get clusters | grep -qx "$NAME"; then
-  kind create cluster --name "$NAME" --image "$NODE_IMAGE" --wait 120s
+# Calico enforces NetworkPolicy, which minikube's default CNI does not. containerd keeps
+# the node's runtime the same as a typical managed cluster.
+if ! minikube status -p "$NAME" >/dev/null 2>&1; then
+  minikube start -p "$NAME" --driver=docker --container-runtime=containerd \
+    --cni=calico --addons=metrics-server --kubernetes-version="$K8S_VERSION" --wait=all
 fi
-kubectl config use-context "kind-$NAME"
+kubectl config use-context "$NAME"
 
 helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version v1.10.0 \
   --namespace envoy-gateway-system --create-namespace --wait --timeout 5m

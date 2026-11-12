@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
 import { SecurityTab } from "@/components/security-tab"
 import { VariablesTab } from "@/components/variables-tab"
-import { toast } from "sonner"
+import { toast } from "@yusufceng1z/ding-react"
 
 import { ConfirmDialog } from "@/components/name-dialog"
 import { Alert, AlertDescription } from "@/components/ui/alert"

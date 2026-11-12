@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Braces, Copy, Eye, EyeOff, FileCode, KeyRound, Lock, MoreVertical, Pencil, Plus, Search, Trash2 } from "lucide-react"
 import { useMemo, useState, type FormEvent } from "react"
-import { toast } from "sonner"
+import { toast } from "@yusufceng1z/ding-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"

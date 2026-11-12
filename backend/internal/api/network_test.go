@@ -1,6 +1,7 @@
 package api
 
 import (
+	"sort"
 	"strings"
 	"testing"
 
@@ -61,6 +62,91 @@ func TestAdminDestinationsCanBePickedByDevelopers(t *testing.T) {
 	}
 	if !hasEvent(admin.audit(""), "network_destination.create", "success") {
 		t.Fatal("not audited")
+	}
+}
+
+func TestDefaultEgressAppliesOnDeploy(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	agent := e.newAgentKeys()
+	agent.enroll(e.client(), c.Token)
+	if err := agent.connect(); err != nil {
+		t.Fatal(err)
+	}
+	deploy := func(path string) string {
+		admin.must(202, "POST", path, map[string]any{})
+		nudge := agent.mustRead().GetRevisionAvailable()
+		payload, _ := agent.fetch(nudge.Scope, nudge.Revision)
+		return string(joined(payload))
+	}
+	network := func(a store.App) render.NetworkSpec {
+		s, err := latestSpec(t.Context(), e.srv.q, a.ID, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Network
+	}
+
+	// With no defaults, new apps keep open egress.
+	open := e.createApp(admin, c, "open", render.AppSpec{Image: "nginx:1"})
+	if n := network(open); n.EgressRestricted {
+		t.Fatalf("egress restricted without defaults: %+v", n)
+	}
+	// An app that restricted egress itself, before any defaults existed.
+	locked := e.createApp(admin, c, "locked", render.AppSpec{Image: "nginx:1"})
+	admin.must(204, "PUT", c.envPath()+"/apps/"+locked.ID.String()+"/network", render.NetworkSpec{EgressRestricted: true})
+
+	var nexus, ldap, other store.NetworkDestination
+	admin.must(201, "POST", "/network-destinations", destinationRequest{Name: "nexus.local", CIDRs: []string{"10.20.0.5"}, DefaultEgress: true}).json(t, &nexus)
+	admin.must(201, "POST", "/network-destinations", destinationRequest{Name: "other.local", CIDRs: []string{"10.30.0.5"}}).json(t, &other)
+	if !nexus.DefaultEgress || other.DefaultEgress {
+		t.Fatalf("flag not stored: %v %v", nexus.DefaultEgress, other.DefaultEgress)
+	}
+
+	// New apps start restricted; the defaults come from the deploy, not the revision.
+	fresh := e.createApp(admin, c, "fresh", render.AppSpec{Image: "nginx:1"})
+	if n := network(fresh); !n.EgressRestricted || len(n.Egress) != 0 {
+		t.Fatalf("new app's network: %+v", n)
+	}
+	out := deploy(c.envPath() + "/deploy")
+	if !strings.Contains(out, "10.20.0.5/32") || strings.Contains(out, "10.30.0.5/32") {
+		t.Fatalf("first deploy didn't allow exactly the default: %s", out)
+	}
+
+	// A destination marked default later reaches every restricted app on the next deploy.
+	admin.must(201, "POST", "/network-destinations", destinationRequest{Name: "ldap.local", CIDRs: []string{"10.40.0.5"}}).json(t, &ldap)
+	admin.must(200, "PUT", "/network-destinations/"+ldap.ID.String(), destinationRequest{Name: "ldap.local", CIDRs: []string{"10.40.0.5"}, DefaultEgress: true})
+	// It shows as a change on the restricted apps, and Deploy changes ships it.
+	var changes struct {
+		Apps []appChanges `json:"apps"`
+	}
+	admin.must(200, "GET", c.envPath()+"/changes", nil).json(t, &changes)
+	got := []string{}
+	for _, a := range changes.Apps {
+		if len(a.Items) != 1 || a.Items[0].Kind != "platform" || a.Items[0].From != "nexus.local" || a.Items[0].To != "ldap.local, nexus.local" {
+			t.Fatalf("%s's changes: %+v", a.Name, a.Items)
+		}
+		got = append(got, a.Name)
+	}
+	sort.Strings(got)
+	if strings.Join(got, ",") != "fresh,locked" {
+		t.Fatalf("apps with the default egress change: %v", got)
+	}
+	out = deploy(c.envPath() + "/deploy")
+	if n := strings.Count(out, "10.40.0.5/32"); n != 2 {
+		t.Fatalf("new default reached %d apps, want 2 (locked and fresh): %s", n, out)
+	}
+	admin.must(200, "GET", c.envPath()+"/changes", nil).json(t, &changes)
+	if len(changes.Apps) != 0 {
+		t.Fatalf("changes left after deploying: %+v", changes.Apps)
+	}
+	admin.must(409, "POST", c.envPath()+"/deploy", map[string]any{})
+
+	// Unmarking it takes it away again, here with the Redeploy button.
+	admin.must(200, "PUT", "/network-destinations/"+ldap.ID.String(), destinationRequest{Name: "ldap.local", CIDRs: []string{"10.40.0.5"}})
+	if out = deploy(c.envPath() + "/apps/" + fresh.ID.String() + "/restart"); strings.Contains(out, "10.40.0.5/32") {
+		t.Fatal("an unmarked default was still allowed")
 	}
 }
 
@@ -178,5 +264,38 @@ func TestRulesNameEnvironmentsAndApps(t *testing.T) {
 	admin.must(200, "GET", c.envPath()+"/apps", nil).json(t, &v)
 	if len(v.External.Nodes) != 1 || v.External.Nodes[0].Label != "Billing / staging" {
 		t.Fatalf("the other environment's node: %+v", v.External)
+	}
+}
+
+func TestDestinationExceptions(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	agent := e.newAgentKeys()
+	agent.enroll(e.client(), c.Token)
+	if err := agent.connect(); err != nil {
+		t.Fatal(err)
+	}
+	// An exception must sit strictly inside one of the addresses.
+	admin.must(400, "POST", "/network-destinations", destinationRequest{Name: "bad", CIDRs: []string{"10.0.0.0/8"}, Except: []string{"192.168.0.0/16"}})
+	admin.must(400, "POST", "/network-destinations", destinationRequest{Name: "bad", CIDRs: []string{"10.0.0.0/8"}, Except: []string{"10.0.0.0/8"}})
+
+	var internet store.NetworkDestination
+	admin.must(201, "POST", "/network-destinations", destinationRequest{Name: "internet", CIDRs: []string{"0.0.0.0/0"},
+		Except: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.169.254"}}).json(t, &internet)
+	if len(internet.ExceptCidrs) != 4 || internet.ExceptCidrs[3] != "169.254.169.254/32" {
+		t.Fatalf("exceptions: %v", internet.ExceptCidrs)
+	}
+	web := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1"})
+	admin.must(204, "PUT", c.envPath()+"/apps/"+web.ID.String()+"/network", render.NetworkSpec{EgressRestricted: true,
+		Egress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerDestination, Destination: internet.ID.String()}}}}})
+	admin.must(202, "POST", c.envPath()+"/deploy", map[string]any{})
+	nudge := agent.mustRead().GetRevisionAvailable()
+	payload, _ := agent.fetch(nudge.Scope, nudge.Revision)
+	out := string(joined(payload))
+	for _, want := range []string{"0.0.0.0/0", "172.16.0.0/12", "169.254.169.254/32"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("%s not rendered: %s", want, out)
+		}
 	}
 }

@@ -23,7 +23,7 @@ import (
 
 type changeItem struct {
 	Key  string `json:"key"`  // var:NAME, secret:NAME, or setting:field
-	Kind string `json:"kind"` // variable, secret, or setting
+	Kind string `json:"kind"` // variable, secret, setting, or platform (set by an admin, can't be discarded)
 	Op   string `json:"op"`   // add, change, or remove
 	Name string `json:"name"`
 	From string `json:"from"`
@@ -178,32 +178,40 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	egress, err := pendingDefaultEgress(ctx, s.q, env)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	out := []appChanges{}
 	for _, a := range apps {
-		if a.DeployedRevision != nil && *a.DeployedRevision == a.LatestRevision {
-			continue
-		}
-		latest, err := loadRevision(ctx, s.q, a.ID, a.LatestRevision)
-		if err != nil {
-			s.internal(w, r, err)
-			return
-		}
 		c := appChanges{AppID: a.ID.String(), Name: a.Name, Items: []changeItem{}}
-		if a.DeployedRevision == nil {
-			c.New = true
-			c.Items = diffRevisions(revisionState{secrets: map[string]revisionSecret{}}, latest)
-		} else {
-			deployed, err := loadRevision(ctx, s.q, a.ID, *a.DeployedRevision)
+		if a.DeployedRevision == nil || *a.DeployedRevision != a.LatestRevision {
+			latest, err := loadRevision(ctx, s.q, a.ID, a.LatestRevision)
 			if err != nil {
 				s.internal(w, r, err)
 				return
 			}
-			c.Items = diffRevisions(deployed, latest)
-			if len(c.Items) == 0 {
-				continue // Newer revisions with the same settings: nothing to apply
+			if a.DeployedRevision == nil {
+				c.New = true
+				c.Items = diffRevisions(revisionState{secrets: map[string]revisionSecret{}}, latest)
+			} else {
+				deployed, err := loadRevision(ctx, s.q, a.ID, *a.DeployedRevision)
+				if err != nil {
+					s.internal(w, r, err)
+					return
+				}
+				c.Items = diffRevisions(deployed, latest)
 			}
 		}
-		out = append(out, c)
+		if _, ok := egress.reaches(a.ID); ok && !c.New {
+			c.Items = append(c.Items, changeItem{Key: "platform:defaultEgress", Kind: "platform", Op: "change", Name: "Default egress",
+				From: strings.Join(egress.From, ", "), To: strings.Join(egress.To, ", ")})
+		}
+		// Newer revisions with the same settings have nothing to apply.
+		if c.New || len(c.Items) > 0 {
+			out = append(out, c)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"apps": out})
 }

@@ -38,8 +38,8 @@ type Environment struct {
 	Namespace   string
 	GatewayFrom string // Namespace the Gateway's proxy pods run in
 	RegistryKey string // Sealed value holding the registry's pull credentials
-	// Destinations maps the ID of each admin-kept network destination to its CIDRs.
-	Destinations map[string][]string
+	// Destinations maps the ID of each admin-kept network destination to its addresses.
+	Destinations map[string]Destination
 	// Workloads maps environment IDs that network rules name to where they live.
 	Workloads map[string]WorkloadEnv
 }
@@ -462,3 +462,10 @@ func listenerID(domain string) string {
 
 // LabelApp is the label every app's pods carry, with the app's name.
 const LabelApp = labelApp
+
+// Destination is an admin-kept network destination's addresses. Except lists blocks
+// inside the CIDRs that stay closed.
+type Destination struct {
+	CIDRs  []string
+	Except []string
+}

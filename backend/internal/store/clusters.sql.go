@@ -293,7 +293,7 @@ func (q *Queries) ListClusterDomains(ctx context.Context, clusterID uuid.UUID) (
 }
 
 const listClusterEnvironments = `-- name: ListClusterEnvironments :many
-SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval FROM environments WHERE cluster_id = $1 ORDER BY created_at FOR UPDATE
+SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval, default_egress_applied FROM environments WHERE cluster_id = $1 ORDER BY created_at FOR UPDATE
 `
 
 func (q *Queries) ListClusterEnvironments(ctx context.Context, clusterID uuid.UUID) ([]Environment, error) {
@@ -316,6 +316,7 @@ func (q *Queries) ListClusterEnvironments(ctx context.Context, clusterID uuid.UU
 			&i.CreatedBy,
 			&i.RequireApproval,
 			&i.AllowSelfApproval,
+			&i.DefaultEgressApplied,
 		); err != nil {
 			return nil, err
 		}

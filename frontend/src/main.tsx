@@ -5,7 +5,7 @@ import { BrowserRouter } from "react-router-dom"
 
 import App from "@/App"
 import { initialTheme } from "@/components/theme"
-import { Toaster } from "@/components/ui/sonner"
+import { Toaster } from "@/components/ui/toaster"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import "./index.css"
 

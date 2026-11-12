@@ -1,8 +1,8 @@
 import { createPortal } from "react-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Box, Braces, Check, ChevronDown, CircleAlert, KeyRound, MoreVertical, Settings2, Undo2, X } from "lucide-react"
-import { useEffect, useState } from "react"
-import { toast } from "sonner"
+import { Box, Braces, Check, ChevronDown, CircleAlert, CircleCheck, CircleX, KeyRound, LoaderCircle, MoreVertical, Network, Settings2, Undo2, X } from "lucide-react"
+import { useEffect, useState, useSyncExternalStore } from "react"
+import { toast } from "@yusufceng1z/ding-react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -12,7 +12,8 @@ import { Input } from "@/components/ui/input"
 import { api, type DeployRequest, type Me } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
-export type ChangeItem = { key: string; kind: "variable" | "secret" | "setting"; op: "add" | "change" | "remove"; name: string; from: string; to: string }
+// A platform change comes from an admin, such as the default egress destinations. It can't be discarded.
+export type ChangeItem = { key: string; kind: "variable" | "secret" | "setting" | "platform"; op: "add" | "change" | "remove"; name: string; from: string; to: string }
 export type AppChanges = { appId: string; name: string; new: boolean; items: ChangeItem[] }
 export type Changes = { apps: AppChanges[] }
 type Requests = { requests: DeployRequest[]; requested: boolean; requireApproval: boolean; allowSelfApproval: boolean }
@@ -40,8 +41,38 @@ export function countChanges(c: Changes | undefined): { total: number; byApp: Re
   return { total, byApp }
 }
 
+// discardable tells whether an app has changes of its own, which Discard can undo.
+function discardable(a: AppChanges) {
+  return !a.new && a.items.some((i) => i.kind !== "platform")
+}
+
 function plural(n: number, word: string) {
   return `${n} ${word}${n === 1 ? "" : "s"}`
+}
+
+// Outcomes of Deploy and Discard show inside the floating bar, next to the button that caused
+// them, rather than as toasts. The dialog writes here too, so its deploy reports in the bar once it closes.
+type Status = { tone: "busy" | "ok" | "error"; text: string }
+const statuses = new Map<string, Status & { id: number }>()
+const listeners = new Set<() => void>()
+let nextId = 0
+
+function setStatus(base: string, s: Status | null) {
+  if (s) {
+    const id = ++nextId
+    statuses.set(base, { ...s, id })
+    if (s.tone !== "busy") {
+      setTimeout(() => { if (statuses.get(base)?.id === id) setStatus(base, null) }, s.tone === "error" ? 6000 : 2500)
+    }
+  } else statuses.delete(base)
+  listeners.forEach((l) => l())
+}
+
+function useStatus(base: string) {
+  return useSyncExternalStore(
+    (l) => { listeners.add(l); return () => { listeners.delete(l) } },
+    () => statuses.get(base),
+  )
 }
 
 // useDeploy stays pending until onDone's refresh finishes, so the button can't be pressed
@@ -49,8 +80,9 @@ function plural(n: number, word: string) {
 function useDeploy(base: string, onDone: () => unknown) {
   return useMutation({
     mutationFn: (message: string) => api.post<{ status: string }>(`${base}/deploy`, message ? { message } : {}),
-    onSuccess: (r) => { toast.success(r.status === "requested" ? "Sent for approval" : "Deploying"); return onDone() },
-    onError: (e) => toast.error(e.message),
+    onMutate: () => setStatus(base, { tone: "busy", text: "Starting deploy…" }),
+    onSuccess: (r) => { setStatus(base, { tone: "ok", text: r.status === "requested" ? "Sent for approval" : "Deploying" }); return onDone() },
+    onError: (e) => setStatus(base, { tone: "error", text: e.message }),
   })
 }
 
@@ -68,12 +100,14 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
 }) {
   const { total } = countChanges(changes)
   const deploy = useDeploy(base, onChanged)
+  const status = useStatus(base)
   const discardAll = useMutation({
     mutationFn: async () => {
-      for (const a of changes?.apps ?? []) if (!a.new) await api.post(`${base}/apps/${a.appId}/discard`)
+      for (const a of changes?.apps ?? []) if (discardable(a)) await api.post(`${base}/apps/${a.appId}/discard`)
     },
-    onSuccess: () => { toast.success("Discarded"); onChanged() },
-    onError: (e) => { toast.error(e.message); onChanged() },
+    onMutate: () => setStatus(base, { tone: "busy", text: "Discarding…" }),
+    onSuccess: () => { setStatus(base, { tone: "ok", text: "Discarded" }); onChanged() },
+    onError: (e) => { setStatus(base, { tone: "error", text: e.message }); onChanged() },
   })
 
   // Shift+Enter deploys from anywhere on the canvas, except while typing.
@@ -89,13 +123,23 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
     return () => window.removeEventListener("keydown", onKey)
   }, [canDeploy, total, requested, deploy])
 
-  if (total === 0 || hidden) return null
+  // The bar outlives the last change for a moment, so the outcome shows where the action happened.
+  if ((total === 0 && !status) || hidden) return null
   const hasNew = changes?.apps.some((a) => a.new)
   // Rendered into the body and above the app panel (z-50), so it stays reachable while an app is open.
   return createPortal(
     <div role="region" aria-label="Changes to apply"
-      className="bg-card/95 animate-in fade-in slide-in-from-top-2 fixed top-3 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-xl border border-violet-500/40 py-1.5 pr-1.5 pl-4 shadow-lg backdrop-blur">
-      <span className="text-sm font-medium whitespace-nowrap text-violet-600 dark:text-violet-400">Apply {plural(total, "change")}</span>
+      className={cn(
+        "bg-card/95 animate-in fade-in slide-in-from-top-2 fixed top-3 left-1/2 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-xl border py-1.5 pr-1.5 pl-4 shadow-lg backdrop-blur transition-colors",
+        status?.tone === "ok" ? "border-emerald-500/40" : status?.tone === "error" ? "border-red-500/40" : "border-violet-500/40",
+        total === 0 && "py-2.5 pr-4",
+      )}>
+      <span role="status" aria-live="polite" className="contents">
+        {status ? <StatusLabel status={status} /> : (
+          <span className="text-sm font-medium whitespace-nowrap text-violet-600 dark:text-violet-400">Apply {plural(total, "change")}</span>
+        )}
+      </span>
+      {total > 0 && <>
       <Button variant="outline" size="sm" onClick={onDetails}>Details</Button>
       {canDeploy && (
         requested ? (
@@ -119,14 +163,31 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
           </DropdownMenuContent>
         </DropdownMenu>
       )}
+      </>}
     </div>,
     document.body,
+  )
+}
+
+function StatusLabel({ status }: { status: Status }) {
+  const Icon = status.tone === "busy" ? LoaderCircle : status.tone === "ok" ? CircleCheck : CircleX
+  return (
+    <span title={status.text} className={cn(
+      "flex min-w-0 items-center gap-1.5 text-sm font-medium animate-in fade-in",
+      status.tone === "busy" && "text-violet-600 dark:text-violet-400",
+      status.tone === "ok" && "text-emerald-600 dark:text-emerald-400",
+      status.tone === "error" && "text-red-600 dark:text-red-400",
+    )}>
+      <Icon className={cn("size-4 shrink-0", status.tone === "busy" && "animate-spin")} />
+      <span className="max-w-72 truncate">{status.text}</span>
+    </span>
   )
 }
 
 function ItemIcon({ kind }: { kind: ChangeItem["kind"] }) {
   if (kind === "secret") return <KeyRound className="size-3.5" />
   if (kind === "setting") return <Settings2 className="size-3.5" />
+  if (kind === "platform") return <Network className="size-3.5" />
   return <Braces className="size-3.5" />
 }
 
@@ -152,10 +213,10 @@ function AppSection({ base, app, canWrite, onChanged }: { base: string; app: App
     onSuccess: onChanged,
     onError: (e) => toast.error(e.message),
   })
-  const counts = (["variable", "secret", "setting"] as const)
+  const counts = (["variable", "secret", "setting", "platform"] as const)
     .map((k) => [k, app.items.filter((i) => i.kind === k).length] as const)
     .filter(([, n]) => n > 0)
-    .map(([k, n]) => plural(n, k === "setting" ? "Setting" : k === "secret" ? "Secret" : "Variable"))
+    .map(([k, n]) => plural(n, k === "platform" ? "Platform setting" : k === "setting" ? "Setting" : k === "secret" ? "Secret" : "Variable"))
   return (
     <section className="rounded-lg border">
       <header className="flex items-center gap-2 px-3 py-2.5">
@@ -168,7 +229,7 @@ function AppSection({ base, app, canWrite, onChanged }: { base: string; app: App
           <span className="text-muted-foreground"> will be {app.new ? "created" : "updated"}</span>
         </span>
         <span className="text-muted-foreground ml-auto text-xs whitespace-nowrap">{counts.join(", ")}</span>
-        {canWrite && !app.new && (
+        {canWrite && discardable(app) && (
           <Button variant="outline" size="sm" disabled={discard.isPending} onClick={() => discard.mutate([])}>Discard</Button>
         )}
       </header>
@@ -189,7 +250,7 @@ function AppSection({ base, app, canWrite, onChanged }: { base: string; app: App
                 </span>
                 <Value text={it.from} kind={it.kind} className={it.op === "remove" ? "line-through decoration-red-500/60" : undefined} />
                 {it.op === "remove" ? <div className="text-muted-foreground px-2 text-xs italic">removed</div> : <Value text={it.to} kind={it.kind} className={st.to} />}
-                {canWrite && !app.new ? (
+                {canWrite && !app.new && it.kind !== "platform" ? (
                   <Button variant="ghost" size="icon" className="size-7" aria-label={`Discard change to ${it.name}`} disabled={discard.isPending} onClick={() => discard.mutate([it.key])}>
                     <X />
                   </Button>

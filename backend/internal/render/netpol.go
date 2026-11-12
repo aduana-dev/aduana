@@ -328,6 +328,34 @@ func (n NetworkSpec) Destinations() []string {
 	return out
 }
 
+// WithDefaultEgress adds the admin's default destinations to an app whose egress is
+// restricted, as one rule allowing all ports. Destinations the app already names keep its
+// own rules. Apps with open egress are unchanged.
+func (n NetworkSpec) WithDefaultEgress(ids []string) NetworkSpec {
+	if !n.EgressRestricted || len(ids) == 0 {
+		return n
+	}
+	have := map[string]bool{}
+	for _, r := range n.Egress {
+		for _, p := range r.Peers {
+			if p.Kind == PeerDestination {
+				have[p.Destination] = true
+			}
+		}
+	}
+	peers := []Peer{}
+	for _, id := range ids {
+		if !have[id] {
+			peers = append(peers, Peer{Kind: PeerDestination, Destination: id})
+		}
+	}
+	if len(peers) == 0 {
+		return n
+	}
+	n.Egress = append(append([]PolicyRule{}, n.Egress...), PolicyRule{Peers: peers})
+	return n
+}
+
 // Environments returns the IDs of the environments the spec's workload rules name.
 func (n NetworkSpec) Environments() []string {
 	seen := map[string]bool{}
@@ -425,12 +453,16 @@ func (e Environment) renderPeers(peers []Peer) ([]obj, error) {
 			}
 			out = append(out, obj{"namespaceSelector": obj{"matchLabels": obj{"kubernetes.io/metadata.name": w.Namespace}}, "podSelector": pods})
 		case PeerDestination:
-			cidrs, ok := e.Destinations[p.Destination]
+			d, ok := e.Destinations[p.Destination]
 			if !ok {
 				return nil, fmt.Errorf("a network rule uses a destination that no longer exists")
 			}
-			for _, c := range cidrs {
-				out = append(out, obj{"ipBlock": obj{"cidr": c}})
+			for _, c := range d.CIDRs {
+				block := obj{"cidr": c}
+				if x := ExceptsWithin(c, d.Except); len(x) > 0 {
+					block["except"] = x
+				}
+				out = append(out, obj{"ipBlock": block})
 			}
 		}
 	}
@@ -614,4 +646,24 @@ func (s *LabelSelector) matches(labels map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// ExceptsWithin keeps the exceptions strictly inside cidr, since Kubernetes rejects any other.
+func ExceptsWithin(cidr string, except []string) []string {
+	_, cn, err := net.ParseCIDR(cidr)
+	if err != nil {
+		return nil
+	}
+	cb, _ := cn.Mask.Size()
+	out := []string{}
+	for _, x := range except {
+		_, xn, err := net.ParseCIDR(x)
+		if err != nil {
+			continue
+		}
+		if xb, _ := xn.Mask.Size(); xb > cb && len(xn.IP) == len(cn.IP) && cn.Contains(xn.IP) {
+			out = append(out, x)
+		}
+	}
+	return out
 }

@@ -547,6 +547,7 @@ export function NetworkPolicies({ base, spec, appName, apps, canEdit, onChanged,
     return { ns, pods: new Map((labels.data?.podLabels ?? []).map((l) => [l.key, l.values])) as Catalog }
   }, [labels.data])
   const ctx: Ctx = { focus: shown, envId, self: appName, targets: targets.data ?? [], apps: apps.filter((a) => a !== appName), namespaceLabels: catalogs.ns, podLabels: catalogs.pods, destinations: destinations.data ?? [], onProblem }
+  const defaults = (destinations.data ?? []).filter((d) => d.defaultEgress)
   const incomplete = incompleteRule(n)
   const problem = Object.values(problems)[0] ?? incomplete
   const status = useAutosave(base + "/network", n, dirty && canEdit, problem, onChanged)
@@ -579,6 +580,12 @@ export function NetworkPolicies({ base, spec, appName, apps, canEdit, onChanged,
         <Switch checked={n.egressRestricted} aria-label="Restrict outbound traffic"
           onCheckedChange={(v) => setDraft({ ...n, egressRestricted: v, egress: v ? n.egress : [] })} />
       </div>
+      {n.egressRestricted && defaults.length > 0 && (
+        <div className="text-muted-foreground border-b px-4 py-2 text-xs">
+          Always allowed by your platform team, on every deploy:{" "}
+          {defaults.map((d, i) => <span key={d.id}>{i > 0 && ", "}<span className="text-foreground font-mono">{d.name}</span></span>)}
+        </div>
+      )}
       {n.egressRestricted && <RuleList rules={n.egress} direction="egress" ctx={ctx} onChange={(egress) => setDraft({ ...n, egress })} />}
     </Section>
     </div>

@@ -32,7 +32,7 @@ Open http://localhost:5173.
 
 ## Attach a local cluster
 
-You also need kind, kubectl, and helm.
+You also need minikube, kubectl, and helm.
 
 ```bash
 make cluster
@@ -54,14 +54,14 @@ Then open Clusters, Register cluster, and use these values:
 Save the install file and apply it:
 
 ```bash
-kubectl --context kind-aduana-dev apply -f aduana-agent.yaml
+kubectl --context aduana-dev apply -f aduana-agent.yaml
 ```
 
 The cluster shows as Connected within a few seconds. Open a project, create an environment, and add an app from an image. The image must run as a normal user, such as `nginxinc/nginx-unprivileged:alpine` on port 8080.
 
 ### Open a Public URL in a browser
 
-kind has no load balancer, so the Gateway's address stays `<pending>`. Forward its port instead, and leave this running:
+Without a load balancer the Gateway's address stays `<pending>`. `minikube tunnel` gives it one on `127.0.0.1`. It asks for your password to bind port 443, so leave it running:
 
 ```bash
 make tunnel
@@ -73,7 +73,7 @@ Point your app's hostname at your machine. This edits a system file, so it asks 
 echo "127.0.0.1 web-staging.apps.aduana.test" | sudo tee -a /etc/hosts
 ```
 
-Then open `https://web-staging.apps.aduana.test:8443`. The dev certificate is self-signed, so the browser warns you once.
+Then open `https://web-staging.apps.aduana.test`. The dev certificate is self-signed, so the browser warns you once.
 
 If the request hangs and then returns a 503, check that the cluster's gateway proxy namespace is `envoy-gateway-system`. You can change it on the Clusters page.
 

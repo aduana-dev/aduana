@@ -236,6 +236,13 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 	if err != nil {
 		return store.Bundle{}, err
 	}
+	applied, err := applyDefaultEgress(ctx, q, apps)
+	if err != nil {
+		return store.Bundle{}, err
+	}
+	if err := q.SetEnvironmentDefaultEgress(ctx, store.SetEnvironmentDefaultEgressParams{ID: env.ID, Applied: applied}); err != nil {
+		return store.Bundle{}, err
+	}
 	destinations, err := destinationCIDRs(ctx, q, apps)
 	if err != nil {
 		return store.Bundle{}, err
@@ -439,9 +446,15 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 			}
 			req.Spec.Image = reg.Host + "/building/" + req.Name + ":first-build"
 		}
-		// New apps start locked down. Security and network settings have their own permissions.
+		// New apps start locked down. When there are default destinations, egress is limited
+		// to those, which each deploy adds.
+		// Security and network settings have their own permissions.
 		req.Spec.Security = render.SecuritySpec{}
-		req.Spec.Network = render.NetworkSpec{}
+		network, err := defaultNetwork(ctx, q)
+		if err != nil {
+			return err
+		}
+		req.Spec.Network = network
 		if err := s.checkSpec(ctx, q, env, uuid.Nil, &req.Spec); err != nil {
 			return err
 		}

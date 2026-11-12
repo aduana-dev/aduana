@@ -3,7 +3,7 @@ import { Check, Copy } from "lucide-react"
 import { QRCodeSVG } from "qrcode.react"
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Navigate, useNavigate } from "react-router-dom"
-import { toast } from "sonner"
+import { toast } from "@yusufceng1z/ding-react"
 
 import { Brand } from "@/components/brand"
 import { Alert, AlertDescription } from "@/components/ui/alert"
