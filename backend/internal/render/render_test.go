@@ -110,11 +110,18 @@ func TestPublicURLOpensOnlyThatApp(t *testing.T) {
 }
 
 func TestAutoscalingOwnsReplicas(t *testing.T) {
-	a := app(func(a *App) { a.Spec.Instances = Instances{2, 6} })
+	a := app(func(a *App) {
+		a.Spec.Instances = Instances{Min: 2, Max: 6, Autoscale: true}
+		a.Spec.Normalize()
+	})
 	p, _ := EnvironmentBundle(env, []App{a}, "c1", 1)
 	objs := decodeAll(t, p.Manifests)
-	if _, ok := objs["HorizontalPodAutoscaler/checkout"]; !ok {
+	hpa, ok := objs["HorizontalPodAutoscaler/checkout"]
+	if !ok {
 		t.Fatal("no autoscaler")
+	}
+	if got := mustJSON(t, hpa["spec"]); !strings.Contains(got, `"averageUtilization":75`) || !strings.Contains(got, `"stabilizationWindowSeconds":300`) {
+		t.Fatalf("autoscaler defaults: %s", got)
 	}
 	if _, ok := objs["Deployment/checkout"]["spec"].(map[string]any)["replicas"]; ok {
 		t.Fatal("deployment fights the autoscaler over replicas")
@@ -140,11 +147,23 @@ func TestValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(*AppSpec){
-		"no image":        func(s *AppSpec) { s.Image = "" },
-		"shell in image":  func(s *AppSpec) { s.Image = "nginx; rm" },
-		"bad port":        func(s *AppSpec) { s.Port = 70000 },
-		"min above max":   func(s *AppSpec) { s.Instances = Instances{5, 2} },
-		"too many":        func(s *AppSpec) { s.Instances = Instances{1, 51} },
+		"no image":       func(s *AppSpec) { s.Image = "" },
+		"shell in image": func(s *AppSpec) { s.Image = "nginx; rm" },
+		"bad port":       func(s *AppSpec) { s.Port = 70000 },
+		"min above max":  func(s *AppSpec) { s.Instances = Instances{Min: 5, Max: 2, Autoscale: true, TargetCPU: 75} },
+		"too many":       func(s *AppSpec) { s.Instances = Instances{Min: 1, Max: 51, Autoscale: true, TargetCPU: 75} },
+		"too many fixed": func(s *AppSpec) { s.Instances = Instances{Min: 51, Max: 51} },
+		"autoscale flat": func(s *AppSpec) { s.Instances = Instances{Min: 3, Max: 3, Autoscale: true, TargetCPU: 75} },
+		"cpu target":     func(s *AppSpec) { s.Instances = Instances{Min: 1, Max: 3, Autoscale: true, TargetCPU: 99} },
+		"memory target":  func(s *AppSpec) { s.Instances = Instances{Min: 1, Max: 3, Autoscale: true, TargetMemory: 5} },
+		"scale by none":  func(s *AppSpec) { s.Instances = Instances{Min: 1, Max: 3, Autoscale: true} },
+		"keep all":       func(s *AppSpec) { s.Availability = AvailabilitySpec{Mode: AvailabilityCount, Value: 1} },
+		"keep too many": func(s *AppSpec) {
+			s.Instances = Instances{Min: 3, Max: 3}
+			s.Availability = AvailabilitySpec{Mode: AvailabilityCount, Value: 3}
+		},
+		"keep 100%":       func(s *AppSpec) { s.Availability = AvailabilitySpec{Mode: AvailabilityPercent, Value: 100} },
+		"unknown avail":   func(s *AppSpec) { s.Availability = AvailabilitySpec{Mode: "always"} },
 		"unknown cpu":     func(s *AppSpec) { s.Resources.CPU = "750m" },
 		"unknown memory":  func(s *AppSpec) { s.Resources.Memory = "300Mi" },
 		"bad variable":    func(s *AppSpec) { s.Variables = map[string]string{"A-B": "1"} },
@@ -335,5 +354,75 @@ func TestNetworkingOff(t *testing.T) {
 		if s.Validate([]string{"apps.test"}) == nil {
 			t.Errorf("%s accepted without networking", name)
 		}
+	}
+}
+
+func TestLegacyRangeTurnsAutoscalingOn(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`{"image":"a","instances":{"min":2,"max":5}}`:                   true,
+		`{"image":"a","instances":{"min":2,"max":2}}`:                   false,
+		`{"image":"a","instances":{"min":2,"max":5,"autoscale":false}}`: false,
+	} {
+		var s AppSpec
+		if err := json.Unmarshal([]byte(raw), &s); err != nil {
+			t.Fatal(err)
+		}
+		s.Normalize()
+		if s.Instances.Autoscale != want {
+			t.Errorf("%s: autoscale=%v", raw, s.Instances.Autoscale)
+		}
+		if !want && s.Instances.Max != s.Instances.Min {
+			t.Errorf("%s: fixed count kept max %d", raw, s.Instances.Max)
+		}
+	}
+}
+
+func TestAvailabilityBudgets(t *testing.T) {
+	for _, c := range []struct {
+		spec      AvailabilitySpec
+		instances int32
+		want      string // "" for no budget
+	}{
+		{AvailabilitySpec{Mode: AvailabilityNone}, 3, ""},
+		{AvailabilitySpec{}, 3, `"maxUnavailable":1`}, // The default protects several instances
+		{AvailabilitySpec{}, 1, ""},                   // and leaves a single one alone
+		{AvailabilitySpec{Mode: AvailabilityOneAtATime}, 3, `"maxUnavailable":1`},
+		{AvailabilitySpec{Mode: AvailabilityPercent, Value: 70}, 3, `"maxUnavailable":"30%"`},
+		{AvailabilitySpec{Mode: AvailabilityCount, Value: 2}, 3, `"minAvailable":2`},
+	} {
+		a := app(func(a *App) {
+			a.Spec.Instances = Instances{Min: c.instances, Max: c.instances}
+			a.Spec.Availability = c.spec
+			a.Spec.Normalize()
+		})
+		p, err := EnvironmentBundle(env, []App{a}, "c1", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pdb, ok := decodeAll(t, p.Manifests)["PodDisruptionBudget/checkout"]
+		if c.want == "" {
+			if ok {
+				t.Errorf("%+v with %d: unexpected budget", c.spec, c.instances)
+			}
+			continue
+		}
+		if !ok || !strings.Contains(mustJSON(t, pdb["spec"]), c.want) || !strings.Contains(mustJSON(t, pdb["spec"]), `"aduana.io/app":"checkout"`) {
+			t.Errorf("%+v with %d: got %v", c.spec, c.instances, pdb)
+		}
+	}
+}
+
+func TestAutoscalingByMemory(t *testing.T) {
+	a := app(func(a *App) {
+		a.Spec.Instances = Instances{Min: 2, Max: 6, Autoscale: true, TargetMemory: 80}
+		a.Spec.Normalize()
+	})
+	if err := a.Spec.Validate(nil); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := EnvironmentBundle(env, []App{a}, "c1", 1)
+	got := mustJSON(t, decodeAll(t, p.Manifests)["HorizontalPodAutoscaler/checkout"]["spec"])
+	if !strings.Contains(got, `"name":"memory"`) || strings.Contains(got, `"name":"cpu"`) {
+		t.Fatalf("memory only: %s", got)
 	}
 }

@@ -196,6 +196,7 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 		if err := json.Unmarshal(row.Spec, &spec); err != nil {
 			return store.Bundle{}, err
 		}
+		spec.Normalize() // Revisions saved before a setting existed get its default
 		var secrets []revisionSecret
 		if err := json.Unmarshal(row.Secrets, &secrets); err != nil {
 			return store.Bundle{}, err

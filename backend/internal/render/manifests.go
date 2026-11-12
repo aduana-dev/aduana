@@ -237,22 +237,22 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 		deployment["spec"].(obj)["template"].(obj)["spec"].(obj)["imagePullSecrets"] = []obj{{"name": pullSecret}}
 	}
 	// With automatic scaling, the autoscaler owns the replica count.
-	if s.Instances.Min == s.Instances.Max {
+	if !s.Instances.Autoscale {
 		deployment["spec"].(obj)["replicas"] = s.Instances.Min
 	}
 	b.add(deployment)
 	b.payload.Images = appendUnique(b.payload.Images, a.Image)
 
-	if s.Instances.Min != s.Instances.Max {
+	if hpa := s.Instances.autoscaler(a.Name); hpa != nil {
 		b.add(obj{
 			"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler", "metadata": meta(a.Name, e.Namespace, labels),
-			"spec": obj{
-				"scaleTargetRef": obj{"apiVersion": "apps/v1", "kind": "Deployment", "name": a.Name},
-				"minReplicas":    s.Instances.Min, "maxReplicas": s.Instances.Max,
-				"metrics": []obj{{"type": "Resource", "resource": obj{
-					"name": "cpu", "target": obj{"type": "Utilization", "averageUtilization": 75},
-				}}},
-			},
+			"spec": hpa,
+		})
+	}
+	if pdb := s.Availability.Effective(s.Instances).budget(selector); pdb != nil {
+		b.add(obj{
+			"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "metadata": meta(a.Name, e.Namespace, labels),
+			"spec": pdb,
 		})
 	}
 

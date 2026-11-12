@@ -11,10 +11,49 @@ import (
 	"strings"
 )
 
-// Instances is how many copies of an app run. Min and Max differ for automatic scaling.
+// Instances is how many copies of an app run. With Autoscale on, an autoscaler keeps
+// between Min and Max running, following CPU use. Off, Min copies run and Max equals Min.
 type Instances struct {
-	Min int32 `json:"min"`
-	Max int32 `json:"max"`
+	Min       int32 `json:"min"`
+	Max       int32 `json:"max"`
+	Autoscale bool  `json:"autoscale"`
+	// TargetCPU and TargetMemory are the average use, in percent of what each instance
+	// has, above which instances are added. Zero leaves that resource out; with Autoscale
+	// at least one is set.
+	TargetCPU    int32 `json:"targetCpu,omitempty"`
+	TargetMemory int32 `json:"targetMemory,omitempty"`
+	// ScaleDownDelaySeconds is how long use must stay low before instances are removed,
+	// so a brief dip doesn't remove capacity that is needed again a moment later.
+	ScaleDownDelaySeconds int32 `json:"scaleDownDelaySeconds,omitempty"`
+}
+
+// Autoscaling defaults and bounds.
+const (
+	DefaultTargetCPU      = 75
+	DefaultScaleDownDelay = 300
+	MaxInstances          = 50
+)
+
+// Summary is how the change list shows instances.
+func (i Instances) Summary() string {
+	if !i.Autoscale {
+		return fmt.Sprintf("%d (fixed)", i.Min)
+	}
+	var at []string
+	if i.TargetCPU > 0 {
+		at = append(at, fmt.Sprintf("%d%% CPU", i.TargetCPU))
+	}
+	if i.TargetMemory > 0 {
+		at = append(at, fmt.Sprintf("%d%% memory", i.TargetMemory))
+	}
+	return fmt.Sprintf("%d to %d, at %s, %s wait", i.Min, i.Max, strings.Join(at, " or "), waitLabel(i.ScaleDownDelaySeconds))
+}
+
+func waitLabel(seconds int32) string {
+	if seconds%60 == 0 && seconds > 0 {
+		return fmt.Sprintf("%dm", seconds/60)
+	}
+	return fmt.Sprintf("%ds", seconds)
 }
 
 // AppSpec is what the canvas edits and what each revision stores.
@@ -38,6 +77,8 @@ type AppSpec struct {
 	Security SecuritySpec `json:"security"`
 	// Network is the network policy settings, changed only with app:network_policies.
 	Network NetworkSpec `json:"network"`
+	// Availability is how many instances planned maintenance may stop at once.
+	Availability AvailabilitySpec `json:"availability"`
 }
 
 // Resources is what each instance gets. CPU is a request with no limit; memory is both
@@ -107,6 +148,15 @@ func (s *AppSpec) UnmarshalJSON(data []byte) error {
 	if r, ok := legacySizes[v.Size]; ok && s.Resources == (Resources{}) {
 		s.Resources = r
 	}
+	// Before autoscaling had a switch, a maximum above the minimum turned it on.
+	var probe struct {
+		Instances struct {
+			Autoscale *bool `json:"autoscale"`
+		} `json:"instances"`
+	}
+	if err := json.Unmarshal(data, &probe); err == nil && probe.Instances.Autoscale == nil {
+		s.Instances.Autoscale = s.Instances.Max > s.Instances.Min
+	}
 	return nil
 }
 
@@ -173,8 +223,18 @@ func (s *AppSpec) Normalize() {
 	if s.Instances.Min == 0 {
 		s.Instances.Min = 1
 	}
-	if s.Instances.Max == 0 {
+	if s.Instances.Max == 0 || !s.Instances.Autoscale {
 		s.Instances.Max = s.Instances.Min
+	}
+	if s.Instances.Autoscale {
+		if s.Instances.TargetCPU == 0 && s.Instances.TargetMemory == 0 {
+			s.Instances.TargetCPU = DefaultTargetCPU
+		}
+		if s.Instances.ScaleDownDelaySeconds == 0 {
+			s.Instances.ScaleDownDelaySeconds = DefaultScaleDownDelay
+		}
+	} else {
+		s.Instances.TargetCPU, s.Instances.TargetMemory, s.Instances.ScaleDownDelaySeconds = 0, 0, 0
 	}
 	if s.Resources.CPU == "" {
 		s.Resources.CPU = DefaultResources.CPU
@@ -204,6 +264,7 @@ func (s *AppSpec) Normalize() {
 	s.Health.normalize()
 	s.Security.normalize()
 	s.Network.normalize()
+	s.Availability.normalize()
 }
 
 // Validate checks a normalized spec. domains are the base domains of the app's cluster.
@@ -237,8 +298,11 @@ func (s *AppSpec) Validate(domains []string) error {
 	if err := validatePorts(s.Port, s.Ports); err != nil {
 		return err
 	}
-	if s.Instances.Min < 1 || s.Instances.Max > 50 || s.Instances.Min > s.Instances.Max {
-		return errors.New("instances must be between 1 and 50, with the minimum no higher than the maximum")
+	if err := s.Instances.validate(); err != nil {
+		return err
+	}
+	if err := s.Availability.validate(s.Instances); err != nil {
+		return err
 	}
 	if !slices.Contains(CPUSteps, s.Resources.CPU) {
 		return fmt.Errorf("CPU must be one of %s", strings.Join(CPUSteps, ", "))

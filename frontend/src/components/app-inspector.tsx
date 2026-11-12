@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, Layers, LoaderCircle, Lock, Network, Package, Plus, RefreshCw, RotateCcw, ScrollText, Search, Server, Trash2, TriangleAlert, X } from "lucide-react"
+import { ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, LoaderCircle, Lock, Network, Package, Plus, RefreshCw, RotateCcw, ScrollText, Search, Server, ShieldCheck, Trash2, TriangleAlert, X } from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
+import { AvailabilitySettings } from "@/components/availability-settings"
 import { SecurityTab } from "@/components/security-tab"
 import { VariablesTab } from "@/components/variables-tab"
 import { toast } from "@yusufceng1z/ding-react"
@@ -25,7 +26,7 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTi
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
 import { Slider } from "@/components/ui/slider"
-import { api, type App, type AppPort, type AppSpec, type Build, type Deployment, type Environment, type HealthSpec, type Instance, type Me, type Route, routeURL, cpuLabel, cpuSteps, defaultResources, memoryLabel, memorySteps } from "@/lib/api"
+import { api, type App, type AppPort, type AppSpec, type Build, type Deployment, type Environment, type HealthSpec, type Instance, type Me, type Route, routeURL, cpuLabel, cpuSteps, defaultResources, defaultScaleDownDelay, defaultTargetCpu, maxInstances, memoryLabel, memorySteps } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
@@ -341,12 +342,11 @@ function SettingItem({ title, description, htmlFor, children }: { title: string;
 
 // SettingsTab lays the settings out as a timeline of sections, with a filter and a
 // side navigation that follows the section being read.
-function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, routes, internal, danger, focus }: {
+function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, routes, internal, availability, danger, focus }: {
   spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean; source?: App["source"]
-  repoSettings?: ReactNode; routes?: ReactNode; internal?: ReactNode; danger?: ReactNode
+  repoSettings?: ReactNode; routes?: ReactNode; internal?: ReactNode; availability?: ReactNode; danger?: ReactNode
   focus?: { id: string; nonce: number } // A section to scroll to, such as Networking from "View routes"
 }) {
-  const autoscale = spec.instances.min !== spec.instances.max
   const [filter, setFilter] = useState("")
   const [active, setActive] = useState("source")
   const refs = useRef(new Map<string, HTMLElement>())
@@ -404,25 +404,9 @@ function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, routes, in
       content: <fieldset disabled={!canWrite}><ResourcesField spec={spec} setSpec={setSpec} canWrite={canWrite} /></fieldset>,
     },
     {
-      id: "scale", title: "Scale", icon: Layers, keywords: "instances replicas autoscale autoscaling",
-      content: (
-        <fieldset disabled={!canWrite}>
-          <SettingItem title="Instances" description={autoscale ? "Scales automatically with load between these numbers." : "Keeps a fixed number of instances running. Set a higher maximum to scale with load."}>
-            <div className="grid grid-cols-2 gap-4">
-              <div className="grid gap-2">
-                <Label htmlFor="min" className="text-muted-foreground text-xs">At least</Label>
-                <Input id="min" type="number" min={1} max={50} value={spec.instances.min}
-                  onChange={(e) => setSpec({ ...spec, instances: { ...spec.instances, min: Number(e.target.value) } })} />
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="max" className="text-muted-foreground text-xs">At most</Label>
-                <Input id="max" type="number" min={1} max={50} value={spec.instances.max}
-                  onChange={(e) => setSpec({ ...spec, instances: { ...spec.instances, max: Number(e.target.value) } })} />
-              </div>
-            </div>
-          </SettingItem>
-        </fieldset>
-      ),
+      id: "availability", title: "Availability", icon: ShieldCheck,
+      keywords: "instances replicas scale scaling autoscale autoscaling hpa cpu memory usage maintenance disruption budget pdb drain upgrade",
+      content: availability,
     },
   ]
   if (danger) sections.push({ id: "danger", title: "Danger", icon: TriangleAlert, keywords: "delete remove", danger: true, content: danger })
@@ -1156,7 +1140,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
   const inFlight = all.filter((d) => d.status === "pending" && (!active || d.createdAt > active.createdAt))
   const history = all.filter((d) => d !== active && !inFlight.includes(d))
   const routes = app.spec.routes
-  const instances = app.spec.instances.min === app.spec.instances.max ? `${app.spec.instances.min}` : `${app.spec.instances.min}–${app.spec.instances.max}`
+  const instances = !app.spec.instances.autoscale ? `${app.spec.instances.min}` : `${app.spec.instances.min}–${app.spec.instances.max}`
   const phase = app.status?.phase
 
   const card = (d: Deployment, isActive: boolean, body?: ReactNode) => {
@@ -1381,8 +1365,24 @@ function healthKey(h: HealthSpec | undefined) {
   return [h.type, h.path || "", h.port || 0, h.command ?? [], h.initialDelaySeconds ?? null, h.periodSeconds ?? null, h.timeoutSeconds ?? null, h.failureThreshold ?? null]
 }
 
+// scaleKey and availabilityKey fill in what the server would, so a toggle compares equal
+// to the spec that comes back.
+function scaleKey(i: AppSpec["instances"]) {
+  return i.autoscale
+    ? [i.min, i.max, true, i.targetCpu || (i.targetMemory ? 0 : defaultTargetCpu), i.targetMemory || 0, i.scaleDownDelaySeconds ?? defaultScaleDownDelay]
+    : [i.min, i.min, false]
+}
+
+function availabilityKey(a: AppSpec["availability"]) {
+  const mode = a?.mode || "default"
+  if (mode === "percent") return [mode, a?.value || 50]
+  if (mode === "count") return [mode, a?.value || 1]
+  return [mode]
+}
+
 function specKey(s: AppSpec) {
-  return JSON.stringify({ ...s, image: s.image.trim(), command: s.command?.length ? s.command : undefined, health: healthKey(s.health), variables: null })
+  return JSON.stringify({ ...s, image: s.image.trim(), command: s.command?.length ? s.command : undefined, health: healthKey(s.health),
+    instances: scaleKey(s.instances), availability: availabilityKey(s.availability), variables: null })
 }
 
 // specProblem catches values that are only half typed, so they aren't sent to the server.
@@ -1394,9 +1394,15 @@ function specProblem(s: AppSpec): string | null {
     if (!p.name.trim()) return "name every extra port"
     if (!Number.isInteger(p.port) || p.port < 1 || p.port > 65535) return `port ${p.name} must be between 1 and 65535`
   }
-  const { min, max } = s.instances
-  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 1 || max > 50 || min > max)
-    return "instances must be between 1 and 50, with the minimum no higher than the maximum"
+  const { min, autoscale } = s.instances
+  const max = autoscale ? s.instances.max : min
+  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 1 || max > maxInstances || min > max)
+    return `instances must be between 1 and ${maxInstances}, with the minimum no higher than the maximum`
+  if (autoscale && max === min) return "set a maximum above the minimum, or turn automatic scaling off"
+  if (autoscale && !s.instances.targetCpu && !s.instances.targetMemory) return "choose CPU, memory, or both to scale by"
+  const a = s.availability
+  if (a?.mode === "count" && (!Number.isInteger(a.value) || (a.value ?? 0) < 1 || (a.value ?? 0) >= min))
+    return min < 2 ? "keeping a minimum running needs at least 2 instances" : `keep at most ${min - 1} instances running, so maintenance can still move one`
   const h = s.health
   if (h?.type === "http" && !h.path?.startsWith("/")) return "the health check must be a path such as /healthz"
   if (h?.type === "exec" && !h.command?.length) return "enter a health check command"
@@ -1487,7 +1493,11 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
   const [logsOpen, setLogsOpen] = useState(false)
   // Healthcheck used to be its own tab; it is a section of Settings now.
   // Healthcheck and Networking used to be tabs; Networking's policies keep a tab of their own.
-  const currentTab = tab === "health" ? "settings" : tab === "urls" ? "policies" : tab ?? (app.fromRepo && app.deployedRevision === null ? "builds" : "deploys")
+  const canSecurity = can(me, "app:security", projectId)
+  const defaultTab = app.fromRepo && app.deployedRevision === null ? "builds" : "deploys"
+  // Security is hidden from people who can't change it, so a remembered Security tab falls back.
+  const currentTab = tab === "health" || tab === "scalability" ? "settings" : tab === "urls" ? "policies"
+    : tab === "security" && !canSecurity ? defaultTab : tab ?? defaultTab
   const setTab = (t: string) => onTabChange?.(t)
   const editsSpec = currentTab === "settings"
   const [settingsFocus, setSettingsFocus] = useState<{ id: string; nonce: number }>()
@@ -1524,7 +1534,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
                 ["builds", "Builds", !!app.fromRepo],
                 ["variables", "Variables", true],
                 ["policies", "Network policies", true],
-                ["security", "Security", true],
+                ["security", "Security", canSecurity],
                 ["settings", "Settings", true],
               ].filter(([, , show]) => show).map(([value, label]) => (
                 <TabsTrigger key={value as string} value={value as string}
@@ -1551,13 +1561,16 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
               <NetworkPolicies base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}
                 canEdit={can(me, "app:network_policies", projectId)} focus={policyFocus} />
             </TabsContent>
-            <TabsContent value="security">
-              <SecurityTab base={base} spec={app.spec} onChanged={onChanged} canSecurity={can(me, "app:security", projectId)} />
-            </TabsContent>
+            {canSecurity && (
+              <TabsContent value="security">
+                <SecurityTab base={base} spec={app.spec} onChanged={onChanged} canSecurity />
+              </TabsContent>
+            )}
             <TabsContent value="settings">
               <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} focus={settingsFocus}
                 routes={<RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} />}
                 internal={<InternalEndpoint env={env} app={app} />}
+                availability={<AvailabilitySettings spec={spec} setSpec={setSpec} canWrite={canWrite} status={app.status} deployed={app.deployedRevision !== null} />}
                 repoSettings={app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
                 danger={can(me, "app:delete", projectId) && (
                   <div className="border-destructive/30 flex items-center justify-between gap-4 rounded-lg border p-4">

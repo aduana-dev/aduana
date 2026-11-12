@@ -53,7 +53,8 @@ var settingFields = []settingField{
 	}},
 	{"ports", "Extra ports", func(s render.AppSpec) any { return portList(s.Ports) }},
 	{"resources", "Resources", func(s render.AppSpec) any { return s.Resources.Summary() }},
-	{"instances", "Instances", func(s render.AppSpec) any { return s.Instances }},
+	{"instances", "Instances", func(s render.AppSpec) any { return s.Instances.Summary() }},
+	{"availability", "Availability during maintenance", func(s render.AppSpec) any { return s.Availability.Summary(s.Instances) }},
 	{"health", "Health check", func(s render.AppSpec) any { return s.Health.Summary() }},
 	{"routes", "Routes", func(s render.AppSpec) any { return routeList(s.Routes) }},
 	{"security", "Security", func(s render.AppSpec) any { return securityList(s.Security) }},
@@ -68,11 +69,6 @@ func showSetting(v any) string {
 		return fmt.Sprint(x)
 	case []string:
 		return strings.Join(x, ", ")
-	case render.Instances:
-		if x.Min == x.Max {
-			return fmt.Sprint(x.Min)
-		}
-		return fmt.Sprintf("%d to %d", x.Min, x.Max)
 	}
 	raw, _ := json.Marshal(v)
 	return string(raw)
@@ -399,6 +395,8 @@ func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
 		spec.Resources = from.Resources
 	case "instances":
 		spec.Instances = from.Instances
+	case "availability":
+		spec.Availability = from.Availability
 	case "health":
 		spec.Health = from.Health
 	case "routes":

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"sort"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -39,6 +40,7 @@ var Kinds = []Kind{
 	{gvk("gateway.networking.k8s.io", "v1", "Gateway"), "gateways", true},
 	{gvk("networking.k8s.io", "v1", "NetworkPolicy"), "networkpolicies", true},
 	{gvk("autoscaling", "v2", "HorizontalPodAutoscaler"), "horizontalpodautoscalers", true},
+	{gvk("policy", "v1", "PodDisruptionBudget"), "poddisruptionbudgets", true},
 	{gvk("apps", "v1", "Deployment"), "deployments", true},
 	{gvk("", "v1", "Service"), "services", true},
 	{gvk("", "v1", "Secret"), "secrets", true},
@@ -240,10 +242,20 @@ func prune(ctx context.Context, c Cluster, scope string, objects []planned, res 
 	for _, o := range objects {
 		keep[key(o.kind, o.obj.GetNamespace(), o.obj.GetName())] = true
 	}
+	planned := map[string]bool{}
+	for _, o := range objects {
+		planned[o.kind.Resource] = true
+	}
 	selector := labelManaged + "=true," + labelScope + "=" + scope
 	for _, k := range Kinds {
 		items, err := c.List(ctx, k, selector)
 		if err != nil {
+			// A cluster installed before a kind was added can't list it yet. It can't
+			// have any of that kind to prune either, unless this bundle has some, and then
+			// applying them has already failed and said why.
+			if apierrors.IsForbidden(err) && !planned[k.Resource] {
+				continue
+			}
 			res.Errors = append(res.Errors, &agentv1.ResourceError{Kind: k.GVK.Kind, Message: err.Error()})
 			continue
 		}
