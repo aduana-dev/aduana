@@ -173,6 +173,8 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: envPath + "/label-suggestions", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.labelSuggestions},
 		{Method: "PUT", Path: appPath + "/network", Access: accessPerm, Perm: authz.AppNetworkPolicies, Project: "projectID", Handler: s.updateAppNetwork},
 		{Method: "DELETE", Path: appPath, Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.deleteApp},
+		{Method: "GET", Path: envPath + "/deleted-apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeletedApps},
+		{Method: "POST", Path: envPath + "/deleted-apps/{appID}/restore", Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.restoreApp},
 		{Method: "POST", Path: appPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployApp},
 		{Method: "GET", Path: appPath + "/deployments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeployments},
 		{Method: "GET", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listBuilds},
@@ -210,6 +212,7 @@ func (s *Server) Run(ctx context.Context) {
 	go s.CleanSessions(ctx)
 	go s.RunBuilds(ctx)
 	go s.RunRollouts(ctx)
+	go s.PurgeDeletedApps(ctx)
 	s.hub.listen(ctx, s.pool)
 	close(s.done)
 }

@@ -5,11 +5,11 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
 import { AvailabilitySettings } from "@/components/availability-settings"
 import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
+import { DeleteAppDialog } from "@/components/delete-app-dialog"
 import { SecurityTab } from "@/components/security-tab"
 import { VariablesTab } from "@/components/variables-tab"
 import { toast } from "@yusufceng1z/ding-react"
 
-import { ConfirmDialog } from "@/components/name-dialog"
 import { InstanceDot } from "@/components/instance-dot"
 import { dotLabel, dotOrder, dotState, slotDot, slotName, type DotState } from "@/lib/instances"
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
@@ -1715,6 +1715,8 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
   const undeployed = app.deployedRevision !== app.latestRevision
 
   const [logsOpen, setLogsOpen] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const queryClient = useQueryClient()
   const [logsFilter, setLogsFilter] = useState("all") // An instance name, a slot as "slot:green", or all
   useEffect(() => {
     if (!openLogs) return
@@ -1808,15 +1810,12 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
                   <div className="border-destructive/30 flex items-center justify-between gap-4 rounded-lg border p-4">
                     <div className="grid gap-1">
                       <span className="text-sm font-medium">Delete app</span>
-                      <span className="text-muted-foreground text-xs">It stops running and its secrets are removed. This can't be undone.</span>
+                      <span className="text-muted-foreground text-xs">It stops running and is removed. You can restore it for 7 days.</span>
                     </div>
-                    <ConfirmDialog
-                      trigger={<Button variant="destructive" size="sm"><Trash2 />Delete</Button>}
-                      title={`Delete ${app.name}?`}
-                      description="It stops running and its secrets are removed. This can't be undone."
-                      confirmLabel="Delete app"
-                      onConfirm={() => api.delete(base).then(() => { onClose(); onChanged() })}
-                    />
+                    <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}><Trash2 />Delete</Button>
+                    <DeleteAppDialog app={app} envBase={`/projects/${projectId}/environments/${env.id}`} open={deleteOpen} onOpenChange={setDeleteOpen}
+                      onDeleted={() => { onClose(); onChanged(); void queryClient.invalidateQueries({ queryKey: ["deleted-apps", env.id] }) }}
+                      onRestored={() => { onChanged(); void queryClient.invalidateQueries({ queryKey: ["deleted-apps", env.id] }) }} />
                   </div>
                 )} />
             </TabsContent>

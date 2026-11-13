@@ -4,7 +4,7 @@ import {
   useReactFlow, type Edge, type Node, type NodeProps,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, ScrollText, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Search, Server, Settings2, Tags, Trash2 } from "lucide-react"
+import { Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, ScrollText, Undo2, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Search, Server, Settings2, Tags, Trash2 } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -15,6 +15,7 @@ import { AppInspector } from "@/components/app-inspector"
 import type { FocusTarget, PolicyFocus } from "@/components/network-policies"
 import { ChangesBar, ChangesDialog, countChanges, useChanges } from "@/components/changes"
 import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
+import { DeleteAppDialog, restoreApp } from "@/components/delete-app-dialog"
 import { InstanceDot } from "@/components/instance-dot"
 import { dotOrder, dotState, slotDot, slotName, type DotState } from "@/lib/instances"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -575,6 +576,11 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   const base = `/projects/${projectId}/environments/${env.id}`
   const { fitView } = useReactFlow()
   const data = useApps(projectId, env.id)
+  // Apps deleted in the last days, which can still be restored.
+  const deleted = useQuery({
+    queryKey: ["deleted-apps", env.id],
+    queryFn: () => api.get<{ apps: { appId: string; name: string; deletedAt: string; deletedByEmail: string | null }[] }>(`${base}/deleted-apps`).then((r) => r.apps),
+  })
   const [inspectorTab, setInspectorTab] = useState<string | undefined>(undefined)
   const [policyFocus, setPolicyFocus] = useState<PolicyFocus | undefined>(undefined)
   const openTab = useRef<string | undefined>(undefined) // The tab a click asked for, kept across the switch
@@ -746,6 +752,18 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           <DropdownMenuItem onSelect={() => onCreate("repo")}><GitBranch /> From a repo</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => onCreate("image")}><Package /> From an image</DropdownMenuItem>
           <DropdownMenuItem disabled><LayoutTemplate /> From a template <span className="ml-auto text-[10px]">Soon</span></DropdownMenuItem>
+          {canDelete && (deleted.data?.length ?? 0) > 0 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">Recently deleted</DropdownMenuLabel>
+              {deleted.data!.slice(0, 5).map((d) => (
+                <DropdownMenuItem key={d.appId} title={`Deleted ${new Date(d.deletedAt).toLocaleString()}${d.deletedByEmail ? ` by ${d.deletedByEmail}` : ""}`}
+                  onSelect={() => void restoreApp(base, { id: d.appId, name: d.name }, () => { void refresh(); void deleted.refetch() })}>
+                  <Undo2 /> <span className="truncate">Restore {d.name}</span>
+                </DropdownMenuItem>
+              ))}
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       <DropdownMenu open={menuApp !== null} onOpenChange={(v) => !v && setAppMenu(null)} modal={false}>
@@ -785,17 +803,9 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           toast.success(`Shutting down ${stopping.name}`)
           await refresh()
         }} />
-      <ConfirmDialog open={deleting !== null} onOpenChange={(v) => !v && setDeleting(null)}
-        title={`Delete ${deleting?.name ?? "app"}?`}
-        description="It stops running and its secrets are removed. This can't be undone."
-        confirmLabel="Delete app"
-        onConfirm={async () => {
-          if (!deleting) return
-          await api.delete(`${base}/apps/${deleting.id}`)
-          if (selectedId === deleting.id) setSelectedId(null)
-          toast.success(`Deleted ${deleting.name}`)
-          await refresh()
-        }} />
+      <DeleteAppDialog app={deleting} envBase={base} open={deleting !== null} onOpenChange={(v) => !v && setDeleting(null)}
+        onDeleted={() => { if (deleting && selectedId === deleting.id) setSelectedId(null); void refresh(); void deleted.refetch() }}
+        onRestored={() => { void refresh(); void deleted.refetch() }} />
       <AllowContext.Provider value={allowCtx}>
       <ReactFlow
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}

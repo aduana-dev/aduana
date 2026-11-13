@@ -633,8 +633,12 @@ func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		ev.Changes = map[string]any{"name": app.Name}
+		ev.Changes = map[string]any{"name": app.Name, "restorableDays": deletedRetentionDays}
 		if err := checkNotReferenced(ctx, q, env.ID, app); err != nil {
+			return err
+		}
+		// Kept for a while, so the deletion can be undone.
+		if err := snapshotApp(ctx, q, app, sessionFrom(ctx).UserID); err != nil {
 			return err
 		}
 		if err := q.DeleteApp(ctx, id); err != nil {

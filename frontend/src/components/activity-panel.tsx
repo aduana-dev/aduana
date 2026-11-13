@@ -54,6 +54,8 @@ function describe(e: ActivityEvent): { text: string; icon: LucideIcon } {
     case "deploy.reject": return { text: "Rejected a deploy", icon: X }
     case "app.create": return { text: "Created the app", icon: Plus }
     case "app.delete": return { text: "Deleted the app", icon: Trash2 }
+    case "app.restore": return { text: "Restored the app", icon: Undo2 }
+    case "app.duplicate": return { text: "Duplicated the app", icon: Plus }
     case "app.update": return { text: "Changed settings", icon: Settings2 }
     case "app.variables_update": return { text: "Changed variables", icon: Braces }
     case "app.security_update": return { text: "Changed security settings", icon: Shield }

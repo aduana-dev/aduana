@@ -169,6 +169,15 @@ type CustomDomain struct {
 	CreatedAt  time.Time  `json:"createdAt"`
 }
 
+type DeletedApp struct {
+	AppID         uuid.UUID  `json:"appId"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	Name          string     `json:"name"`
+	Snapshot      []byte     `json:"snapshot"`
+	DeletedBy     *uuid.UUID `json:"deletedBy"`
+	DeletedAt     time.Time  `json:"deletedAt"`
+}
+
 type DeployRequest struct {
 	ID            uuid.UUID  `json:"id"`
 	EnvironmentID uuid.UUID  `json:"environmentId"`
