@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  Background, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState,
+  Background, ControlButton, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState,
   useReactFlow, type Edge, type Node, type NodeProps,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, ScrollText, Undo2, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Search, Server, Settings2, Tags, Trash2 } from "lucide-react"
+import { Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Search, Server, Settings2, Tags, Trash2 } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -34,6 +34,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, type App, type Cluster, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
+import { autoLayout, intersects, placeNear, rectOf, type Rect } from "@/lib/canvas-layout"
 import { cn } from "@/lib/utils"
 
 type AppNodeData = { app: App; changeCount?: number }
@@ -574,7 +575,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
 }) {
   const queryClient = useQueryClient()
   const base = `/projects/${projectId}/environments/${env.id}`
-  const { fitView } = useReactFlow()
+  const { fitView, getNodes, screenToFlowPosition } = useReactFlow()
   const data = useApps(projectId, env.id)
   // Apps deleted in the last days, which can still be restored.
   const deleted = useQuery({
@@ -627,10 +628,15 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     else focusPolicy(to.id, "ingress", { kind: "app", name: from.name, envId: env.id })
   }
   useLiveEvents(projectId, env.id)
+  const canWrite = can(me, "app:write", projectId)
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
+  const selectedRef = useRef(selectedId)
+  useEffect(() => { selectedRef.current = selectedId }, [selectedId])
+  const pane = useRef<HTMLDivElement>(null)
   const dragged = useRef<Positions>({})
   const fitted = useRef(false)
+  const shown = useRef<Set<string> | null>(null) // The apps on the canvas, once it has loaded
   const dark = document.documentElement.classList.contains("dark")
 
   const changes = useChanges(base, data.dataUpdatedAt)
@@ -639,16 +645,59 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     [data.data, changes.data],
   )
 
+  // Saving refetches the apps, so edges pick the handles that suit where nodes now are.
+  const { mutate: saveLayout } = useMutation({
+    mutationFn: (positions: Positions) => api.put(`${base}/layout`, { positions }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["apps", env.id] }),
+  })
+  const persist = useCallback((positions: Positions) => {
+    dragged.current = positions
+    if (canWrite) saveLayout(positions)
+  }, [canWrite, saveLayout])
+
+  // visibleArea is the part of the canvas people can see, in canvas coordinates, leaving
+  // out what an open app panel covers.
+  const visibleArea = useCallback((): Rect | null => {
+    const box = pane.current?.getBoundingClientRect()
+    if (!box?.width || !box.height) return null
+    let right = box.right
+    if (selectedRef.current && window.innerWidth >= 768) {
+      const panel = Math.max(window.innerWidth * 0.6, 576) // As wide as the app inspector
+      if (window.innerWidth - panel - box.left > 240) right = Math.min(right, window.innerWidth - panel)
+    }
+    const a = screenToFlowPosition({ x: box.left, y: box.top }), b = screenToFlowPosition({ x: right, y: box.bottom })
+    return { x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y }
+  }, [screenToFlowPosition])
+
   // Refresh node contents from the server without moving anything someone just dragged.
   useEffect(() => {
-    setNodes((current) => {
-      const byId = new Map(current.map((n) => [n.id, n]))
-      return layout.nodes.map((n) => {
-        const old = byId.get(n.id)
-        return old ? { ...old, data: n.data } : { ...n, position: dragged.current[n.id] ?? n.position }
-      })
+    const byId = new Map(getNodes().map((n) => [n.id, n]))
+    let next = layout.nodes.map((n) => {
+      const old = byId.get(n.id)
+      return old ? { ...old, data: n.data } : { ...n, position: dragged.current[n.id] ?? n.position }
     })
-  }, [layout, setNodes])
+    const loaded = data.data
+    if (loaded) {
+      const ids = loaded.apps.map((a) => a.id)
+      const before = shown.current
+      shown.current = new Set(ids)
+      // An app that shows up after the canvas loaded (created, duplicated, restored) lands
+      // in the middle of what people are looking at, clear of other nodes, unless it already
+      // has a place they can see.
+      const area = before && visibleArea()
+      const fresh = area ? ids.filter((id) => {
+        const node = next.find((n) => n.id === id)
+        return !before!.has(id) && node && (!loaded.positions[id] || !intersects(rectOf(node), area))
+      }) : []
+      if (area && fresh.length) {
+        next = placeNear(next, fresh, area)
+        setNodes(next)
+        persist({ ...dragged.current, ...positionsOf(next) })
+        return
+      }
+    }
+    setNodes(next)
+  }, [layout, data.data, getNodes, setNodes, visibleArea, persist])
 
   useEffect(() => {
     setEdges((current) => {
@@ -664,20 +713,92 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     }
   }, [layout, fitView])
 
-  const save = useMutation({ mutationFn: (positions: Positions) => api.put(`${base}/layout`, { positions }) })
+  // Moves on the canvas (drags, auto layout) can be undone and redone. Each entry is where
+  // every node was before or after one move.
+  const history = useRef<{ past: Positions[]; future: Positions[] }>({ past: [], future: [] })
+  const [canTravel, setCanTravel] = useState({ undo: false, redo: false })
+  const setHistory = useCallback((h: { past: Positions[]; future: Positions[] }) => {
+    history.current = h
+    setCanTravel({ undo: h.past.length > 0, redo: h.future.length > 0 })
+  }, [])
+  const remember = useCallback((before: Positions) => setHistory({ past: [...history.current.past.slice(-49), before], future: [] }), [setHistory])
+
+  // moveTo glides nodes to new positions, then saves them.
+  const frame = useRef(0)
   const saveTimer = useRef<number | undefined>(undefined)
-  const onNodeDragStop = useCallback(() => {
+  useEffect(() => () => { cancelAnimationFrame(frame.current); window.clearTimeout(saveTimer.current) }, [])
+  const moveTo = useCallback((target: Positions, done?: () => void) => {
+    cancelAnimationFrame(frame.current)
     window.clearTimeout(saveTimer.current)
-    saveTimer.current = window.setTimeout(() => {
-      setNodes((current) => {
-        const positions: Positions = {}
-        current.forEach((n) => { positions[n.id] = n.position })
-        dragged.current = positions
-        save.mutate(positions)
-        return current
-      })
-    }, 800)
-  }, [save, setNodes])
+    const from = positionsOf(getNodes())
+    const final = Object.fromEntries(Object.entries(from).map(([id, p]) => [id, target[id] ?? p]))
+    const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 320
+    const start = performance.now()
+    const tick = (now: number) => {
+      const k = duration ? Math.min((now - start) / duration, 1) : 1
+      const e = 1 - (1 - k) ** 3
+      setNodes((ns) => ns.map((n) => {
+        const a = from[n.id], b = target[n.id]
+        return a && b ? { ...n, position: { x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e } } : n
+      }))
+      if (k < 1) frame.current = requestAnimationFrame(tick)
+      else {
+        persist({ ...dragged.current, ...final })
+        done?.()
+      }
+    }
+    frame.current = requestAnimationFrame(tick)
+  }, [getNodes, persist, setNodes])
+
+  const travel = useCallback((to: "undo" | "redo") => {
+    const { past, future } = history.current
+    const target = (to === "undo" ? past : future).at(-1)
+    if (!target) return
+    const now = positionsOf(getNodes())
+    setHistory(to === "undo"
+      ? { past: past.slice(0, -1), future: [...future, now] }
+      : { past: [...past, now], future: future.slice(0, -1) })
+    moveTo(target)
+  }, [getNodes, moveTo, setHistory])
+
+  const arrange = () => {
+    const current = getNodes()
+    if (!current.length) return
+    const target = autoLayout(current, edges)
+    const show = () => requestAnimationFrame(() => fitView({ padding: 0.2, maxZoom: 1, duration: 400 }))
+    if (current.every((n) => !target[n.id] || (Math.abs(target[n.id].x - n.position.x) < 1 && Math.abs(target[n.id].y - n.position.y) < 1))) {
+      show() // Already tidy
+      return
+    }
+    remember(positionsOf(current))
+    moveTo(target, show)
+  }
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return
+      const key = e.key.toLowerCase()
+      const redo = key === "y" || (key === "z" && e.shiftKey)
+      if (key !== "z" && !redo) return
+      // Text fields and dialogs keep their own undo.
+      if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable=true], [role=dialog]")) return
+      e.preventDefault()
+      travel(redo ? "redo" : "undo")
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [travel])
+
+  const dragStart = useRef<Positions | null>(null)
+  const onNodeDragStart = useCallback(() => { dragStart.current = positionsOf(getNodes()) }, [getNodes])
+  const onNodeDragStop = useCallback(() => {
+    const before = dragStart.current
+    dragStart.current = null
+    const moved = before && getNodes().some((n) => before[n.id] && (before[n.id].x !== n.position.x || before[n.id].y !== n.position.y))
+    if (moved) remember(before)
+    window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => persist(positionsOf(getNodes())), 800)
+  }, [getNodes, persist, remember])
 
   // Allow adds, to each app whose rules block the traffic, a rule for the other namespace.
   // It saves like any other edit and goes live with Apply.
@@ -726,7 +847,6 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   if (data.isError) return <div className="p-6"><ErrorNotice error={data.error} /></div>
   const apps = data.data?.apps ?? []
   const selected = apps.find((a) => a.id === selectedId) ?? null
-  const canWrite = can(me, "app:write", projectId)
   const canLogs = can(me, "app:logs", projectId)
   const canDelete = can(me, "app:delete", projectId)
   const canDeploy = can(me, "app:deploy", projectId)
@@ -743,7 +863,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })
 
   return (
-    <div className="relative min-h-0 flex-1">
+    <div ref={pane} className="relative min-h-0 flex-1">
       <DropdownMenu open={menuAt !== null} onOpenChange={(v) => !v && setMenuAt(null)} modal={false}>
         <DropdownMenuTrigger asChild>
           <span aria-hidden className="pointer-events-none absolute size-0" style={{ left: menuAt?.x ?? 0, top: menuAt?.y ?? 0 }} />
@@ -811,7 +931,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
       <AllowContext.Provider value={allowCtx}>
       <ReactFlow
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
-        onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => {
+        onNodeDragStart={onNodeDragStart} onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => {
           if (n.type === "app") setSelectedId(n.id)
           else if (n.type === "url") {
             // A domain opens its app's Networking settings, where routes are edited.
@@ -846,7 +966,15 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
         aria-label="Apps in this environment"
       >
         <Background gap={24} />
-        <Controls showInteractive={false} />
+        <Controls showInteractive={false}>
+          {apps.length > 0 && (
+            <>
+              <ControlButton onClick={() => travel("undo")} disabled={!canTravel.undo} title={`Undo (${modKey}Z)`} aria-label="Undo"><Undo2 style={controlIcon} /></ControlButton>
+              <ControlButton onClick={() => travel("redo")} disabled={!canTravel.redo} title={`Redo (${modKey}⇧Z)`} aria-label="Redo"><Redo2 style={controlIcon} /></ControlButton>
+              <ControlButton onClick={arrange} title="Auto layout: arrange apps and links so traffic reads left to right" aria-label="Auto layout"><WandSparkles style={controlIcon} /></ControlButton>
+            </>
+          )}
+        </Controls>
         {apps.length > 6 && <MiniMap pannable zoomable />}
       </ReactFlow>
       </AllowContext.Provider>
@@ -878,6 +1006,13 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     </div>
   )
 }
+
+const positionsOf = (nodes: Node[]): Positions => Object.fromEntries(nodes.map((n) => [n.id, n.position]))
+
+const modKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+"
+
+// Lucide icons are drawn with strokes, which React Flow's control buttons would fill in.
+const controlIcon = { fill: "none", maxWidth: 14, maxHeight: 14 }
 
 // DuplicateDialog names the copy of an app. Routes and secrets stay with the original.
 function DuplicateDialog({ app, base, onClose, onDone }: { app: App | null; base: string; onClose: () => void; onDone: (created: { id: string }) => void }) {
