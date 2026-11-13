@@ -453,7 +453,7 @@ type repoRequest struct {
 	Dockerfile   string    `json:"dockerfile"`
 }
 
-// linkRepo connects a new app to its repo. The poller then queues the first build.
+// linkRepo connects a new app to its repo. Its first Deploy queues the first build.
 func (s *Server) linkRepo(ctx context.Context, q *store.Queries, env store.Environment, app store.App, req *repoRequest) error {
 	var err error
 	if req.Dockerfile, err = cleanDockerfile(req.Dockerfile); err != nil {
@@ -538,6 +538,36 @@ func (s *Server) queueBuild(ctx context.Context, q *store.Queries, appID uuid.UU
 	return q.CreateBuild(ctx, store.CreateBuildParams{AppID: appID, ClusterID: buildCluster(cluster), CommitSha: commit, Image: image, TriggeredBy: by})
 }
 
+// startFirstBuild queues a new repo app's first build when someone deploys it. The app
+// deploys itself once the build succeeds. It builds the branch's latest commit, or the last
+// one seen when the Git server can't be reached.
+func (s *Server) startFirstBuild(ctx context.Context, q *store.Queries, app store.App, by *uuid.UUID) error {
+	link, err := q.GetRepoLink(ctx, app.ID)
+	if err != nil {
+		return err
+	}
+	c, err := q.GetGitConnection(ctx, link.GitConnectionID)
+	if err != nil {
+		return err
+	}
+	provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.SkipTlsVerify)
+	if err != nil {
+		return err
+	}
+	commit, err := provider.LatestCommit(ctx, link.Repo, link.Branch)
+	if err != nil {
+		if link.LastSeenCommit == nil {
+			return conflict(fmt.Sprintf("we couldn't read %s from the repo to build %s: %s", link.Branch, app.Name, err))
+		}
+		commit = *link.LastSeenCommit
+	}
+	if err := q.SetLastSeenCommit(ctx, store.SetLastSeenCommitParams{AppID: app.ID, LastSeenCommit: &commit}); err != nil {
+		return err
+	}
+	_, err = s.queueBuild(ctx, q, app.ID, commit, by)
+	return err
+}
+
 // RunBuilds polls repos and hands queued builds to connected agents until ctx ends.
 func (s *Server) RunBuilds(ctx context.Context) {
 	ctx = audit.WithActor(ctx, audit.System)
@@ -569,6 +599,10 @@ func (s *Server) pollRepos(ctx context.Context) {
 	for _, l := range links {
 		if err := s.q.MarkPolled(ctx, l.AppID); err != nil {
 			slog.Error("builds: marking poll", "error", err)
+			continue
+		}
+		// A new app waits for its first Deploy, which queues the first build.
+		if released, err := s.q.RepoAppReleased(ctx, l.AppID); err != nil || !released {
 			continue
 		}
 		key := l.GitConnectionID.String() + "|" + l.Repo + "|" + l.Branch
@@ -781,7 +815,8 @@ func (s *Server) deployBuild(ctx context.Context, q *store.Queries, envID uuid.U
 		return err
 	}
 	app.LatestRevision = number
-	if locked.RequireApproval {
+	// A first build was queued by a Deploy, which approval already covered.
+	if locked.RequireApproval && app.DeployedRevision != nil {
 		return requestApp(ctx, q, locked, app, fmt.Sprintf("Deploy %s at %s", app.Name, b.CommitSha[:min(12, len(b.CommitSha))]), b.TriggeredBy)
 	}
 	_, err = s.shipApp(ctx, q, locked, app, b.TriggeredBy, "")
@@ -821,6 +856,13 @@ func (s *Server) startBuild(w http.ResponseWriter, r *http.Request) {
 		link, err := q.GetRepoLink(ctx, app.ID)
 		if err != nil {
 			return conflict("this app isn't linked to a repo")
+		}
+		released, err := q.RepoAppReleased(ctx, app.ID)
+		if err != nil {
+			return err
+		}
+		if !released {
+			return conflict("deploy this app to start its first build")
 		}
 		if link.LastSeenCommit == nil {
 			return conflict("the first commit hasn't been seen yet")

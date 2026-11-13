@@ -80,6 +80,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
   - Bitbucket clones authenticate with `-c http.extraHeader=Authorization: Bearer $TOKEN`.
   - `-c http.sslVerify=false` is added only when the Git server has "skip TLS checks" turned on.
   - Git servers can be edited and tested, and repos are entered by clone URL.
+  - A new repo app builds nothing until its first Deploy. That Deploy queues the build (with approval on, the approval covers it), and the app deploys itself when the build succeeds. From then on it's no longer a pending change; the canvas card shows the build, and the poller and Build now take over. Code: `startFirstBuild` in `backend/internal/api/builds.go`, `shipEnvironment` in `operate.go`.
 - Other operating features:
   - Connections between apps, which create NetworkPolicies.
   - Live logs, rollback, and custom domains verified by CNAME.

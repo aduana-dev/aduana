@@ -56,5 +56,5 @@ func (s *Server) restartApp(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, deployResult{"deploying"})
+	writeJSON(w, http.StatusAccepted, deployResult{Status: "deploying"})
 }

@@ -478,6 +478,15 @@ export interface App {
   stoppedAt: string | null
   fromRepo?: boolean
   source?: { url: string; branch: string; dockerfile: string }
+  // The latest build of a repo app; none until its first Deploy starts one.
+  build?: LatestBuild
+}
+
+export interface LatestBuild {
+  commitSha: string
+  status: Build["status"]
+  message: string
+  createdAt: string
 }
 
 // Rollout is where a blue/green app is. The active slot serves; the other runs the

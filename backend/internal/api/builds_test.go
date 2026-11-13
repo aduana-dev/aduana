@@ -112,6 +112,13 @@ func (e *env) setupBuilds(admin *client) *buildSetup {
 	return &buildSetup{c, agent, git, conn.ID, conn.WebhookSecret, c.envPath() + "/apps/" + app.ID.String(), app.ID}
 }
 
+// deploy applies the Environment's changes, which starts a new repo app's first build.
+func (s *buildSetup) deploy(c *client) deployResult {
+	var res deployResult
+	c.must(202, "POST", s.envPath()+"/deploy", map[string]any{}).json(c.e.t, &res)
+	return res
+}
+
 func (e *env) tick() {
 	ctx := audit.WithActor(context.Background(), audit.System)
 	e.srv.pollRepos(ctx)
@@ -154,6 +161,7 @@ func TestNewCommitBuildsAndDeploys(t *testing.T) {
 	admin, _ := e.signInAdmin()
 	s := e.setupBuilds(admin)
 
+	s.deploy(admin)
 	e.tick()
 	p, creds := s.agent.readBuild()
 	if p.Commit != s.git.commit || p.Branch != "main" || !strings.HasSuffix(p.CloneUrl, "/scm/shop/web.git") {
@@ -220,6 +228,7 @@ func TestWebhookOnlyPromptsACheckAndMustBeSigned(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	s := e.setupBuilds(admin)
+	s.deploy(admin)
 	e.tick()
 	s.agent.readBuild()
 	before := s.git.calls
@@ -259,6 +268,7 @@ func TestOneClusterCannotFinishAnothersBuild(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	s := e.setupBuilds(admin)
+	s.deploy(admin)
 	e.tick()
 	p, _ := s.agent.readBuild()
 
@@ -297,6 +307,7 @@ func TestBuildClusterRunsTheBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin.must(204, "PATCH", "/clusters/"+s.ID.String(), updateClusterRequest{GatewayNamespace: "gw", BuildClusterID: &other.Cluster.ID})
+	s.deploy(admin)
 	e.tick()
 	p, creds := builder.readBuild()
 	if p.ClusterId != other.Cluster.ID.String() {
@@ -328,15 +339,57 @@ func TestRepoAppNeedsARegistryAndADockerfile(t *testing.T) {
 	}
 }
 
-func TestRepoAppCannotDeployBeforeItsFirstBuild(t *testing.T) {
+func TestDeployStartsARepoAppsFirstBuild(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	s := e.setupBuilds(admin)
-	if r := admin.do("POST", s.appPath+"/deploy", map[string]any{}); r.Status != 409 {
-		t.Fatalf("deployed a placeholder image: %d", r.Status)
+	countBuilds := func() int {
+		var n int
+		if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM builds").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// Creating the app stages it; nothing builds until it's deployed.
+	e.tick()
+	if n := countBuilds(); n != 0 {
+		t.Fatalf("built before deploy: %d", n)
+	}
+	if r := admin.do("POST", s.appPath+"/builds", nil); r.Status != 409 {
+		t.Fatalf("build now before deploy: %d", r.Status)
+	}
+
+	res := s.deploy(admin)
+	if res.Status != "deploying" || len(res.Building) != 1 || res.Building[0] != "web" || len(res.Deploying) != 0 {
+		t.Fatalf("result: %+v", res)
+	}
+	if e.deployedRevision(s.app) != nil {
+		t.Fatal("deployed a placeholder image")
+	}
+	if n := countBuilds(); n != 1 {
+		t.Fatalf("builds after deploy: %d", n)
+	}
+	var changes struct {
+		Apps []appChanges `json:"apps"`
+	}
+	admin.must(200, "GET", s.envPath()+"/changes", nil).json(t, &changes)
+	if len(changes.Apps) != 0 {
+		t.Fatalf("a building app is still a change to apply: %+v", changes)
 	}
 	if r := admin.do("POST", s.envPath()+"/deploy", map[string]any{}); r.Status != 409 {
-		t.Fatalf("deploy-all took a placeholder image: %d", r.Status)
+		t.Fatalf("deployed again while building: %d", r.Status)
+	}
+	if r := admin.do("POST", s.appPath+"/deploy", map[string]any{}); r.Status != 409 {
+		t.Fatalf("app deploy while building: %d", r.Status)
+	}
+
+	e.tick()
+	p, _ := s.agent.readBuild()
+	s.agent.finishBuild(p.BuildId, "sha256:"+strings.Repeat("b", 64))
+	e.eventually("first build deployed", func() bool { return e.deployedRevision(s.app) != nil })
+	if n := countBuilds(); n != 1 {
+		t.Fatalf("the poller rebuilt the same commit: %d", n)
 	}
 }
 
@@ -422,6 +475,7 @@ func TestSkipTLSVerifyIsPerConnectionAndReachesTheBuild(t *testing.T) {
 
 	admin.must(201, "POST", "/git-connections", gitConnectionRequest{Name: "relaxed", Provider: "bitbucket_dc", BaseURL: git.URL, Token: "t", SkipTLSVerify: true}).json(t, &relaxed)
 	admin.must(201, "POST", c.envPath()+"/apps", repo(relaxed.ID))
+	admin.must(202, "POST", c.envPath()+"/deploy", map[string]any{})
 	e.tick()
 	p, _ := agent.readBuild()
 	if p.GitAuth != "bearer" {
@@ -467,6 +521,7 @@ func TestEditingAGitConnectionKeepsItWorking(t *testing.T) {
 	if r := edit(updateGitConnectionRequest{gitConnectionRequest: base}); r.Status != 200 {
 		t.Fatalf("edit: %d %s", r.Status, r.Body)
 	}
+	s.deploy(admin)
 	e.tick()
 	p, creds := s.agent.readBuild()
 	if string(creds["git_token"]) != "git-token" {
@@ -589,6 +644,7 @@ func TestRepoWithoutBranchUsesTheDefaultBranch(t *testing.T) {
 	if branch != "main" {
 		t.Fatalf("branch: %q", branch)
 	}
+	s.deploy(admin)
 	e.tick()
 	p, _ := s.agent.readBuild()
 	if !strings.HasSuffix(p.CloneUrl, "/scm/shop/web.git") || !strings.HasPrefix(p.CloneUrl, "http://127.0.0.1") {

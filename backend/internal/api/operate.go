@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/render"
@@ -86,26 +87,45 @@ func (s *Server) shipApp(ctx context.Context, q *store.Queries, env store.Enviro
 	return bundle, err
 }
 
-// shipEnvironment applies every pending change as one bundle.
-func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env store.Environment, by *uuid.UUID, ev *audit.Event, message string) (store.Bundle, error) {
+// shipped says what a deploy applied: apps rolling out now, and new repo apps whose first
+// build started. Those deploy themselves when the build succeeds.
+type shipped struct {
+	Deploying []string `json:"deploying"`
+	Building  []string `json:"building"`
+}
+
+// shipEnvironment applies every pending change as one bundle. The bundle is empty when the
+// only change was starting first builds.
+func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env store.Environment, by *uuid.UUID, ev *audit.Event, message string) (store.Bundle, shipped, error) {
 	var none store.Bundle
+	out := shipped{Deploying: []string{}, Building: []string{}}
 	apps, err := q.EnvironmentAppsForUpdate(ctx, env.ID)
 	if err != nil {
-		return none, err
+		return none, out, err
 	}
-	// A repo app deploys itself after its first build; until then it has no image.
+	// A repo app has no image until its first build. Deploying it starts that build, and the
+	// app deploys itself once it succeeds.
 	linked, err := q.EnvironmentRepoApps(ctx, env.ID)
 	if err != nil {
-		return none, err
+		return none, out, err
 	}
 	waiting := map[uuid.UUID]bool{}
 	for _, id := range linked {
 		waiting[id] = true
 	}
 	ready := apps[:0:0]
+	var unbuilt []store.App
 	for _, a := range apps {
 		if a.DeployedRevision != nil || !waiting[a.ID] {
 			ready = append(ready, a)
+			continue
+		}
+		released, err := q.RepoAppReleased(ctx, a.ID)
+		if err != nil {
+			return none, out, err
+		}
+		if !released {
+			unbuilt = append(unbuilt, a)
 		}
 	}
 	apps = ready
@@ -119,19 +139,38 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 	// A change to the admin's default destinations redeploys the apps it reaches.
 	egress, err := pendingDefaultEgress(ctx, q, env)
 	if err != nil {
-		return none, err
+		return none, out, err
+	}
+	if len(changed) == 0 && egress == nil && len(unbuilt) == 0 {
+		return none, out, conflict("there's nothing to deploy")
+	}
+	for _, a := range unbuilt {
+		if err := s.startFirstBuild(ctx, q, a, by); err != nil {
+			return none, out, err
+		}
+		out.Building = append(out.Building, a.Name)
+	}
+	if len(out.Building) > 0 {
+		changes := map[string]any{"building": out.Building}
+		if message != "" {
+			changes["message"] = message
+		}
+		ev.Changes = changes
+		if err := notifyAgent(ctx, q, agentEvent{Env: env.ID}); err != nil {
+			return none, out, err
+		}
 	}
 	if len(changed) == 0 && egress == nil {
-		return none, conflict("there's nothing to deploy")
+		return none, out, nil
 	}
 	names := []string{}
 	for _, a := range apps {
 		if a.DeployedRevision == nil || *a.DeployedRevision != a.LatestRevision {
 			if err := prepareRollout(ctx, q, a, a.LatestRevision); err != nil {
-				return none, err
+				return none, out, err
 			}
 			if err := q.SetDeployedRevision(ctx, store.SetDeployedRevisionParams{ID: a.ID, DeployedRevision: &a.LatestRevision}); err != nil {
-				return none, err
+				return none, out, err
 			}
 		}
 		if changed[a.ID] {
@@ -140,18 +179,18 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 	}
 	project, err := q.GetProject(ctx, env.ProjectID)
 	if err != nil {
-		return none, err
+		return none, out, err
 	}
 	bundle, err := s.buildEnvironmentBundle(ctx, q, env, project)
 	if err != nil {
-		return none, err
+		return none, out, err
 	}
 	for _, a := range apps {
 		if changed[a.ID] {
 			if _, err := q.CreateDeployment(ctx, store.CreateDeploymentParams{
 				AppID: a.ID, AppRevision: a.LatestRevision, BundleID: bundle.ID, TriggeredBy: by, Message: message,
 			}); err != nil {
-				return none, err
+				return none, out, err
 			}
 		}
 	}
@@ -167,12 +206,16 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 			if _, err := q.CreateDeployment(ctx, store.CreateDeploymentParams{
 				AppID: a.ID, AppRevision: *a.DeployedRevision, BundleID: bundle.ID, TriggeredBy: by, Message: msg,
 			}); err != nil {
-				return none, err
+				return none, out, err
 			}
 			names = append(names, a.Name)
 		}
 	}
+	out.Deploying = names
 	changes := map[string]any{"apps": names, "bundleRevision": bundle.Revision}
+	if len(out.Building) > 0 {
+		changes["building"] = out.Building
+	}
 	if egress != nil {
 		changes["defaultEgress"] = egress.To
 	}
@@ -180,7 +223,7 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 		changes["message"] = message
 	}
 	ev.Changes = changes
-	return bundle, nil
+	return bundle, out, nil
 }
 
 func requestApp(ctx context.Context, q *store.Queries, env store.Environment, app store.App, summary string, by *uuid.UUID) error {
@@ -195,6 +238,21 @@ func requestApp(ctx context.Context, q *store.Queries, env store.Environment, ap
 
 type deployResult struct {
 	Status string `json:"status"` // deploying, or requested when approval is needed
+	shipped
+}
+
+// newRepoApp tells whether an app waits for its first Deploy to start building.
+func newRepoApp(ctx context.Context, q *store.Queries, app store.App) (bool, error) {
+	if app.DeployedRevision != nil {
+		return false, nil
+	}
+	if _, err := q.GetRepoLink(ctx, app.ID); errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	released, err := q.RepoAppReleased(ctx, app.ID)
+	return !released, err
 }
 
 func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
@@ -210,7 +268,7 @@ func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	by := sessionFrom(ctx).UserID
-	result := deployResult{"deploying"}
+	result := deployResult{Status: "deploying", shipped: shipped{Deploying: []string{}, Building: []string{}}}
 	ev := audit.Event{Action: "app.deploy", TargetType: "app", TargetID: id.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		// Locking the Environment gives its bundles one strict order.
@@ -222,8 +280,14 @@ func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if _, err := q.GetRepoLink(ctx, id); err == nil && app.DeployedRevision == nil {
-			return conflict("this app deploys itself after its first build")
+		unbuilt, err := newRepoApp(ctx, q, app)
+		if err != nil {
+			return err
+		}
+		if !unbuilt && app.DeployedRevision == nil {
+			if _, err := q.GetRepoLink(ctx, id); err == nil {
+				return conflict("this app deploys itself once its build succeeds")
+			}
 		}
 		if locked.RequireApproval {
 			result.Status = "requested"
@@ -231,10 +295,19 @@ func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
 			ev.Changes = map[string]any{"app": app.Name, "appRevision": app.LatestRevision}
 			return requestApp(ctx, q, locked, app, fmt.Sprintf("Deploy %s", app.Name), &by)
 		}
+		if unbuilt {
+			result.Building = append(result.Building, app.Name)
+			ev.Changes = map[string]any{"app": app.Name, "building": true}
+			if err := s.startFirstBuild(ctx, q, app, &by); err != nil {
+				return err
+			}
+			return notifyAgent(ctx, q, agentEvent{Env: env.ID})
+		}
 		bundle, err := s.shipApp(ctx, q, locked, app, &by, "")
 		if err != nil {
 			return err
 		}
+		result.Deploying = append(result.Deploying, app.Name)
 		ev.Changes = map[string]any{"app": app.Name, "appRevision": app.LatestRevision, "bundleRevision": bundle.Revision}
 		return nil
 	})
@@ -267,7 +340,7 @@ func (s *Server) deployEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	by := sessionFrom(ctx).UserID
-	result := deployResult{"deploying"}
+	result := deployResult{Status: "deploying", shipped: shipped{Deploying: []string{}, Building: []string{}}}
 	ev := audit.Event{Action: "environment.deploy", TargetType: "environment", TargetID: env.ID.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		locked, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: env.ID, ProjectID: env.ProjectID})
@@ -296,7 +369,7 @@ func (s *Server) deployEnvironment(w http.ResponseWriter, r *http.Request) {
 			}
 			return notifyAgent(ctx, q, agentEvent{Env: env.ID})
 		}
-		_, err = s.shipEnvironment(ctx, q, locked, &by, ev, req.Message)
+		_, result.shipped, err = s.shipEnvironment(ctx, q, locked, &by, ev, req.Message)
 		return err
 	})
 	if err != nil {
@@ -391,12 +464,27 @@ func (s *Server) approveDeploy(w http.ResponseWriter, r *http.Request) {
 		}
 		var bundle store.Bundle
 		if req.AppID != nil {
-			bundle, err = s.shipApp(ctx, q, locked, app, req.RequestedBy, req.Message)
-		} else {
-			bundle, err = s.shipEnvironment(ctx, q, locked, req.RequestedBy, &audit.Event{}, req.Message)
-		}
-		if err != nil {
+			unbuilt, err := newRepoApp(ctx, q, app)
+			if err != nil {
+				return err
+			}
+			if unbuilt {
+				err = s.startFirstBuild(ctx, q, app, req.RequestedBy)
+			} else {
+				bundle, err = s.shipApp(ctx, q, locked, app, req.RequestedBy, req.Message)
+			}
+			if err != nil {
+				return err
+			}
+		} else if bundle, _, err = s.shipEnvironment(ctx, q, locked, req.RequestedBy, &audit.Event{}, req.Message); err != nil {
 			return err
+		}
+		// Approving only first builds sends no bundle; each app deploys once built.
+		if bundle.ID == uuid.Nil {
+			if err := notifyAgent(ctx, q, agentEvent{Env: env.ID}); err != nil {
+				return err
+			}
+			return q.DecideDeployRequest(ctx, store.DecideDeployRequestParams{ID: id, Status: "approved", DecidedBy: &by})
 		}
 		if err := q.SetBundleApprover(ctx, store.SetBundleApproverParams{BundleID: bundle.ID, ApprovedBy: &by}); err != nil {
 			return err
@@ -500,7 +588,7 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	by := sessionFrom(ctx).UserID
-	result := deployResult{"deploying"}
+	result := deployResult{Status: "deploying"}
 	ev := audit.Event{Action: "app.rollback", TargetType: "app", TargetID: id.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		locked, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: env.ID, ProjectID: env.ProjectID})

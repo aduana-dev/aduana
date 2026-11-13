@@ -76,14 +76,31 @@ function useStatus(base: string) {
   )
 }
 
+// What a deploy applied: apps rolling out now, and new repo apps whose first build started.
+// Those deploy themselves once the build succeeds.
+type DeployResult = { status: string; deploying?: string[] | null; building?: string[] | null }
+
+function names(list: string[]) {
+  return list.length <= 2 ? list.join(" and ") : `${list.slice(0, 2).join(", ")} and ${list.length - 2} more`
+}
+
+function appliedText(r: DeployResult) {
+  const deploying = r.deploying ?? [], building = r.building ?? []
+  const parts: string[] = []
+  if (deploying.length) parts.push(`${names(deploying)} rolling out`)
+  if (building.length) parts.push(`building ${names(building)}`)
+  if (!parts.length) return "Applied · apps rolling out" // Older backends don't say what
+  return `Applied · ${parts.join(" · ")}`
+}
+
 // useDeploy stays pending until onDone's refresh finishes, so the button can't be pressed
 // again before the bar knows the changes wait for approval. Success means the API accepted the
 // changes, not that apps are live, so the wording says so; each app's card shows its own rollout.
 function useDeploy(base: string, onDone: () => unknown, onStart?: () => void) {
   return useMutation({
-    mutationFn: (message: string) => api.post<{ status: string }>(`${base}/deploy`, message ? { message } : {}),
+    mutationFn: (message: string) => api.post<DeployResult>(`${base}/deploy`, message ? { message } : {}),
     onMutate: () => { onStart?.(); setStatus(base, { tone: "busy", text: "Applying…" }) },
-    onSuccess: (r) => { setStatus(base, { tone: "ok", text: r.status === "requested" ? "Sent for approval" : "Applied · apps rolling out" }); return onDone() },
+    onSuccess: (r) => { setStatus(base, { tone: "ok", text: r.status === "requested" ? "Sent for approval" : appliedText(r) }); return onDone() },
     onError: (e) => setStatus(base, { tone: "error", text: e.message }),
   })
 }

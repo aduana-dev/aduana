@@ -439,7 +439,17 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	for _, n := range names {
 		secretNames[n.AppID.String()] = append(secretNames[n.AppID.String()], n.Name)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": repoApps, "repoSources": sources, "secretNames": secretNames, "links": links, "external": external, "positions": json.RawMessage(positions)})
+	// Each repo app's latest build, so the canvas can show it building.
+	latest, err := s.q.EnvironmentLatestBuilds(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	builds := map[string]store.EnvironmentLatestBuildsRow{}
+	for _, b := range latest {
+		builds[b.AppID.String()] = b
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": repoApps, "repoSources": sources, "builds": builds, "secretNames": secretNames, "links": links, "external": external, "positions": json.RawMessage(positions)})
 }
 
 func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {

@@ -228,6 +228,47 @@ func (q *Queries) DueRepoLinks(ctx context.Context) ([]DueRepoLinksRow, error) {
 	return items, nil
 }
 
+const environmentLatestBuilds = `-- name: EnvironmentLatestBuilds :many
+SELECT DISTINCT ON (b.app_id) b.app_id, b.commit_sha, b.status, b.message, b.created_at
+FROM builds b JOIN apps a ON a.id = b.app_id
+WHERE a.environment_id = $1
+ORDER BY b.app_id, b.created_at DESC
+`
+
+type EnvironmentLatestBuildsRow struct {
+	AppID     uuid.UUID `json:"appId"`
+	CommitSha string    `json:"commitSha"`
+	Status    string    `json:"status"`
+	Message   string    `json:"message"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+func (q *Queries) EnvironmentLatestBuilds(ctx context.Context, environmentID uuid.UUID) ([]EnvironmentLatestBuildsRow, error) {
+	rows, err := q.db.Query(ctx, environmentLatestBuilds, environmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EnvironmentLatestBuildsRow{}
+	for rows.Next() {
+		var i EnvironmentLatestBuildsRow
+		if err := rows.Scan(
+			&i.AppID,
+			&i.CommitSha,
+			&i.Status,
+			&i.Message,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const environmentRepoApps = `-- name: EnvironmentRepoApps :many
 SELECT l.app_id FROM repo_links l JOIN apps a ON a.id = l.app_id WHERE a.environment_id = $1
 `
@@ -604,6 +645,20 @@ UPDATE repo_links SET last_polled_at = NULL WHERE git_connection_id = $1
 func (q *Queries) PollConnectionNow(ctx context.Context, gitConnectionID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, pollConnectionNow, gitConnectionID)
 	return err
+}
+
+const repoAppReleased = `-- name: RepoAppReleased :one
+SELECT (a.deployed_revision IS NOT NULL OR EXISTS (SELECT 1 FROM builds b WHERE b.app_id = a.id))::boolean AS released
+FROM apps a WHERE a.id = $1
+`
+
+// A repo app is released once someone deployed it: its first build was queued, or it runs.
+// Until then the poller leaves it alone, so creating the app doesn't ship it.
+func (q *Queries) RepoAppReleased(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, repoAppReleased, id)
+	var released bool
+	err := row.Scan(&released)
+	return released, err
 }
 
 const setClusterBuildTarget = `-- name: SetClusterBuildTarget :exec

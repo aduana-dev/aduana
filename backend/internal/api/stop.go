@@ -34,7 +34,7 @@ func (s *Server) stopDone(w http.ResponseWriter, r *http.Request, err error) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, deployResult{"deploying"})
+	writeJSON(w, http.StatusAccepted, deployResult{Status: "deploying"})
 }
 
 // stopRequest prepares shutting an app down, or starting it again.

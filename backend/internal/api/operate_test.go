@@ -176,12 +176,38 @@ func TestBuildsWaitForApproval(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	s := e.setupBuilds(admin)
-	admin.must(204, "PUT", s.envPath()+"/approval", approvalSettings{RequireApproval: true})
+	admin.must(204, "PUT", s.envPath()+"/approval", approvalSettings{RequireApproval: true, AllowSelfApproval: true})
+	if res := s.deploy(admin); res.Status != "requested" {
+		t.Fatalf("first deploy skipped approval: %+v", res)
+	}
+	e.tick()
+	var builds int
+	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM builds").Scan(&builds); err != nil {
+		t.Fatal(err)
+	}
+	if builds != 0 {
+		t.Fatal("built before approval")
+	}
+	reqs := admin.requests(s.envPath())
+	admin.must(202, "POST", s.envPath()+"/requests/"+reqs[0].ID.String()+"/approve", map[string]any{})
+
+	// The approved deploy covers the first build, so it ships without asking again.
 	e.tick()
 	p, _ := s.agent.readBuild()
 	s.agent.finishBuild(p.BuildId, "sha256:"+strings.Repeat("b", 64))
+	e.eventually("first build deployed", func() bool { return e.deployedRevision(s.app) != nil })
+
+	// Later pushes wait for approval.
+	first := *e.deployedRevision(s.app)
+	s.git.push(strings.Repeat("c", 40))
+	if _, err := e.app.Exec(context.Background(), "UPDATE repo_links SET last_polled_at = NULL"); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	p, _ = s.agent.readBuild()
+	s.agent.finishBuild(p.BuildId, "sha256:"+strings.Repeat("d", 64))
 	e.eventually("request created", func() bool { return len(admin.requests(s.envPath())) == 1 })
-	if e.deployedRevision(s.app) != nil {
+	if *e.deployedRevision(s.app) != first {
 		t.Fatal("a push bypassed approval")
 	}
 }

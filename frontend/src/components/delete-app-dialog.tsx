@@ -40,7 +40,7 @@ export function DeleteAppDialog({ app, envBase, open, onOpenChange, onDeleted, o
       onOpenChange(false)
       onDeleted()
       toast.success(`Deleted ${gone.name}`, {
-        description: "You can restore it for 7 days.",
+        description: "App removed, 20 seconds to undo.",
         duration: 20000,
         action: { label: "Undo", onClick: () => { void restoreApp(envBase, gone, onRestored) } },
       })

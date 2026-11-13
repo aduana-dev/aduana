@@ -185,8 +185,22 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	// A repo app whose first build already started deploys itself once built, so it
+	// has nothing left to apply.
+	built, err := s.q.EnvironmentLatestBuilds(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	building := map[uuid.UUID]bool{}
+	for _, b := range built {
+		building[b.AppID] = true
+	}
 	out := []appChanges{}
 	for _, a := range apps {
+		if a.DeployedRevision == nil && building[a.ID] {
+			continue
+		}
 		c := appChanges{AppID: a.ID.String(), Name: a.Name, Items: []changeItem{}}
 		if a.DeployedRevision == nil || *a.DeployedRevision != a.LatestRevision {
 			latest, err := loadRevision(ctx, s.q, a.ID, a.LatestRevision)

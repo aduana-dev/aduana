@@ -32,7 +32,7 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type Cluster, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
+import { api, type App, type Cluster, type LatestBuild, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { autoLayout, intersects, placeNear, rectOf, type Rect } from "@/lib/canvas-layout"
 import { cn } from "@/lib/utils"
@@ -114,7 +114,12 @@ function ForeignPolicyDialog({ node, external, appName, canAllow, onAllow, onSho
   )
 }
 
+const buildActive = (app: App) => !!app.build && ["queued", "dispatched", "running"].includes(app.build.status)
+// A repo app that never ran, whose latest build failed: it waits for a new commit or Build now.
+const firstBuildFailed = (app: App) => app.deployedRevision === null && app.build?.status === "failed"
+
 const ringColor = (app: App) => {
+  if (firstBuildFailed(app)) return "border-dashed border-destructive"
   if (app.deployedRevision === null) return "border-dashed border-muted-foreground/50"
   if (app.stoppedAt) return "border-muted-foreground/40"
   if (app.deployStatus === "failed" || app.status?.phase === "degraded") return "border-destructive"
@@ -238,12 +243,27 @@ function rolloutLine(app: App) {
   return ""
 }
 
+// buildLine describes a repo app's latest build: always before the app first runs, and
+// afterwards only while a new build is underway.
+function buildLine(app: App): string | null {
+  const b = app.build
+  if (!b) return null
+  const sha = b.commitSha.slice(0, 7)
+  if (b.status === "queued") return `Waiting to build ${sha}`
+  if (b.status === "dispatched" || b.status === "running") return `Building ${sha}…`
+  if (app.deployedRevision !== null) return null
+  if (b.status === "failed") return b.message ? `Build failed · ${b.message}` : "Build failed"
+  return `Built ${sha} · deploying…`
+}
+
 function statusLine(app: App) {
   if (app.stoppedAt && app.deployStatus !== "pending") return "Shut down"
   if (rolloutActive(app) && app.deployStatus !== "failed") return rolloutLine(app)
-  if (app.deployedRevision === null) return app.fromRepo ? "Waiting for its first build" : "Not deployed yet"
+  if (app.deployedRevision === null) return app.fromRepo ? buildLine(app) ?? "Deploy to start its first build" : "Not deployed yet"
   if (app.deployStatus === "failed") return "Deploy failed"
   if (app.deployStatus === "pending") return "Deploying…"
+  const building = buildLine(app)
+  if (building) return building
   if (app.status?.message) return app.status.message
   if (app.status?.phase === "healthy") return "Running"
   return "Starting…"
@@ -283,17 +303,19 @@ function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
   const phase = app.rollout?.phase
   const rolling = app.deployedRevision !== null && (app.deployStatus === "pending" || app.status?.phase === "progressing"
     || phase === "deploying" || phase === "entering" || phase === "leaving")
+  // A first build animates the card like a rollout: Deploy started it, and the app goes live when it ends.
+  const busy = rolling || (app.deployedRevision === null && buildActive(app))
   return (
     <div className={cn(
       "group bg-card text-card-foreground relative w-60 rounded-xl border-2 p-3 shadow-sm transition-[box-shadow,border-color] duration-200",
-      rolling ? "border-blue-500/25" : changed ? "border-violet-500/70" : phase === "failed" ? "border-destructive" : phase === "ready" ? "border-amber-500" : ringColor(app), selected && "ring-ring ring-2 ring-offset-2 ring-offset-background",
+      busy ? "border-blue-500/25" : changed ? "border-violet-500/70" : phase === "failed" ? "border-destructive" : phase === "ready" ? "border-amber-500" : ringColor(app), selected && "ring-ring ring-2 ring-offset-2 ring-offset-background",
     )}>
       {changed && (
         <span className="absolute -top-2.5 right-3 rounded border border-violet-500/40 bg-violet-100 px-1.5 py-px text-[10px] font-medium text-violet-700 dark:bg-violet-950 dark:text-violet-300">
           {app.deployedRevision === null ? "New" : "Edited"}
         </span>
       )}
-      {rolling && <span aria-hidden className="deploy-border" />}
+      {busy && <span aria-hidden className="deploy-border" />}
       {/* Links come from network policies, so handles only anchor them. */}
       <Handle type="source" position={Position.Right} className="!opacity-0" isConnectable={false} />
       <Handle type="target" position={Position.Left} className="!opacity-0" isConnectable={false} />
@@ -330,7 +352,7 @@ function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
           <CircleAlert className="size-3.5" /> {changeCount} {changeCount === 1 ? "change" : "changes"} to apply
         </p>
       ) : (
-        <p className="text-muted-foreground mt-2 line-clamp-2 text-xs">{statusLine(app)}</p>
+        <p className={cn("mt-2 line-clamp-2 text-xs", firstBuildFailed(app) ? "text-destructive" : "text-muted-foreground")}>{statusLine(app)}</p>
       )}
     </div>
   )
@@ -531,8 +553,8 @@ function useApps(projectId: string, envId: string | undefined) {
   return useQuery({
     queryKey: ["apps", envId],
     enabled: !!envId,
-    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, { url: string; branch: string; dockerfile: string }>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
-      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id] })) })),
+    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, { url: string; branch: string; dockerfile: string }>; builds?: Record<string, LatestBuild>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
+      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id], build: r.builds?.[a.id] })) })),
     refetchInterval: 15_000, // A safety net; live events do the real work.
   })
 }

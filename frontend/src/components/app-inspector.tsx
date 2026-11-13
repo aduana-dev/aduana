@@ -1582,7 +1582,9 @@ function BuildRow({ b, defaultOpen }: { b: Build; defaultOpen: boolean }) {
   )
 }
 
-function BuildsTab({ base, canBuild }: { base: string; canBuild: boolean }) {
+// A repo app's first build starts when its changes are deployed, so until then there's
+// nothing to build now.
+function BuildsTab({ base, canBuild, deployed }: { base: string; canBuild: boolean; deployed: boolean }) {
   const queryClient = useQueryClient()
   const builds = useQuery({
     queryKey: ["builds", base],
@@ -1595,6 +1597,7 @@ function BuildsTab({ base, canBuild }: { base: string; canBuild: boolean }) {
     onError: (e) => toast.error(e.message),
   })
   const repo = builds.data?.repo
+  const released = deployed || (builds.data?.builds.length ?? 0) > 0
   return (
     <div className="grid min-w-0 grid-cols-1 gap-6">
       <div className="text-muted-foreground flex items-center justify-between gap-4 text-sm">
@@ -1602,10 +1605,10 @@ function BuildsTab({ base, canBuild }: { base: string; canBuild: boolean }) {
           <GitBranch className="size-4 shrink-0" />
           {repo ? <span className="truncate font-mono text-xs"><span className="text-foreground">{repo.branch}</span> · {repo.dockerfile || "Dockerfile"}</span> : <span className="text-xs">Repository</span>}
         </span>
-        {canBuild && <Button variant="outline" size="sm" disabled={rebuild.isPending} onClick={() => rebuild.mutate()}><Hammer />Build now</Button>}
+        {canBuild && released && <Button variant="outline" size="sm" disabled={rebuild.isPending} onClick={() => rebuild.mutate()}><Hammer />Build now</Button>}
       </div>
       {builds.data?.builds.length === 0 && (
-        <div className="text-muted-foreground rounded-lg border border-dashed px-6 py-10 text-center text-sm">Waiting for the first commit check.</div>
+        <div className="text-muted-foreground rounded-lg border border-dashed px-6 py-10 text-center text-sm">Deploy this app to start its first build. It goes live once the build succeeds.</div>
       )}
       <div className="grid gap-3">
         {builds.data?.builds.map((b, i) => <BuildRow key={b.id} b={b} defaultOpen={i === 0} />)}
@@ -1845,7 +1848,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
               <DeploysTab base={base} app={app} canDeploy={can(me, "app:deploy", projectId)} onChanged={onChanged}
                 canLogs={canLogs} onViewLogs={(filter) => { setLogsFilter(filter ?? "all"); setLogsOpen(true) }} onViewRoutes={() => { setTab("settings"); setSettingsFocus({ id: "networking", nonce: Date.now() }) }} />
             </TabsContent>
-            {app.fromRepo && <TabsContent value="builds"><BuildsTab base={base} canBuild={can(me, "app:deploy", projectId)} /></TabsContent>}
+            {app.fromRepo && <TabsContent value="builds"><BuildsTab base={base} canBuild={can(me, "app:deploy", projectId)} deployed={app.deployedRevision !== null} /></TabsContent>}
             <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
             <TabsContent value="policies">
               <NetworkPolicies base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}

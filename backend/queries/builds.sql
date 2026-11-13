@@ -95,3 +95,15 @@ UPDATE repo_links SET dockerfile_path = $3,
   last_seen_commit = CASE WHEN branch = $2 THEN last_seen_commit ELSE NULL END,
   branch = $2
 WHERE app_id = $1;
+
+-- name: RepoAppReleased :one
+-- A repo app is released once someone deployed it: its first build was queued, or it runs.
+-- Until then the poller leaves it alone, so creating the app doesn't ship it.
+SELECT (a.deployed_revision IS NOT NULL OR EXISTS (SELECT 1 FROM builds b WHERE b.app_id = a.id))::boolean AS released
+FROM apps a WHERE a.id = $1;
+
+-- name: EnvironmentLatestBuilds :many
+SELECT DISTINCT ON (b.app_id) b.app_id, b.commit_sha, b.status, b.message, b.created_at
+FROM builds b JOIN apps a ON a.id = b.app_id
+WHERE a.environment_id = $1
+ORDER BY b.app_id, b.created_at DESC;
