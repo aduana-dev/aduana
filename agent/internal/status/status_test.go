@@ -6,6 +6,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
 )
 
 func pod(name, hash string, ready bool, mutate func(*corev1.Pod)) *corev1.Pod {
@@ -63,5 +64,53 @@ func TestInstances(t *testing.T) {
 		if in.Outdated {
 			t.Errorf("%s marked outdated with no hash", in.Name)
 		}
+	}
+}
+
+func TestSlotsReportApart(t *testing.T) {
+	index := func(objs ...any) cache.Indexer {
+		i := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+		for _, o := range objs {
+			if err := i.Add(o); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return i
+	}
+	replicas := int32(1)
+	deploy := func(name, slot string) *appsv1.Deployment {
+		labels := map[string]string{labelAppID: "app-1"}
+		if slot != "" {
+			labels[labelSlot] = slot
+		}
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns", Labels: labels},
+			Spec: appsv1.DeploymentSpec{Replicas: &replicas}}
+	}
+	slotPod := func(name, slot string) *corev1.Pod {
+		return pod(name, "h", true, func(p *corev1.Pod) {
+			p.Namespace = "ns"
+			p.Labels[labelAppID] = "app-1"
+			if slot != "" {
+				p.Labels[labelSlot] = slot
+			}
+		})
+	}
+	w := NewWatcher()
+	w.deployments = index(deploy("web", ""), deploy("web-blue", "blue"), deploy("web-green", "green"))
+	w.replicaSets = index()
+	w.pods = index(slotPod("web-1", ""), slotPod("web-blue-1", "blue"), slotPod("web-blue-2", "blue"))
+	got := map[string]int{}
+	for _, s := range w.changes() {
+		if s.AppId != "app-1" {
+			t.Errorf("app id = %q", s.AppId)
+		}
+		got[s.Slot] = len(s.Instances)
+	}
+	if len(got) != 3 || got[""] != 1 || got["blue"] != 2 || got["green"] != 0 {
+		t.Fatalf("instances by slot = %v", got)
+	}
+	w.markSent(w.changes())
+	if again := w.changes(); len(again) != 0 {
+		t.Fatalf("unchanged slots reported again: %d", len(again))
 	}
 }

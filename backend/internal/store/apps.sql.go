@@ -85,7 +85,7 @@ func (q *Queries) CountProjectEnvironments(ctx context.Context, projectID uuid.U
 }
 
 const createApp = `-- name: CreateApp :one
-INSERT INTO apps (environment_id, name, created_by) VALUES ($1, $2, $3) RETURNING id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at
+INSERT INTO apps (environment_id, name, created_by) VALUES ($1, $2, $3) RETURNING id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at, stopped_at
 `
 
 type CreateAppParams struct {
@@ -107,6 +107,7 @@ func (q *Queries) CreateApp(ctx context.Context, arg CreateAppParams) (App, erro
 		&i.UpdatedAt,
 		&i.CreatedBy,
 		&i.RestartedAt,
+		&i.StoppedAt,
 	)
 	return i, err
 }
@@ -283,7 +284,7 @@ func (q *Queries) DeleteSecret(ctx context.Context, arg DeleteSecretParams) (int
 }
 
 const deployedRevisions = `-- name: DeployedRevisions :many
-SELECT a.id, a.name, r.number, r.spec, r.secrets, r.resolved_image, a.restarted_at
+SELECT a.id, a.name, r.number, r.spec, r.secrets, r.resolved_image, a.restarted_at, a.stopped_at
 FROM apps a JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
 WHERE a.environment_id = $1
 ORDER BY a.name
@@ -297,6 +298,7 @@ type DeployedRevisionsRow struct {
 	Secrets       []byte     `json:"secrets"`
 	ResolvedImage *string    `json:"resolvedImage"`
 	RestartedAt   *time.Time `json:"restartedAt"`
+	StoppedAt     *time.Time `json:"stoppedAt"`
 }
 
 func (q *Queries) DeployedRevisions(ctx context.Context, environmentID uuid.UUID) ([]DeployedRevisionsRow, error) {
@@ -316,6 +318,7 @@ func (q *Queries) DeployedRevisions(ctx context.Context, environmentID uuid.UUID
 			&i.Secrets,
 			&i.ResolvedImage,
 			&i.RestartedAt,
+			&i.StoppedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -448,7 +451,7 @@ func (q *Queries) FinishDeployments(ctx context.Context, arg FinishDeploymentsPa
 }
 
 const getApp = `-- name: GetApp :one
-SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at FROM apps WHERE id = $1 AND environment_id = $2
+SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at, stopped_at FROM apps WHERE id = $1 AND environment_id = $2
 `
 
 type GetAppParams struct {
@@ -469,12 +472,13 @@ func (q *Queries) GetApp(ctx context.Context, arg GetAppParams) (App, error) {
 		&i.UpdatedAt,
 		&i.CreatedBy,
 		&i.RestartedAt,
+		&i.StoppedAt,
 	)
 	return i, err
 }
 
 const getAppForUpdate = `-- name: GetAppForUpdate :one
-SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at FROM apps WHERE id = $1 AND environment_id = $2 FOR UPDATE
+SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at, stopped_at FROM apps WHERE id = $1 AND environment_id = $2 FOR UPDATE
 `
 
 type GetAppForUpdateParams struct {
@@ -495,6 +499,7 @@ func (q *Queries) GetAppForUpdate(ctx context.Context, arg GetAppForUpdateParams
 		&i.UpdatedAt,
 		&i.CreatedBy,
 		&i.RestartedAt,
+		&i.StoppedAt,
 	)
 	return i, err
 }
@@ -741,7 +746,7 @@ func (q *Queries) ListAppSecrets(ctx context.Context, appID uuid.UUID) ([]ListAp
 }
 
 const listApps = `-- name: ListApps :many
-SELECT a.id, a.environment_id, a.name, a.latest_revision, a.deployed_revision, a.created_at, a.updated_at, a.created_by, a.restarted_at, r.spec,
+SELECT a.id, a.environment_id, a.name, a.latest_revision, a.deployed_revision, a.created_at, a.updated_at, a.created_by, a.restarted_at, a.stopped_at, r.spec,
        s.ready, s.updated, s.desired, s.phase, s.reason, s.message, s.observed_at,
        s.cpu_millicores, s.memory_bytes, s.cpu_request_millicores, s.memory_limit_bytes, s.instances,
        COALESCE(d.status, '')::text AS deploy_status, COALESCE(d.error, '')::text AS deploy_error
@@ -763,6 +768,7 @@ type ListAppsRow struct {
 	UpdatedAt            time.Time  `json:"updatedAt"`
 	CreatedBy            *uuid.UUID `json:"createdBy"`
 	RestartedAt          *time.Time `json:"restartedAt"`
+	StoppedAt            *time.Time `json:"stoppedAt"`
 	Spec                 []byte     `json:"spec"`
 	Ready                *int32     `json:"ready"`
 	Updated              *int32     `json:"updated"`
@@ -799,6 +805,7 @@ func (q *Queries) ListApps(ctx context.Context, environmentID uuid.UUID) ([]List
 			&i.UpdatedAt,
 			&i.CreatedBy,
 			&i.RestartedAt,
+			&i.StoppedAt,
 			&i.Spec,
 			&i.Ready,
 			&i.Updated,
@@ -1031,6 +1038,20 @@ func (q *Queries) SealSecret(ctx context.Context, arg SealSecretParams) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const setAppStopped = `-- name: SetAppStopped :exec
+UPDATE apps SET stopped_at = CASE WHEN $1::boolean THEN now() END, updated_at = now() WHERE id = $2
+`
+
+type SetAppStoppedParams struct {
+	Stopped bool      `json:"stopped"`
+	ID      uuid.UUID `json:"id"`
+}
+
+func (q *Queries) SetAppStopped(ctx context.Context, arg SetAppStoppedParams) error {
+	_, err := q.db.Exec(ctx, setAppStopped, arg.Stopped, arg.ID)
+	return err
+}
+
 const setDeployedRevision = `-- name: SetDeployedRevision :exec
 UPDATE apps SET deployed_revision = $2, updated_at = now() WHERE id = $1
 `
@@ -1112,17 +1133,17 @@ func (q *Queries) UpsertSecret(ctx context.Context, arg UpsertSecretParams) (Sec
 
 const upsertWorkloadStatus = `-- name: UpsertWorkloadStatus :execrows
 INSERT INTO workload_status (app_id, desired, ready, updated, restarts, phase, reason, message,
-  cpu_millicores, memory_bytes, cpu_request_millicores, memory_limit_bytes, instances, observed_at)
+  cpu_millicores, memory_bytes, cpu_request_millicores, memory_limit_bytes, instances, revision, observed_at)
 SELECT a.id, $1, $2, $3, $4, $5, $6, $7,
   $8::bigint, $9::bigint, $10, $11,
-  $12::jsonb, now()
+  $12::jsonb, $13, now()
 FROM apps a JOIN environments e ON e.id = a.environment_id
-WHERE a.id = $13 AND e.cluster_id = $14
+WHERE a.id = $14 AND e.cluster_id = $15
 ON CONFLICT (app_id) DO UPDATE SET desired = EXCLUDED.desired, ready = EXCLUDED.ready, updated = EXCLUDED.updated,
   restarts = EXCLUDED.restarts, phase = EXCLUDED.phase, reason = EXCLUDED.reason, message = EXCLUDED.message,
   cpu_millicores = EXCLUDED.cpu_millicores, memory_bytes = EXCLUDED.memory_bytes,
   cpu_request_millicores = EXCLUDED.cpu_request_millicores, memory_limit_bytes = EXCLUDED.memory_limit_bytes,
-  instances = EXCLUDED.instances, observed_at = now()
+  instances = EXCLUDED.instances, revision = EXCLUDED.revision, observed_at = now()
 `
 
 type UpsertWorkloadStatusParams struct {
@@ -1138,6 +1159,7 @@ type UpsertWorkloadStatusParams struct {
 	CpuRequestMillicores int64     `json:"cpuRequestMillicores"`
 	MemoryLimitBytes     int64     `json:"memoryLimitBytes"`
 	Instances            []byte    `json:"instances"`
+	Revision             int32     `json:"revision"`
 	AppID                uuid.UUID `json:"appId"`
 	ClusterID            uuid.UUID `json:"clusterId"`
 }
@@ -1156,6 +1178,7 @@ func (q *Queries) UpsertWorkloadStatus(ctx context.Context, arg UpsertWorkloadSt
 		arg.CpuRequestMillicores,
 		arg.MemoryLimitBytes,
 		arg.Instances,
+		arg.Revision,
 		arg.AppID,
 		arg.ClusterID,
 	)

@@ -4,7 +4,7 @@ import {
   useReactFlow, type Edge, type Node, type NodeProps,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { Bot, Box, Boxes, ChevronRight, History, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Search, Server, Settings2, Tags, Trash2 } from "lucide-react"
+import { Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, ScrollText, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Search, Server, Settings2, Tags, Trash2 } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -16,8 +16,8 @@ import type { FocusTarget, PolicyFocus } from "@/components/network-policies"
 import { ChangesBar, ChangesDialog, countChanges, useChanges } from "@/components/changes"
 import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
 import { InstanceDot } from "@/components/instance-dot"
-import { dotOrder, dotState, type DotState } from "@/lib/instances"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { dotOrder, dotState, slotDot, slotName, type DotState } from "@/lib/instances"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { ConfirmDialog } from "@/components/name-dialog"
 import { EmptyState, ErrorNotice } from "@/components/page"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -31,12 +31,12 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type Cluster, type ExternalLink, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL } from "@/lib/api"
+import { api, type App, type Cluster, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
 type AppNodeData = { app: App; changeCount?: number }
-type URLNodeData = { url: string }
+type URLNodeData = { url: string; header?: string; slot?: string }
 type ExternalNodeData = { node: ExternalNodeInfo; blocked: ExternalLink[] }
 type ObservedPolicy = { namespace: string; name: string; spec: unknown }
 type External = { nodes: ExternalNodeInfo[]; links: ExternalLink[]; policies?: ObservedPolicy[] }
@@ -114,6 +114,7 @@ function ForeignPolicyDialog({ node, external, appName, canAllow, onAllow, onSho
 
 const ringColor = (app: App) => {
   if (app.deployedRevision === null) return "border-dashed border-muted-foreground/50"
+  if (app.stoppedAt) return "border-muted-foreground/40"
   if (app.deployStatus === "failed" || app.status?.phase === "degraded") return "border-destructive"
   if (app.status?.phase === "healthy") return "border-emerald-500"
   return "border-blue-500/25"
@@ -150,7 +151,94 @@ function guessDots(app: App, rolling: boolean): DotState[] {
   })
 }
 
+// sortedDots is one dot per reported instance, up-to-date first.
+function sortedDots(instances: Instance[]) {
+  return instances.map((i) => ({ key: i.name, state: dotState(i) }))
+    .sort((a, b) => dotOrder[a.state] - dotOrder[b.state] || a.key.localeCompare(b.key))
+    .slice(0, 12)
+}
+
+const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+
+// rolloutActive tells whether a blue/green app is mid-rollout, with two slots worth showing.
+const rolloutActive = (app: App) => !!app.rollout && app.rollout.phase !== "idle"
+
+// SlotRows shows both slots of a blue/green app while a rollout runs: what serves, and
+// what's coming in or kept for a rollback, each with its own instances.
+function SlotRows({ app }: { app: App }) {
+  const r = app.rollout!
+  const other = r.activeSlot === "blue" ? "green" : "blue"
+  const own = app.status?.instances ?? []
+  const theirs = r.other?.instances ?? []
+  type Row = { key: string; slot?: string; label: string; note: string; instances: Instance[]; tone?: "ok" | "bad" | "busy" }
+  let rows: Row[]
+  switch (r.phase) {
+    case "entering":
+      rows = [
+        { key: "current", label: "Current", note: "serving", instances: own },
+        { key: r.activeSlot, slot: r.activeSlot, label: slotName(r.activeSlot), note: "starting", instances: theirs, tone: "busy" },
+      ]
+      break
+    case "leaving":
+      rows = [
+        { key: "current", label: "New", note: "starting", instances: own, tone: "busy" },
+        { key: r.activeSlot, slot: r.activeSlot, label: slotName(r.activeSlot), note: "previous", instances: theirs },
+      ]
+      break
+    case "promoted":
+      rows = [
+        { key: r.activeSlot, slot: r.activeSlot, label: slotName(r.activeSlot), note: `live · rev ${r.liveRevision}`, instances: own, tone: "ok" },
+        { key: other, slot: other, label: slotName(other), note: `rev ${r.previousRevision}${r.scaleDownAt ? ` · until ${clock(r.scaleDownAt)}` : ""}`, instances: theirs },
+      ]
+      break
+    default:
+      rows = [
+        { key: r.activeSlot, slot: r.activeSlot, label: slotName(r.activeSlot), note: `live · rev ${r.liveRevision}`, instances: own, tone: "ok" },
+        { key: other, slot: other, label: slotName(other), instances: theirs,
+          note: `rev ${r.candidateRevision} · ${r.phase === "ready" ? "ready" : r.phase === "failed" ? "failing" : "starting"}`,
+          tone: r.phase === "ready" ? "ok" : r.phase === "failed" ? "bad" : "busy" },
+      ]
+  }
+  return (
+    <div className="mt-2 grid gap-1.5">
+      {rows.map((row) => (
+        <div key={row.key} className="flex items-center gap-2 text-[11px]" aria-label={`${row.label}: ${row.note}`}>
+          <span className="flex w-14 shrink-0 items-center gap-1.5 font-medium">
+            <span className={cn("size-2 shrink-0 rounded-full", row.slot ? slotDot[row.slot] : "bg-muted-foreground/50")} />
+            {row.label}
+          </span>
+          <span className="flex min-w-0 flex-1 items-center gap-1">
+            {row.instances.length
+              ? sortedDots(row.instances).map((d) => <InstanceDot key={d.key} state={d.state} className="size-2.5" />)
+              : <InstanceDot state="idle" className="size-2.5" />}
+          </span>
+          <span className={cn("shrink-0 truncate", row.tone === "bad" ? "text-destructive" : row.tone === "busy" ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")}>
+            {row.note}
+          </span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+// rolloutLine says where a blue/green rollout is, in place of the usual status line.
+function rolloutLine(app: App) {
+  const r = app.rollout!
+  const other = slotName(r.activeSlot === "blue" ? "green" : "blue").toLowerCase()
+  switch (r.phase) {
+    case "entering": return "Moving onto blue/green"
+    case "leaving": return "Moving off blue/green"
+    case "deploying": return `Starting revision ${r.candidateRevision} in ${other}`
+    case "ready": return `Revision ${r.candidateRevision} is ready to promote`
+    case "failed": return r.message || `Revision ${r.candidateRevision} isn't healthy`
+    case "promoted": return "Promoted · rolling back is instant"
+  }
+  return ""
+}
+
 function statusLine(app: App) {
+  if (app.stoppedAt && app.deployStatus !== "pending") return "Shut down"
+  if (rolloutActive(app) && app.deployStatus !== "failed") return rolloutLine(app)
   if (app.deployedRevision === null) return app.fromRepo ? "Waiting for its first build" : "Not deployed yet"
   if (app.deployStatus === "failed") return "Deploy failed"
   if (app.deployStatus === "pending") return "Deploying…"
@@ -190,11 +278,13 @@ function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
   const ready = app.status?.ready ?? 0
   const usage = app.deployedRevision !== null && ready > 0 ? app.status?.usage : null
   const changed = changeCount > 0
-  const rolling = app.deployedRevision !== null && (app.deployStatus === "pending" || app.status?.phase === "progressing")
+  const phase = app.rollout?.phase
+  const rolling = app.deployedRevision !== null && (app.deployStatus === "pending" || app.status?.phase === "progressing"
+    || phase === "deploying" || phase === "entering" || phase === "leaving")
   return (
     <div className={cn(
       "group bg-card text-card-foreground relative w-60 rounded-xl border-2 p-3 shadow-sm transition-[box-shadow,border-color] duration-200",
-      rolling ? "border-blue-500/25" : changed ? "border-violet-500/70" : ringColor(app), selected && "ring-ring ring-2 ring-offset-2 ring-offset-background",
+      rolling ? "border-blue-500/25" : changed ? "border-violet-500/70" : phase === "failed" ? "border-destructive" : phase === "ready" ? "border-amber-500" : ringColor(app), selected && "ring-ring ring-2 ring-offset-2 ring-offset-background",
     )}>
       {changed && (
         <span className="absolute -top-2.5 right-3 rounded border border-violet-500/40 bg-violet-100 px-1.5 py-px text-[10px] font-medium text-violet-700 dark:bg-violet-950 dark:text-violet-300">
@@ -209,13 +299,24 @@ function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
       <div className="flex items-center gap-2">
         <Box className="text-muted-foreground size-4 shrink-0" />
         <span className="truncate font-medium">{app.name}</span>
+        {app.rollout && (
+          <span className="text-muted-foreground ml-auto flex shrink-0 items-center gap-1 rounded border px-1.5 py-px text-[10px]" title="Deployed blue/green">
+            <span className={cn("size-1.5 rounded-full", slotDot.blue, app.rollout.activeSlot !== "blue" && !rolloutActive(app) && "opacity-30")} />
+            <span className={cn("size-1.5 rounded-full", slotDot.green, app.rollout.activeSlot !== "green" && !rolloutActive(app) && "opacity-30")} />
+            Blue/Green
+          </span>
+        )}
       </div>
       <p className="text-muted-foreground mt-1 truncate font-mono text-xs" title={app.source ? `${app.source.url} @ ${app.source.branch}` : app.spec.image}>
         {app.source ? <>{app.source.url.replace(/^https?:\/\//, "")} <span className="text-foreground/70">@ {app.source.branch}</span></> : app.fromRepo ? "Built from a repo" : app.spec.image}
       </p>
-      <div className="mt-2 flex items-center gap-1.5" aria-label={`${ready} of ${desired} instances ready`}>
-        {replicaDots(app, rolling).map((d) => <InstanceDot key={d.key} state={d.state} className="size-2.5" />)}
-      </div>
+      {app.stoppedAt ? (
+        <p className="text-muted-foreground mt-2 flex items-center gap-1.5 text-xs"><Power className="size-3.5" /> Shut down · no instances running</p>
+      ) : rolloutActive(app) ? <SlotRows app={app} /> : (
+        <div className="mt-2 flex items-center gap-1.5" aria-label={`${ready} of ${desired} instances ready`}>
+          {replicaDots(app, rolling).map((d) => <InstanceDot key={d.key} state={d.state} className="size-2.5" />)}
+        </div>
+      )}
       {usage && (
         <div className="mt-2 grid grid-cols-2 gap-3">
           <UsageMeter label="CPU" used={usage.cpuMillicores} of={usage.cpuRequestedMillicores} format={formatCPU} warnAt={1.5} />
@@ -235,10 +336,11 @@ function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
 
 function URLNode({ data }: NodeProps<Node<URLNodeData>>) {
   return (
-    <div className="bg-card text-card-foreground flex max-w-64 items-center gap-2 rounded-full border px-3 py-1.5 text-xs shadow-sm">
+    <div className={cn("bg-card text-card-foreground flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs shadow-sm", data.header ? "max-w-[26rem]" : "max-w-64")}>
       <Handle type="source" position={Position.Right} className="!opacity-0" isConnectable={false} />
-      <Globe className="text-muted-foreground size-3.5 shrink-0" />
-      <span className="truncate">{data.url}</span>
+      {data.slot ? <span className={cn("size-2 shrink-0 rounded-full", slotDot[data.slot])} /> : <Globe className="text-muted-foreground size-3.5 shrink-0" />}
+      <span className={data.header ? "shrink-0" : "truncate"}>{data.url}</span>
+      {data.header && <span className="text-muted-foreground shrink-0 truncate font-mono text-[10px]" title={`Requests with ${data.header}`}>+ {data.header}</span>}
     </div>
   )
 }
@@ -279,6 +381,38 @@ function ExternalNode({ data }: NodeProps<Node<ExternalNodeData>>) {
 
 const nodeTypes = { app: AppNode, url: URLNode, external: ExternalNode }
 
+const slotStroke: Record<string, string> = { blue: "#3b82f6", green: "#10b981" }
+
+// trafficEdge styles a public route's edge by the slot its traffic reaches.
+function trafficEdge(slot: string | undefined, label: string, preview = false): Partial<Edge> {
+  const color = slot ? slotStroke[slot] : "#a1a1aa"
+  return {
+    label, style: { stroke: color, strokeWidth: 1.5, ...(preview ? { strokeDasharray: "5 4" } : {}) },
+    labelStyle: { fontSize: 10, fill: color, fontWeight: 500 },
+    labelBgStyle: { fill: "var(--card)" }, labelBgPadding: [4, 2] as [number, number], labelBgBorderRadius: 4,
+  }
+}
+
+type Preview = { url: string; header?: string }
+
+// slotTraffic is where a blue/green app's public traffic goes: the live slot for its
+// routes and, while a new revision waits for promotion, the preview that reaches it.
+function slotTraffic(app: App): { live: { slot?: string; label: string }; preview?: Preview[] & { slot: string; label: string } } | null {
+  const r = app.rollout
+  if (!r) return null
+  const other = r.activeSlot === "blue" ? "green" : "blue"
+  if (r.phase === "entering") return { live: { label: `current + ${slotName(r.activeSlot).toLowerCase()}` } }
+  if (r.phase === "leaving") return { live: { label: `new + ${slotName(r.activeSlot).toLowerCase()}` } }
+  const live = { slot: r.activeSlot, label: `${slotName(r.activeSlot).toLowerCase()} · live` }
+  const waiting = r.phase === "deploying" || r.phase === "ready" || r.phase === "failed"
+  const p = app.spec.deploy?.blueGreen?.preview
+  if (!waiting || !p || !p.mode || p.mode === "none" || !app.spec.routes.length) return { live }
+  const list: Preview[] = p.mode === "header"
+    ? app.spec.routes.map((route) => ({ url: routeURL(route), header: `${p.headerName || defaultPreviewHeader}: ${p.headerValue ?? defaultPreviewValue}` }))
+    : app.spec.routes.map((route) => ({ url: routeURL({ ...route, host: previewHost(route.host, p.suffix || defaultPreviewSuffix) }) }))
+  return { live, preview: Object.assign(list, { slot: other, label: `${slotName(other).toLowerCase()} · preview` }) }
+}
+
 function layoutFor(apps: App[], links: PolicyLink[], external: External, positions: Positions, changeCounts: Record<string, number> = {}) {
   const nodes: Node[] = []
   const edges: Edge[] = []
@@ -286,11 +420,23 @@ function layoutFor(apps: App[], links: PolicyLink[], external: External, positio
     const saved = positions[app.id]
     const pos = saved ?? { x: 360 + (i % 3) * 300, y: 80 + Math.floor(i / 3) * 200 }
     nodes.push({ id: app.id, type: "app", position: pos, data: { app, changeCount: changeCounts[app.id] ?? 0 } })
+    const traffic = slotTraffic(app)
     app.spec.routes.forEach((route, j) => {
       const url = routeURL(route)
       const id = `url:${url}`
-      nodes.push({ id, type: "url", position: positions[id] ?? { x: pos.x - 300, y: pos.y + j * 44 }, data: { url }, selectable: false })
-      edges.push({ id: `${id}->${app.id}`, source: id, target: app.id, animated: app.deployStatus === "pending", selectable: false, deletable: false })
+      nodes.push({ id, type: "url", position: positions[id] ?? { x: pos.x - (traffic ? 360 : 300), y: pos.y + j * (traffic ? 64 : 44) },
+        data: { url, slot: traffic?.live.slot }, selectable: false })
+      edges.push({ id: `${id}->${app.id}`, source: id, target: app.id, animated: app.deployStatus === "pending", selectable: false, deletable: false,
+        ...(traffic && trafficEdge(traffic.live.slot, traffic.live.label)) })
+    })
+    // While a new revision waits for promotion, its public preview gets its own node.
+    traffic?.preview?.forEach((p, k) => {
+      const id = `preview:${app.id}:${p.url}`
+      const j = app.spec.routes.length + k
+      nodes.push({ id, type: "url", position: positions[id] ?? { x: pos.x - (p.header ? 480 : 360), y: pos.y + j * 64 + 16 },
+        data: { url: p.url, header: p.header, slot: traffic.preview!.slot }, selectable: false })
+      edges.push({ id: `${id}->${app.id}`, source: id, target: app.id, animated: true, selectable: false, deletable: false,
+        ...trafficEdge(traffic.preview!.slot, traffic.preview!.label, true) })
     })
   })
   const names = new Map(apps.map((a) => [a.id, a.name]))
@@ -557,11 +703,37 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   }
 
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
+  // The menu a right click on an app opens, and what its items lead to.
+  const [appMenu, setAppMenu] = useState<{ x: number; y: number; appId: string } | null>(null)
+  const [logsFor, setLogsFor] = useState<string | null>(null) // An app whose logs open once its panel is up
+  const [duplicating, setDuplicating] = useState<App | null>(null)
+  const [deleting, setDeleting] = useState<App | null>(null)
+  const [stopping, setStopping] = useState<App | null>(null)
+  const clearLogsFor = useCallback(() => setLogsFor(null), [])
+  const openApp = (appId: string, tab: string) => {
+    if (appId === selectedId) setInspectorTab(tab)
+    else openTab.current = tab
+    setSelectedId(appId)
+  }
 
   if (data.isError) return <div className="p-6"><ErrorNotice error={data.error} /></div>
   const apps = data.data?.apps ?? []
   const selected = apps.find((a) => a.id === selectedId) ?? null
   const canWrite = can(me, "app:write", projectId)
+  const canLogs = can(me, "app:logs", projectId)
+  const canDelete = can(me, "app:delete", projectId)
+  const canDeploy = can(me, "app:deploy", projectId)
+  const start = async (a: App) => {
+    try {
+      await api.post(`${base}/apps/${a.id}/start`)
+      toast.success(`Starting ${a.name}`)
+      await refresh()
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
+  const menuApp = apps.find((a) => a.id === appMenu?.appId) ?? null
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })
 
   return (
     <div className="relative min-h-0 flex-1">
@@ -576,6 +748,54 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           <DropdownMenuItem disabled><LayoutTemplate /> From a template <span className="ml-auto text-[10px]">Soon</span></DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <DropdownMenu open={menuApp !== null} onOpenChange={(v) => !v && setAppMenu(null)} modal={false}>
+        <DropdownMenuTrigger asChild>
+          <span aria-hidden className="pointer-events-none absolute size-0" style={{ left: appMenu?.x ?? 0, top: appMenu?.y ?? 0 }} />
+        </DropdownMenuTrigger>
+        {menuApp && (
+          <DropdownMenuContent align="start" className="w-52">
+            <DropdownMenuLabel className="text-muted-foreground truncate text-xs font-normal">{menuApp.name}</DropdownMenuLabel>
+            <DropdownMenuItem disabled={!canLogs || menuApp.deployedRevision === null}
+              onSelect={() => { openApp(menuApp.id, "deploys"); setLogsFor(menuApp.id) }}>
+              <ScrollText /> View logs
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => openApp(menuApp.id, "settings")}><Settings2 /> View settings</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => openApp(menuApp.id, "variables")}><Braces /> View variables</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={!canWrite} onSelect={() => setDuplicating(menuApp)}><Copy /> Duplicate</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            {menuApp.stoppedAt ? (
+              <DropdownMenuItem disabled={!canDeploy} onSelect={() => void start(menuApp)}><Power /> Start</DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem disabled={!canDeploy || menuApp.deployedRevision === null} onSelect={() => setStopping(menuApp)}><Power /> Shutdown</DropdownMenuItem>
+            )}
+            <DropdownMenuItem variant="destructive" disabled={!canDelete} onSelect={() => setDeleting(menuApp)}><Trash2 /> Delete service</DropdownMenuItem>
+          </DropdownMenuContent>
+        )}
+      </DropdownMenu>
+      <DuplicateDialog app={duplicating} base={base} onClose={() => setDuplicating(null)}
+        onDone={(created) => { void refresh(); setSelectedId(created.id) }} />
+      <ConfirmDialog open={stopping !== null} onOpenChange={(v) => !v && setStopping(null)}
+        title={`Shut down ${stopping?.name ?? "app"}?`}
+        description="Every instance stops, so it can't serve requests or run jobs until you start it again. Its settings stay as they are."
+        confirmLabel="Shut down"
+        onConfirm={async () => {
+          if (!stopping) return
+          await api.post(`${base}/apps/${stopping.id}/stop`)
+          toast.success(`Shutting down ${stopping.name}`)
+          await refresh()
+        }} />
+      <ConfirmDialog open={deleting !== null} onOpenChange={(v) => !v && setDeleting(null)}
+        title={`Delete ${deleting?.name ?? "app"}?`}
+        description="It stops running and its secrets are removed. This can't be undone."
+        confirmLabel="Delete app"
+        onConfirm={async () => {
+          if (!deleting) return
+          await api.delete(`${base}/apps/${deleting.id}`)
+          if (selectedId === deleting.id) setSelectedId(null)
+          toast.success(`Deleted ${deleting.name}`)
+          await refresh()
+        }} />
       <AllowContext.Provider value={allowCtx}>
       <ReactFlow
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
@@ -587,6 +807,13 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           const d = e.data as { link?: PolicyLink; ext?: ExternalLink } | undefined
           if (d?.link) focusLink(d.link)
           else if (d?.ext) openExternal(d.ext.node, d.ext)
+        }}
+        onNodeContextMenu={(e, n) => {
+          if (n.type !== "app") return
+          e.preventDefault()
+          const box = (e.currentTarget as HTMLElement).closest(".react-flow")?.getBoundingClientRect()
+          setMenuAt(null)
+          setAppMenu({ x: e.clientX - (box?.left ?? 0), y: e.clientY - (box?.top ?? 0), appId: n.id })
         }}
         onPaneContextMenu={(e) => {
           if (!canWrite) return
@@ -625,11 +852,46 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           appNames={apps.map((a) => a.name)}
           references={referencesFor(data.data?.apps ?? [], data.data?.secretNames ?? {}, selected.id)}
           tab={inspectorTab} onTabChange={setInspectorTab} policyFocus={policyFocus}
+          openLogs={logsFor === selected.id} onLogsOpened={clearLogsFor}
           onClose={() => setSelectedId(null)}
           onChanged={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })}
         />
       )}
     </div>
+  )
+}
+
+// DuplicateDialog names the copy of an app. Routes and secrets stay with the original.
+function DuplicateDialog({ app, base, onClose, onDone }: { app: App | null; base: string; onClose: () => void; onDone: (created: { id: string }) => void }) {
+  const [name, setName] = useState("")
+  useEffect(() => { if (app) setName(`${app.name}-copy`.slice(0, 40)) }, [app])
+  const run = useMutation({
+    mutationFn: () => api.post<{ id: string }>(`${base}/apps/${app!.id}/duplicate`, { name: name.trim() }),
+    onSuccess: (created) => { toast.success(`Created ${name.trim()}. Apply to deploy it.`); onClose(); onDone(created) },
+  })
+  const submit = (e: FormEvent) => { e.preventDefault(); run.mutate() }
+  return (
+    <Dialog open={app !== null} onOpenChange={(v) => { if (!v) { onClose(); run.reset() } }}>
+      <DialogContent>
+        <form onSubmit={submit} className="grid gap-4">
+          <DialogHeader>
+            <DialogTitle>Duplicate {app?.name}</DialogTitle>
+            <DialogDescription>
+              The copy gets the same settings and variables, ready to deploy with your other changes. Routes and secrets stay with {app?.name}: add them to the copy yourself.
+            </DialogDescription>
+          </DialogHeader>
+          {run.error && <Alert variant="destructive"><AlertDescription>{run.error.message}</AlertDescription></Alert>}
+          <div className="grid gap-2">
+            <Label htmlFor="duplicate-name">Name</Label>
+            <Input id="duplicate-name" autoFocus required maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={run.isPending || !name.trim()}>Duplicate</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 

@@ -20,6 +20,7 @@ type App struct {
 	UpdatedAt        time.Time  `json:"updatedAt"`
 	CreatedBy        *uuid.UUID `json:"createdBy"`
 	RestartedAt      *time.Time `json:"restartedAt"`
+	StoppedAt        *time.Time `json:"stoppedAt"`
 }
 
 type AppRevision struct {
@@ -30,6 +31,18 @@ type AppRevision struct {
 	ResolvedImage *string    `json:"resolvedImage"`
 	CreatedAt     time.Time  `json:"createdAt"`
 	CreatedBy     *uuid.UUID `json:"createdBy"`
+}
+
+type AppRollout struct {
+	AppID         uuid.UUID  `json:"appId"`
+	ActiveSlot    string     `json:"activeSlot"`
+	LiveRevision  int32      `json:"liveRevision"`
+	OtherRevision *int32     `json:"otherRevision"`
+	Phase         string     `json:"phase"`
+	PhaseSince    time.Time  `json:"phaseSince"`
+	ScaleDownAt   *time.Time `json:"scaleDownAt"`
+	OtherStatus   []byte     `json:"otherStatus"`
+	Message       string     `json:"message"`
 }
 
 type AuditEvent struct {
@@ -383,4 +396,5 @@ type WorkloadStatus struct {
 	CpuRequestMillicores int64     `json:"cpuRequestMillicores"`
 	MemoryLimitBytes     int64     `json:"memoryLimitBytes"`
 	Instances            []byte    `json:"instances"`
+	Revision             int32     `json:"revision"`
 }

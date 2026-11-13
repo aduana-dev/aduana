@@ -27,7 +27,8 @@ func TestChangesAreListedAndCanBeDiscarded(t *testing.T) {
 	if len(list.Apps) != 1 || !list.Apps[0].New {
 		t.Fatalf("new app: %+v", list)
 	}
-	admin.must(409, "POST", path+"/discard", nil) // Nothing deployed to go back to
+	// Picking items of a new app has nothing to go back to.
+	admin.must(409, "POST", path+"/discard", discardRequest{Keys: []string{"var:MODE"}})
 	admin.must(202, "POST", c.envPath()+"/deploy", map[string]string{"message": "first"})
 
 	// Three changes: a variable, a new secret value, and a setting.

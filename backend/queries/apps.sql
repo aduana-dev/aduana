@@ -58,7 +58,7 @@ UPDATE apps SET latest_revision = $2, updated_at = now() WHERE id = $1;
 UPDATE apps SET deployed_revision = $2, updated_at = now() WHERE id = $1;
 
 -- name: DeployedRevisions :many
-SELECT a.id, a.name, r.number, r.spec, r.secrets, r.resolved_image, a.restarted_at
+SELECT a.id, a.name, r.number, r.spec, r.secrets, r.resolved_image, a.restarted_at, a.stopped_at
 FROM apps a JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
 WHERE a.environment_id = $1
 ORDER BY a.name;
@@ -127,17 +127,17 @@ WHERE d.app_id = $1 ORDER BY d.created_at DESC LIMIT 20;
 
 -- name: UpsertWorkloadStatus :execrows
 INSERT INTO workload_status (app_id, desired, ready, updated, restarts, phase, reason, message,
-  cpu_millicores, memory_bytes, cpu_request_millicores, memory_limit_bytes, instances, observed_at)
+  cpu_millicores, memory_bytes, cpu_request_millicores, memory_limit_bytes, instances, revision, observed_at)
 SELECT a.id, @desired, @ready, @updated, @restarts, @phase, @reason, @message,
   sqlc.narg(cpu_millicores)::bigint, sqlc.narg(memory_bytes)::bigint, @cpu_request_millicores, @memory_limit_bytes,
-  @instances::jsonb, now()
+  @instances::jsonb, @revision, now()
 FROM apps a JOIN environments e ON e.id = a.environment_id
 WHERE a.id = @app_id AND e.cluster_id = @cluster_id
 ON CONFLICT (app_id) DO UPDATE SET desired = EXCLUDED.desired, ready = EXCLUDED.ready, updated = EXCLUDED.updated,
   restarts = EXCLUDED.restarts, phase = EXCLUDED.phase, reason = EXCLUDED.reason, message = EXCLUDED.message,
   cpu_millicores = EXCLUDED.cpu_millicores, memory_bytes = EXCLUDED.memory_bytes,
   cpu_request_millicores = EXCLUDED.cpu_request_millicores, memory_limit_bytes = EXCLUDED.memory_limit_bytes,
-  instances = EXCLUDED.instances, observed_at = now();
+  instances = EXCLUDED.instances, revision = EXCLUDED.revision, observed_at = now();
 
 -- name: GetCanvasLayout :one
 SELECT positions FROM canvas_layouts WHERE environment_id = $1;
@@ -178,3 +178,6 @@ DELETE FROM app_revisions WHERE app_id = $1 AND number > $2;
 
 -- name: MarkAppRestarted :one
 UPDATE apps SET restarted_at = clock_timestamp(), updated_at = now() WHERE id = $1 RETURNING restarted_at;
+
+-- name: SetAppStopped :exec
+UPDATE apps SET stopped_at = CASE WHEN @stopped::boolean THEN now() END, updated_at = now() WHERE id = @id;

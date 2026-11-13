@@ -167,6 +167,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listApps},
 		{Method: "POST", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.createApp},
 		{Method: "PUT", Path: appPath, Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateApp},
+		{Method: "POST", Path: appPath + "/duplicate", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.duplicateApp},
 		{Method: "PUT", Path: appPath + "/security", Access: accessPerm, Perm: authz.AppSecurity, Project: "projectID", Handler: s.updateAppSecurity},
 		{Method: "GET", Path: envPath + "/network-targets", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.networkTargets},
 		{Method: "GET", Path: envPath + "/label-suggestions", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.labelSuggestions},
@@ -178,8 +179,12 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: appPath + "/repo", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateRepo},
 		{Method: "POST", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.startBuild},
 		{Method: "GET", Path: appPath + "/logs", Access: accessPerm, Perm: authz.AppLogs, Project: "projectID", Handler: s.appLogs},
+		{Method: "POST", Path: appPath + "/rollout/promote", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.promoteRollout},
+		{Method: "POST", Path: appPath + "/rollout/abort", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.abortRollout},
 		{Method: "POST", Path: appPath + "/rollback", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.rollback},
 		{Method: "POST", Path: appPath + "/restart", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.restartApp},
+		{Method: "POST", Path: appPath + "/stop", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.stopApp},
+		{Method: "POST", Path: appPath + "/start", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.startApp},
 		{Method: "GET", Path: appPath + "/domains", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDomains},
 		{Method: "POST", Path: appPath + "/domains", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", Handler: s.addDomain},
 		{Method: "POST", Path: appPath + "/domains/{domainID}/verify", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", Handler: s.verifyDomain},
@@ -204,6 +209,7 @@ func (s *Server) Routes() []Route {
 func (s *Server) Run(ctx context.Context) {
 	go s.CleanSessions(ctx)
 	go s.RunBuilds(ctx)
+	go s.RunRollouts(ctx)
 	s.hub.listen(ctx, s.pool)
 	close(s.done)
 }

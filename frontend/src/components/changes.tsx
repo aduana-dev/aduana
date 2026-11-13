@@ -41,9 +41,10 @@ export function countChanges(c: Changes | undefined): { total: number; byApp: Re
   return { total, byApp }
 }
 
-// discardable tells whether an app has changes of its own, which Discard can undo.
+// discardable tells whether an app has changes of its own, which Discard can undo. A new
+// app is one change as a whole: discarding it removes the app, which never ran.
 function discardable(a: AppChanges) {
-  return !a.new && a.items.some((i) => i.kind !== "platform")
+  return a.new || a.items.some((i) => i.kind !== "platform")
 }
 
 function plural(n: number, word: string) {
@@ -126,7 +127,14 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
   }, [canDeploy, total, requested, deploy])
 
   // The bar outlives the last change for a moment, so the outcome shows where the action happened.
-  if ((total === 0 && !status) || hidden) return null
+  const visible = !((total === 0 && !status) || hidden)
+  // Toasts also show at the top center; while the bar is there they move below it (index.css).
+  useEffect(() => {
+    if (!visible) return
+    document.documentElement.dataset.changesBar = ""
+    return () => { delete document.documentElement.dataset.changesBar }
+  }, [visible])
+  if (!visible) return null
   const hasNew = changes?.apps.some((a) => a.new)
   // Rendered into the body and above the app panel (z-50), so it stays reachable while an app is open.
   return createPortal(

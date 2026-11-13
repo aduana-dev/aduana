@@ -392,12 +392,27 @@ func (s *Server) recordStatus(ctx context.Context, cluster store.Cluster, update
 		if err != nil {
 			return err
 		}
+		// A blue/green app reports each slot; only the one that serves is the app's status.
+		own, otherChanged, err := s.recordSlotStatus(ctx, cluster, id, wl, instances)
+		if err != nil {
+			return err
+		}
+		if otherChanged {
+			env, err := s.q.EnvironmentOfApp(ctx, id)
+			if err != nil {
+				return err
+			}
+			changed[env] = true
+		}
+		if !own {
+			continue
+		}
 		n, err := s.q.UpsertWorkloadStatus(ctx, store.UpsertWorkloadStatusParams{
 			AppID: id, ClusterID: cluster.ID, Desired: wl.Desired, Ready: wl.Ready, Updated: wl.Updated, Restarts: wl.Restarts,
 			Phase: truncate(wl.Phase, 32), Reason: truncate(wl.Reason, 128), Message: truncate(wl.Message, 1000),
 			CpuMillicores: wl.CpuMillicores, MemoryBytes: wl.MemoryBytes,
 			CpuRequestMillicores: wl.CpuRequestMillicores, MemoryLimitBytes: wl.MemoryLimitBytes,
-			Instances: instances,
+			Instances: instances, Revision: wl.Revision,
 		})
 		if err != nil {
 			return err

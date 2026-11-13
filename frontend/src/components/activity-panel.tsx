@@ -1,8 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import {
-  Box, Braces, Check, ChevronRight, CircleX, FolderPlus, GitBranch, Globe, Hammer, History, LoaderCircle, Network, Pencil, Plus, Rocket,
-  RotateCcw, Settings2, Shield, Trash2, Undo2, X, type LucideIcon,
-} from "lucide-react"
+import { Box, Braces, Check, ChevronRight, CircleX, FolderPlus, GitBranch, Globe, Hammer, History, LoaderCircle, Network, Pencil, Plus, Power, Rocket, RotateCcw, Settings2, Shield, Trash2, Undo2, X, type LucideIcon } from "lucide-react"
 
 import { ItemIcon, Value, opStyle, type AppChanges } from "@/components/changes"
 import { Button } from "@/components/ui/button"
@@ -25,7 +22,8 @@ export interface ActivityEvent {
   environmentId: string | null
   environmentName: string
   failed: boolean
-  details: { apps?: string[]; app?: string; name?: string; toRevision?: number; host?: string; summary?: string; commit?: string }
+  details: { apps?: string[]; app?: string; name?: string; toRevision?: number; host?: string; summary?: string; commit?: string
+    revision?: number; abortedRevision?: number; stopped?: number; step?: string }
 }
 
 type Page = { events: ActivityEvent[]; next: number | null }
@@ -63,8 +61,16 @@ function describe(e: ActivityEvent): { text: string; icon: LucideIcon } {
     case "app.repo.update": return { text: "Changed the repository settings", icon: GitBranch }
     case "app.deploy": return { text: "Deployed", icon: Rocket }
     case "app.restart": return { text: "Restarted", icon: RotateCcw }
+    case "app.stop": return { text: "Shut down", icon: Power }
+    case "app.start": return { text: "Started", icon: Power }
     case "app.rollback": return { text: d.toRevision ? `Rolled back to revision ${d.toRevision}` : "Rolled back", icon: Undo2 }
     case "app.discard": return { text: "Discarded changes", icon: Undo2 }
+    case "app.rollout_promote": return { text: d.revision ? `Promoted revision ${d.revision}` : "Promoted the new revision", icon: Rocket }
+    case "app.rollout_abort": return { text: d.abortedRevision ? `Aborted revision ${d.abortedRevision}` : "Aborted the new revision", icon: X }
+    case "app.rollout_ready": return { text: d.revision ? `Revision ${d.revision} is ready to promote` : "New revision is ready to promote", icon: Check }
+    case "app.rollout_failed": return { text: d.revision ? `Revision ${d.revision} isn't healthy` : "New revision isn't healthy", icon: X }
+    case "app.rollout_settle": return { text: d.stopped ? `Stopped revision ${d.stopped}` : "Stopped the previous revision", icon: Check }
+    case "app.rollout_complete": return { text: d.step ? `${d.step[0].toUpperCase()}${d.step.slice(1)}` : "Finished moving slots", icon: Check }
     case "build.queue": return { text: d.commit ? `Started a build of ${d.commit.slice(0, 7)}` : "Started a build", icon: Hammer }
     case "domain.add": return { text: `Added ${d.host ?? "a domain"}`, icon: Globe }
     case "domain.verify": return { text: `Verified ${d.host ?? "a domain"}`, icon: Globe }

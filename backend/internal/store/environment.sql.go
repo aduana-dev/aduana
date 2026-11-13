@@ -12,7 +12,7 @@ import (
 )
 
 const environmentApps = `-- name: EnvironmentApps :many
-SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at FROM apps WHERE environment_id = $1 ORDER BY name
+SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at, stopped_at FROM apps WHERE environment_id = $1 ORDER BY name
 `
 
 func (q *Queries) EnvironmentApps(ctx context.Context, environmentID uuid.UUID) ([]App, error) {
@@ -34,6 +34,7 @@ func (q *Queries) EnvironmentApps(ctx context.Context, environmentID uuid.UUID) 
 			&i.UpdatedAt,
 			&i.CreatedBy,
 			&i.RestartedAt,
+			&i.StoppedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -46,7 +47,7 @@ func (q *Queries) EnvironmentApps(ctx context.Context, environmentID uuid.UUID) 
 }
 
 const environmentAppsForUpdate = `-- name: EnvironmentAppsForUpdate :many
-SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at FROM apps WHERE environment_id = $1 ORDER BY name FOR UPDATE
+SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at, stopped_at FROM apps WHERE environment_id = $1 ORDER BY name FOR UPDATE
 `
 
 func (q *Queries) EnvironmentAppsForUpdate(ctx context.Context, environmentID uuid.UUID) ([]App, error) {
@@ -68,6 +69,7 @@ func (q *Queries) EnvironmentAppsForUpdate(ctx context.Context, environmentID uu
 			&i.UpdatedAt,
 			&i.CreatedBy,
 			&i.RestartedAt,
+			&i.StoppedAt,
 		); err != nil {
 			return nil, err
 		}

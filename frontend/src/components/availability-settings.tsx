@@ -33,7 +33,7 @@ export function AvailabilitySettings({ spec, setSpec, canWrite, status, deployed
 }
 
 // Group is one titled setting inside the section, with an optional switch beside its title.
-function Group({ title, description, action, children }: {
+export function Group({ title, description, action, children }: {
   title: string; description: string; action?: ReactNode; children: ReactNode
 }) {
   return (

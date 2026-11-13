@@ -68,6 +68,9 @@ func fingerprintOf(ctx context.Context, q *store.Queries, envID uuid.UUID, apps 
 
 // shipApp deploys one app's latest revision. Callers hold the Environment lock.
 func (s *Server) shipApp(ctx context.Context, q *store.Queries, env store.Environment, app store.App, by *uuid.UUID, message string) (store.Bundle, error) {
+	if err := prepareRollout(ctx, q, app, app.LatestRevision); err != nil {
+		return store.Bundle{}, err
+	}
 	if err := q.SetDeployedRevision(ctx, store.SetDeployedRevisionParams{ID: app.ID, DeployedRevision: &app.LatestRevision}); err != nil {
 		return store.Bundle{}, err
 	}
@@ -124,6 +127,9 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 	names := []string{}
 	for _, a := range apps {
 		if a.DeployedRevision == nil || *a.DeployedRevision != a.LatestRevision {
+			if err := prepareRollout(ctx, q, a, a.LatestRevision); err != nil {
+				return none, err
+			}
 			if err := q.SetDeployedRevision(ctx, store.SetDeployedRevisionParams{ID: a.ID, DeployedRevision: &a.LatestRevision}); err != nil {
 				return none, err
 			}

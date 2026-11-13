@@ -161,3 +161,8 @@
     background: var(--color-blue-500);
   }
 }
+
+/* Toasts share the top center with the floating Apply bar, so they move below it while it shows. */
+html[data-changes-bar] .tst-viewport {
+  --tst-pad: 64px;
+}

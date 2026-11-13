@@ -79,6 +79,8 @@ type AppSpec struct {
 	Network NetworkSpec `json:"network"`
 	// Availability is how many instances planned maintenance may stop at once.
 	Availability AvailabilitySpec `json:"availability"`
+	// Deploy is how a new revision replaces the running one.
+	Deploy DeploySpec `json:"deploy"`
 }
 
 // Resources is what each instance gets. CPU is a request with no limit; memory is both
@@ -265,6 +267,7 @@ func (s *AppSpec) Normalize() {
 	s.Security.normalize()
 	s.Network.normalize()
 	s.Availability.normalize()
+	s.Deploy.normalize()
 }
 
 // Validate checks a normalized spec. domains are the base domains of the app's cluster.
@@ -302,6 +305,9 @@ func (s *AppSpec) Validate(domains []string) error {
 		return err
 	}
 	if err := s.Availability.validate(s.Instances); err != nil {
+		return err
+	}
+	if err := s.Deploy.validate(s); err != nil {
 		return err
 	}
 	if !slices.Contains(CPUSteps, s.Resources.CPU) {

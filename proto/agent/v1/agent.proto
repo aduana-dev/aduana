@@ -152,6 +152,11 @@ message WorkloadStatus {
   int64 memory_limit_bytes = 12;
   // One entry per pod, so people can tell which instance is starting, failing or old.
   repeated Instance instances = 13;
+  // The blue/green slot of the Deployment, or empty for the Deployment named after the app.
+  // Agents before 0.3.0 leave it empty.
+  string slot = 14;
+  // The revision a blue/green workload's Deployment is labelled with; 0 without one.
+  int32 revision = 15;
 }
 
 // Instance is one pod of an app.

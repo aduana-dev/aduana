@@ -55,6 +55,7 @@ var settingFields = []settingField{
 	{"resources", "Resources", func(s render.AppSpec) any { return s.Resources.Summary() }},
 	{"instances", "Instances", func(s render.AppSpec) any { return s.Instances.Summary() }},
 	{"availability", "Availability during maintenance", func(s render.AppSpec) any { return s.Availability.Summary(s.Instances) }},
+	{"deploy", "Deployment strategy", func(s render.AppSpec) any { return s.Deploy.Summary() }},
 	{"health", "Health check", func(s render.AppSpec) any { return s.Health.Summary() }},
 	{"routes", "Routes", func(s render.AppSpec) any { return routeList(s.Routes) }},
 	{"security", "Security", func(s render.AppSpec) any { return securityList(s.Security) }},
@@ -245,13 +246,29 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 	var removed []uuid.UUID
 	ev := audit.Event{Action: "app.discard", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID,
 		Changes: map[string]any{"keys": req.Keys}}
-	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		locked, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: app.ID, EnvironmentID: env.ID})
 		if err != nil {
 			return err
 		}
 		if locked.DeployedRevision == nil {
-			return conflict(locked.Name + " hasn't been deployed yet, so there's nothing to go back to. Delete the app instead")
+			// Never deployed, so the app itself is the change: discarding it removes the app.
+			// Nothing runs in the cluster yet, so there's no bundle to send.
+			if len(req.Keys) > 0 {
+				return conflict(locked.Name + " hasn't been deployed yet. Discard the whole app, or change its settings")
+			}
+			if err := checkNotReferenced(ctx, q, env.ID, locked); err != nil {
+				return err
+			}
+			rows, err := q.ListAppSecrets(ctx, app.ID)
+			if err != nil {
+				return err
+			}
+			for _, sec := range rows {
+				removed = append(removed, sec.ID)
+			}
+			ev.Changes = map[string]any{"app": locked.Name, "removedApp": true}
+			return q.DeleteApp(ctx, app.ID)
 		}
 		if *locked.DeployedRevision == locked.LatestRevision {
 			return conflict("there are no changes to discard")
@@ -397,6 +414,8 @@ func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
 		spec.Instances = from.Instances
 	case "availability":
 		spec.Availability = from.Availability
+	case "deploy":
+		spec.Deploy = from.Deploy
 	case "health":
 		spec.Health = from.Health
 	case "routes":

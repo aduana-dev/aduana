@@ -18,3 +18,7 @@ export const dotLabel: Record<DotState, string> = {
 
 // Ordering for a row of dots: up-to-date first, then what's changing, then what's leaving.
 export const dotOrder: Record<DotState, number> = { ready: 0, updating: 1, failed: 2, old: 3, terminating: 4, idle: 5, gone: 6 }
+
+// Blue/green slots: the name people read and the colour that marks each one.
+export const slotName = (slot: string) => (slot === "blue" ? "Blue" : "Green")
+export const slotDot: Record<string, string> = { blue: "bg-blue-500", green: "bg-emerald-500" }

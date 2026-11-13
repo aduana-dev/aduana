@@ -1335,7 +1335,12 @@ type WorkloadStatus struct {
 	CpuRequestMillicores int64 `protobuf:"varint,11,opt,name=cpu_request_millicores,json=cpuRequestMillicores,proto3" json:"cpu_request_millicores,omitempty"`
 	MemoryLimitBytes     int64 `protobuf:"varint,12,opt,name=memory_limit_bytes,json=memoryLimitBytes,proto3" json:"memory_limit_bytes,omitempty"`
 	// One entry per pod, so people can tell which instance is starting, failing or old.
-	Instances     []*Instance `protobuf:"bytes,13,rep,name=instances,proto3" json:"instances,omitempty"`
+	Instances []*Instance `protobuf:"bytes,13,rep,name=instances,proto3" json:"instances,omitempty"`
+	// The blue/green slot of the Deployment, or empty for the Deployment named after the app.
+	// Agents before 0.3.0 leave it empty.
+	Slot string `protobuf:"bytes,14,opt,name=slot,proto3" json:"slot,omitempty"`
+	// The revision a blue/green workload's Deployment is labelled with; 0 without one.
+	Revision      int32 `protobuf:"varint,15,opt,name=revision,proto3" json:"revision,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1459,6 +1464,20 @@ func (x *WorkloadStatus) GetInstances() []*Instance {
 		return x.Instances
 	}
 	return nil
+}
+
+func (x *WorkloadStatus) GetSlot() string {
+	if x != nil {
+		return x.Slot
+	}
+	return ""
+}
+
+func (x *WorkloadStatus) GetRevision() int32 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
 }
 
 // Instance is one pod of an app.
@@ -2322,7 +2341,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x18\n" +
 	"\amessage\x18\x04 \x01(\tR\amessage\"M\n" +
 	"\fStatusUpdate\x12=\n" +
-	"\tworkloads\x18\x01 \x03(\v2\x1f.aduana.agent.v1.WorkloadStatusR\tworkloads\"\xea\x03\n" +
+	"\tworkloads\x18\x01 \x03(\v2\x1f.aduana.agent.v1.WorkloadStatusR\tworkloads\"\x9a\x04\n" +
 	"\x0eWorkloadStatus\x12\x15\n" +
 	"\x06app_id\x18\x01 \x01(\tR\x05appId\x12\x18\n" +
 	"\adesired\x18\x02 \x01(\x05R\adesired\x12\x14\n" +
@@ -2337,7 +2356,9 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	" \x01(\x03H\x01R\vmemoryBytes\x88\x01\x01\x124\n" +
 	"\x16cpu_request_millicores\x18\v \x01(\x03R\x14cpuRequestMillicores\x12,\n" +
 	"\x12memory_limit_bytes\x18\f \x01(\x03R\x10memoryLimitBytes\x127\n" +
-	"\tinstances\x18\r \x03(\v2\x19.aduana.agent.v1.InstanceR\tinstancesB\x11\n" +
+	"\tinstances\x18\r \x03(\v2\x19.aduana.agent.v1.InstanceR\tinstances\x12\x12\n" +
+	"\x04slot\x18\x0e \x01(\tR\x04slot\x12\x1a\n" +
+	"\brevision\x18\x0f \x01(\x05R\brevisionB\x11\n" +
 	"\x0f_cpu_millicoresB\x0f\n" +
 	"\r_memory_bytes\"\x9e\x01\n" +
 	"\bInstance\x12\x12\n" +

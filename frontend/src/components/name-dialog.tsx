@@ -60,20 +60,26 @@ export function NameDialog({
   )
 }
 
+// ConfirmDialog asks before something destructive. It opens from its trigger, or from the
+// parent when open and onOpenChange are given.
 export function ConfirmDialog({
-  trigger, title, description, confirmLabel, onConfirm,
+  trigger, title, description, confirmLabel, onConfirm, open: controlled, onOpenChange,
 }: {
-  trigger: ReactNode
+  trigger?: ReactNode
   title: string
   description: string
   confirmLabel: string
   onConfirm: () => Promise<unknown>
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }) {
-  const [open, setOpen] = useState(false)
+  const [own, setOwn] = useState(false)
+  const open = controlled ?? own
+  const setOpen = (v: boolean) => { setOwn(v); onOpenChange?.(v) }
   const run = useMutation({ mutationFn: onConfirm, onSuccess: () => setOpen(false) })
   return (
     <Dialog open={open} onOpenChange={(v) => { setOpen(v); run.reset() }}>
-      <DialogTrigger asChild>{trigger}</DialogTrigger>
+      {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>

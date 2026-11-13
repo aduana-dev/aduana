@@ -250,6 +250,34 @@ export interface AppSpec {
   security?: SecuritySpec
   network?: NetworkSpec
   availability?: Availability
+  deploy?: DeploySpec
+}
+
+// DeploySpec is how a new revision replaces the running one.
+export type DeployStrategy = "rolling" | "recreate" | "blueGreen"
+export type PreviewMode = "none" | "header" | "subdomain"
+export interface DeploySpec {
+  strategy?: DeployStrategy // Unset is rolling
+  // Rolling: how far an update may go above, and below, the number of instances: "1" or "25%".
+  rolling?: { maxSurge?: string; maxUnavailable?: string }
+  blueGreen?: {
+    autoPromote?: boolean // Move traffic as soon as the new revision is healthy
+    scaleDownDelaySeconds?: number // Keep the previous revision running for an instant rollback
+    preview?: { mode?: PreviewMode; headerName?: string; headerValue?: string; suffix?: string }
+  }
+}
+
+export const defaultSurge = "25%"
+export const defaultUnavailable = "25%"
+export const defaultBlueGreenDelay = 300
+export const defaultPreviewHeader = "X-Aduana-Preview"
+export const defaultPreviewValue = "true"
+export const defaultPreviewSuffix = "preview"
+
+// previewHost adds the suffix to a host's first label: a.example.com is a-preview.example.com.
+export function previewHost(host: string, suffix: string) {
+  const dot = host.indexOf(".")
+  return dot < 0 ? `${host}-${suffix}` : `${host.slice(0, dot)}-${suffix}${host.slice(dot)}`
 }
 
 // Instances is how many copies run. With autoscale on, between min and max following CPU
@@ -436,8 +464,27 @@ export interface App {
   } | null
   deployStatus: "" | "pending" | "applied" | "failed"
   deployError: string
+  // rollout is set while the app runs on blue/green slots.
+  rollout: Rollout | null
+  // stoppedAt is when someone shut the app down: it runs no instances until started again.
+  stoppedAt: string | null
   fromRepo?: boolean
   source?: { url: string; branch: string; dockerfile: string }
+}
+
+// Rollout is where a blue/green app is. The active slot serves; the other runs the
+// candidate before promotion, or the previous revision for a while after it.
+export interface Rollout {
+  phase: "entering" | "idle" | "deploying" | "ready" | "failed" | "promoted" | "leaving"
+  activeSlot: "blue" | "green"
+  liveRevision: number
+  candidateRevision: number | null
+  previousRevision: number | null
+  phaseSince: string
+  scaleDownAt: string | null
+  message: string
+  // Status of the slot that doesn't serve.
+  other: { ready: number; updated: number; desired: number; phase: "healthy" | "progressing" | "degraded"; message: string; instances: Instance[] } | null
 }
 
 export interface SecretInfo {

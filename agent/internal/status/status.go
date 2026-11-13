@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,11 @@ import (
 const (
 	labelManaged = "aduana.io/managed"
 	labelAppID   = "aduana.io/app-id"
+	// labelSlot is the blue/green slot of a Deployment and its pods. An app on blue/green
+	// runs a Deployment per slot, each reported on its own.
+	labelSlot = "aduana.io/slot"
+	// labelRevision says which revision a blue/green Deployment runs.
+	labelRevision = "aduana.io/revision"
 	// The Deployment and the ReplicaSet for its current template share this revision.
 	annotationRevision = "deployment.kubernetes.io/revision"
 	flushEvery         = 2 * time.Second
@@ -144,16 +150,16 @@ func (w *Watcher) markSent(batch []*agentv1.WorkloadStatus) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, s := range batch {
-		w.sent[s.AppId] = s
+		w.sent[workloadKey(s.AppId, s.Slot)] = s
 	}
 }
 
 func (w *Watcher) changes() []*agentv1.WorkloadStatus {
-	byApp := map[string][]*corev1.Pod{}
+	byWorkload := map[string][]*corev1.Pod{}
 	for _, item := range w.pods.List() {
 		p := item.(*corev1.Pod)
-		id := p.Labels[labelAppID]
-		byApp[id] = append(byApp[id], p)
+		key := workloadKey(p.Labels[labelAppID], p.Labels[labelSlot])
+		byWorkload[key] = append(byWorkload[key], p)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -164,16 +170,26 @@ func (w *Watcher) changes() []*agentv1.WorkloadStatus {
 		if id == "" {
 			continue
 		}
-		s := Summarize(d, byApp[id])
-		s.Instances = Instances(byApp[id], w.currentHash(d))
+		key := workloadKey(id, d.Labels[labelSlot])
+		pods := byWorkload[key]
+		s := Summarize(d, pods)
+		s.Instances = Instances(pods, w.currentHash(d))
 		if w.usage != nil {
-			addUsage(s, byApp[id], w.usage)
+			addUsage(s, pods, w.usage)
 		}
-		if last, ok := w.sent[id]; !ok || !proto.Equal(last, s) {
+		if last, ok := w.sent[key]; !ok || !proto.Equal(last, s) {
 			out = append(out, s)
 		}
 	}
 	return out
+}
+
+// workloadKey identifies one Deployment of an app: the app, and its slot if it has one.
+func workloadKey(appID, slot string) string {
+	if slot == "" {
+		return appID
+	}
+	return appID + "/" + slot
 }
 
 // currentHash is the pod-template-hash of the Deployment's newest ReplicaSet, which pods
@@ -278,7 +294,7 @@ var degraded = map[string]bool{
 // Summarize reduces a Deployment and its pods to one status.
 func Summarize(d *appsv1.Deployment, pods []*corev1.Pod) *agentv1.WorkloadStatus {
 	s := &agentv1.WorkloadStatus{
-		AppId: d.Labels[labelAppID], Ready: d.Status.ReadyReplicas, Updated: d.Status.UpdatedReplicas, Desired: 1,
+		AppId: d.Labels[labelAppID], Slot: d.Labels[labelSlot], Revision: revisionOf(d), Ready: d.Status.ReadyReplicas, Updated: d.Status.UpdatedReplicas, Desired: 1,
 	}
 	if d.Spec.Replicas != nil {
 		s.Desired = *d.Spec.Replicas
@@ -313,4 +329,12 @@ func Summarize(d *appsv1.Deployment, pods []*corev1.Pod) *agentv1.WorkloadStatus
 		s.Phase = "progressing"
 	}
 	return s
+}
+
+func revisionOf(d *appsv1.Deployment) int32 {
+	n, err := strconv.ParseInt(d.Labels[labelRevision], 10, 32)
+	if err != nil {
+		return 0
+	}
+	return int32(n)
 }

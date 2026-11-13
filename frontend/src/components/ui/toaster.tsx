@@ -22,7 +22,8 @@ function useHtmlTheme() {
   return dark ? "dark" : "light"
 }
 
-// Bottom-right keeps toasts clear of the floating Apply bar at the top of the canvas.
+// Every notification shows at the top center. While the floating Apply bar is there, toasts
+// sit just below it instead of on top of it (see index.css).
 export function Toaster() {
-  return <Ding position="bottom-right" theme={useHtmlTheme()} />
+  return <Ding position="top-center" theme={useHtmlTheme()} />
 }

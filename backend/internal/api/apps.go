@@ -191,27 +191,22 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 		return store.Bundle{}, err
 	}
 	apps := make([]render.App, 0, len(rows))
+	deployed := map[string]int32{}
 	for _, row := range rows {
-		var spec render.AppSpec
-		if err := json.Unmarshal(row.Spec, &spec); err != nil {
+		w, err := workloadFrom(row.Spec, row.Secrets, row.ResolvedImage)
+		if err != nil {
 			return store.Bundle{}, err
 		}
-		spec.Normalize() // Revisions saved before a setting existed get its default
-		var secrets []revisionSecret
-		if err := json.Unmarshal(row.Secrets, &secrets); err != nil {
-			return store.Bundle{}, err
-		}
-		a := render.App{ID: row.ID.String(), Name: row.Name, Spec: spec, Image: spec.Image}
-		if row.ResolvedImage != nil {
-			a.Image = *row.ResolvedImage
-		}
+		a := render.App{ID: row.ID.String(), Name: row.Name, Spec: w.Spec, Image: w.Image, Secrets: w.Secrets}
 		if row.RestartedAt != nil {
 			a.RestartedAt = row.RestartedAt.UTC().Format(time.RFC3339)
 		}
-		for _, sec := range secrets {
-			a.Secrets = append(a.Secrets, render.Secret{ID: sec.ID, Name: sec.Name, Version: sec.Version})
-		}
+		a.Stopped = row.StoppedAt != nil
+		deployed[a.ID] = row.Number
 		apps = append(apps, a)
+	}
+	if err := applyRollouts(ctx, q, env.ID, apps, deployed); err != nil {
+		return store.Bundle{}, err
 	}
 	repoApps, err := q.EnvironmentRepoApps(ctx, env.ID)
 	if err != nil {
@@ -330,6 +325,10 @@ type appView struct {
 	Status           *appStatus      `json:"status"`
 	DeployStatus     string          `json:"deployStatus"`
 	DeployError      string          `json:"deployError"`
+	// Rollout is set for an app on blue/green slots.
+	Rollout *rolloutView `json:"rollout"`
+	// StoppedAt is when someone shut the app down; nil while it runs.
+	StoppedAt *time.Time `json:"stoppedAt"`
 }
 
 // plainStatus rewrites Kubernetes reasons, because developers shouldn't need to know them.
@@ -364,10 +363,19 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	rollouts, err := s.q.EnvironmentRollouts(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	rolloutOf := map[uuid.UUID]store.AppRollout{}
+	for _, ro := range rollouts {
+		rolloutOf[ro.AppID] = ro
+	}
 	out := make([]appView, len(rows))
 	for i, a := range rows {
 		v := appView{ID: a.ID, Name: a.Name, LatestRevision: a.LatestRevision, DeployedRevision: a.DeployedRevision,
-			Spec: normalizedSpec(a.Spec), DeployStatus: a.DeployStatus, DeployError: a.DeployError}
+			Spec: normalizedSpec(a.Spec), DeployStatus: a.DeployStatus, DeployError: a.DeployError, StoppedAt: a.StoppedAt}
 		if a.Phase != nil {
 			v.Status = &appStatus{Ready: *a.Ready, Updated: deref(a.Updated), Desired: *a.Desired, Phase: *a.Phase, Message: plainStatus(*a.Reason, *a.Message),
 				Instances: instanceViews(a.Instances)}
@@ -375,6 +383,9 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 				v.Status.Usage = &appUsage{CPUMillicores: *a.CpuMillicores, MemoryBytes: *a.MemoryBytes,
 					CPURequested: deref(a.CpuRequestMillicores), MemoryLimitBytes: deref(a.MemoryLimitBytes)}
 			}
+		}
+		if ro, ok := rolloutOf[a.ID]; ok {
+			v.Rollout = viewRollout(ro)
 		}
 		out[i] = v
 	}
@@ -440,7 +451,16 @@ func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Envi
 	if err := spec.Validate(domains); err != nil {
 		return badRequest(err.Error())
 	}
-	return checkRouteCollisions(ctx, q, env.ClusterID, appID, spec.Routes)
+	if spec.Deploy.IsBlueGreen() {
+		cluster, err := q.GetCluster(ctx, env.ClusterID)
+		if err != nil {
+			return err
+		}
+		if !agentSupportsSlots(cluster.AgentVersion) {
+			return badRequest(fmt.Sprintf("blue/green needs the cluster agent at version %s or later. Ask an admin to upgrade %s", minSlotAgent, cluster.Name))
+		}
+	}
+	return checkRouteCollisions(ctx, q, env.ClusterID, appID, spec.ClaimedRoutes())
 }
 
 // newRevision stores an immutable spec and pins the app's secret versions alongside it.
@@ -854,7 +874,7 @@ func checkRouteCollisions(ctx context.Context, q *store.Queries, clusterID, appI
 			return err
 		}
 		spec.Normalize()
-		for _, r := range spec.Routes {
+		for _, r := range spec.ClaimedRoutes() {
 			taken[r.Key()] = o
 		}
 	}

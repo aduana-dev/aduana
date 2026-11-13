@@ -1,16 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, LoaderCircle, Lock, Network, Package, Plus, RefreshCw, RotateCcw, ScrollText, Search, Server, ShieldCheck, Trash2, TriangleAlert, X } from "lucide-react"
+import { ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, LoaderCircle, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, ScrollText, Search, Server, ShieldCheck, Trash2, TriangleAlert, X } from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
 import { AvailabilitySettings } from "@/components/availability-settings"
+import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
 import { SecurityTab } from "@/components/security-tab"
 import { VariablesTab } from "@/components/variables-tab"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { ConfirmDialog } from "@/components/name-dialog"
 import { InstanceDot } from "@/components/instance-dot"
-import { dotLabel, dotOrder, dotState, type DotState } from "@/lib/instances"
+import { dotLabel, dotOrder, dotState, slotDot, slotName, type DotState } from "@/lib/instances"
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -26,7 +27,7 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTi
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
 import { Slider } from "@/components/ui/slider"
-import { api, type App, type AppPort, type AppSpec, type Build, type Deployment, type Environment, type HealthSpec, type Instance, type Me, type Route, routeURL, cpuLabel, cpuSteps, defaultResources, defaultScaleDownDelay, defaultTargetCpu, maxInstances, memoryLabel, memorySteps } from "@/lib/api"
+import { api, type App, type AppPort, type AppSpec, type Build, type Deployment, type Environment, type HealthSpec, type Instance, type Me, type Route, routeURL, cpuLabel, cpuSteps, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, defaultResources, defaultScaleDownDelay, defaultSurge, defaultTargetCpu, defaultUnavailable, maxInstances, memoryLabel, memorySteps, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
@@ -42,6 +43,8 @@ interface Props {
   policyFocus?: PolicyFocus // Rules to scroll to and highlight, from a canvas click
   tab?: string // Kept by the parent, so a new revision doesn't jump back to Settings
   onTabChange?: (tab: string) => void
+  openLogs?: boolean // The parent asks to open the logs, such as from the canvas menu
+  onLogsOpened?: () => void // The request was handled, so it isn't repeated
 }
 
 // splitCommand reads a command line the way a shell would split words, honouring single
@@ -342,9 +345,9 @@ function SettingItem({ title, description, htmlFor, children }: { title: string;
 
 // SettingsTab lays the settings out as a timeline of sections, with a filter and a
 // side navigation that follows the section being read.
-function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, routes, internal, availability, danger, focus }: {
+function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, routes, internal, availability, deployment, danger, focus }: {
   spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean; source?: App["source"]
-  repoSettings?: ReactNode; routes?: ReactNode; internal?: ReactNode; availability?: ReactNode; danger?: ReactNode
+  repoSettings?: ReactNode; routes?: ReactNode; internal?: ReactNode; availability?: ReactNode; deployment?: ReactNode; danger?: ReactNode
   focus?: { id: string; nonce: number } // A section to scroll to, such as Networking from "View routes"
 }) {
   const [filter, setFilter] = useState("")
@@ -407,6 +410,11 @@ function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, routes, in
       id: "availability", title: "Availability", icon: ShieldCheck,
       keywords: "instances replicas scale scaling autoscale autoscaling hpa cpu memory usage maintenance disruption budget pdb drain upgrade",
       content: availability,
+    },
+    {
+      id: "deployment", title: "Deployment", icon: Rocket,
+      keywords: "strategy rolling update recreate blue green bluegreen preview promote rollout surge unavailable",
+      content: deployment,
     },
   ]
   if (danger) sections.push({ id: "danger", title: "Danger", icon: TriangleAlert, keywords: "delete remove", danger: true, content: danger })
@@ -832,13 +840,15 @@ function LogRow({ line, open, onToggle, query, color }: { line: LogLine; open: b
 
 // InstancePicker filters logs by instance. Each one shows its live state, and typing
 // narrows the list, for apps with many instances.
-function InstancePicker({ value, onChange, names, instances, colorOf }: {
+function InstancePicker({ value, onChange, names, instances, colorOf, slots, appName }: {
   value: string; onChange: (v: string) => void; names: string[]; instances: Instance[]; colorOf: (name: string) => string
+  slots: { slot: string; label: string }[]; appName: string
 }) {
+  const slotOf = value.startsWith("slot:") ? value.slice(5) : null
   const [open, setOpen] = useState(false)
   const byName = new Map(instances.map((i) => [i.name, i]))
   const stateOf = (name: string): DotState => { const i = byName.get(name); return i ? dotState(i) : "gone" }
-  const all = [...new Set([...instances.map((i) => i.name), ...names, ...(value === "all" ? [] : [value])])]
+  const all = [...new Set([...instances.map((i) => i.name), ...names, ...(value === "all" || slotOf ? [] : [value])])]
     .sort((a, b) => dotOrder[stateOf(a)] - dotOrder[stateOf(b)] || a.localeCompare(b))
   const live = all.filter((n) => byName.has(n)).length
   const pick = (v: string) => { onChange(v); setOpen(false) }
@@ -846,7 +856,12 @@ function InstancePicker({ value, onChange, names, instances, colorOf }: {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="outline" role="combobox" aria-expanded={open} aria-label="Instance" className="w-56 justify-between font-normal">
-          {value === "all" ? (
+          {slotOf ? (
+            <span className="flex min-w-0 items-center gap-2">
+              <span className={cn("size-2 shrink-0 rounded-full", slotDot[slotOf])} />
+              <span className="truncate">{slots.find((x) => x.slot === slotOf)?.label ?? slotName(slotOf)} ({all.filter((n) => inSlot(n, appName, slotOf)).length})</span>
+            </span>
+          ) : value === "all" ? (
             <span className="flex min-w-0 items-center gap-2">
               <span className="flex -space-x-0.5">
                 {all.slice(0, 4).map((n) => <InstanceDot key={n} state={stateOf(n)} className="ring-background rounded-full ring-1" />)}
@@ -872,6 +887,16 @@ function InstancePicker({ value, onChange, names, instances, colorOf }: {
                 All instances <span className="text-muted-foreground tabular-nums">({all.length})</span>
               </CommandItem>
             </CommandGroup>
+            {slots.length > 0 && (
+              <CommandGroup heading="Blue/Green slots">
+                {slots.map((x) => (
+                  <CommandItem key={x.slot} value={`slot ${x.label}`} data-checked={value === `slot:${x.slot}`} onSelect={() => pick(`slot:${x.slot}`)}>
+                    <span className={cn("size-2 shrink-0 rounded-full", slotDot[x.slot])} />
+                    {x.label} <span className="text-muted-foreground tabular-nums">({all.filter((n) => inSlot(n, appName, x.slot)).length})</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
             {all.length > 0 && (
               <CommandGroup heading="Instances">
                 {all.map((n) => {
@@ -899,11 +924,29 @@ function InstancePicker({ value, onChange, names, instances, colorOf }: {
   )
 }
 
-function LogsTab({ base, instances }: { base: string; instances: Instance[] }) {
+// logSlots are the blue/green slots running now, for filtering logs by slot.
+function logSlots(app: App): { slot: string; label: string }[] {
+  const r = app.rollout
+  if (!r || r.phase === "idle") return []
+  const other = r.activeSlot === "blue" ? "green" : "blue"
+  switch (r.phase) {
+    case "entering": return [{ slot: r.activeSlot, label: `${slotName(r.activeSlot)} (new)` }]
+    case "leaving": return [{ slot: r.activeSlot, label: `${slotName(r.activeSlot)} (previous)` }]
+    case "promoted": return [{ slot: r.activeSlot, label: `${slotName(r.activeSlot)} (live)` }, { slot: other, label: `${slotName(other)} (previous)` }]
+  }
+  return [{ slot: r.activeSlot, label: `${slotName(r.activeSlot)} (live)` }, { slot: other, label: `${slotName(other)} (new)` }]
+}
+
+// inSlot tells whether a pod belongs to a slot: the slot's Deployment, app-blue, names it.
+const inSlot = (instance: string, appName: string, slot: string) => instance.startsWith(`${appName}-${slot}-`)
+
+function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
+  base: string; instances: Instance[]; initial?: string; appName: string; slots?: { slot: string; label: string }[]
+}) {
   const [lines, setLines] = useState<LogLine[]>([])
   const [state, setState] = useState<"connecting" | "live" | "unavailable">("connecting")
   const [query, setQuery] = useState("")
-  const [replica, setReplica] = useState("all")
+  const [replica, setReplica] = useState(initial)
   const [hidden, setHidden] = useState<Set<Level | "other">>(new Set())
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
   const [follow, setFollow] = useState(true)
@@ -929,7 +972,10 @@ function LogsTab({ base, instances }: { base: string; instances: Instance[] }) {
   const q = query.trim().toLowerCase()
   const replicas = [...new Set(lines.map((l) => l.instance))].sort()
   const colorOf = (instance: string) => replicaColors[Math.max(0, replicas.indexOf(instance)) % replicaColors.length]
-  const byReplica = replica === "all" ? lines : lines.filter((l) => l.instance === replica)
+  const slotFilter = replica.startsWith("slot:") ? replica.slice(5) : null
+  const byReplica = replica === "all" ? lines
+    : slotFilter ? lines.filter((l) => inSlot(l.instance, appName, slotFilter))
+    : lines.filter((l) => l.instance === replica)
   const chips = [...levels, "other"] as const
   const counts = Object.fromEntries(chips.map((c) => [c, byReplica.filter((x) => (x.level ?? "other") === c).length])) as Record<(typeof chips)[number], number>
   const shown = byReplica.filter((l) => !hidden.has(l.level ?? "other") && (!q || l.raw.toLowerCase().includes(q)))
@@ -976,7 +1022,7 @@ function LogsTab({ base, instances }: { base: string; instances: Instance[] }) {
           <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
           <Input aria-label="Search logs" placeholder="Search messages and fields" className="pl-8" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
-        <InstancePicker value={replica} onChange={setReplica} names={replicas} instances={instances} colorOf={colorOf} />
+        <InstancePicker value={replica} onChange={setReplica} names={replicas} instances={instances} colorOf={colorOf} slots={slots} appName={appName} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {chips.map((l) => (
@@ -1091,8 +1137,9 @@ function Step({ state, label, detail }: { state: "done" | "running" | "failed" |
   )
 }
 
-function deployTone(d: Deployment, active: boolean): [Tone, string] {
+function deployTone(d: Deployment, active: boolean, incoming = false): [Tone, string] {
   if (active) return ["success", "Active"]
+  if (incoming && d.status === "applied") return ["progress", "Incoming"]
   if (d.status === "pending") return ["progress", "Deploying"]
   if (d.status === "failed") return ["danger", "Failed"]
   return ["muted", "Removed"]
@@ -1112,8 +1159,141 @@ function DeployMenu({ items }: { items: { label: string; icon: ReactNode; onSele
   )
 }
 
+
+// StoppedPanel says the app is shut down and offers to start it again.
+function StoppedPanel({ base, app, canDeploy, onChanged }: { base: string; app: App; canDeploy: boolean; onChanged: () => void }) {
+  const start = useMutation({
+    mutationFn: () => api.post(`${base}/start`),
+    onSuccess: () => { toast.success(`Starting ${app.name}`); onChanged() },
+    onError: (e) => toast.error(e.message),
+  })
+  return (
+    <div className="bg-muted/40 flex flex-wrap items-center gap-3 rounded-lg border p-4">
+      <Power className="text-muted-foreground size-4 shrink-0" />
+      <div className="grid min-w-0 flex-1 gap-1">
+        <span className="text-sm font-medium">{app.name} is shut down</span>
+        <span className="text-muted-foreground text-xs">
+          No instances run{app.stoppedAt ? ` since ${new Date(app.stoppedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : ""}. Deploys still apply its settings, at zero instances.
+        </span>
+      </div>
+      {canDeploy && <Button size="sm" disabled={start.isPending} onClick={() => start.mutate()}><Power />Start</Button>}
+    </div>
+  )
+}
+
+// RolloutPanel shows where a blue/green rollout is and offers to promote or abort it.
+function RolloutPanel({ base, app, canDeploy, onChanged, onViewLogs }: {
+  base: string; app: App; canDeploy: boolean; onChanged: () => void; onViewLogs?: (filter: string) => void
+}) {
+  const r = app.rollout!
+  const other = r.activeSlot === "blue" ? "green" : "blue"
+  const promote = useMutation({
+    mutationFn: () => api.post(`${base}/rollout/promote`),
+    onSuccess: () => { toast.success(`Moving traffic to ${slotName(other).toLowerCase()}`); onChanged() },
+    onError: (e) => toast.error(e.message),
+  })
+  const abort = useMutation({
+    mutationFn: () => api.post(`${base}/rollout/abort`),
+    onSuccess: () => { toast.success("Stopped the new revision"); onChanged() },
+    onError: (e) => toast.error(e.message),
+  })
+  const candidate = r.other
+  const waiting = r.phase === "deploying" || r.phase === "ready" || r.phase === "failed"
+  // The slot the incoming revision runs in: the new one before promotion, or the slot the
+  // app is moving onto.
+  const incoming = waiting ? other : r.phase === "entering" ? r.activeSlot : null
+  const preview = app.spec.deploy?.blueGreen?.preview
+  const route = app.spec.routes[0]
+
+  let tone: "running" | "done" | "failed" = "running"
+  let title: string
+  let detail: ReactNode = null
+  switch (r.phase) {
+    case "entering":
+      title = "Moving onto blue/green"
+      detail = `The current instances keep serving until the ${slotName(r.activeSlot).toLowerCase()} slot is healthy.`
+      break
+    case "leaving":
+      title = "Moving off blue/green"
+      detail = `${slotName(r.activeSlot)} keeps serving until the new instances are healthy.`
+      break
+    case "deploying":
+      title = `Starting revision ${r.candidateRevision} in ${slotName(other).toLowerCase()}`
+      detail = `Revision ${r.liveRevision} keeps serving from ${slotName(r.activeSlot).toLowerCase()}.`
+      break
+    case "ready":
+      tone = "done"
+      title = `Revision ${r.candidateRevision} is healthy and waiting to be promoted`
+      detail = `Revision ${r.liveRevision} still serves from ${slotName(r.activeSlot).toLowerCase()}. Promoting moves all traffic at once.`
+      break
+    case "failed":
+      tone = "failed"
+      title = `Revision ${r.candidateRevision} isn't healthy`
+      detail = r.message || "Its instances keep failing. Check its logs, deploy a fix, or abort."
+      break
+    default:
+      tone = "done"
+      title = `Revision ${r.liveRevision} serves from ${slotName(r.activeSlot).toLowerCase()}`
+      detail = r.scaleDownAt
+        ? `Revision ${r.previousRevision} keeps running until ${new Date(r.scaleDownAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, so rolling back to it is instant.`
+        : null
+  }
+
+  return (
+    <div className={cn("grid gap-3 rounded-lg border p-4",
+      tone === "failed" ? "border-destructive/40 bg-destructive/5" : tone === "done" ? "border-emerald-500/30 bg-emerald-500/[0.04]" : "border-amber-500/30 bg-amber-500/[0.04]")}>
+      <div className="flex flex-wrap items-start gap-3">
+        {tone === "failed" ? <CircleX className="text-destructive mt-0.5 size-4 shrink-0" />
+          : tone === "done" ? <CircleCheck className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          : <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-amber-500" />}
+        <div className="grid min-w-0 flex-1 gap-1">
+          <span className="text-sm font-medium">{title}</span>
+          {detail && <span className="text-muted-foreground text-xs leading-relaxed">{detail}</span>}
+        </div>
+        {((canDeploy && waiting) || (onViewLogs && incoming)) && (
+          <div className="flex shrink-0 gap-2">
+            {onViewLogs && incoming && (
+              <Button variant="outline" size="sm" onClick={() => onViewLogs(`slot:${incoming}`)}><ScrollText />View logs</Button>
+            )}
+            {canDeploy && waiting && <Button variant="outline" size="sm" disabled={abort.isPending} onClick={() => abort.mutate()}>Abort</Button>}
+            {canDeploy && r.phase === "ready" && <Button size="sm" disabled={promote.isPending} onClick={() => promote.mutate()}>Promote</Button>}
+          </div>
+        )}
+      </div>
+      {incoming && candidate && (
+        <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 pl-7 text-xs">
+          <span className="flex items-center gap-1.5">
+            <span className={cn("size-2 rounded-full", slotDot[incoming])} />
+            {slotName(incoming)}: {candidate.ready}/{candidate.desired} ready
+          </span>
+          <span className="flex items-center gap-1">
+            {candidate.instances.map((i) => (
+              <button key={i.name} type="button" title={`${i.name}${i.message ? `: ${i.message}` : ""}`} disabled={!onViewLogs}
+                onClick={() => onViewLogs?.(i.name)} className="rounded-full disabled:cursor-default">
+                <InstanceDot state={dotState(i)} />
+              </button>
+            ))}
+          </span>
+          {candidate.message && <span className="text-destructive">{candidate.message}</span>}
+        </div>
+      )}
+      {waiting && route && preview?.mode === "header" && (
+        <code className="bg-muted/50 ml-7 overflow-x-auto rounded px-2 py-1 font-mono text-xs">
+          curl -H '{preview.headerName || defaultPreviewHeader}: {preview.headerValue ?? defaultPreviewValue}' https://{routeURL(route)}
+        </code>
+      )}
+      {waiting && route && preview?.mode === "subdomain" && (
+        <a className="ml-7 font-mono text-xs underline-offset-4 hover:underline" target="_blank" rel="noopener noreferrer"
+          href={`https://${routeURL({ ...route, host: previewHost(route.host, preview.suffix || defaultPreviewSuffix) })}`}>
+          {routeURL({ ...route, host: previewHost(route.host, preview.suffix || defaultPreviewSuffix) })}
+        </a>
+      )}
+    </div>
+  )
+}
+
 function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes, canLogs }: {
-  base: string; app: App; canDeploy: boolean; onChanged: () => void; onViewLogs: () => void; onViewRoutes: () => void; canLogs: boolean
+  base: string; app: App; canDeploy: boolean; onChanged: () => void; onViewLogs: (filter?: string) => void; onViewRoutes: () => void; canLogs: boolean
 }) {
   const [stepsOpen, setStepsOpen] = useState(true)
   const [historyOpen, setHistoryOpen] = useState(true)
@@ -1136,20 +1316,30 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
   })
 
   const all = deployments.data ?? []
-  const active = all.find((d) => d.status === "applied" && d.appRevision === app.deployedRevision)
-  const inFlight = all.filter((d) => d.status === "pending" && (!active || d.createdAt > active.createdAt))
+  // On blue/green, the deployed revision may still be waiting for promotion: what serves
+  // is the rollout's live revision, and the newer one is incoming.
+  const r = app.rollout
+  const serving = r && r.phase !== "leaving" ? r.liveRevision : app.deployedRevision
+  const active = all.find((d) => d.status === "applied" && d.appRevision === serving)
+  const incoming = r?.candidateRevision != null ? all.find((d) => d.appRevision === r.candidateRevision && d.status === "applied") : undefined
+  const inFlight = [
+    ...all.filter((d) => d.status === "pending" && (!active || d.createdAt > active.createdAt)),
+    ...(incoming ? [incoming] : []),
+  ]
   const history = all.filter((d) => d !== active && !inFlight.includes(d))
   const routes = app.spec.routes
   const instances = !app.spec.instances.autoscale ? `${app.spec.instances.min}` : `${app.spec.instances.min}–${app.spec.instances.max}`
   const phase = app.status?.phase
 
   const card = (d: Deployment, isActive: boolean, body?: ReactNode) => {
-    const [tone, label] = deployTone(d, isActive)
+    const isIncoming = d === incoming
+    const [tone, label] = deployTone(d, isActive, isIncoming)
     const menu = [
-      ...(canDeploy && d.status === "applied" && !isActive
+      ...(canLogs && isIncoming ? [{ label: "View logs", icon: <ScrollText />, onSelect: () => onViewLogs(`slot:${r!.activeSlot === "blue" ? "green" : "blue"}`) }] : []),
+      ...(canDeploy && d.status === "applied" && !isActive && !isIncoming
         ? [{ label: "Roll back to this", icon: <RotateCcw />, disabled: rollback.isPending, onSelect: () => rollback.mutate(d.appRevision) }]
         : []),
-      ...(canLogs && isActive ? [{ label: "View logs", icon: <ScrollText />, onSelect: onViewLogs }] : []),
+      ...(canLogs && isActive ? [{ label: "View logs", icon: <ScrollText />, onSelect: () => onViewLogs() }] : []),
       ...(canDeploy && isActive ? [{ label: "Redeploy", icon: <RefreshCw />, disabled: restart.isPending, onSelect: () => setConfirmRedeploy(true) }] : []),
     ]
     return (
@@ -1159,7 +1349,9 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
         title={<span title={d.message}>{d.message || `Revision ${d.appRevision}`}</span>}
         meta={<>{timeAgo(d.createdAt)}{d.triggeredByEmail ? ` by ${d.triggeredByEmail}` : ""} · revision {d.appRevision}</>}
         actions={<>
-          {isActive && canLogs && <Button variant="outline" size="sm" onClick={onViewLogs}>View logs</Button>}
+          {(isActive || isIncoming) && canLogs && (
+            <Button variant="outline" size="sm" onClick={() => isIncoming ? onViewLogs(`slot:${r!.activeSlot === "blue" ? "green" : "blue"}`) : onViewLogs()}>View logs</Button>
+          )}
           <DeployMenu items={menu} />
         </>}>
         {d.error && <p className="text-destructive border-t px-4 py-3 text-xs break-words">{d.error}</p>}
@@ -1208,6 +1400,13 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
           </span>
         </div>
       </div>
+
+      {app.stoppedAt && <StoppedPanel base={base} app={app} canDeploy={canDeploy} onChanged={() => { onChanged(); void deployments.refetch() }} />}
+
+      {app.rollout && app.rollout.phase !== "idle" && (
+        <RolloutPanel base={base} app={app} canDeploy={canDeploy} onChanged={() => { onChanged(); void deployments.refetch() }}
+          onViewLogs={canLogs ? onViewLogs : undefined} />
+      )}
 
       {deployments.isSuccess && all.length === 0 && (
         <div className="text-muted-foreground rounded-lg border border-dashed px-6 py-10 text-center text-sm">
@@ -1380,9 +1579,22 @@ function availabilityKey(a: AppSpec["availability"]) {
   return [mode]
 }
 
+// deployKey fills in the strategy's defaults and leaves out the parts of other strategies.
+function deployKey(d: AppSpec["deploy"]) {
+  const strategy = d?.strategy || "rolling"
+  if (strategy === "rolling") return [strategy, d?.rolling?.maxSurge?.trim() || defaultSurge, d?.rolling?.maxUnavailable?.trim() || defaultUnavailable]
+  if (strategy !== "blueGreen") return [strategy]
+  const bg = d?.blueGreen
+  const p = bg?.preview
+  const mode = p?.mode || "none"
+  const preview = mode === "header" ? [mode, p?.headerName?.trim() || defaultPreviewHeader, p?.headerValue || defaultPreviewValue]
+    : mode === "subdomain" ? [mode, p?.suffix?.trim().toLowerCase() || defaultPreviewSuffix] : [mode]
+  return [strategy, !!bg?.autoPromote, bg?.scaleDownDelaySeconds ?? 0, preview]
+}
+
 function specKey(s: AppSpec) {
   return JSON.stringify({ ...s, image: s.image.trim(), command: s.command?.length ? s.command : undefined, health: healthKey(s.health),
-    instances: scaleKey(s.instances), availability: availabilityKey(s.availability), variables: null })
+    instances: scaleKey(s.instances), availability: availabilityKey(s.availability), deploy: deployKey(s.deploy), variables: null })
 }
 
 // specProblem catches values that are only half typed, so they aren't sent to the server.
@@ -1403,6 +1615,18 @@ function specProblem(s: AppSpec): string | null {
   const a = s.availability
   if (a?.mode === "count" && (!Number.isInteger(a.value) || (a.value ?? 0) < 1 || (a.value ?? 0) >= min))
     return min < 2 ? "keeping a minimum running needs at least 2 instances" : `keep at most ${min - 1} instances running, so maintenance can still move one`
+  const d = s.deploy
+  if (!d?.strategy || d.strategy === "rolling") {
+    const amount = /^(\d{1,3}%|\d{1,4})$/
+    const surge = d?.rolling?.maxSurge?.trim() || defaultSurge, unavailable = d?.rolling?.maxUnavailable?.trim() || defaultUnavailable
+    if (!amount.test(surge) || !amount.test(unavailable)) return "enter a number of instances or a share such as 25% for the rolling update"
+    if (parseInt(surge) === 0 && parseInt(unavailable) === 0) return "allow at least one extra or one unavailable instance during the rolling update"
+  }
+  if (d?.strategy === "blueGreen") {
+    const p = d.blueGreen?.preview
+    if (p?.mode === "header" && !/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(p.headerName?.trim() || defaultPreviewHeader)) return "the preview header can only have letters, numbers, and dashes"
+    if (p?.mode === "subdomain" && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(p.suffix?.trim().toLowerCase() || defaultPreviewSuffix)) return "the preview suffix can only have lowercase letters, numbers, and dashes"
+  }
   const h = s.health
   if (h?.type === "http" && !h.path?.startsWith("/")) return "the health check must be a path such as /healthz"
   if (h?.type === "exec" && !h.command?.length) return "enter a health check command"
@@ -1482,7 +1706,7 @@ function useAutosave(base: string, app: App, onChanged: () => void) {
   return { spec, setSpec, status }
 }
 
-export function AppInspector({ me, projectId, env, app, onClose, onChanged, references = [], appNames = [], policyFocus, tab, onTabChange }: Props) {
+export function AppInspector({ me, projectId, env, app, onClose, onChanged, references = [], appNames = [], policyFocus, tab, onTabChange, openLogs, onLogsOpened }: Props) {
   const base = `/projects/${projectId}/environments/${env.id}/apps/${app.id}`
   const canWrite = can(me, "app:write", projectId)
   const canSecrets = can(me, "secret:write", projectId)
@@ -1491,6 +1715,12 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
   const undeployed = app.deployedRevision !== app.latestRevision
 
   const [logsOpen, setLogsOpen] = useState(false)
+  const [logsFilter, setLogsFilter] = useState("all") // An instance name, a slot as "slot:green", or all
+  useEffect(() => {
+    if (!openLogs) return
+    if (canLogs) { setLogsFilter("all"); setLogsOpen(true) }
+    onLogsOpened?.()
+  }, [openLogs, canLogs, onLogsOpened])
   // Healthcheck used to be its own tab; it is a section of Settings now.
   // Healthcheck and Networking used to be tabs; Networking's policies keep a tab of their own.
   const canSecurity = can(me, "app:security", projectId)
@@ -1503,6 +1733,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
   const [settingsFocus, setSettingsFocus] = useState<{ id: string; nonce: number }>()
 
   const state = app.deployedRevision === null ? { text: "Not deployed yet", dot: "bg-muted-foreground" }
+    : app.stoppedAt ? { text: "Shut down", dot: "bg-muted-foreground" }
     : undeployed ? { text: "Has changes that aren't live", dot: "bg-amber-500" }
     : app.status?.phase === "degraded" ? { text: "Deployed, but not healthy", dot: "bg-destructive" }
     : { text: "Live", dot: "bg-emerald-500" }
@@ -1553,7 +1784,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
             )}
             <TabsContent value="deploys">
               <DeploysTab base={base} app={app} canDeploy={can(me, "app:deploy", projectId)} onChanged={onChanged}
-                canLogs={canLogs} onViewLogs={() => setLogsOpen(true)} onViewRoutes={() => { setTab("settings"); setSettingsFocus({ id: "networking", nonce: Date.now() }) }} />
+                canLogs={canLogs} onViewLogs={(filter) => { setLogsFilter(filter ?? "all"); setLogsOpen(true) }} onViewRoutes={() => { setTab("settings"); setSettingsFocus({ id: "networking", nonce: Date.now() }) }} />
             </TabsContent>
             {app.fromRepo && <TabsContent value="builds"><BuildsTab base={base} canBuild={can(me, "app:deploy", projectId)} /></TabsContent>}
             <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
@@ -1571,6 +1802,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
                 routes={<RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} />}
                 internal={<InternalEndpoint env={env} app={app} />}
                 availability={<AvailabilitySettings spec={spec} setSpec={setSpec} canWrite={canWrite} status={app.status} deployed={app.deployedRevision !== null} />}
+                deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite={canWrite} base={base} />}
                 repoSettings={app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
                 danger={can(me, "app:delete", projectId) && (
                   <div className="border-destructive/30 flex items-center justify-between gap-4 rounded-lg border p-4">
@@ -1598,7 +1830,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
               : <><Check className="text-muted-foreground size-3.5" /><span className="text-muted-foreground">Changes save automatically. Apply them with the other changes from the canvas.</span></>}
           </div>
         )}
-        {canLogs && <LogsDrawer open={logsOpen} onOpenChange={setLogsOpen} base={base} app={app} />}
+        {canLogs && <LogsDrawer open={logsOpen} onOpenChange={setLogsOpen} base={base} app={app} filter={logsFilter} />}
       </SheetContent>
     </Sheet>
   )
@@ -1606,8 +1838,9 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
 
 // LogsDrawer opens over the app's drawer, wider, so logs get room to read. Closing it
 // (the X, Escape or a click on the dimmed area) leaves the app's drawer where it was.
-function LogsDrawer({ open, onOpenChange, base, app }: { open: boolean; onOpenChange: (v: boolean) => void; base: string; app: App }) {
-  const instances = app.status?.instances ?? []
+function LogsDrawer({ open, onOpenChange, base, app, filter }: { open: boolean; onOpenChange: (v: boolean) => void; base: string; app: App; filter: string }) {
+  // A blue/green app runs instances in both slots; the logs cover them all.
+  const instances = [...(app.status?.instances ?? []), ...(app.rollout?.other?.instances ?? [])]
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent showCloseButton={false}
@@ -1629,7 +1862,7 @@ function LogsDrawer({ open, onOpenChange, base, app }: { open: boolean; onOpenCh
           </SheetHeader>
         </div>
         <div className="flex min-h-0 flex-1 flex-col border-t px-6 py-4 sm:px-8">
-          <LogsTab base={base} instances={instances} />
+          <LogsTab key={filter} base={base} instances={instances} initial={filter} appName={app.name} slots={logSlots(app)} />
         </div>
       </SheetContent>
     </Sheet>

@@ -4,6 +4,7 @@ package kube
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -64,9 +65,29 @@ func (c *Client) Apply(ctx context.Context, k apply.Kind, obj *unstructured.Unst
 		return err
 	}
 	force := true
-	_, err = c.resource(k, obj.GetNamespace()).Patch(ctx, obj.GetName(), types.ApplyPatchType, raw,
-		metav1.PatchOptions{FieldManager: fieldManager, Force: &force})
+	res := c.resource(k, obj.GetNamespace())
+	_, err = res.Patch(ctx, obj.GetName(), types.ApplyPatchType, raw, metav1.PatchOptions{FieldManager: fieldManager, Force: &force})
+	if err != nil && switchesToRecreate(obj, err) {
+		// A Deployment created without a strategy got rollingUpdate from the API server's
+		// defaults, which no field manager owns, so apply can't remove it and Recreate is
+		// refused. Clearing it with a merge patch first lets the apply go through.
+		clear := []byte(`{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}`)
+		if _, perr := res.Patch(ctx, obj.GetName(), types.MergePatchType, clear, metav1.PatchOptions{FieldManager: fieldManager}); perr != nil {
+			return err
+		}
+		_, err = res.Patch(ctx, obj.GetName(), types.ApplyPatchType, raw, metav1.PatchOptions{FieldManager: fieldManager, Force: &force})
+	}
 	return err
+}
+
+// switchesToRecreate tells whether err is a Deployment refusing a Recreate strategy because
+// it still holds rollingUpdate settings.
+func switchesToRecreate(obj *unstructured.Unstructured, err error) bool {
+	if obj.GetKind() != "Deployment" || !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec.strategy.rollingUpdate") {
+		return false
+	}
+	t, _, _ := unstructured.NestedString(obj.Object, "spec", "strategy", "type")
+	return t == "Recreate"
 }
 
 func (c *Client) List(ctx context.Context, k apply.Kind, labelSelector string) ([]unstructured.Unstructured, error) {
