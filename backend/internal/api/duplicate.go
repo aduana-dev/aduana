@@ -22,7 +22,7 @@ type duplicateRequest struct {
 // settings. The copy is never deployed on its own, and some things don't carry over:
 //   - routes, since a host and path belong to one app on the cluster;
 //   - secrets, whose values stay with the app they were set on;
-//   - security and network settings, unless the person may set them, as on create.
+//   - network settings, unless the person may set them, as on create. Security overrides are copied.
 //
 // An app built from a repo stays linked to the same repo and branch, and builds itself.
 func (s *Server) duplicateApp(w http.ResponseWriter, r *http.Request) {
@@ -64,9 +64,7 @@ func (s *Server) duplicateApp(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		spec.Routes = nil
-		if !eff.Can(authz.AppSecurity, &env.ProjectID) {
-			spec.Security = render.SecuritySpec{}
-		}
+		spec.Security = render.SecuritySpec{} // Filled in at deploy
 		if !eff.Can(authz.AppNetworkPolicies, &env.ProjectID) {
 			if spec.Network, err = defaultNetwork(ctx, q); err != nil {
 				return err

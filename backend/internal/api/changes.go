@@ -58,7 +58,7 @@ var settingFields = []settingField{
 	{"deploy", "Deployment strategy", func(s render.AppSpec) any { return s.Deploy.Summary() }},
 	{"health", "Health check", func(s render.AppSpec) any { return s.Health.Summary() }},
 	{"routes", "Routes", func(s render.AppSpec) any { return routeList(s.Routes) }},
-	{"security", "Security", func(s render.AppSpec) any { return securityList(s.Security) }},
+	{"appSecurity", "Security", func(s render.AppSpec) any { return s.AppSecurity.Summary() }},
 	{"network", "Network policies", func(s render.AppSpec) any { return networkList(s.Network) }},
 }
 
@@ -290,13 +290,10 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 
 		// Start from the latest state and put back what was picked.
 		spec := latest.spec
-		if pick("setting:security") || pick("setting:network") {
+		if pick("setting:network") {
 			perms, err := authz.Load(ctx, q, by)
 			if err != nil {
 				return err
-			}
-			if pick("setting:security") && !sameSetting(securityList(deployed.spec.Security), securityList(latest.spec.Security)) && !perms.Can(authz.AppSecurity, &env.ProjectID) {
-				return forbidden("discarding includes security changes, which you can't make")
 			}
 			if pick("setting:network") && !sameSetting(networkList(deployed.spec.Network), networkList(latest.spec.Network)) && !perms.Can(authz.AppNetworkPolicies, &env.ProjectID) {
 				return forbidden("discarding includes network policy changes, which you can't make")
@@ -420,8 +417,8 @@ func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
 		spec.Health = from.Health
 	case "routes":
 		spec.Routes = from.Routes
-	case "security":
-		spec.Security = from.Security
+	case "appSecurity":
+		spec.AppSecurity = from.AppSecurity
 	case "network":
 		spec.Network = from.Network
 	}

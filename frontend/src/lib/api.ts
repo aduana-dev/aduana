@@ -247,7 +247,7 @@ export interface AppSpec {
   variables: Record<string, string>
   routes: Route[]
   health?: HealthSpec
-  security?: SecuritySpec
+  appSecurity?: AppSecurity
   network?: NetworkSpec
   availability?: Availability
   deploy?: DeploySpec
@@ -338,7 +338,15 @@ export function memoryLabel(q: string) {
   return mi >= 1024 ? `${mi / 1024} GiB` : `${mi} MiB`
 }
 
-// SecuritySpec is an app's workload security. Changing it needs app:security.
+// AppSecurity is what an app overrides of the default workload security. IDs must be above 100.
+export interface AppSecurity {
+  user?: number
+  group?: number
+  fsGroup?: number
+  readOnlyRootFilesystem?: boolean
+}
+
+// SecuritySpec is the platform's workload security, which every app runs with. Changing it needs platform:security.
 export interface SecuritySpec {
   runAsRoot: boolean
   runAsUser?: number

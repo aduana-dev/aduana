@@ -23,7 +23,6 @@ const (
 	AppApprove          Permission = "app:approve"
 	AppLogs             Permission = "app:logs"
 	AppManifests        Permission = "app:manifests"
-	AppSecurity         Permission = "app:security"
 	AppNetworkPolicies  Permission = "app:network_policies"
 	SecretWrite         Permission = "secret:write"
 	DomainCustom        Permission = "domain:custom"
@@ -63,7 +62,6 @@ var Catalog = []Definition{
 	{AppApprove, ScopeProject, "Approve deploy requests"},
 	{AppLogs, ScopeProject, "Read app logs"},
 	{AppManifests, ScopeProject, "View rendered manifests"},
-	{AppSecurity, ScopeProject, "Edit app security settings"},
 	{AppNetworkPolicies, ScopeProject, "Edit app network policies"},
 	{SecretWrite, ScopeProject, "Set app secrets"},
 	{DomainCustom, ScopeProject, "Add custom domains"},

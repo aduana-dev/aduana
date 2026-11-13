@@ -73,8 +73,11 @@ type AppSpec struct {
 	Health HealthSpec `json:"health"`
 	// Command replaces the image's entrypoint and arguments when set, in exec form.
 	Command []string `json:"command,omitempty"`
-	// Security is the workload security settings, changed only with app:security.
+	// Security is the workload security the app runs with. Deploys fill it in from the
+	// defaults and AppSecurity; what a revision stores is ignored.
 	Security SecuritySpec `json:"security"`
+	// AppSecurity is what the app overrides of the default workload security.
+	AppSecurity AppSecurity `json:"appSecurity"`
 	// Network is the network policy settings, changed only with app:network_policies.
 	Network NetworkSpec `json:"network"`
 	// Availability is how many instances planned maintenance may stop at once.
@@ -347,6 +350,9 @@ func (s *AppSpec) Validate(domains []string) error {
 		}
 	}
 	if err := s.Security.validate(); err != nil {
+		return err
+	}
+	if err := s.AppSecurity.validate(); err != nil {
 		return err
 	}
 	return s.Network.validate()

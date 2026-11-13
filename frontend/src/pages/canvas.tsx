@@ -37,7 +37,7 @@ import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
 type AppNodeData = { app: App; changeCount?: number }
-type URLNodeData = { url: string; header?: string; slot?: string }
+type URLNodeData = { url: string; header?: string; slot?: string; appId: string }
 type ExternalNodeData = { node: ExternalNodeInfo; blocked: ExternalLink[] }
 type ObservedPolicy = { namespace: string; name: string; spec: unknown }
 type External = { nodes: ExternalNodeInfo[]; links: ExternalLink[]; policies?: ObservedPolicy[] }
@@ -337,7 +337,7 @@ function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
 
 function URLNode({ data }: NodeProps<Node<URLNodeData>>) {
   return (
-    <div className={cn("bg-card text-card-foreground flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs shadow-sm", data.header ? "max-w-[26rem]" : "max-w-64")}>
+    <div className={cn("bg-card text-card-foreground hover:border-foreground/30 flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-xs shadow-sm", data.header ? "max-w-[26rem]" : "max-w-64")}>
       <Handle type="source" position={Position.Right} className="!opacity-0" isConnectable={false} />
       {data.slot ? <span className={cn("size-2 shrink-0 rounded-full", slotDot[data.slot])} /> : <Globe className="text-muted-foreground size-3.5 shrink-0" />}
       <span className={data.header ? "shrink-0" : "truncate"}>{data.url}</span>
@@ -426,7 +426,7 @@ function layoutFor(apps: App[], links: PolicyLink[], external: External, positio
       const url = routeURL(route)
       const id = `url:${url}`
       nodes.push({ id, type: "url", position: positions[id] ?? { x: pos.x - (traffic ? 360 : 300), y: pos.y + j * (traffic ? 64 : 44) },
-        data: { url, slot: traffic?.live.slot }, selectable: false })
+        data: { url, slot: traffic?.live.slot, appId: app.id }, selectable: false })
       edges.push({ id: `${id}->${app.id}`, source: id, target: app.id, animated: app.deployStatus === "pending", selectable: false, deletable: false,
         ...(traffic && trafficEdge(traffic.live.slot, traffic.live.label)) })
     })
@@ -435,7 +435,7 @@ function layoutFor(apps: App[], links: PolicyLink[], external: External, positio
       const id = `preview:${app.id}:${p.url}`
       const j = app.spec.routes.length + k
       nodes.push({ id, type: "url", position: positions[id] ?? { x: pos.x - (p.header ? 480 : 360), y: pos.y + j * 64 + 16 },
-        data: { url: p.url, header: p.header, slot: traffic.preview!.slot }, selectable: false })
+        data: { url: p.url, header: p.header, slot: traffic.preview!.slot, appId: app.id }, selectable: false })
       edges.push({ id: `${id}->${app.id}`, source: id, target: app.id, animated: true, selectable: false, deletable: false,
         ...trafficEdge(traffic.preview!.slot, traffic.preview!.label, true) })
     })
@@ -716,6 +716,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   const [deleting, setDeleting] = useState<App | null>(null)
   const [stopping, setStopping] = useState<App | null>(null)
   const clearLogsFor = useCallback(() => setLogsFor(null), [])
+  const [networkingFocus, setNetworkingFocus] = useState<{ id: string; nonce: number } | undefined>()
   const openApp = (appId: string, tab: string) => {
     if (appId === selectedId) setInspectorTab(tab)
     else openTab.current = tab
@@ -779,6 +780,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => openApp(menuApp.id, "settings")}><Settings2 /> View settings</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => openApp(menuApp.id, "variables")}><Braces /> View variables</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => openApp(menuApp.id, "policies")}><Network /> View network policies</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem disabled={!canWrite} onSelect={() => setDuplicating(menuApp)}><Copy /> Duplicate</DropdownMenuItem>
             <DropdownMenuSeparator />
@@ -811,6 +813,12 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
         onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => {
           if (n.type === "app") setSelectedId(n.id)
+          else if (n.type === "url") {
+            // A domain opens its app's Networking settings, where routes are edited.
+            const appId = (n.data as URLNodeData).appId
+            openApp(appId, "settings")
+            setNetworkingFocus({ id: "networking", nonce: Date.now() })
+          }
           else if (n.type === "external") openExternal(n.id.replace(/^ext:/, ""))
         }}
         onEdgeClick={(_, e) => {
@@ -862,7 +870,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           appNames={apps.map((a) => a.name)}
           references={referencesFor(data.data?.apps ?? [], data.data?.secretNames ?? {}, selected.id)}
           tab={inspectorTab} onTabChange={setInspectorTab} policyFocus={policyFocus}
-          openLogs={logsFor === selected.id} onLogsOpened={clearLogsFor}
+          openLogs={logsFor === selected.id} onLogsOpened={clearLogsFor} focusSection={networkingFocus}
           onClose={() => setSelectedId(null)}
           onChanged={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })}
         />

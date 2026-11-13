@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { ArrowDownToLine, ArrowUpFromLine, Plus, Trash2 } from "lucide-react"
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
 
-import { Section, useAutosave, useDraft } from "@/components/security-tab"
+import { Section, useAutosave, useDraft } from "@/components/settings-section"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"

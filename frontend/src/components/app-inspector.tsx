@@ -1,12 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, LoaderCircle, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, ScrollText, Search, Server, ShieldCheck, Trash2, TriangleAlert, X } from "lucide-react"
+import { ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, LoaderCircle, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, ScrollText, Search, Server, Shield, ShieldCheck, Trash2, TriangleAlert, X } from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
 import { AvailabilitySettings } from "@/components/availability-settings"
 import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
 import { DeleteAppDialog } from "@/components/delete-app-dialog"
-import { SecurityTab } from "@/components/security-tab"
 import { VariablesTab } from "@/components/variables-tab"
 import { toast } from "@yusufceng1z/ding-react"
 
@@ -45,6 +44,7 @@ interface Props {
   onTabChange?: (tab: string) => void
   openLogs?: boolean // The parent asks to open the logs, such as from the canvas menu
   onLogsOpened?: () => void // The request was handled, so it isn't repeated
+  focusSection?: { id: string; nonce: number } // A Settings section to scroll to, such as Networking from a domain on the canvas
 }
 
 // splitCommand reads a command line the way a shell would split words, honouring single
@@ -330,6 +330,45 @@ function NetworkingSwitch({ spec, setSpec, disabled }: { spec: AppSpec; setSpec:
   )
 }
 
+// AppSecurityFields overrides the default user and group IDs and the root filesystem.
+function AppSecurityFields({ spec, setSpec }: { spec: AppSpec; setSpec: (s: AppSpec) => void }) {
+  const sec = spec.appSecurity ?? {}
+  const fields = [
+    ["user", "User ID", "The user the container runs as."],
+    ["group", "Group ID", "The container's primary group."],
+    ["fsGroup", "Filesystem group", "The group that owns mounted volumes."],
+  ] as const
+  return (
+    <div className="grid gap-6">
+      <div className="grid gap-6 @md:grid-cols-3">
+        {fields.map(([key, title, hint]) => {
+          const v = sec[key]
+          const invalid = v !== undefined && v <= 100
+          return (
+            <SettingItem key={key} title={title} htmlFor={`sec-${key}`} description={invalid ? <span className="text-destructive">Must be greater than 100.</span> : hint}>
+              <Input id={`sec-${key}`} className="font-mono text-xs" inputMode="numeric" placeholder="Image default"
+                aria-invalid={invalid} value={v === undefined ? "" : String(v)}
+                onChange={(e) => {
+                  const t = e.target.value.trim()
+                  if (t !== "" && !/^\d+$/.test(t)) return
+                  setSpec({ ...spec, appSecurity: { ...sec, [key]: t === "" ? undefined : Number(t) } })
+                }} />
+            </SettingItem>
+          )
+        })}
+      </div>
+      <div className="flex items-start gap-3 rounded-lg border p-3">
+        <Switch id="sec-readonly" className="mt-0.5" checked={!!sec.readOnlyRootFilesystem}
+          onCheckedChange={(v) => setSpec({ ...spec, appSecurity: { ...sec, readOnlyRootFilesystem: v } })} />
+        <Label htmlFor="sec-readonly" className="grid gap-1 font-normal">
+          <span>Read-only root filesystem</span>
+          <span className="text-muted-foreground text-xs">The app can only write to /tmp, which is emptied on restart.</span>
+        </Label>
+      </div>
+    </div>
+  )
+}
+
 // SettingItem is one titled setting inside a section.
 function SettingItem({ title, description, htmlFor, children }: { title: string; description?: ReactNode; htmlFor?: string; children: ReactNode }) {
   return (
@@ -410,6 +449,10 @@ function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, routes, in
       id: "availability", title: "Availability", icon: ShieldCheck,
       keywords: "instances replicas scale scaling autoscale autoscaling hpa cpu memory usage maintenance disruption budget pdb drain upgrade",
       content: availability,
+    },
+    {
+      id: "security", title: "Security", icon: Shield, keywords: "user group fsgroup uid gid run as id identity read-only readonly root filesystem",
+      content: <fieldset disabled={!canWrite}><AppSecurityFields spec={spec} setSpec={setSpec} /></fieldset>,
     },
     {
       id: "deployment", title: "Deployment", icon: Rocket,
@@ -1298,6 +1341,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
   const [stepsOpen, setStepsOpen] = useState(true)
   const [historyOpen, setHistoryOpen] = useState(true)
   const [confirmRedeploy, setConfirmRedeploy] = useState(false)
+  const [rollbackTo, setRollbackTo] = useState<number | null>(null)
   const deployments = useQuery({
     queryKey: ["deployments", base],
     queryFn: () => api.get<{ deployments: Deployment[] }>(`${base}/deployments`).then((r) => r.deployments),
@@ -1337,7 +1381,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
     const menu = [
       ...(canLogs && isIncoming ? [{ label: "View logs", icon: <ScrollText />, onSelect: () => onViewLogs(`slot:${r!.activeSlot === "blue" ? "green" : "blue"}`) }] : []),
       ...(canDeploy && d.status === "applied" && !isActive && !isIncoming
-        ? [{ label: "Roll back to this", icon: <RotateCcw />, disabled: rollback.isPending, onSelect: () => rollback.mutate(d.appRevision) }]
+        ? [{ label: "Roll back to this", icon: <RotateCcw />, disabled: rollback.isPending, onSelect: () => setRollbackTo(d.appRevision) }]
         : []),
       ...(canLogs && isActive ? [{ label: "View logs", icon: <ScrollText />, onSelect: () => onViewLogs() }] : []),
       ...(canDeploy && isActive ? [{ label: "Redeploy", icon: <RefreshCw />, disabled: restart.isPending, onSelect: () => setConfirmRedeploy(true) }] : []),
@@ -1362,6 +1406,20 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
 
   return (
     <div className="grid min-w-0 gap-6">
+      <Dialog open={rollbackTo !== null} onOpenChange={(v) => !v && setRollbackTo(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Roll {app.name} back to revision {rollbackTo}?</DialogTitle>
+            <DialogDescription>
+              Its settings, image and secret versions go back to revision {rollbackTo}, as a new revision, and are deployed right away{app.rollout ? " (through blue/green)" : ""}. Later changes stay in the history.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRollbackTo(null)}>Cancel</Button>
+            <Button disabled={rollback.isPending} onClick={() => { if (rollbackTo !== null) rollback.mutate(rollbackTo); setRollbackTo(null) }}>Roll back</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog open={confirmRedeploy} onOpenChange={setConfirmRedeploy}>
         <DialogContent>
           <DialogHeader>
@@ -1706,7 +1764,7 @@ function useAutosave(base: string, app: App, onChanged: () => void) {
   return { spec, setSpec, status }
 }
 
-export function AppInspector({ me, projectId, env, app, onClose, onChanged, references = [], appNames = [], policyFocus, tab, onTabChange, openLogs, onLogsOpened }: Props) {
+export function AppInspector({ me, projectId, env, app, onClose, onChanged, references = [], appNames = [], policyFocus, tab, onTabChange, openLogs, onLogsOpened, focusSection }: Props) {
   const base = `/projects/${projectId}/environments/${env.id}/apps/${app.id}`
   const canWrite = can(me, "app:write", projectId)
   const canSecrets = can(me, "secret:write", projectId)
@@ -1725,14 +1783,14 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
   }, [openLogs, canLogs, onLogsOpened])
   // Healthcheck used to be its own tab; it is a section of Settings now.
   // Healthcheck and Networking used to be tabs; Networking's policies keep a tab of their own.
-  const canSecurity = can(me, "app:security", projectId)
   const defaultTab = app.fromRepo && app.deployedRevision === null ? "builds" : "deploys"
-  // Security is hidden from people who can't change it, so a remembered Security tab falls back.
+  // Security moved to a platform setting, so a remembered Security tab falls back.
   const currentTab = tab === "health" || tab === "scalability" ? "settings" : tab === "urls" ? "policies"
-    : tab === "security" && !canSecurity ? defaultTab : tab ?? defaultTab
+    : tab === "security" ? defaultTab : tab ?? defaultTab
   const setTab = (t: string) => onTabChange?.(t)
   const editsSpec = currentTab === "settings"
-  const [settingsFocus, setSettingsFocus] = useState<{ id: string; nonce: number }>()
+  const [settingsFocus, setSettingsFocus] = useState<{ id: string; nonce: number } | undefined>(focusSection)
+  useEffect(() => { if (focusSection) setSettingsFocus(focusSection) }, [focusSection])
 
   const state = app.deployedRevision === null ? { text: "Not deployed yet", dot: "bg-muted-foreground" }
     : app.stoppedAt ? { text: "Shut down", dot: "bg-muted-foreground" }
@@ -1767,7 +1825,6 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
                 ["builds", "Builds", !!app.fromRepo],
                 ["variables", "Variables", true],
                 ["policies", "Network policies", true],
-                ["security", "Security", canSecurity],
                 ["settings", "Settings", true],
               ].filter(([, , show]) => show).map(([value, label]) => (
                 <TabsTrigger key={value as string} value={value as string}
@@ -1794,11 +1851,6 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
               <NetworkPolicies base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}
                 canEdit={can(me, "app:network_policies", projectId)} focus={policyFocus} />
             </TabsContent>
-            {canSecurity && (
-              <TabsContent value="security">
-                <SecurityTab base={base} spec={app.spec} onChanged={onChanged} canSecurity />
-              </TabsContent>
-            )}
             <TabsContent value="settings">
               <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} focus={settingsFocus}
                 routes={<RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} />}

@@ -239,6 +239,10 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 	if err := q.SetEnvironmentDefaultEgress(ctx, store.SetEnvironmentDefaultEgressParams{ID: env.ID, Applied: applied}); err != nil {
 		return store.Bundle{}, err
 	}
+	// Workload security is the defaults plus each app's overrides.
+	for i := range apps {
+		apps[i].Spec.Security = apps[i].Spec.AppSecurity.Effective()
+	}
 	destinations, err := destinationCIDRs(ctx, q, apps)
 	if err != nil {
 		return store.Bundle{}, err
@@ -522,7 +526,7 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 		}
 		// New apps start locked down. When there are default destinations, egress is limited
 		// to those, which each deploy adds.
-		// Security and network settings have their own permissions.
+		// Security is filled in at deploy. Network settings have their own permission.
 		req.Spec.Security = render.SecuritySpec{}
 		network, err := defaultNetwork(ctx, q)
 		if err != nil {
@@ -585,7 +589,7 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		// Security and network settings change only through their own routes and permissions.
+		// Network settings change only through their own route.
 		latest, err := latestSpec(ctx, q, id, app.LatestRevision)
 		if err != nil {
 			return err

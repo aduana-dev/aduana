@@ -1,37 +1,9 @@
 import { Check, CircleX, LoaderCircle, Lock } from "lucide-react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
-import { Badge } from "@/components/ui/badge"
-import { Input } from "@/components/ui/input"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
-import { api, type AppSpec, type SecuritySpec } from "@/lib/api"
+import { api } from "@/lib/api"
 
-const defaultSecurity: SecuritySpec = {
-  runAsRoot: false, allowPrivilegeEscalation: false, privileged: false, readOnlyRootFilesystem: false,
-  addCapabilities: [], seccompProfile: "RuntimeDefault", automountServiceAccountToken: false,
-}
-
-const restrictedNote = "Blocked by the environment's restricted Pod Security Standard"
-
-interface Props {
-  base: string
-  spec: AppSpec
-  canSecurity: boolean
-  onChanged: () => void
-}
-
-export function SecurityTab({ base, spec, canSecurity, onChanged }: Props) {
-  return (
-    <div className="grid gap-8">
-      <p className="text-muted-foreground text-sm">
-        Every environment enforces the <Badge variant="outline">restricted</Badge> Pod Security Standard. Changes here are
-        applied with the other changes from the canvas.
-      </p>
-      <WorkloadSection base={base} saved={{ ...defaultSecurity, ...spec.security }} canEdit={canSecurity} onChanged={onChanged} />
-    </div>
-  )
-}
+const restrictedNote = "Blocked by the restricted Pod Security Standard every environment enforces"
 
 // canonical writes a value so that equal settings always give equal text: keys sorted,
 // and missing values, nulls, and empty lists treated alike, since the server fills those
@@ -108,7 +80,7 @@ export function Row({ label, hint, children, locked }: { label: string; hint: st
 // useAutosave saves a drawer section a moment after the last edit, and when the panel
 // closes. Changes go live with the others through Apply, so there's no Save button. A version the server
 // refused isn't sent again until it changes.
-export function useAutosave<T>(path: string, draft: T, dirty: boolean, problem: string | null, onChanged: () => void): ReactNode {
+export function useAutosave<T>(path: string, draft: T, dirty: boolean, problem: string | null, onChanged: () => void, savedLabel = "Saved. Apply to deploy"): ReactNode {
   const key = canonical(draft)
   const [saving, setSaving] = useState(false)
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null)
@@ -148,73 +120,5 @@ export function useAutosave<T>(path: string, draft: T, dirty: boolean, problem: 
   if (dirty && problem) return <span className="text-muted-foreground">Not saved yet: {problem}</span>
   if (failure?.key === key) return <span className="text-destructive flex items-center gap-1.5"><CircleX className="size-3.5 shrink-0" />Not saved: {failure.message}</span>
   if (pending) return <span className="text-muted-foreground">Saving…</span>
-  return <span className="text-muted-foreground flex items-center gap-1.5"><Check className="size-3.5" />Saved. Apply to deploy</span>
-}
-
-
-function idValue(v: number | undefined) {
-  return v === undefined ? "" : String(v)
-}
-
-function parseId(text: string): number | undefined {
-  const t = text.trim()
-  if (t === "" || !/^\d+$/.test(t)) return undefined
-  return Number(t)
-}
-
-function WorkloadSection({ base, saved, canEdit, onChanged }: { base: string; saved: SecuritySpec; canEdit: boolean; onChanged: () => void }) {
-  const { draft: s, setDraft, dirty } = useDraft(saved)
-  const status = useAutosave(base + "/security", s, dirty && canEdit, null, onChanged)
-  const set = (patch: Partial<SecuritySpec>) => setDraft({ ...s, ...patch })
-  const netBind = s.addCapabilities.includes("NET_BIND_SERVICE")
-
-  return (
-    <Section title="Workload security" description="How the app's containers run on the node."
-      canEdit={canEdit} permission="Edit app security settings" status={status}>
-      <Row label="Run as non-root" hint="The container must not run as user 0." locked>
-        <Switch checked={!s.runAsRoot} disabled aria-label="Run as non-root" />
-      </Row>
-      <Row label="Privileged" hint="Gives the container full access to the node." locked>
-        <Switch checked={s.privileged} disabled aria-label="Privileged" />
-      </Row>
-      <Row label="Allow privilege escalation" hint="Lets a process gain more privileges than its parent." locked>
-        <Switch checked={s.allowPrivilegeEscalation} disabled aria-label="Allow privilege escalation" />
-      </Row>
-      <Row label="Seccomp profile" hint="Filters the system calls the container can make." locked>
-        <Select value={s.seccompProfile} disabled>
-          <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="RuntimeDefault">RuntimeDefault</SelectItem>
-            <SelectItem value="Unconfined">Unconfined</SelectItem>
-          </SelectContent>
-        </Select>
-      </Row>
-      <Row label="Capabilities" hint="All Linux capabilities are dropped. NET_BIND_SERVICE lets the app listen on ports below 1024.">
-        <label className="flex items-center gap-2 text-xs">
-          <Switch checked={netBind} aria-label="Add NET_BIND_SERVICE"
-            onCheckedChange={(v) => set({ addCapabilities: v ? ["NET_BIND_SERVICE"] : [] })} />
-          <code>NET_BIND_SERVICE</code>
-        </label>
-      </Row>
-      <Row label="Read-only root filesystem" hint="The app can only write to /tmp, which is emptied on restart.">
-        <Switch checked={s.readOnlyRootFilesystem} aria-label="Read-only root filesystem"
-          onCheckedChange={(v) => set({ readOnlyRootFilesystem: v })} />
-      </Row>
-      <Row label="Mount service account token" hint="Lets the app call the Kubernetes API with its own identity.">
-        <Switch checked={s.automountServiceAccountToken} aria-label="Mount service account token"
-          onCheckedChange={(v) => set({ automountServiceAccountToken: v })} />
-      </Row>
-      {([
-        ["runAsUser", "User ID", "Overrides the image's user. Leave empty to use the image's."],
-        ["runAsGroup", "Group ID", "Overrides the image's primary group."],
-        ["fsGroup", "Filesystem group", "Group that owns mounted volumes."],
-      ] as const).map(([key, label, hint]) => (
-        <Row key={key} label={label} hint={hint}>
-          <Input className="w-32 font-mono text-xs" inputMode="numeric" placeholder="Image default"
-            value={idValue(s[key])} aria-label={label}
-            onChange={(e) => set({ [key]: parseId(e.target.value) })} />
-        </Row>
-      ))}
-    </Section>
-  )
+  return <span className="text-muted-foreground flex items-center gap-1.5"><Check className="size-3.5" />{savedLabel}</span>
 }

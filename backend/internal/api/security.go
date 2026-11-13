@@ -25,18 +25,6 @@ func latestSpec(ctx context.Context, q *store.Queries, appID uuid.UUID, number i
 	return spec, err
 }
 
-// updateAppSecurity replaces an app's workload security settings. It needs app:security.
-func (s *Server) updateAppSecurity(w http.ResponseWriter, r *http.Request) {
-	var req render.SecuritySpec
-	env, app, ok := s.specPartRequest(w, r, &req)
-	if !ok {
-		return
-	}
-	ev := audit.Event{Action: "app.security_update", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID}
-	err := s.audit.Mutate(r.Context(), ev, s.replaceSpecPart(r.Context(), env, app, req, func(spec *render.AppSpec) { spec.Security = req }, nil))
-	s.finishSpecPart(w, r, err)
-}
-
 // updateAppNetwork replaces an app's network policy settings. It needs app:network_policies.
 func (s *Server) updateAppNetwork(w http.ResponseWriter, r *http.Request) {
 	var req render.NetworkSpec

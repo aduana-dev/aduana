@@ -233,3 +233,20 @@ func TestRouteToExtraPort(t *testing.T) {
 		}
 	}
 }
+
+func TestAppSecurityOverrides(t *testing.T) {
+	low, ok := int64(100), int64(1000)
+	s := AppSpec{Image: "nginx", AppSecurity: AppSecurity{User: &low}}
+	s.Normalize()
+	if err := s.Validate(nil); err == nil {
+		t.Fatal("user 100 was allowed")
+	}
+	s.AppSecurity = AppSecurity{User: &ok, FSGroup: &ok, ReadOnlyRootFilesystem: true}
+	if err := s.Validate(nil); err != nil {
+		t.Fatal(err)
+	}
+	sec := s.AppSecurity.Effective()
+	if *sec.RunAsUser != 1000 || sec.RunAsGroup != nil || *sec.FSGroup != 1000 || !sec.ReadOnlyRootFilesystem || sec.SeccompProfile != SeccompRuntimeDefault {
+		t.Fatalf("effective: %+v", sec)
+	}
+}
