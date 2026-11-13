@@ -17,7 +17,7 @@ export function Page({
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 p-4 md:p-8">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-2">
-          <SidebarTrigger className="mt-0.5 md:hidden" />
+          <SidebarTrigger className="mt-0.5" />
           <div>
             <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
             {description && <p className="text-muted-foreground mt-1 text-sm">{description}</p>}

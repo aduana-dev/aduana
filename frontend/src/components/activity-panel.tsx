@@ -1,0 +1,271 @@
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
+import {
+  Box, Braces, Check, ChevronRight, CircleX, FolderPlus, GitBranch, Globe, Hammer, History, LoaderCircle, Network, Pencil, Plus, Rocket,
+  RotateCcw, Settings2, Shield, Trash2, Undo2, X, type LucideIcon,
+} from "lucide-react"
+
+import { ItemIcon, Value, opStyle, type AppChanges } from "@/components/changes"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Skeleton } from "@/components/ui/skeleton"
+import { api } from "@/lib/api"
+import { cn } from "@/lib/utils"
+import { useState } from "react"
+
+export interface ActivityEvent {
+  id: string
+  seq: number
+  occurredAt: string
+  actor: string
+  actorType: "user" | "agent" | "system" | "anonymous"
+  action: string
+  targetType: string
+  targetId: string
+  targetName: string
+  environmentId: string | null
+  environmentName: string
+  failed: boolean
+  details: { apps?: string[]; app?: string; name?: string; toRevision?: number; host?: string; summary?: string; commit?: string }
+}
+
+type Page = { events: ActivityEvent[]; next: number | null }
+
+export const activityKey = (projectId: string) => ["activity", projectId]
+
+export function useActivity(projectId: string, enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: activityKey(projectId),
+    enabled,
+    initialPageParam: null as number | null,
+    queryFn: ({ pageParam }) => api.get<Page>(`/projects/${projectId}/activity${pageParam ? `?before=${pageParam}` : ""}`),
+    getNextPageParam: (last) => last.next,
+    refetchInterval: 30_000, // Live events refresh it sooner
+  })
+}
+
+// describe turns an audit action into what people did, in words.
+function describe(e: ActivityEvent): { text: string; icon: LucideIcon } {
+  const d = e.details
+  switch (e.action) {
+    case "project.create": return { text: "Created the project", icon: FolderPlus }
+    case "environment.create": return { text: "Created the environment", icon: Plus }
+    case "environment.delete": return { text: "Deleted the environment", icon: Trash2 }
+    case "environment.deploy": return { text: d.apps?.length ? `Deployed ${d.apps.join(", ")}` : "Deployed changes", icon: Rocket }
+    case "environment.approval_update": return { text: "Changed who approves deploys", icon: Shield }
+    case "deploy.approve": return { text: "Approved a deploy", icon: Check }
+    case "deploy.reject": return { text: "Rejected a deploy", icon: X }
+    case "app.create": return { text: "Created the app", icon: Plus }
+    case "app.delete": return { text: "Deleted the app", icon: Trash2 }
+    case "app.update": return { text: "Changed settings", icon: Settings2 }
+    case "app.variables_update": return { text: "Changed variables", icon: Braces }
+    case "app.security_update": return { text: "Changed security settings", icon: Shield }
+    case "app.network_update": return { text: "Changed network policies", icon: Network }
+    case "app.repo.update": return { text: "Changed the repository settings", icon: GitBranch }
+    case "app.deploy": return { text: "Deployed", icon: Rocket }
+    case "app.restart": return { text: "Restarted", icon: RotateCcw }
+    case "app.rollback": return { text: d.toRevision ? `Rolled back to revision ${d.toRevision}` : "Rolled back", icon: Undo2 }
+    case "app.discard": return { text: "Discarded changes", icon: Undo2 }
+    case "build.queue": return { text: d.commit ? `Started a build of ${d.commit.slice(0, 7)}` : "Started a build", icon: Hammer }
+    case "domain.add": return { text: `Added ${d.host ?? "a domain"}`, icon: Globe }
+    case "domain.verify": return { text: `Verified ${d.host ?? "a domain"}`, icon: Globe }
+    case "domain.delete": return { text: `Removed ${d.host ?? "a domain"}`, icon: Globe }
+  }
+  // Anything newer reads well enough from its name: app.foo_bar is "Foo bar".
+  const verb = e.action.split(".").pop()!.replace(/_/g, " ")
+  return { text: verb[0].toUpperCase() + verb.slice(1), icon: Pencil }
+}
+
+// Settings save as people type, so one sitting leaves many records. Runs of the same
+// change by the same person to the same thing collapse into one row.
+type Row = ActivityEvent & { count: number; oldestId: string }
+function collapse(events: ActivityEvent[]): Row[] {
+  const rows: Row[] = []
+  for (const e of events) {
+    const last = rows[rows.length - 1]
+    const edit = e.action === "app.update" || e.action.endsWith("_update")
+    if (last && edit && !e.failed && !last.failed && last.action === e.action && last.targetId === e.targetId && last.actor === e.actor
+      && new Date(last.occurredAt).getTime() - new Date(e.occurredAt).getTime() < 30 * 60_000) {
+      last.count++
+      last.oldestId = e.id
+      continue
+    }
+    rows.push({ ...e, count: 1, oldestId: e.id })
+  }
+  return rows
+}
+
+const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" })
+const units: [number, Intl.RelativeTimeFormatUnit][] = [[60, "second"], [60, "minute"], [24, "hour"], [7, "day"], [4.345, "week"], [12, "month"], [Infinity, "year"]]
+function timeAgo(iso: string) {
+  let v = (new Date(iso).getTime() - Date.now()) / 1000
+  for (const [n, unit] of units) {
+    if (Math.abs(v) < n) return rtf.format(Math.round(v), unit)
+    v /= n
+  }
+  return ""
+}
+
+// ActivityPanel lists every change made in the project, newest first. A change to an
+// app in the environment on screen opens that app.
+export function ActivityPanel({ projectId, environmentId, appIds, onOpenApp, onClose }: {
+  projectId: string; environmentId?: string; appIds: Set<string>; onOpenApp: (id: string) => void; onClose: () => void
+}) {
+  const activity = useActivity(projectId, true)
+  const rows = collapse(activity.data?.pages.flatMap((p) => p.events) ?? [])
+  const [open, setOpen] = useState<Row | null>(null)
+
+  return (
+    <aside aria-label="Activity" className="bg-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
+      <header className="flex items-center gap-2 border-b px-4 py-3">
+        <History className="text-muted-foreground size-4" />
+        <h2 className="text-sm font-semibold">Activity</h2>
+        <Button variant="ghost" size="icon" className="ml-auto size-7" aria-label="Close activity" onClick={onClose}><X /></Button>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {activity.isPending && (
+          <div className="grid gap-4 p-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-12" />)}</div>
+        )}
+        {activity.isError && <p className="text-destructive p-4 text-sm">{activity.error.message}</p>}
+        {activity.isSuccess && rows.length === 0 && (
+          <p className="text-muted-foreground px-4 py-10 text-center text-sm">Nothing has changed yet. Changes people make show up here.</p>
+        )}
+        <ol className="grid">
+          {rows.map((e) => {
+            const { text, icon: Icon } = describe(e)
+            const elsewhere = e.environmentId && environmentId && e.environmentId !== environmentId
+            const body = (
+              <>
+                <span className={cn("mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full border",
+                  e.failed ? "border-destructive/40 text-destructive" : "text-muted-foreground")}>
+                  {e.failed ? <CircleX className="size-3.5" /> : <Icon className="size-3.5" />}
+                </span>
+                <span className="grid min-w-0 flex-1 gap-0.5">
+                  {e.targetName && e.targetType !== "project" && (
+                    <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium">
+                      <span className="truncate">{e.targetName}</span>
+                      {elsewhere && <span className="text-muted-foreground shrink-0 rounded border px-1 text-[10px] font-normal">{e.environmentName}</span>}
+                    </span>
+                  )}
+                  <span className={cn("text-sm", e.failed && "text-destructive")}>
+                    {e.failed ? `Failed: ${text.toLowerCase()}` : text}
+                    {e.count > 1 && <span className="text-muted-foreground"> · {e.count} times</span>}
+                  </span>
+                  <span className="text-muted-foreground truncate text-xs">
+                    <span title={e.actor}>{e.actorType === "user" ? e.actor.replace(/\s*<[^>]*>$/, "") || e.actor : e.actorType === "agent" ? "Cluster agent" : "aduana"}</span> · <time dateTime={e.occurredAt} title={new Date(e.occurredAt).toLocaleString()}>{timeAgo(e.occurredAt)}</time>
+                  </span>
+                </span>
+                <ChevronRight className="text-muted-foreground/60 mt-2 size-4 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
+              </>
+            )
+            return (
+              <li key={e.id} className="border-b last:border-b-0">
+                <button type="button" onClick={() => setOpen(e)} className="group hover:bg-muted/50 flex w-full gap-3 px-4 py-3 text-left transition-colors">{body}</button>
+              </li>
+            )
+          })}
+        </ol>
+        {activity.hasNextPage && (
+          <div className="p-3">
+            <Button variant="ghost" size="sm" className="w-full" disabled={activity.isFetchingNextPage} onClick={() => activity.fetchNextPage()}>
+              {activity.isFetchingNextPage && <LoaderCircle className="animate-spin" />} Show older
+            </Button>
+          </div>
+        )}
+      </div>
+      <ActivityDialog projectId={projectId} row={open} onClose={() => setOpen(null)}
+        onOpenApp={open && open.targetType === "app" && appIds.has(open.targetId) ? () => { onOpenApp(open.targetId); setOpen(null) } : undefined} />
+    </aside>
+  )
+}
+
+// ActivityDialog shows what one change did: each app's settings and variables before and
+// after, the same way the list of changes to apply shows them. A run of edits shown as one
+// row is compared from before the first edit to after the last.
+function ActivityDialog({ projectId, row, onClose, onOpenApp }: {
+  projectId: string; row: Row | null; onClose: () => void; onOpenApp?: () => void
+}) {
+  const since = row && row.oldestId !== row.id ? `?since=${row.oldestId}` : ""
+  const changes = useQuery({
+    queryKey: ["activity-changes", projectId, row?.id, row?.oldestId],
+    enabled: !!row,
+    queryFn: () => api.get<{ apps: AppChanges[] }>(`/projects/${projectId}/activity/${row!.id}/changes${since}`),
+    staleTime: Infinity, // What happened doesn't change
+  })
+  if (!row) return null
+  const { text } = describe(row)
+  const d = row.details
+  const facts: [string, string][] = ([
+    ["Apps", d.apps?.join(", ")], ["Domain", d.host], ["Commit", d.commit?.slice(0, 12)], ["Summary", d.summary],
+    ["Rolled back to", d.toRevision ? `revision ${d.toRevision}` : undefined],
+  ] as [string, string | undefined][]).filter((f): f is [string, string] => !!f[1])
+  const apps = changes.data?.apps ?? []
+
+  return (
+    <Dialog open onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="max-h-[85svh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>
+            {row.failed ? `Failed: ${text.toLowerCase()}` : text}
+            {row.targetName && row.targetType !== "project" && <span className="text-muted-foreground font-normal"> · {row.targetName}</span>}
+          </DialogTitle>
+          <DialogDescription>
+            {row.actorType === "user" ? row.actor.replace(/\s*<[^>]*>$/, "") || row.actor : row.actorType === "agent" ? "Cluster agent" : "aduana"}
+            {" · "}{new Date(row.occurredAt).toLocaleString()}
+            {row.count > 1 && ` · ${row.count} edits, shown together`}
+            {row.environmentName && row.targetType !== "environment" && ` · ${row.environmentName}`}
+          </DialogDescription>
+        </DialogHeader>
+
+        {facts.length > 0 && (
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-lg border px-3 py-2.5 text-sm">
+            {facts.map(([k, v]) => <div key={k} className="contents"><dt className="text-muted-foreground">{k}</dt><dd className="break-words">{v}</dd></div>)}
+          </dl>
+        )}
+
+        {changes.isPending && <Skeleton className="h-24" />}
+        {changes.isError && <p className="text-muted-foreground text-sm">{changes.error.message}</p>}
+        {changes.isSuccess && apps.length === 0 && facts.length === 0 && (
+          <p className="text-muted-foreground text-sm">There are no further details for this change.</p>
+        )}
+        {apps.map((app) => (
+          <section key={app.appId} className="rounded-lg border">
+            <header className="flex items-center gap-2 px-3 py-2.5 text-sm">
+              <Box className="text-muted-foreground size-4" />
+              <span className="font-medium text-violet-600 dark:text-violet-400">{app.name}</span>
+              <span className="text-muted-foreground">{app.new ? "created" : app.items.length ? `${app.items.length} ${app.items.length === 1 ? "change" : "changes"}` : "no visible changes"}</span>
+            </header>
+            {app.items.length > 0 && (
+              <div className="border-t px-3 pb-2">
+                <div className="text-muted-foreground grid grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-2 py-2 text-xs">
+                  <span>Change</span><span>Before</span><span>After</span>
+                </div>
+                {app.items.map((it) => {
+                  const st = opStyle[it.op]
+                  return (
+                    <div key={it.key} className="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)] items-start gap-2 py-1">
+                      <span className={cn("flex min-h-8 min-w-0 items-center gap-1.5 text-xs", st.text)}>
+                        <span aria-hidden className="w-2 font-mono">{st.sign}</span>
+                        <ItemIcon kind={it.kind} />
+                        <span className="text-foreground truncate font-mono" title={it.name}>{it.name}</span>
+                      </span>
+                      {!it.from ? <div className="text-muted-foreground px-2 text-xs italic">none</div>
+                        : <Value text={it.from} kind={it.kind} className={cn("break-words whitespace-normal", it.op === "remove" && "line-through decoration-red-500/60")} />}
+                      {it.op === "remove" ? <div className="text-muted-foreground px-2 text-xs italic">removed</div>
+                        : !it.to ? <div className="text-muted-foreground px-2 text-xs italic">none</div>
+                        : <Value text={it.to} kind={it.kind} className={cn("break-words whitespace-normal", st.to)} />}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        ))}
+
+        <DialogFooter>
+          {onOpenApp && <Button variant="outline" onClick={onOpenApp}>Open {row.targetName || "app"}</Button>}
+          <Button onClick={onClose}>Close</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

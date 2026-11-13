@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader,
-  SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider,
+  SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail,
 } from "@/components/ui/sidebar"
 import { api, type Me } from "@/lib/api"
 import { can } from "@/lib/auth"
@@ -19,7 +19,7 @@ function NavItem({ to, icon: Icon, label }: { to: string; icon: typeof Users; la
   const { pathname } = useLocation()
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton asChild isActive={pathname === to || pathname.startsWith(`${to}/`)}>
+      <SidebarMenuButton asChild tooltip={label} isActive={pathname === to || pathname.startsWith(`${to}/`)}>
         <NavLink to={to}>
           <Icon />
           <span>{label}</span>
@@ -27,6 +27,15 @@ function NavItem({ to, icon: Icon, label }: { to: string; icon: typeof Users; la
       </SidebarMenuButton>
     </SidebarMenuItem>
   )
+}
+
+// The sidebar remembers whether it was collapsed; SidebarProvider writes this cookie.
+function sidebarOpen() {
+  try {
+    return !document.cookie.split("; ").includes("sidebar_state=false")
+  } catch {
+    return true
+  }
 }
 
 function initials(name: string) {
@@ -44,9 +53,9 @@ export function AppShell({ me }: { me: Me }) {
   const admin = can(me, "group:manage") || can(me, "user:manage") || can(me, "audit:read") || can(me, "cluster:read") || can(me, "network:destinations")
 
   return (
-    <SidebarProvider>
-      <Sidebar>
-        <SidebarHeader className="p-4">
+    <SidebarProvider defaultOpen={sidebarOpen()}>
+      <Sidebar collapsible="icon">
+        <SidebarHeader className="p-4 group-data-[collapsible=icon]:px-2.5">
           <Brand />
         </SidebarHeader>
         <SidebarContent>
@@ -104,6 +113,7 @@ export function AppShell({ me }: { me: Me }) {
             </SidebarMenuItem>
           </SidebarMenu>
         </SidebarFooter>
+        <SidebarRail />
       </Sidebar>
       <SidebarInset>
         <Outlet />

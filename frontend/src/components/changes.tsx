@@ -186,20 +186,20 @@ function StatusLabel({ status }: { status: Status }) {
   )
 }
 
-function ItemIcon({ kind }: { kind: ChangeItem["kind"] }) {
+export function ItemIcon({ kind }: { kind: ChangeItem["kind"] }) {
   if (kind === "secret") return <KeyRound className="size-3.5" />
   if (kind === "setting") return <Settings2 className="size-3.5" />
   if (kind === "platform") return <Network className="size-3.5" />
   return <Braces className="size-3.5" />
 }
 
-const opStyle = {
+export const opStyle = {
   add: { sign: "+", text: "text-emerald-600 dark:text-emerald-400", to: "bg-emerald-500/10" },
   change: { sign: "~", text: "text-amber-600 dark:text-amber-400", to: "bg-amber-500/10" },
   remove: { sign: "−", text: "text-red-600 dark:text-red-400", to: "" },
 }
 
-function Value({ text, kind, className }: { text: string; kind: ChangeItem["kind"]; className?: string }) {
+export function Value({ text, kind, className }: { text: string; kind: ChangeItem["kind"]; className?: string }) {
   const masked = kind === "secret" && (text === "secret" || text === "new value")
   return (
     <div className={cn("bg-muted/50 min-h-8 truncate rounded px-2 py-1.5 font-mono text-xs", className)} title={masked ? undefined : text}>

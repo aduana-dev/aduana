@@ -1,0 +1,231 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"aduana/backend/internal/store"
+)
+
+// activityItem is one change in a project, as its Activity panel shows it. It is drawn
+// from the audit log but leaves out what only auditors may see, such as addresses and
+// full change payloads, which can hold variable values.
+type activityItem struct {
+	ID              uuid.UUID      `json:"id"`
+	Seq             int64          `json:"seq"`
+	OccurredAt      time.Time      `json:"occurredAt"`
+	Actor           string         `json:"actor"`
+	ActorType       string         `json:"actorType"`
+	Action          string         `json:"action"`
+	TargetType      string         `json:"targetType"`
+	TargetID        string         `json:"targetId"`
+	TargetName      string         `json:"targetName"`
+	EnvironmentID   *uuid.UUID     `json:"environmentId"`
+	EnvironmentName string         `json:"environmentName"`
+	Failed          bool           `json:"failed"`
+	Details         map[string]any `json:"details"`
+}
+
+// activityDetails are the change fields safe to show anyone who can read the project.
+var activityDetails = []string{"apps", "app", "name", "toRevision", "host", "summary", "commit", "secret"}
+
+func (s *Server) listActivity(w http.ResponseWriter, r *http.Request) {
+	projectID, err := projectIDFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
+	if err != nil || limit < 1 || limit > 100 {
+		limit = 50
+	}
+	var before *int64
+	if v, err := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64); err == nil {
+		before = &v
+	}
+	rows, err := s.q.ListProjectActivity(ctx, store.ListProjectActivityParams{ProjectID: &projectID, BeforeSeq: before, PageSize: int32(limit)})
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	names, err := s.q.ProjectActivityNames(ctx, projectID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	byID := make(map[string]store.ProjectActivityNamesRow, len(names))
+	for _, n := range names {
+		byID[n.ID] = n
+	}
+
+	out := make([]activityItem, 0, len(rows))
+	for _, e := range rows {
+		item := activityItem{
+			ID: e.ID, Seq: e.Seq, OccurredAt: e.OccurredAt, Actor: e.ActorLabel, ActorType: e.ActorType,
+			Action: e.Action, TargetType: e.TargetType, TargetID: e.TargetID, Failed: e.Outcome == "failed",
+			Details: map[string]any{},
+		}
+		var changes map[string]any
+		_ = json.Unmarshal(e.Changes, &changes)
+		for _, k := range activityDetails {
+			if v, ok := changes[k]; ok && v != nil {
+				item.Details[k] = v
+			}
+		}
+		if n, ok := byID[e.TargetID]; ok {
+			item.TargetName = n.Name
+			envID := n.EnvironmentID
+			item.EnvironmentID, item.EnvironmentName = &envID, n.EnvironmentName
+		} else if name, ok := changes["app"].(string); ok {
+			item.TargetName = name // Deleted since
+		} else if name, ok := changes["name"].(string); ok {
+			item.TargetName = name
+		} else if _, err := uuid.Parse(e.TargetID); err != nil {
+			item.TargetName = e.TargetID // Some actions name their target rather than give its ID
+		}
+		out = append(out, item)
+	}
+	var next *int64
+	if len(rows) == limit {
+		next = &rows[len(rows)-1].Seq
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": out, "next": next})
+}
+
+// activityApp is what one app changed in an activity event.
+type activityApp struct {
+	AppID string       `json:"appId"`
+	Name  string       `json:"name"`
+	New   bool         `json:"new"` // Its first revision, so everything is new
+	Items []changeItem `json:"items"`
+}
+
+// revisionOf is the app revision an event made, or 0 when it made none.
+func revisionOf(action string, changes map[string]any) int32 {
+	if action == "app.create" {
+		return 1
+	}
+	for _, k := range []string{"revision", "newRevision"} {
+		if v, ok := changes[k].(float64); ok {
+			return int32(v)
+		}
+	}
+	return 0
+}
+
+// revisionDiff is what an app changed going from one revision to another. Revision 0 is
+// the empty app before its first revision.
+func revisionDiff(r *http.Request, q *store.Queries, appID uuid.UUID, from, to int32) ([]changeItem, error) {
+	ctx := r.Context()
+	before := revisionState{secrets: map[string]revisionSecret{}}
+	if from > 0 {
+		var err error
+		if before, err = loadRevision(ctx, q, appID, from); err != nil {
+			return nil, err
+		}
+	}
+	after, err := loadRevision(ctx, q, appID, to)
+	if err != nil {
+		return nil, err
+	}
+	return diffRevisions(before, after), nil
+}
+
+// activityChanges shows what an activity event changed: an app's settings and variables
+// between the revisions it made, or each app a deploy shipped. since, when set, is the
+// oldest of a run of edits shown as one row, so the whole run is compared at once.
+func (s *Server) activityChanges(w http.ResponseWriter, r *http.Request) {
+	projectID, err := projectIDFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	load := func(raw string) (store.GetProjectActivityEventRow, map[string]any, error) {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			return store.GetProjectActivityEventRow{}, nil, errNotFound
+		}
+		e, err := s.q.GetProjectActivityEvent(ctx, store.GetProjectActivityEventParams{ID: id, ProjectID: &projectID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return e, nil, errNotFound
+		}
+		var changes map[string]any
+		_ = json.Unmarshal(e.Changes, &changes)
+		return e, changes, err
+	}
+	ev, changes, err := load(r.PathValue("eventID"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+
+	apps := []activityApp{}
+	if to := revisionOf(ev.Action, changes); to > 0 && ev.TargetType == "app" {
+		appID, err := uuid.Parse(ev.TargetID)
+		if err != nil {
+			s.fail(w, r, errNotFound)
+			return
+		}
+		from := to - 1
+		if raw := r.URL.Query().Get("since"); raw != "" {
+			first, firstChanges, err := load(raw)
+			if err != nil {
+				s.fail(w, r, err)
+				return
+			}
+			if first.TargetID != ev.TargetID || first.Seq > ev.Seq {
+				s.fail(w, r, badRequest("those activities aren't a run of changes to one app"))
+				return
+			}
+			if rev := revisionOf(first.Action, firstChanges); rev > 0 && rev <= to {
+				from = rev - 1
+			}
+		}
+		items, err := revisionDiff(r, s.q, appID, from, to)
+		if errors.Is(err, pgx.ErrNoRows) {
+			items = nil // The app was deleted since, and its revisions with it
+		} else if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if items != nil {
+			name, _ := changes["name"].(string)
+			if names, err := s.q.ProjectActivityNames(ctx, projectID); err == nil {
+				for _, n := range names {
+					if n.ID == ev.TargetID {
+						name = n.Name
+					}
+				}
+			}
+			apps = append(apps, activityApp{AppID: appID.String(), Name: name, New: from == 0, Items: items})
+		}
+	} else if bundle, ok := changes["bundleRevision"].(float64); ok && ev.TargetType == "environment" {
+		envID, err := uuid.Parse(ev.TargetID)
+		if err != nil {
+			s.fail(w, r, errNotFound)
+			return
+		}
+		shipped, err := s.q.DeploymentsForBundle(ctx, store.DeploymentsForBundleParams{EnvironmentID: envID, Revision: int64(bundle)})
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		for _, d := range shipped {
+			items, err := revisionDiff(r, s.q, d.AppID, d.PreviousRevision, d.AppRevision)
+			if err != nil {
+				s.internal(w, r, err)
+				return
+			}
+			apps = append(apps, activityApp{AppID: d.AppID.String(), Name: d.Name, New: d.PreviousRevision == 0, Items: items})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+}

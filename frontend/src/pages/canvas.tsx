@@ -4,11 +4,13 @@ import {
   useReactFlow, type Edge, type Node, type NodeProps,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ArrowLeft, Box, Boxes, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Search, Server, Settings2, Tags, Trash2 } from "lucide-react"
+import { Bot, Box, Boxes, ChevronRight, History, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Search, Server, Settings2, Tags, Trash2 } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
+import { ActivityPanel, activityKey } from "@/components/activity-panel"
+import { AgentPanel } from "@/components/agent-panel"
 import { AppInspector } from "@/components/app-inspector"
 import type { FocusTarget, PolicyFocus } from "@/components/network-policies"
 import { ChangesBar, ChangesDialog, countChanges, useChanges } from "@/components/changes"
@@ -395,7 +397,10 @@ function useLiveEvents(projectId: string, envId: string) {
     let timer: number | undefined
     source.onmessage = () => {
       window.clearTimeout(timer)
-      timer = window.setTimeout(() => queryClient.invalidateQueries({ queryKey: ["apps", envId] }), 150)
+      timer = window.setTimeout(() => {
+        void queryClient.invalidateQueries({ queryKey: ["apps", envId] })
+        void queryClient.invalidateQueries({ queryKey: activityKey(projectId) })
+      }, 150)
     }
     return () => {
       window.clearTimeout(timer)
@@ -716,6 +721,23 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
 
 const NEW_ENV = "__new_environment__"
 
+// The side panel beside the canvas, remembered across visits on this browser.
+type SidePanel = "activity" | "agent" | null
+function readPanel(): SidePanel {
+  try {
+    const v = localStorage.getItem("aduana.canvasPanel")
+    return v === "activity" || v === "agent" ? v : null
+  } catch {
+    return null
+  }
+}
+function savePanel(p: SidePanel) {
+  try {
+    if (p) localStorage.setItem("aduana.canvasPanel", p)
+    else localStorage.removeItem("aduana.canvasPanel")
+  } catch { /* Storage blocked: the panel just isn't remembered */ }
+}
+
 export function CanvasPage({ me }: { me: Me }) {
   const { projectId = "" } = useParams()
   const queryClient = useQueryClient()
@@ -727,6 +749,8 @@ export function CanvasPage({ me }: { me: Me }) {
   const [reviewing, setReviewing] = useState(false)
   const [palette, setPalette] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [panel, setPanel] = useState<SidePanel>(readPanel)
+  const togglePanel = (p: Exclude<SidePanel, null>) => setPanel((cur) => { const next = cur === p ? null : p; savePanel(next); return next })
   const projects = useQuery({
     queryKey: ["projects"],
     queryFn: () => api.get<{ projects: Project[] }>("/projects").then((r) => r.projects),
@@ -774,32 +798,39 @@ export function CanvasPage({ me }: { me: Me }) {
   }, [env, canWrite, startCreate])
 
   return (
-    <div className="flex h-svh flex-col">
-      <header className="flex flex-wrap items-center gap-2 border-b px-3 py-2">
-        <SidebarTrigger className="md:hidden" />
-        <Button variant="ghost" size="icon" asChild aria-label="All projects"><Link to="/projects"><ArrowLeft /></Link></Button>
-        <h1 className="font-semibold tracking-tight">{project?.name ?? "Project"}</h1>
+    <div className="bg-sidebar flex h-svh flex-col">
+      <header className="flex flex-wrap items-center gap-1.5 px-3 py-2">
+        <SidebarTrigger />
+        <span aria-hidden className="bg-border mx-1 h-4 w-px" />
+        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-sm">
+          <Link to="/projects" className="text-muted-foreground hover:text-foreground hidden transition-colors sm:inline">Projects</Link>
+          <ChevronRight aria-hidden className="text-muted-foreground hidden size-3.5 sm:inline" />
+          <h1 className="truncate font-semibold tracking-tight">{project?.name ?? "Project"}</h1>
+        </nav>
         {envs.data && envs.data.length > 0 && (
-          <Select value={env?.id ?? ""} onValueChange={(v) => (v === NEW_ENV ? setCreatingEnv(true) : setChosen(v))}>
-            <SelectTrigger size="sm" className="w-40" aria-label="Environment"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectLabel>Environments</SelectLabel>
-                {envs.data.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
-              </SelectGroup>
-              {canEnv && (
-                <>
-                  <SelectSeparator />
-                  <SelectItem value={NEW_ENV} className="text-muted-foreground"><Plus className="text-violet-500" /> New environment</SelectItem>
-                </>
-              )}
-            </SelectContent>
-          </Select>
+          <>
+            <ChevronRight aria-hidden className="text-muted-foreground size-3.5" />
+            <Select value={env?.id ?? ""} onValueChange={(v) => (v === NEW_ENV ? setCreatingEnv(true) : setChosen(v))}>
+              <SelectTrigger size="sm" className="w-auto min-w-28 border-transparent bg-transparent shadow-none hover:bg-accent dark:bg-transparent" aria-label="Environment"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectLabel>Environments</SelectLabel>
+                  {envs.data.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
+                </SelectGroup>
+                {canEnv && (
+                  <>
+                    <SelectSeparator />
+                    <SelectItem value={NEW_ENV} className="text-muted-foreground"><Plus className="text-violet-500" /> New environment</SelectItem>
+                  </>
+                )}
+              </SelectContent>
+            </Select>
+          </>
         )}
         {env && can(me, "environment:manage", projectId) && (
           appCount === 0 ? (
             <ConfirmDialog
-              trigger={<Button variant="ghost" size="icon" aria-label={`Delete ${env.name}`}><Trash2 /></Button>}
+              trigger={<Button variant="ghost" size="icon" className="size-8" aria-label={`Delete ${env.name}`}><Trash2 /></Button>}
               title={`Delete ${env.name}?`}
               description="Everything aduana created for this environment is removed from the cluster. This can't be undone."
               confirmLabel="Delete environment"
@@ -807,24 +838,33 @@ export function CanvasPage({ me }: { me: Me }) {
             />
           ) : (
             <span title="Delete this environment's apps first">
-              <Button variant="ghost" size="icon" disabled aria-label={`Delete ${env.name}, unavailable while it has apps`}><Trash2 /></Button>
+              <Button variant="ghost" size="icon" className="size-8" disabled aria-label={`Delete ${env.name}, unavailable while it has apps`}><Trash2 /></Button>
             </span>
           )
         )}
         {envBase && requests.data && can(me, "environment:manage", projectId) && <ApprovalSettings base={envBase} requests={requests.data} />}
         {env && !env.connected && <Badge variant="destructive">Unreachable, deploys will wait</Badge>}
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex items-center gap-1">
           {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={setChosen} open={creatingEnv} onOpenChange={setCreatingEnv} />}
           <Button variant="ghost" size="sm" onClick={() => setPalette(true)} aria-label="Search">
-            <Search /> <kbd className="text-muted-foreground text-xs">⌘K</kbd>
+            <Search /> <kbd className="text-muted-foreground hidden text-xs sm:inline">⌘K</kbd>
           </Button>
           {env && waiting > 0 && (
             <Button size="sm" onClick={() => setReviewing(true)}>
               <Rocket /> {waiting} to approve
             </Button>
           )}
+          <span aria-hidden className="bg-border mx-1 h-4 w-px" />
+          <Button variant={panel === "activity" ? "secondary" : "ghost"} size="sm" aria-pressed={panel === "activity"} onClick={() => togglePanel("activity")}>
+            <History /> <span className="hidden sm:inline">Activity</span>
+          </Button>
+          <Button variant={panel === "agent" ? "secondary" : "ghost"} size="sm" aria-pressed={panel === "agent"} onClick={() => togglePanel("agent")}>
+            <Bot /> <span className="hidden sm:inline">Agent</span>
+          </Button>
         </div>
       </header>
+      <div className="flex min-h-0 flex-1 gap-2 px-2 pb-2">
+      <main className="bg-background relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border">
       {envs.isPending && <div className="p-6"><Skeleton className="h-64" /></div>}
       {envs.isError && <div className="p-6"><ErrorNotice error={envs.error} /></div>}
       {envs.data?.length === 0 && (
@@ -850,6 +890,18 @@ export function CanvasPage({ me }: { me: Me }) {
             ])} />
         </div>
       )}
+      </main>
+      {panel && (
+        <div className="max-md:bg-sidebar flex w-80 shrink-0 flex-col max-md:fixed max-md:inset-0 max-md:z-40 max-md:w-auto max-md:p-2 xl:w-96">
+          {panel === "activity" ? (
+            <ActivityPanel projectId={projectId} environmentId={env?.id} appIds={new Set(apps.data?.apps.map((a) => a.id) ?? [])}
+              onOpenApp={setSelectedId} onClose={() => togglePanel("activity")} />
+          ) : (
+            <AgentPanel projectName={project?.name ?? "this project"} onClose={() => togglePanel("agent")} />
+          )}
+        </div>
+      )}
+      </div>
       {env && (
         <CreateAppDialog
           open={creating} onOpenChange={setCreating} projectId={projectId} env={env} initialStep={createStep}

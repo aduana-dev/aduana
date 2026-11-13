@@ -154,6 +154,8 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/clusters/{clusterID}/domains", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.addClusterDomain},
 		{Method: "DELETE", Path: "/clusters/{clusterID}/domains/{domainID}", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.deleteClusterDomain},
 
+		{Method: "GET", Path: "/projects/{projectID}/activity", Access: accessPerm, Perm: authz.ProjectRead, Project: "projectID", Handler: s.listActivity},
+		{Method: "GET", Path: "/projects/{projectID}/activity/{eventID}/changes", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.activityChanges},
 		{Method: "GET", Path: "/projects/{projectID}/environments", Access: accessPerm, Perm: authz.ProjectRead, Project: "projectID", Handler: s.listEnvironments},
 		{Method: "POST", Path: "/projects/{projectID}/environments", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.createEnvironment},
 		{Method: "DELETE", Path: envPath, Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.deleteEnvironment},
