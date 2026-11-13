@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="aduana">
+  <rect width="64" height="64" rx="14" fill="#13235a"/>
+  <!-- shoulders -->
+  <path d="M12 43c0-6.5 5.5-10.5 12.5-11.5L30 37l5.5-5.5C42.5 32.5 48 36.5 48 43z" fill="#fff"/>
+  <!-- face -->
+  <path d="M22.5 20h15c0 7.5-3 12.5-7.5 12.5S22.5 27.5 22.5 20z" fill="#fff" stroke="#13235a" stroke-width="1.5"/>
+  <!-- cap crown -->
+  <path d="M20.5 17.5L16 11.2C15.6 8.6 22 5.5 30 5.5s14.4 3.1 14 5.7l-4.5 6.3z" fill="#fff" stroke="#13235a" stroke-width="1.5" stroke-linejoin="round"/>
+  <!-- cap badge -->
+  <path d="M30 8.4l2.4 1v2c0 1.4-1 2.4-2.4 3-1.4-.6-2.4-1.6-2.4-3v-2z" fill="#13235a"/>
+  <!-- cap visor -->
+  <path d="M18.5 17.5h23l-.8 2.2Q30 24.5 19.3 19.7z" fill="#fff" stroke="#13235a" stroke-width="1.5" stroke-linejoin="round"/>
+  <!-- clipboard -->
+  <g transform="rotate(12 49 30)" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="41.5" y="19" width="14" height="21" rx="2.2" fill="#13235a" stroke="#fff" stroke-width="2.2"/>
+    <rect x="45" y="16.8" width="7" height="4.2" rx="1.2" fill="#fff"/>
+    <path d="M44.4 25.6l1.6 1.6 2.8-3M44.4 31.6l1.6 1.6 2.8-3" fill="none" stroke="#fff" stroke-width="1.8"/>
+    <path d="M50.6 25.6h2.4M50.6 31.6h2.4" stroke="#fff" stroke-width="1.8"/>
+  </g>
+  <!-- container -->
+  <path d="M7 42l9-6h41l-9 6z" fill="#6f98f4"/>
+  <path d="M48 42l9-6v15l-9 6z" fill="#2b55c6"/>
+  <rect x="7" y="42" width="41" height="15" fill="#3f72e6"/>
+  <path d="M11 44.5v10M15.5 44.5v10M20 44.5v10M24.5 44.5v10M29 44.5v10M33.5 44.5v10M38 44.5v10M42.5 44.5v10" stroke="#1f46ad" stroke-width="1.7" stroke-linecap="round"/>
+</svg>

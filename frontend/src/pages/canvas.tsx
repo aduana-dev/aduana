@@ -6,7 +6,7 @@ import {
 import "@xyflow/react/dist/style.css"
 import { ArrowDownToLine, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Search, Server, Settings2, Tags, Trash2 } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
-import { Link, useParams, useSearchParams } from "react-router-dom"
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { ActivityPanel, activityKey } from "@/components/activity-panel"
@@ -1394,6 +1394,7 @@ function savePanel(p: SidePanel) {
 export function CanvasPage({ me }: { me: Me }) {
   const { projectId = "" } = useParams()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const [chosen, setChosen] = useState<string | null>(() => searchParams.get("env")) // Set by the projects page
   const [creating, setCreating] = useState(false)
@@ -1408,6 +1409,14 @@ export function CanvasPage({ me }: { me: Me }) {
     queryKey: ["projects"],
     queryFn: () => api.get<{ projects: Project[] }>("/projects").then((r) => r.projects),
   })
+  const otherProjects = projects.data?.filter((p) => p.id !== projectId) ?? []
+  // Same page instance serves every project, so drop per-project state when jumping
+  const openProject = (id: string) => {
+    setPalette(false)
+    setChosen(null)
+    setSelectedId(null)
+    navigate(`/projects/${id}`)
+  }
   const envs = useQuery({
     queryKey: ["environments", projectId],
     queryFn: () => api.get<{ environments: Environment[] }>(`/projects/${projectId}/environments`).then((r) => r.environments),
@@ -1426,6 +1435,13 @@ export function CanvasPage({ me }: { me: Me }) {
   const requests = useRequests(envBase, apps.dataUpdatedAt)
   const waiting = requests.data?.requests.length ?? 0
   const startCreate = useCallback((step: CreateStep = "source") => { setCreateStep(step); setCreating(true) }, [])
+
+  useEffect(() => {
+    if (!project) return
+    const prev = document.title
+    document.title = `${project.name}${env ? ` (${env.name})` : ""} | Aduana`
+    return () => { document.title = prev }
+  }, [project, env])
 
   async function deleteEnvironment() {
     await api.delete(`/projects/${projectId}/environments/${env?.id}`)
@@ -1573,7 +1589,7 @@ export function CanvasPage({ me }: { me: Me }) {
       )}
       <CommandDialog open={palette} onOpenChange={setPalette}>
         <Command>
-        <CommandInput placeholder="Find an app or action…" />
+        <CommandInput placeholder="Find an app, project or action…" />
         <CommandList>
           <CommandEmpty>Nothing matches.</CommandEmpty>
           <CommandGroup heading="Actions">
@@ -1585,6 +1601,13 @@ export function CanvasPage({ me }: { me: Me }) {
               <CommandItem key={a.id} value={a.name} onSelect={() => { setPalette(false); setSelectedId(a.id) }}>{a.name}</CommandItem>
             ))}
           </CommandGroup>
+          {otherProjects.length > 0 && (
+            <CommandGroup heading="Projects">
+              {otherProjects.map((p) => (
+                <CommandItem key={p.id} value={`project ${p.name}`} onSelect={() => openProject(p.id)}>{p.name}</CommandItem>
+              ))}
+            </CommandGroup>
+          )}
         </CommandList>
         </Command>
       </CommandDialog>
