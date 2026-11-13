@@ -189,7 +189,7 @@ func (e *env) setupCluster(admin *client) *cluster {
 	}).json(e.t, &created)
 	c := &cluster{ID: created.Cluster.ID, Token: tokenFrom(e.t, created.InstallManifest)}
 	admin.must(201, "POST", "/projects", nameRequest{"Shop"}).json(e.t, &c.Project)
-	admin.must(201, "POST", "/projects/"+c.Project.ID.String()+"/environments", createEnvironmentRequest{"staging", c.ID}).json(e.t, &c.Env)
+	admin.must(201, "POST", "/projects/"+c.Project.ID.String()+"/environments", createEnvironmentRequest{Name: "staging", ClusterID: c.ID}).json(e.t, &c.Env)
 	return c
 }
 
@@ -200,7 +200,7 @@ func (e *env) createProjectEnv(admin *client, c *cluster, name string) string {
 		ID string `json:"id"`
 	}
 	admin.must(201, "POST", "/projects", nameRequest{name}).json(e.t, &p)
-	admin.must(201, "POST", "/projects/"+p.ID+"/environments", createEnvironmentRequest{"staging", c.ID}).json(e.t, &en)
+	admin.must(201, "POST", "/projects/"+p.ID+"/environments", createEnvironmentRequest{Name: "staging", ClusterID: c.ID}).json(e.t, &en)
 	return "/projects/" + p.ID + "/environments/" + en.ID
 }
 

@@ -48,7 +48,7 @@ func TestExternalTraffic(t *testing.T) {
 	if byID["dest:"+dest].Label != "nexus.local" {
 		t.Errorf("destination label: %+v", byID["dest:"+dest])
 	}
-	for _, id := range []string{"ns:other", "ns:partners"} {
+	for _, id := range []string{"ns:other"} {
 		if _, ok := byID[id]; ok {
 			t.Errorf("%s has no configured traffic, but made a node", id)
 		}
@@ -71,10 +71,8 @@ func TestExternalTraffic(t *testing.T) {
 	}
 	check("ns:monitoring|web|in", "open", true, 1)     // Both sides allow it
 	check("ns:monitoring|api|in", "blocked", false, 1) // They send, api's ingress doesn't allow it
-	// partners accepts api, but api never asked to call it and its egress is open: no link.
-	if _, ok := got["ns:partners|api|out"]; ok {
-		t.Error("a link for traffic nobody configured")
-	}
+	// partners accepts api, but egress is always restricted and api never asked to call it.
+	check("ns:partners|api|out", "blocked", false, 1)
 	check("dest:"+dest+"|web|out", "open", true, 0) // Our own rule
 	check("sel:namespaces kubernetes.io/metadata.name=billing|web|out", "open", true, 0)
 	if _, ok := got["ns:partners|web|out"]; ok {

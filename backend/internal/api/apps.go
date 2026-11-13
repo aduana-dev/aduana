@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aduana/backend/internal/audit"
+	"aduana/backend/internal/authz"
 	"aduana/backend/internal/gitprovider"
 	"aduana/backend/internal/render"
 	"aduana/backend/internal/store"
@@ -80,6 +81,9 @@ func (s *Server) listEnvironments(w http.ResponseWriter, r *http.Request) {
 type createEnvironmentRequest struct {
 	Name      string    `json:"name"`
 	ClusterID uuid.UUID `json:"clusterId"`
+	// CopyFrom is an environment of the same project whose settings and apps the new one
+	// starts with. See copyEnvironment.
+	CopyFrom *uuid.UUID `json:"copyFrom,omitempty"`
 }
 
 func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) {
@@ -99,6 +103,13 @@ func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	creator := sessionFrom(ctx).UserID
+	var eff *authz.Effective
+	if req.CopyFrom != nil {
+		if eff, err = authz.Load(ctx, s.q, creator); err != nil {
+			s.internal(w, r, err)
+			return
+		}
+	}
 	var env store.Environment
 	ev := audit.Event{Action: "environment.create", TargetType: "environment", TargetID: req.Name, ProjectID: &projectID,
 		Changes: map[string]any{"name": req.Name, "clusterId": req.ClusterID}}
@@ -128,6 +139,11 @@ func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		ev.TargetID = env.ID.String()
+		if req.CopyFrom != nil {
+			if err := s.copyEnvironment(ctx, q, eff, *req.CopyFrom, &env, creator, ev); err != nil {
+				return err
+			}
+		}
 		_, err = s.buildEnvironmentBundle(ctx, q, env, project)
 		return err
 	})
@@ -136,6 +152,72 @@ func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, env)
+}
+
+// copyEnvironment gives a new environment the settings and apps of another environment in
+// the same project. Approval settings and the canvas layout carry over. Each app is copied
+// as duplicateApp copies one, so routes and secrets stay behind, and nothing is deployed:
+// the copied apps show up as changes to apply.
+func (s *Server) copyEnvironment(ctx context.Context, q *store.Queries, eff *authz.Effective, fromID uuid.UUID, env *store.Environment, by uuid.UUID, ev *audit.Event) error {
+	from, err := q.GetEnvironment(ctx, store.GetEnvironmentParams{ID: fromID, ProjectID: env.ProjectID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return badRequest("the environment to copy from no longer exists")
+	}
+	if err != nil {
+		return err
+	}
+	if err := q.SetEnvironmentApproval(ctx, store.SetEnvironmentApprovalParams{
+		ID: env.ID, RequireApproval: from.RequireApproval, AllowSelfApproval: from.AllowSelfApproval,
+	}); err != nil {
+		return err
+	}
+	env.RequireApproval, env.AllowSelfApproval = from.RequireApproval, from.AllowSelfApproval
+	apps, err := q.EnvironmentApps(ctx, from.ID)
+	if err != nil {
+		return err
+	}
+	if len(apps) > 0 && !eff.Can(authz.AppWrite, &env.ProjectID) {
+		return forbidden("you can't create apps in this project, so its apps can't be copied")
+	}
+	ids := map[string]string{}
+	names := make([]string, 0, len(apps))
+	for _, a := range apps {
+		created, err := s.copyApp(ctx, q, eff, from, *env, a, a.Name, by)
+		if err != nil {
+			var apiErr *apiError
+			if errors.As(err, &apiErr) {
+				return &apiError{apiErr.Status, apiErr.Code, a.Name + ": " + apiErr.Message}
+			}
+			return err
+		}
+		ids[a.ID.String()] = created.ID.String()
+		names = append(names, a.Name)
+	}
+	ev.Changes = map[string]any{"name": env.Name, "clusterId": env.ClusterID, "copyFrom": from.Name, "apps": names}
+	raw, err := q.GetCanvasLayout(ctx, from.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var positions map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &positions); err != nil {
+		return nil // A layout that can't be read just isn't copied
+	}
+	moved := map[string]json.RawMessage{}
+	for id, pos := range positions {
+		if to, ok := ids[id]; ok {
+			moved[to] = pos
+		}
+	}
+	if len(moved) == 0 {
+		return nil
+	}
+	if raw, err = json.Marshal(moved); err != nil {
+		return err
+	}
+	return q.SaveCanvasLayout(ctx, store.SaveCanvasLayoutParams{EnvironmentID: env.ID, Positions: raw})
 }
 
 func (s *Server) deleteEnvironment(w http.ResponseWriter, r *http.Request) {

@@ -63,6 +63,12 @@ type ExternalLink struct {
 	// State is open when the traffic gets through, as far as aduana can see, and blocked
 	// when the other side allows it but this app's rules don't.
 	State string `json:"state"`
+	// Addresses are the full names to call: the app's own Service from another namespace
+	// for inbound traffic, or what it calls for outbound, such as api.billing-prod.svc.cluster.local:8080.
+	Addresses []string `json:"addresses,omitempty"`
+
+	ports    []PolicyPort // Ports our own ingress rules allow; allPorts when one names none
+	allPorts bool
 }
 
 // ExternalLinks works out an environment's traffic with the world outside it, from its
@@ -174,15 +180,20 @@ func ExternalLinks(e Environment, apps []App, observed []ObservedPolicy, destNam
 		for _, r := range a.Spec.Network.Ingress {
 			for _, p := range r.Peers {
 				for _, n := range peerNodes(p) {
-					get(n, a.Name, "in").Ours = true
+					l := get(n, a.Name, "in")
+					l.Ours = true
+					l.ports = append(l.ports, p.Ports...)
+					l.allPorts = l.allPorts || len(p.Ports) == 0
 				}
 			}
 		}
-		if a.Spec.Network.EgressRestricted {
-			for _, r := range a.Spec.Network.Egress {
-				for _, p := range r.Peers {
-					for _, n := range peerNodes(p) {
-						get(n, a.Name, "out").Ours = true
+		for _, r := range a.Spec.Network.Egress {
+			for _, p := range r.Peers {
+				for _, n := range peerNodes(p) {
+					l := get(n, a.Name, "out")
+					l.Ours = true
+					for _, addr := range outAddresses(n, p, nodes[n]) {
+						l.Addresses = appendUnique(l.Addresses, addr)
 					}
 				}
 			}
@@ -246,21 +257,31 @@ func ExternalLinks(e Environment, apps []App, observed []ObservedPolicy, destNam
 		a := byName[l.App]
 		if l.Direction == "in" {
 			l.Ours = allowsNamespace(a.Spec.Network.Ingress, labels)
-		} else if a.Spec.Network.EgressRestricted {
+		} else {
 			l.Ours = allowsNamespace(a.Spec.Network.Egress, labels)
+		}
+	}
+	specs := map[string]*AppSpec{}
+	for i := range apps {
+		specs[apps[i].Name] = &apps[i].Spec
+	}
+	for _, l := range links {
+		switch {
+		case l.Direction == "in":
+			// From another namespace, the app's Service needs its full name.
+			host := l.App + "." + e.Namespace + "." + ServiceDomain
+			l.Addresses = serviceAddresses(host, specs[l.App], l.ports, l.allPorts || !l.Ours)
+		case len(l.Addresses) == 0 && strings.HasPrefix(l.Node, "ns:"):
+			// Only their policy names us: any app in their namespace.
+			l.Addresses = []string{"*." + strings.TrimPrefix(l.Node, "ns:") + "." + ServiceDomain}
 		}
 	}
 	outLinks := make([]ExternalLink, 0, len(links))
 	used := map[string]bool{}
 	for _, l := range links {
-		switch {
-		case l.Ours:
+		if l.Ours {
 			l.State = "open"
-		case l.Direction == "out" && !byName[l.App].Spec.Network.EgressRestricted:
-			// The other namespace accepts this app, but the app never asked to call it.
-			// That's not traffic anyone configured, so there's no link.
-			continue
-		default:
+		} else {
 			// A policy on the other side expects this traffic and the app's rules block it.
 			l.State = "blocked"
 		}
@@ -315,4 +336,19 @@ func selectorText(s *LabelSelector) string {
 		}
 	}
 	return strings.Join(parts, ", ")
+}
+
+// outAddresses is what an app calls to reach a peer of its egress rules on an external node.
+func outAddresses(node string, p Peer, n ExternalNode) []string {
+	switch {
+	case strings.HasPrefix(node, "ns:"):
+		app := "*"
+		if p.Kind == PeerWorkload && p.App != AllApps && p.App != "" {
+			app = p.App
+		}
+		return serviceAddresses(app+"."+strings.TrimPrefix(node, "ns:")+"."+ServiceDomain, nil, p.Ports, false)
+	case n.Kind == "destination" && len(p.Ports) > 0:
+		return serviceAddresses(n.Label, nil, p.Ports, false)
+	}
+	return nil
 }

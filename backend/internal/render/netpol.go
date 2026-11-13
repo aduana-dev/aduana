@@ -11,8 +11,9 @@ import (
 )
 
 // NetworkSpec is an app's network policies, shaped like Kubernetes NetworkPolicy. Inbound
-// traffic is denied unless an ingress rule allows it. Outbound traffic is open until
-// EgressRestricted is on; then only DNS and the egress rules are allowed.
+// traffic is denied unless an ingress rule allows it. Outbound traffic is always restricted:
+// only DNS, the egress rules and the platform's default destinations are allowed.
+// EgressRestricted is kept for compatibility and is always true once normalized.
 type NetworkSpec struct {
 	Ingress          []PolicyRule `json:"ingress"`
 	EgressRestricted bool         `json:"egressRestricted"`
@@ -113,11 +114,11 @@ func (n *NetworkSpec) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*n = NetworkSpec(v.plain)
+	n.EgressRestricted = true
 	if v.AllowFromEnvironment {
 		n.Ingress = append(n.Ingress, PolicyRule{Peers: []Peer{{Kind: PeerSelector, PodSelector: &LabelSelector{}}}})
 	}
 	if v.RestrictEgress {
-		n.EgressRestricted = true
 		for _, r := range v.EgressAllow {
 			peer := Peer{Kind: PeerCIDR, CIDR: r.CIDR}
 			if r.Port != 0 {
@@ -130,6 +131,7 @@ func (n *NetworkSpec) UnmarshalJSON(data []byte) error {
 }
 
 func (n *NetworkSpec) normalize() {
+	n.EgressRestricted = true
 	n.Ingress = normalizeRules(n.Ingress)
 	n.Egress = normalizeRules(n.Egress)
 }
@@ -174,9 +176,6 @@ var (
 func (n *NetworkSpec) validate() error {
 	if err := validateRules("ingress", n.Ingress); err != nil {
 		return err
-	}
-	if len(n.Egress) > 0 && !n.EgressRestricted {
-		return errors.New("egress rules only apply when outbound traffic is restricted")
 	}
 	return validateRules("egress", n.Egress)
 }
@@ -330,9 +329,10 @@ func (n NetworkSpec) Destinations() []string {
 
 // WithDefaultEgress adds the admin's default destinations to an app whose egress is
 // restricted, as one rule allowing all ports. Destinations the app already names keep its
-// own rules. Apps with open egress are unchanged.
+// own rules.
 func (n NetworkSpec) WithDefaultEgress(ids []string) NetworkSpec {
-	if !n.EgressRestricted || len(ids) == 0 {
+	n.EgressRestricted = true
+	if len(ids) == 0 {
 		return n
 	}
 	have := map[string]bool{}
@@ -531,21 +531,20 @@ func (b *builder) networkPolicies(e Environment, a App, labels, selector map[str
 			"spec": obj{"podSelector": obj{"matchLabels": selector}, "policyTypes": []string{"Ingress"}, "ingress": rules},
 		})
 	}
-	if n.EgressRestricted {
-		rules, err := e.renderRules(n.Egress, "to")
-		if err != nil {
-			b.fail(err)
-			return
-		}
-		dns := obj{
-			"to":    []obj{{"namespaceSelector": obj{}, "podSelector": obj{"matchLabels": obj{"k8s-app": "kube-dns"}}}},
-			"ports": []obj{{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}},
-		}
-		b.add(obj{
-			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta(a.Name+"-egress", e.Namespace, labels),
-			"spec": obj{"podSelector": obj{"matchLabels": selector}, "policyTypes": []string{"Egress"}, "egress": append([]obj{dns}, rules...)},
-		})
+	// Egress is always restricted to DNS and the rules.
+	rules, err := e.renderRules(n.Egress, "to")
+	if err != nil {
+		b.fail(err)
+		return
 	}
+	dns := obj{
+		"to":    []obj{{"namespaceSelector": obj{}, "podSelector": obj{"matchLabels": obj{"k8s-app": "kube-dns"}}}},
+		"ports": []obj{{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}},
+	}
+	b.add(obj{
+		"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta(a.Name+"-egress", e.Namespace, labels),
+		"spec": obj{"podSelector": obj{"matchLabels": selector}, "policyTypes": []string{"Egress"}, "egress": append([]obj{dns}, rules...)},
+	})
 }
 
 // --- Links between apps ---
@@ -557,6 +556,36 @@ type Link struct {
 	// State is "open" when both sides allow it, "ingress-only" when the caller's egress
 	// blocks it, and "egress-only" when the target's ingress doesn't allow it.
 	State string `json:"state"`
+	// Addresses are what the caller uses to reach the target: its Service name and the
+	// ports the target's rules let in, such as api:8080.
+	Addresses []string `json:"addresses,omitempty"`
+}
+
+// ServiceDomain is the DNS suffix of Services in other namespaces: app.namespace.svc.cluster.local.
+const ServiceDomain = "svc.cluster.local"
+
+// serviceAddresses lists host:port for the ports a rule allows, or for every port the
+// app's Service exposes when the rule doesn't name ports.
+func serviceAddresses(host string, s *AppSpec, ports []PolicyPort, all bool) []string {
+	out := []string{}
+	if all || len(ports) == 0 {
+		if s == nil || !s.Networking() {
+			return []string{host}
+		}
+		out = append(out, fmt.Sprintf("%s:%d", host, s.Port))
+		for _, p := range s.Ports {
+			out = appendUnique(out, fmt.Sprintf("%s:%d", host, p.Port))
+		}
+		return out
+	}
+	for _, p := range ports {
+		if p.EndPort > p.Port {
+			out = appendUnique(out, fmt.Sprintf("%s:%d-%d", host, p.Port, p.EndPort))
+		} else {
+			out = appendUnique(out, fmt.Sprintf("%s:%d", host, p.Port))
+		}
+	}
+	return out
 }
 
 // Links works out which apps in an environment may reach which others, the way the
@@ -570,16 +599,20 @@ func Links(e Environment, apps []App) []Link {
 			if from.Name == to.Name {
 				continue
 			}
-			in := allows(to.Spec.Network.Ingress, from, appLabels(e, from), nsLabels, e.ID)
-			eg := !from.Spec.Network.EgressRestricted || allows(from.Spec.Network.Egress, to, appLabels(e, to), nsLabels, e.ID)
-			egExplicit := from.Spec.Network.EgressRestricted && eg
+			inPorts, inAll, in := allowedPorts(to.Spec.Network.Ingress, from, appLabels(e, from), nsLabels, e.ID)
+			egPorts, egAll, eg := allowedPorts(from.Spec.Network.Egress, to, appLabels(e, to), nsLabels, e.ID)
+			ports, all := inPorts, inAll
+			if !in {
+				ports, all = egPorts, egAll
+			}
+			addrs := serviceAddresses(to.Name, &to.Spec, ports, all)
 			switch {
 			case in && eg:
-				out = append(out, Link{From: from.Name, To: to.Name, State: "open"})
+				out = append(out, Link{From: from.Name, To: to.Name, State: "open", Addresses: addrs})
 			case in:
-				out = append(out, Link{From: from.Name, To: to.Name, State: "ingress-only"})
-			case egExplicit:
-				out = append(out, Link{From: from.Name, To: to.Name, State: "egress-only"})
+				out = append(out, Link{From: from.Name, To: to.Name, State: "ingress-only", Addresses: addrs})
+			case eg:
+				out = append(out, Link{From: from.Name, To: to.Name, State: "egress-only", Addresses: addrs})
 			}
 		}
 	}
@@ -587,29 +620,39 @@ func Links(e Environment, apps []App) []Link {
 }
 
 func allows(rules []PolicyRule, peer App, podLabels, nsLabels map[string]string, envID string) bool {
+	_, _, ok := allowedPorts(rules, peer, podLabels, nsLabels, envID)
+	return ok
+}
+
+// allowedPorts tells whether the rules allow traffic with the peer, and on which ports:
+// all is set when a matching rule names no ports.
+func allowedPorts(rules []PolicyRule, peer App, podLabels, nsLabels map[string]string, envID string) (ports []PolicyPort, all, ok bool) {
 	for _, r := range rules {
 		for _, p := range r.Peers {
+			match := false
 			switch p.Kind {
 			case PeerApp:
-				if p.App == peer.Name {
-					return true
-				}
+				match = p.App == peer.Name
 			case PeerWorkload:
-				if p.Environment == envID && (p.App == AllApps || p.App == peer.Name) {
-					return true
-				}
+				match = p.Environment == envID && (p.App == AllApps || p.App == peer.Name)
 			case PeerSelector:
 				// No namespace selector means the app's own namespace, which every app shares.
 				if p.NamespaceSelector != nil && !p.NamespaceSelector.matches(nsLabels) {
 					continue
 				}
-				if p.PodSelector == nil || p.PodSelector.matches(podLabels) {
-					return true
-				}
+				match = p.PodSelector == nil || p.PodSelector.matches(podLabels)
 			}
+			if !match {
+				continue
+			}
+			ok = true
+			if len(p.Ports) == 0 {
+				all = true
+			}
+			ports = append(ports, p.Ports...)
 		}
 	}
-	return false
+	return ports, all, ok
 }
 
 func (s *LabelSelector) matches(labels map[string]string) bool {

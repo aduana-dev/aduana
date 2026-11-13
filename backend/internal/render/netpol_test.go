@@ -50,14 +50,15 @@ func TestPoliciesRenderLikeKubernetes(t *testing.T) {
 }
 
 func TestLinksFollowWhatTheClusterEnforces(t *testing.T) {
-	web := named("web", NetworkSpec{})
-	api := named("api", NetworkSpec{Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerApp, App: "web"}}}}})
+	toDB := []PolicyRule{{Peers: []Peer{{Kind: PeerApp, App: "db"}}}}
+	web := named("web", NetworkSpec{Egress: []PolicyRule{{Peers: []Peer{{Kind: PeerApp, App: "api"}, {Kind: PeerApp, App: "db"}}}}})
+	api := named("api", NetworkSpec{Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerApp, App: "web"}}}}, Egress: toDB})
 	// Every pod in the namespace, by an empty pod selector.
 	db := named("db", NetworkSpec{Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerSelector, PodSelector: &LabelSelector{}}}}}})
 	// Restricted egress that doesn't name db.
 	worker := named("worker", NetworkSpec{EgressRestricted: true, Egress: []PolicyRule{{Peers: []Peer{{Kind: PeerApp, App: "api"}}}}})
 	// A selector for another namespace doesn't match apps here.
-	cache := named("cache", NetworkSpec{Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerSelector, NamespaceSelector: &LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "other"}}}}}}})
+	cache := named("cache", NetworkSpec{Egress: toDB, Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerSelector, NamespaceSelector: &LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "other"}}}}}}})
 
 	got := map[string]string{}
 	for _, l := range Links(env, []App{web, api, db, worker, cache}) {
@@ -98,7 +99,6 @@ func TestNetworkValidation(t *testing.T) {
 		"in without values": {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerSelector, PodSelector: &LabelSelector{MatchExpressions: []LabelExpression{{Key: "a", Operator: "In"}}}}}}}},
 		"empty selector":    {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerSelector}}}}},
 		"bad destination":   {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerDestination, Destination: "nexus"}}}}},
-		"egress unused":     {Egress: []PolicyRule{{Peers: []Peer{{Kind: PeerApp, App: "web"}}}}},
 		"workload no app":   {Ingress: []PolicyRule{{Peers: []Peer{{Kind: PeerWorkload, Environment: "11111111-1111-1111-1111-111111111111"}}}}},
 		"bad kind":          {Ingress: []PolicyRule{{Peers: []Peer{{Kind: "everyone"}}}}},
 	}
@@ -148,7 +148,7 @@ func TestWorkloadPeersBecomeSelectors(t *testing.T) {
 	e := env
 	e.ID = "11111111-1111-1111-1111-111111111111"
 	e.Workloads = map[string]WorkloadEnv{other: {Namespace: "billing-prod", Label: "Billing / prod"}}
-	web := named("web", NetworkSpec{})
+	web := named("web", NetworkSpec{Egress: []PolicyRule{{Peers: []Peer{{Kind: PeerApp, App: "api"}}}}})
 	api := named("api", NetworkSpec{Ingress: []PolicyRule{
 		{Peers: []Peer{{Kind: PeerWorkload, Environment: e.ID, App: "web"}}},    // Same environment, one app
 		{Peers: []Peer{{Kind: PeerWorkload, Environment: other, App: AllApps}}}, // Another environment, every app
@@ -182,9 +182,10 @@ func TestWorkloadPeersBecomeSelectors(t *testing.T) {
 }
 
 func TestWithDefaultEgress(t *testing.T) {
-	open := NetworkSpec{}
-	if got := open.WithDefaultEgress([]string{"a"}); len(got.Egress) != 0 {
-		t.Fatalf("open egress changed: %+v", got)
+	// Egress is always restricted, so a spec without rules gets the defaults too.
+	empty := NetworkSpec{}
+	if got := empty.WithDefaultEgress([]string{"a"}); !got.EgressRestricted || len(got.Egress) != 1 {
+		t.Fatalf("defaults not added: %+v", got)
 	}
 	own := Peer{Kind: PeerDestination, Destination: "a", Ports: []PolicyPort{{Protocol: "TCP", Port: 443}}}
 	n := NetworkSpec{EgressRestricted: true, Egress: []PolicyRule{{Peers: []Peer{own}}}}
@@ -201,5 +202,37 @@ func TestExceptsWithin(t *testing.T) {
 	got := ExceptsWithin("10.0.0.0/8", []string{"10.1.0.0/16", "10.0.0.0/8", "192.168.0.0/16", "::1/128"})
 	if len(got) != 1 || got[0] != "10.1.0.0/16" {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestLinksCarryAddresses(t *testing.T) {
+	const other = "22222222-2222-2222-2222-222222222222"
+	e := env
+	e.Workloads = map[string]WorkloadEnv{other: {Namespace: "billing-prod", Label: "Billing / prod"}}
+	web := named("web", NetworkSpec{Egress: []PolicyRule{{Peers: []Peer{
+		{Kind: PeerApp, App: "api"},
+		{Kind: PeerWorkload, Environment: other, App: "ledger", Ports: []PolicyPort{{Protocol: "TCP", Port: 9000}}},
+	}}}})
+	api := named("api", NetworkSpec{Ingress: []PolicyRule{
+		{Peers: []Peer{{Kind: PeerApp, App: "web", Ports: []PolicyPort{{Protocol: "TCP", Port: 8080}}}}},
+		{Peers: []Peer{{Kind: PeerWorkload, Environment: other, App: AllApps}}},
+	}})
+	api.Spec.Port = 8080
+	api.Spec.Ports = []AppPort{{Name: "grpc", Port: 9090, Protocol: "TCP"}}
+
+	links := Links(e, []App{web, api})
+	if len(links) != 1 || strings.Join(links[0].Addresses, ",") != "api:8080" {
+		t.Fatalf("links: %+v", links)
+	}
+	_, ext := ExternalLinks(e, []App{web, api}, nil, nil)
+	got := map[string]string{}
+	for _, l := range ext {
+		got[l.App+"|"+l.Direction] = strings.Join(l.Addresses, ",")
+	}
+	if got["api|in"] != "api.shop-staging.svc.cluster.local:8080,api.shop-staging.svc.cluster.local:9090" {
+		t.Errorf("inbound: %q", got["api|in"])
+	}
+	if got["web|out"] != "ledger.billing-prod.svc.cluster.local:9000" {
+		t.Errorf("outbound: %q", got["web|out"])
 	}
 }

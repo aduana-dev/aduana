@@ -30,10 +30,11 @@ func TestDefaultSecurityMatchesLockedDownManifests(t *testing.T) {
 	if objs["ServiceAccount/checkout"]["automountServiceAccountToken"] != false || pod["automountServiceAccountToken"] != nil {
 		t.Fatal("service account token is mounted by default")
 	}
-	for _, k := range []string{"NetworkPolicy/checkout-egress", "NetworkPolicy/checkout-ingress"} {
-		if _, ok := objs[k]; ok {
-			t.Fatalf("%s rendered by default", k)
-		}
+	if _, ok := objs["NetworkPolicy/checkout-ingress"]; ok {
+		t.Fatal("ingress policy rendered by default")
+	}
+	if _, ok := objs["NetworkPolicy/checkout-egress"]; !ok {
+		t.Fatal("egress isn't restricted by default")
 	}
 }
 
@@ -46,7 +47,7 @@ func TestOldRevisionsGetDefaultSecurity(t *testing.T) {
 	if err := s.Validate(nil); err != nil {
 		t.Fatal(err)
 	}
-	if s.Security.SeccompProfile != SeccompRuntimeDefault || s.Security.RunAsRoot || s.Network.EgressRestricted {
+	if s.Security.SeccompProfile != SeccompRuntimeDefault || s.Security.RunAsRoot || !s.Network.EgressRestricted {
 		t.Fatalf("defaults: %+v %+v", s.Security, s.Network)
 	}
 }

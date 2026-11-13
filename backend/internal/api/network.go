@@ -219,21 +219,17 @@ func uniqueDestination(ctx context.Context, q *store.Queries, name string, self 
 	return nil
 }
 
-// defaultNetwork is the network spec a new app starts with. Inbound traffic is denied.
-// When an admin has marked destinations as defaults, outbound traffic is restricted, and
-// each deploy allows DNS and the defaults (see applyDefaultEgress). Otherwise it stays open.
-func defaultNetwork(ctx context.Context, q *store.Queries) (render.NetworkSpec, error) {
-	ids, err := q.DefaultEgressDestinations(ctx)
-	if err != nil {
-		return render.NetworkSpec{}, err
-	}
-	return render.NetworkSpec{EgressRestricted: len(ids) > 0}, nil
+// defaultNetwork is the network spec a new app starts with. Inbound traffic is denied and
+// outbound traffic is restricted: each deploy allows DNS and the admin's default
+// destinations (see applyDefaultEgress).
+func defaultNetwork(context.Context, *store.Queries) (render.NetworkSpec, error) {
+	return render.NetworkSpec{EgressRestricted: true, Ingress: []render.PolicyRule{}, Egress: []render.PolicyRule{}}, nil
 }
 
 // applyDefaultEgress adds the current default destinations to every app with restricted
-// egress. It runs at deploy time, so changing the defaults reaches each app on its
+// egress (every app). It runs at deploy time, so changing the defaults reaches each app on its
 // environment's next deploy without a new revision. It returns the defaults it applied,
-// which is empty when no app restricts its egress.
+// which is empty when there are no apps.
 func applyDefaultEgress(ctx context.Context, q *store.Queries, apps []render.App) ([]uuid.UUID, error) {
 	rows, err := q.DefaultEgressDestinations(ctx)
 	if err != nil {
@@ -245,10 +241,8 @@ func applyDefaultEgress(ctx context.Context, q *store.Queries, apps []render.App
 	}
 	applied := []uuid.UUID{}
 	for i := range apps {
-		if apps[i].Spec.Network.EgressRestricted {
-			applied = rows
-			apps[i].Spec.Network = apps[i].Spec.Network.WithDefaultEgress(ids)
-		}
+		applied = rows
+		apps[i].Spec.Network = apps[i].Spec.Network.WithDefaultEgress(ids)
 	}
 	return applied, nil
 }
@@ -281,9 +275,7 @@ func pendingDefaultEgress(ctx context.Context, q *store.Queries, env store.Envir
 		if err := json.Unmarshal(row.Spec, &spec); err != nil {
 			return nil, err
 		}
-		if spec.Network.EgressRestricted {
-			u.Apps[row.ID] = row.Name
-		}
+		u.Apps[row.ID] = row.Name
 	}
 	if len(u.Apps) == 0 {
 		return nil, nil
@@ -453,6 +445,8 @@ type linkView struct {
 	// Either is empty when there's no link.
 	State     string `json:"state"`
 	LiveState string `json:"liveState"`
+	// Addresses are how the caller reaches the target, such as api:8080.
+	Addresses []string `json:"addresses,omitempty"`
 }
 
 // environmentLinks works out the canvas links from the apps' network policies.
@@ -498,12 +492,17 @@ func (s *Server) environmentLinks(ctx context.Context, env store.Environment, ro
 		return v
 	}
 	for _, l := range render.Links(renv, latest) {
-		get(l.From, l.To).State = l.State
+		v := get(l.From, l.To)
+		v.State, v.Addresses = l.State, l.Addresses
 	}
 	for _, l := range render.Links(renv, deployed) {
 		if _, ok := ids[l.From]; ok {
 			if _, ok := ids[l.To]; ok {
-				get(l.From, l.To).LiveState = l.State
+				v := get(l.From, l.To)
+				v.LiveState = l.State
+				if v.Addresses == nil {
+					v.Addresses = l.Addresses
+				}
 			}
 		}
 	}
@@ -588,6 +587,7 @@ type externalLinkView struct {
 	Theirs    []string `json:"theirs,omitempty"`
 	State     string   `json:"state"`     // With the latest settings; empty when gone
 	LiveState string   `json:"liveState"` // With what's deployed
+	Addresses []string `json:"addresses,omitempty"`
 }
 
 type externalView struct {
@@ -692,12 +692,15 @@ func (s *Server) environmentExternal(ctx context.Context, env store.Environment,
 	}
 	for _, l := range linksNow {
 		if v := add(l); v != nil {
-			v.State, v.Ours, v.Theirs = l.State, l.Ours, l.Theirs
+			v.State, v.Ours, v.Theirs, v.Addresses = l.State, l.Ours, l.Theirs, l.Addresses
 		}
 	}
 	for _, l := range linksLive {
 		if v := add(l); v != nil {
 			v.LiveState = l.State
+			if v.Addresses == nil {
+				v.Addresses = l.Addresses
+			}
 			if v.State == "" && len(v.Theirs) == 0 {
 				v.Theirs = l.Theirs
 			}

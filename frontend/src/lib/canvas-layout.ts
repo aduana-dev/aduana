@@ -3,9 +3,10 @@ import type { Edge, Node } from "@xyflow/react"
 import type { Positions } from "@/lib/api"
 
 // Sizes to assume for nodes React Flow hasn't measured yet.
-const fallbackSize: Record<string, { width: number; height: number }> = {
+const fallbackSize: Record<string, Size> = {
   app: { width: 240, height: 110 },
   url: { width: 200, height: 30 },
+  world: { width: 90, height: 34 },
   external: { width: 224, height: 52 },
 }
 
@@ -22,6 +23,77 @@ const overlaps = (a: Rect, b: Rect, margin: number) =>
   a.x < b.x + b.width + margin && b.x < a.x + a.width + margin && a.y < b.y + b.height + margin && b.y < a.y + a.height + margin
 
 export const intersects = (a: Rect, b: Rect) => overlaps(a, b, 0)
+
+// --- Edge geometry, shared by the canvas and the layout ---
+
+export type Side = "left" | "right" | "top" | "bottom"
+export type Point = { x: number; y: number }
+
+// borderPoint is where the line from a's center toward b's center leaves a's box, and the
+// side it leaves from. Edges float: each end sits on the side facing the other node.
+export function borderPoint(a: Rect, b: Rect): Point & { side: Side } {
+  const acx = a.x + a.width / 2, acy = a.y + a.height / 2
+  const dx = b.x + b.width / 2 - acx, dy = b.y + b.height / 2 - acy
+  if (!dx && !dy) return { x: a.x + a.width, y: acy, side: "right" }
+  const scale = 1 / Math.max(Math.abs(dx) / (a.width / 2 || 1), Math.abs(dy) / (a.height / 2 || 1))
+  const x = acx + dx * scale, y = acy + dy * scale
+  const side: Side = Math.abs(x - a.x) < 1 ? "left" : Math.abs(x - (a.x + a.width)) < 1 ? "right" : Math.abs(y - a.y) < 1 ? "top" : "bottom"
+  return { x, y, side }
+}
+
+// spreadAlong moves a point along its side so several edges leaving the same side don't
+// sit on top of each other. index and count place it among them.
+export function spreadAlong(p: Point & { side: Side }, box: Rect, index: number, count: number): Point & { side: Side } {
+  if (count < 2) return p
+  const vertical = p.side === "left" || p.side === "right"
+  const length = vertical ? box.height : box.width
+  const gap = Math.min(16, Math.max(4, (length - 16) / count))
+  const offset = (index - (count - 1) / 2) * gap
+  if (vertical) return { ...p, y: Math.min(box.y + box.height - 6, Math.max(box.y + 6, p.y + offset)) }
+  return { ...p, x: Math.min(box.x + box.width - 6, Math.max(box.x + 6, p.x + offset)) }
+}
+
+export type Size = { width: number; height: number }
+
+// labelSize is a label's size: measured on screen when it has been drawn, otherwise
+// estimated from its lines (10px text, monospace for addresses).
+export function labelSize(e: Edge, measured?: Record<string, Size>): Size | null {
+  if (measured?.[e.id]) return measured[e.id]
+  const lines = (e.data as { lines?: { text: string }[] } | undefined)?.lines ?? []
+  if (!lines.length) return null
+  return { width: Math.min(288, Math.max(...lines.map((l) => l.text.length)) * 6.2 + 14), height: lines.length * 14 + 6 }
+}
+
+const MARGIN = 16 // Kept clear around nodes
+
+// untangle pushes nodes down until no two overlap. Every move is downward and takes the
+// nodes beneath along, so it always ends. Edges may cross or overlap; only nodes matter.
+export function untangle(pos: Positions, sizes: Map<string, Size>) {
+  const ids = Object.keys(pos).filter((id) => sizes.has(id))
+  const rect = (id: string): Rect => ({ ...pos[id], ...sizes.get(id)! })
+  // push moves a node down, with every node under it that shares some of its width.
+  const push = (id: string, dy: number) => {
+    const r = rect(id)
+    ids.forEach((o) => {
+      const q = rect(o)
+      if (o === id || (q.x < r.x + r.width + MARGIN && r.x < q.x + q.width + MARGIN && q.y >= r.y)) pos[o] = { x: q.x, y: q.y + dy }
+    })
+  }
+  const conflict = (): [string, number] | null => {
+    for (let i = 0; i < ids.length; i++) {
+      for (let j = i + 1; j < ids.length; j++) {
+        const a = rect(ids[i]), b = rect(ids[j])
+        if (overlaps(a, b, MARGIN)) return a.y <= b.y ? [ids[j], a.y + a.height + MARGIN * 1.5 - b.y] : [ids[i], b.y + b.height + MARGIN * 1.5 - a.y]
+      }
+    }
+    return null
+  }
+  for (let i = 0; i < 500; i++) {
+    const c = conflict()
+    if (!c) return
+    push(c[0], Math.max(Math.ceil(c[1]), 8))
+  }
+}
 
 const appOf = (n: Node) => (n.data as { appId?: string }).appId
 
@@ -75,14 +147,15 @@ const COL_GAP = 140 // Between columns of apps
 const SECTION_GAP = 120 // Between groups of connected apps
 const EXT_GAP = 160 // Between the apps and outside nodes
 const EXT_ROW_GAP = 20
+const WORLD_GAP = 200 // At least; wider when the domains on its edges need it
 
 type Block = { app: Node; urls: Node[]; urlWidth: number; width: number; height: number }
 
 // autoLayout arranges the canvas left to right, the way traffic flows: public URLs beside
 // the app they reach, apps that call each other in columns from caller to callee, apps on
-// their own in a grid beneath, and anything outside the environment in a column on the
-// left (if it only calls in) or on the right. It returns every node's new position.
-export function autoLayout(nodes: Node[], edges: Edge[]): Positions {
+// their own in a grid beneath, the World node and anything outside the environment that only
+// calls in on the left, and everything else on the right. It returns every node's new position.
+export function autoLayout(nodes: Node[], edges: Edge[], labels?: Record<string, Size>): Positions {
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const top = (a: Node, b: Node) => a.position.y - b.position.y || a.position.x - b.position.x
   const apps = nodes.filter((n) => n.type === "app").sort(top)
@@ -192,6 +265,11 @@ export function autoLayout(nodes: Node[], edges: Edge[]): Positions {
     reindex()
     const heights = cols.map((col) => col.reduce((h, id) => h + blocks.get(id)!.height, 0) + (col.length - 1) * ROW_GAP)
     const tallest = Math.max(...heights)
+    // Columns sit far enough apart for the labels on the links between them.
+    const gapAfter = (c: number) => Math.max(COL_GAP, ...edges.filter((e) => {
+      const a = rank.get(e.source), b = rank.get(e.target)
+      return a !== undefined && b !== undefined && Math.min(a, b) === c && Math.abs(a - b) === 1
+    }).map((e) => (labelSize(e, labels)?.width ?? 0) + 2 * MARGIN))
     let x = 0
     cols.forEach((col, c) => {
       const urlWidth = Math.max(0, ...col.map((id) => blocks.get(id)!.urls.length ? blocks.get(id)!.urlWidth + URL_GAP : 0))
@@ -202,18 +280,34 @@ export function autoLayout(nodes: Node[], edges: Edge[]): Positions {
         put(b, x + urlWidth, cy)
         cy += b.height + ROW_GAP
       })
-      x += urlWidth + appWidth + COL_GAP
+      x += urlWidth + appWidth + gapAfter(c)
     })
     y += tallest + SECTION_GAP
   }
 
-  // Apps that don't talk to other apps go in a grid, in the order they were in.
-  if (alone.length) {
-    const perRow = Math.ceil(Math.sqrt(alone.length))
-    const urlWidth = Math.max(0, ...alone.map((id) => blocks.get(id)!.urls.length ? blocks.get(id)!.urlWidth + URL_GAP : 0))
-    const cell = urlWidth + Math.max(...alone.map((id) => sizeOf(blocks.get(id)!.app).width)) + COL_GAP
-    for (let r = 0; r * perRow < alone.length; r++) {
-      const row = alone.slice(r * perRow, (r + 1) * perRow)
+  // Apps that only talk to the outside (public domains, other namespaces) stack in one
+  // column, so their edges run straight out without crossing other apps.
+  const outside = new Set(nodes.filter((n) => n.type !== "app").map((n) => n.id))
+  const reachesOut = (id: string) => edges.some((e) => (e.source === id && outside.has(e.target)) || (e.target === id && outside.has(e.source)))
+  const stacked = alone.filter(reachesOut)
+  if (stacked.length) {
+    const urlWidth = Math.max(0, ...stacked.map((id) => blocks.get(id)!.urls.length ? blocks.get(id)!.urlWidth + URL_GAP : 0))
+    stacked.forEach((id) => {
+      const b = blocks.get(id)!
+      put(b, urlWidth, y)
+      y += b.height + ROW_GAP * 2
+    })
+    y += SECTION_GAP - ROW_GAP * 2
+  }
+
+  // Apps that talk to nothing go in a grid, in the order they were in.
+  const bare = alone.filter((id) => !reachesOut(id))
+  if (bare.length) {
+    const perRow = Math.ceil(Math.sqrt(bare.length))
+    const urlWidth = Math.max(0, ...bare.map((id) => blocks.get(id)!.urls.length ? blocks.get(id)!.urlWidth + URL_GAP : 0))
+    const cell = urlWidth + Math.max(...bare.map((id) => sizeOf(blocks.get(id)!.app).width)) + COL_GAP
+    for (let r = 0; r * perRow < bare.length; r++) {
+      const row = bare.slice(r * perRow, (r + 1) * perRow)
       const height = Math.max(...row.map((id) => blocks.get(id)!.height))
       row.forEach((id, i) => {
         const b = blocks.get(id)!
@@ -227,7 +321,7 @@ export function autoLayout(nodes: Node[], edges: Edge[]): Positions {
   const placed = Object.entries(out).map(([id, p]) => ({ ...p, ...sizeOf(byId.get(id)!) }))
   const minX = placed.length ? Math.min(...placed.map((r) => r.x)) : 0
   const maxX = placed.length ? Math.max(...placed.map((r) => r.x + r.width)) : 0
-  const externals = nodes.filter((n) => n.type === "external")
+  const externals = nodes.filter((n) => n.type === "external" || n.type === "world")
   const linked = new Map<string, { apps: string[]; inOnly: boolean }>(externals.map((n) => [n.id, { apps: [], inOnly: true }]))
   edges.forEach((e) => {
     const from = linked.get(e.source), to = linked.get(e.target)
@@ -249,9 +343,19 @@ export function autoLayout(nodes: Node[], edges: Edge[]): Positions {
     })
   }
   const kind = (n: Node) => (n.data as { node?: { kind?: string } }).node?.kind
-  const left = externals.filter((n) => linked.get(n.id)!.inOnly && linked.get(n.id)!.apps.length > 0 && (kind(n) === "namespace" || kind(n) === "selector"))
+  // The World node and what only calls in share the left column; the rest go right. Each
+  // column sits far enough out for the labels on its edges.
+  const left = externals.filter((n) => n.type === "world" || (linked.get(n.id)!.inOnly && linked.get(n.id)!.apps.length > 0 && (kind(n) === "namespace" || kind(n) === "selector")))
   const right = externals.filter((n) => !left.includes(n))
-  column(left, (n) => minX - EXT_GAP - sizeOf(n).width)
-  column(right, () => maxX + EXT_GAP)
+  const gapFor = (list: Node[], min: number) => {
+    const ids = new Set(list.map((n) => n.id))
+    return Math.max(min, ...edges.filter((e) => ids.has(e.source) || ids.has(e.target)).map((e) => (labelSize(e, labels)?.width ?? 0) + 2 * MARGIN))
+  }
+  const leftGap = gapFor(left, left.some((n) => n.type === "world") ? WORLD_GAP : EXT_GAP), rightGap = gapFor(right, EXT_GAP)
+  column(left, (n) => minX - leftGap - sizeOf(n).width)
+  column(right, () => maxX + rightGap)
+
+  // Last, make sure no two nodes overlap.
+  untangle(out, new Map(nodes.filter((n) => out[n.id]).map((n) => [n.id, sizeOf(n)])))
   return out
 }

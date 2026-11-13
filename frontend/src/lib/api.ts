@@ -190,6 +190,8 @@ export interface Environment {
   projectId: string
   name: string
   namespace: string // The Kubernetes namespace its apps run in
+  clusterId: string
+  clusterName: string
   domains: string[]
   defaultDomain: string
   connected: boolean
@@ -369,6 +371,7 @@ export interface Link {
   to: string
   state: LinkState | ""
   liveState: LinkState | ""
+  addresses?: string[] // How the caller reaches the target, such as api:8080
 }
 
 // ExternalNode is something outside the environment its apps talk to: another namespace,
@@ -391,6 +394,8 @@ export interface ExternalLink {
   theirs?: string[]
   state: "open" | "blocked" | ""
   liveState: "open" | "blocked" | ""
+  // Full names to call across namespaces, such as api.billing-prod.svc.cluster.local:8080.
+  addresses?: string[]
 }
 
 export interface LabelExpression {

@@ -6,14 +6,13 @@ import { Section, useAutosave, useDraft } from "@/components/settings-section"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
 import {
   api, type AppSpec, type LabelExpression, type LabelSelector, type NetworkDestination, type NetworkSpec, type NetworkTarget, type Peer,
   type PeerKind, type PolicyPort, type PolicyRule,
 } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
-const emptyNetwork: NetworkSpec = { ingress: [], egressRestricted: false, egress: [] }
+const emptyNetwork: NetworkSpec = { ingress: [], egressRestricted: true, egress: [] }
 
 const peerKinds: { value: PeerKind; label: string }[] = [
   { value: "workload", label: "Project, environment & app" },
@@ -567,26 +566,22 @@ export function NetworkPolicies({ base, spec, appName, apps, canEdit, onChanged,
         </div>
       </div>
       <RuleList rules={n.ingress} direction="ingress" ctx={ctx} onChange={(ingress) => setDraft({ ...n, ingress })} />
-      <div className="flex items-center justify-between gap-4 border-y px-4 py-3">
-        <div className="flex items-center gap-2">
-          <ArrowUpFromLine className="text-muted-foreground size-4" />
-          <div className="grid gap-0.5">
-            <span className="text-sm font-medium">Egress</span>
-            <span className="text-muted-foreground text-xs">
-              {n.egressRestricted ? "Only DNS and these destinations can be reached." : "The app can reach anything. Restrict it to list what it may call."}
-            </span>
-          </div>
+      <div className="flex items-center gap-2 border-y px-4 py-3">
+        <ArrowUpFromLine className="text-muted-foreground size-4" />
+        <div className="grid gap-0.5">
+          <span className="text-sm font-medium">Egress</span>
+          <span className="text-muted-foreground text-xs">
+            {n.egress.length || defaults.length ? "Only DNS and these destinations can be reached." : "Only DNS can be reached. Add a rule to let the app call out."}
+          </span>
         </div>
-        <Switch checked={n.egressRestricted} aria-label="Restrict outbound traffic"
-          onCheckedChange={(v) => setDraft({ ...n, egressRestricted: v, egress: v ? n.egress : [] })} />
       </div>
-      {n.egressRestricted && defaults.length > 0 && (
+      {defaults.length > 0 && (
         <div className="text-muted-foreground border-b px-4 py-2 text-xs">
           Always allowed by your platform team, on every deploy:{" "}
           {defaults.map((d, i) => <span key={d.id}>{i > 0 && ", "}<span className="text-foreground font-mono">{d.name}</span></span>)}
         </div>
       )}
-      {n.egressRestricted && <RuleList rules={n.egress} direction="egress" ctx={ctx} onChange={(egress) => setDraft({ ...n, egress })} />}
+      <RuleList rules={n.egress} direction="egress" ctx={ctx} onChange={(egress) => setDraft({ ...n, egress, egressRestricted: true })} />
     </Section>
     </div>
   )

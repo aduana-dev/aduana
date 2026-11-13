@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -59,50 +60,12 @@ func (s *Server) duplicateApp(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		spec, err := latestSpec(ctx, q, id, src.LatestRevision)
-		if err != nil {
-			return err
-		}
-		spec.Routes = nil
-		spec.Security = render.SecuritySpec{} // Filled in at deploy
-		if !eff.Can(authz.AppNetworkPolicies, &env.ProjectID) {
-			if spec.Network, err = defaultNetwork(ctx, q); err != nil {
-				return err
-			}
-		}
-		link, err := q.GetRepoLink(ctx, id)
-		fromRepo := err == nil
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if fromRepo {
-			reg, err := q.GetRegistry(ctx, env.ClusterID)
-			if err != nil {
-				return badRequest("this cluster needs a registry before it can build apps. Ask your Platform team")
-			}
-			spec.Image = reg.Host + "/building/" + req.Name + ":first-build"
-		}
-		if err := s.checkSpec(ctx, q, env, uuid.Nil, &spec); err != nil {
-			return err
-		}
-		raw, err := json.Marshal(spec)
-		if err != nil {
-			return err
-		}
-		created, err = q.CreateApp(ctx, store.CreateAppParams{EnvironmentID: env.ID, Name: req.Name, CreatedBy: &by})
+		created, err = s.copyApp(ctx, q, eff, env, env, src, req.Name, by)
 		if err != nil {
 			return err
 		}
 		ev.TargetID = created.ID.String()
 		ev.Changes = map[string]any{"name": req.Name, "app": req.Name, "from": src.Name}
-		if err := newRevision(ctx, q, created.ID, 1, raw, by); err != nil {
-			return err
-		}
-		if fromRepo {
-			return q.CreateRepoLink(ctx, store.CreateRepoLinkParams{
-				AppID: created.ID, GitConnectionID: link.GitConnectionID, Repo: link.Repo, Branch: link.Branch, DockerfilePath: link.DockerfilePath,
-			})
-		}
 		return nil
 	})
 	if err != nil {
@@ -110,4 +73,94 @@ func (s *Server) duplicateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, created)
+}
+
+// copyApp creates an app called name in to from src's latest settings in from, following
+// the rules duplicateApp describes. When the environments differ, network rules that name
+// from move to to, and rules naming environments the new cluster can't reach are dropped.
+func (s *Server) copyApp(ctx context.Context, q *store.Queries, eff *authz.Effective, from, to store.Environment, src store.App, name string, by uuid.UUID) (store.App, error) {
+	spec, err := latestSpec(ctx, q, src.ID, src.LatestRevision)
+	if err != nil {
+		return store.App{}, err
+	}
+	spec.Routes = nil
+	spec.Security = render.SecuritySpec{} // Filled in at deploy
+	if !eff.Can(authz.AppNetworkPolicies, &to.ProjectID) {
+		if spec.Network, err = defaultNetwork(ctx, q); err != nil {
+			return store.App{}, err
+		}
+	} else if from.ID != to.ID {
+		envs, err := q.ClusterEnvironments(ctx, to.ClusterID)
+		if err != nil {
+			return store.App{}, err
+		}
+		reachable := map[string]bool{to.ID.String(): true}
+		for _, e := range envs {
+			reachable[e.ID.String()] = true
+		}
+		spec.Network = retargetNetwork(spec.Network, from.ID.String(), to.ID.String(), reachable)
+	}
+	link, err := q.GetRepoLink(ctx, src.ID)
+	fromRepo := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return store.App{}, err
+	}
+	if fromRepo {
+		reg, err := q.GetRegistry(ctx, to.ClusterID)
+		if err != nil {
+			return store.App{}, badRequest("this cluster needs a registry before it can build apps. Ask your Platform team")
+		}
+		spec.Image = reg.Host + "/building/" + name + ":first-build"
+	}
+	if err := s.checkSpec(ctx, q, to, uuid.Nil, &spec); err != nil {
+		return store.App{}, err
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return store.App{}, err
+	}
+	created, err := q.CreateApp(ctx, store.CreateAppParams{EnvironmentID: to.ID, Name: name, CreatedBy: &by})
+	if err != nil {
+		return store.App{}, err
+	}
+	if err := newRevision(ctx, q, created.ID, 1, raw, by); err != nil {
+		return store.App{}, err
+	}
+	if fromRepo {
+		err = q.CreateRepoLink(ctx, store.CreateRepoLinkParams{
+			AppID: created.ID, GitConnectionID: link.GitConnectionID, Repo: link.Repo, Branch: link.Branch, DockerfilePath: link.DockerfilePath,
+		})
+	}
+	return created, err
+}
+
+// retargetNetwork points workload peers that name environment from at to instead, and drops
+// peers naming environments that aren't reachable. A rule that loses all its peers is dropped
+// too, since a rule without peers would allow everything.
+func retargetNetwork(n render.NetworkSpec, from, to string, reachable map[string]bool) render.NetworkSpec {
+	fix := func(rules []render.PolicyRule) []render.PolicyRule {
+		out := make([]render.PolicyRule, 0, len(rules))
+		for _, r := range rules {
+			peers := make([]render.Peer, 0, len(r.Peers))
+			for _, p := range r.Peers {
+				if p.Kind == render.PeerWorkload {
+					if p.Environment == from {
+						p.Environment = to
+					}
+					if !reachable[p.Environment] {
+						continue
+					}
+				}
+				peers = append(peers, p)
+			}
+			if len(peers) > 0 || len(r.Peers) == 0 {
+				r.Peers = peers
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	n.Ingress = fix(n.Ingress)
+	n.Egress = fix(n.Egress)
+	return n
 }

@@ -88,10 +88,10 @@ func TestDefaultEgressAppliesOnDeploy(t *testing.T) {
 		return s.Network
 	}
 
-	// With no defaults, new apps keep open egress.
+	// Egress is always restricted, even before any defaults exist.
 	open := e.createApp(admin, c, "open", render.AppSpec{Image: "nginx:1"})
-	if n := network(open); n.EgressRestricted {
-		t.Fatalf("egress restricted without defaults: %+v", n)
+	if n := network(open); !n.EgressRestricted {
+		t.Fatalf("egress open without defaults: %+v", n)
 	}
 	// An app that restricted egress itself, before any defaults existed.
 	locked := e.createApp(admin, c, "locked", render.AppSpec{Image: "nginx:1"})
