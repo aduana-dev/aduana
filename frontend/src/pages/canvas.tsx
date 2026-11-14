@@ -4,9 +4,9 @@ import {
   useReactFlow, useStore, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ArrowDownToLine, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Search, Server, Settings2, Tags, Trash2 } from "lucide-react"
+import { ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Server, Settings2, Tags, Trash2 } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
+import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { ActivityPanel, activityKey } from "@/components/activity-panel"
@@ -24,17 +24,19 @@ import { EmptyState, ErrorNotice } from "@/components/page"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
+import { CommandGroup, CommandItem } from "@/components/ui/command"
+import { Spotlight, SpotlightButton } from "@/components/spotlight"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, type App, type Cluster, type LatestBuild, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
-import { autoLayout, borderPoint, intersects, placeNear, rectOf, spreadAlong, type Rect, type Side, type Size } from "@/lib/canvas-layout"
+import { autoLayout, borderPoint, intersects, placeNear, rectOf, spreadAlong, type Direction, type Rect, type Side, type Size } from "@/lib/canvas-layout"
 import { cn } from "@/lib/utils"
 
 type AppNodeData = { app: App; changeCount?: number }
@@ -500,7 +502,7 @@ function endAt(st: ReactFlowState, edgeId: string, node: string, other: string) 
   const along = p.side === "left" || p.side === "right" ? "y" : "x"
   const siblings: { id: string; at: number }[] = []
   for (const e of st.edges) {
-    if (e.source !== node && e.target !== node) continue
+    if (e.hidden || (e.source !== node && e.target !== node)) continue
     const o = boxOf(st.nodeLookup.get(e.source === node ? e.target : e.source))
     if (!o || borderPoint(box, o).side !== p.side) continue
     siblings.push({ id: e.id, at: along === "y" ? o.y + o.height / 2 : o.x + o.width / 2 })
@@ -826,6 +828,14 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   const fitted = useRef(false)
   const shown = useRef<Set<string> | null>(null) // The apps on the canvas, once it has loaded
   const dark = document.documentElement.classList.contains("dark")
+  const [settings, setSettings] = useState<CanvasSettings>(readSettings)
+  const updateSettings = useCallback((change: Partial<CanvasSettings>) => setSettings((cur) => {
+    const next = { ...cur, ...change }
+    saveSettings(next)
+    return next
+  }), [])
+  const directionRef = useRef(settings.direction)
+  useEffect(() => { directionRef.current = settings.direction }, [settings.direction])
 
   const changes = useChanges(base, data.dataUpdatedAt)
   const layout = useMemo(
@@ -894,6 +904,12 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     })
   }, [layout, setEdges])
 
+  // With network policies hidden, only apps and the World node (public traffic) show.
+  // Hidden nodes keep their place, so they come back where they were.
+  // The flag is set both ways, since nodes read back from React Flow carry it.
+  const shownNodes = useMemo(() => nodes.map((n) => n.type === "external" && !!n.hidden !== !settings.policies ? { ...n, hidden: !settings.policies } : n), [nodes, settings.policies])
+  const shownEdges = useMemo(() => edges.map((e) => isPolicyEdge(e) && !!e.hidden !== !settings.policies ? { ...e, hidden: !settings.policies } : e), [edges, settings.policies])
+
   useEffect(() => {
     if (!fitted.current && layout.nodes.length > 0) {
       fitted.current = true
@@ -901,15 +917,16 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     }
   }, [layout, fitView])
 
-  // Moves on the canvas (drags, auto layout) can be undone and redone. Each entry is where
-  // every node was before or after one move.
-  const history = useRef<{ past: Positions[]; future: Positions[] }>({ past: [], future: [] })
+  // Moves on the canvas (drags, auto layout, turning the layout) can be undone and redone.
+  // Each entry is where every node was, and which way the layout ran, before or after one move.
+  const history = useRef<{ past: Snapshot[]; future: Snapshot[] }>({ past: [], future: [] })
   const [canTravel, setCanTravel] = useState({ undo: false, redo: false })
-  const setHistory = useCallback((h: { past: Positions[]; future: Positions[] }) => {
+  const setHistory = useCallback((h: { past: Snapshot[]; future: Snapshot[] }) => {
     history.current = h
     setCanTravel({ undo: h.past.length > 0, redo: h.future.length > 0 })
   }, [])
-  const remember = useCallback((before: Positions) => setHistory({ past: [...history.current.past.slice(-49), before], future: [] }), [setHistory])
+  const snapshot = useCallback((): Snapshot => ({ positions: positionsOf(getNodes()), direction: directionRef.current }), [getNodes])
+  const remember = useCallback((before: Snapshot) => setHistory({ past: [...history.current.past.slice(-49), before], future: [] }), [setHistory])
 
   // moveTo glides nodes to new positions, then saves them.
   const frame = useRef(0)
@@ -942,15 +959,18 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     const { past, future } = history.current
     const target = (to === "undo" ? past : future).at(-1)
     if (!target) return
-    const now = positionsOf(getNodes())
+    const now = snapshot()
     setHistory(to === "undo"
       ? { past: past.slice(0, -1), future: [...future, now] }
       : { past: [...past, now], future: future.slice(0, -1) })
-    moveTo(target)
-  }, [getNodes, moveTo, setHistory])
+    if (target.direction !== now.direction) updateSettings({ direction: target.direction })
+    moveTo(target.positions)
+  }, [moveTo, setHistory, snapshot, updateSettings])
 
-  const arrange = () => {
-    const current = getNodes()
+  // arrange lays out what's on screen: with network policies hidden, apps are placed only
+  // by their public traffic, and hidden nodes stay where they were.
+  const arrange = (direction: Direction = settings.direction) => {
+    const current = getNodes().filter((n) => !n.hidden)
     if (!current.length) return
     // Labels as drawn, in canvas units, so the layout leaves them room.
     const zoom = getViewport().zoom || 1
@@ -959,13 +979,15 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
       const r = el.getBoundingClientRect()
       if (r.width) labels[el.dataset.edgeLabel!] = { width: r.width / zoom, height: r.height / zoom }
     })
-    const target = autoLayout(current, edges, labels)
+    const target = autoLayout(current, shownEdges.filter((e) => !e.hidden), labels, direction)
     const show = () => requestAnimationFrame(() => fitView({ padding: 0.2, maxZoom: 1, duration: 400 }))
-    if (current.every((n) => !target[n.id] || (Math.abs(target[n.id].x - n.position.x) < 1 && Math.abs(target[n.id].y - n.position.y) < 1))) {
+    const before = snapshot()
+    if (direction !== settings.direction) updateSettings({ direction })
+    else if (current.every((n) => !target[n.id] || (Math.abs(target[n.id].x - n.position.x) < 1 && Math.abs(target[n.id].y - n.position.y) < 1))) {
       show() // Already tidy
       return
     }
-    remember(positionsOf(current))
+    remember(before)
     moveTo(target, show)
   }
 
@@ -984,12 +1006,13 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     return () => window.removeEventListener("keydown", onKey)
   }, [travel])
 
-  const dragStart = useRef<Positions | null>(null)
-  const onNodeDragStart = useCallback(() => { dragStart.current = positionsOf(getNodes()) }, [getNodes])
+  const dragStart = useRef<Snapshot | null>(null)
+  const onNodeDragStart = useCallback(() => { dragStart.current = snapshot() }, [snapshot])
   const onNodeDragStop = useCallback(() => {
     const before = dragStart.current
     dragStart.current = null
-    const moved = before && getNodes().some((n) => before[n.id] && (before[n.id].x !== n.position.x || before[n.id].y !== n.position.y))
+    const was = before?.positions ?? {}
+    const moved = before && getNodes().some((n) => was[n.id] && (was[n.id].x !== n.position.x || was[n.id].y !== n.position.y))
     if (moved) remember(before)
     window.clearTimeout(saveTimer.current)
     saveTimer.current = window.setTimeout(() => persist(positionsOf(getNodes())), 800)
@@ -1126,7 +1149,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
       <AllowContext.Provider value={allowCtx}>
       <HoverContext.Provider value={hoveredNode}>
       <ReactFlow
-        nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
+        nodes={shownNodes} edges={shownEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
         onNodeDragStart={onNodeDragStart} onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => {
           if (n.type === "app") setSelectedId(n.id)
           else if (n.type === "external") {
@@ -1173,9 +1196,14 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
             <>
               <ControlButton onClick={() => travel("undo")} disabled={!canTravel.undo} title={`Undo (${modKey}Z)`} aria-label="Undo"><Undo2 style={controlIcon} /></ControlButton>
               <ControlButton onClick={() => travel("redo")} disabled={!canTravel.redo} title={`Redo (${modKey}⇧Z)`} aria-label="Redo"><Redo2 style={controlIcon} /></ControlButton>
-              <ControlButton onClick={arrange} title="Auto layout: arrange apps and links so traffic reads left to right" aria-label="Auto layout"><WandSparkles style={controlIcon} /></ControlButton>
+              <ControlButton onClick={() => arrange()} aria-label="Auto layout"
+                title={`Auto layout: arrange apps and links so traffic reads ${settings.direction === "vertical" ? "top to bottom" : "left to right"}`}>
+                <WandSparkles style={controlIcon} />
+              </ControlButton>
             </>
           )}
+          <CanvasSettingsButton settings={settings} onPolicies={(policies) => updateSettings({ policies })}
+            onDirection={(direction) => { if (direction !== settings.direction) arrange(direction) }} />
         </Controls>
         {apps.length > 6 && <MiniMap pannable zoomable />}
       </ReactFlow>
@@ -1218,6 +1246,72 @@ const modKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(naviga
 
 // Lucide icons are drawn with strokes, which React Flow's control buttons would fill in.
 const controlIcon = { fill: "none", maxWidth: 14, maxHeight: 14 }
+
+// Canvas settings are a matter of taste, so they're remembered on this browser.
+type CanvasSettings = { policies: boolean; direction: Direction }
+type Snapshot = { positions: Positions; direction: Direction }
+const defaultSettings: CanvasSettings = { policies: true, direction: "horizontal" }
+
+function readSettings(): CanvasSettings {
+  try {
+    const v = JSON.parse(localStorage.getItem("aduana.canvasSettings") ?? "{}") as Partial<CanvasSettings>
+    return {
+      policies: typeof v.policies === "boolean" ? v.policies : defaultSettings.policies,
+      direction: v.direction === "vertical" ? "vertical" : "horizontal",
+    }
+  } catch {
+    return defaultSettings
+  }
+}
+function saveSettings(s: CanvasSettings) {
+  try { localStorage.setItem("aduana.canvasSettings", JSON.stringify(s)) } catch { /* Storage blocked: settings just aren't remembered */ }
+}
+
+// isPolicyEdge tells edges that come from network policies (between apps, or with
+// something outside the environment) from public traffic, which always shows.
+const isPolicyEdge = (e: Edge) => {
+  const d = e.data as { link?: unknown; ext?: unknown } | undefined
+  return !!d?.link || !!d?.ext
+}
+
+function CanvasSettingsButton({ settings, onPolicies, onDirection }: {
+  settings: CanvasSettings; onPolicies: (v: boolean) => void; onDirection: (d: Direction) => void
+}) {
+  const directions: { value: Direction; label: string; Icon: typeof ArrowRight }[] = [
+    { value: "horizontal", label: "Horizontal", Icon: ArrowRight },
+    { value: "vertical", label: "Vertical", Icon: ArrowDown },
+  ]
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <ControlButton title="Canvas settings" aria-label="Canvas settings"><SlidersHorizontal style={controlIcon} /></ControlButton>
+      </PopoverTrigger>
+      <PopoverContent side="right" align="end" className="grid w-72 gap-4 p-3">
+        <div className="flex items-start justify-between gap-3">
+          <Label htmlFor="canvas-policies" className="grid gap-1 font-normal">
+            <span className="font-medium">Network policies</span>
+            <span className="text-muted-foreground text-xs">Links between apps and to things outside the environment. Public traffic always shows.</span>
+          </Label>
+          <Switch id="canvas-policies" checked={settings.policies} onCheckedChange={onPolicies} />
+        </div>
+        <div className="grid gap-1.5">
+          <span id="canvas-direction" className="text-sm font-medium">Layout</span>
+          <div role="radiogroup" aria-labelledby="canvas-direction" className="bg-muted grid grid-cols-2 gap-1 rounded-lg p-0.5">
+            {directions.map(({ value, label, Icon }) => (
+              <Button key={value} type="button" role="radio" aria-checked={settings.direction === value} size="sm"
+                variant={settings.direction === value ? "outline" : "ghost"}
+                className={cn(settings.direction === value ? "bg-background dark:bg-background shadow-sm" : "text-muted-foreground")}
+                onClick={() => onDirection(value)}>
+                <Icon /> {label}
+              </Button>
+            ))}
+          </div>
+          <span className="text-muted-foreground text-xs">Changing it arranges the canvas again. Undo brings back the previous layout.</span>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
 
 // DuplicateDialog names the copy of an app. Routes and secrets stay with the original.
 function DuplicateDialog({ app, base, onClose, onDone }: { app: App | null; base: string; onClose: () => void; onDone: (created: { id: string }) => void }) {
@@ -1394,7 +1488,6 @@ function savePanel(p: SidePanel) {
 export function CanvasPage({ me }: { me: Me }) {
   const { projectId = "" } = useParams()
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const [chosen, setChosen] = useState<string | null>(() => searchParams.get("env")) // Set by the projects page
   const [creating, setCreating] = useState(false)
@@ -1402,21 +1495,15 @@ export function CanvasPage({ me }: { me: Me }) {
   const [createStep, setCreateStep] = useState<CreateStep>("source")
   const [reviewing, setReviewing] = useState(false)
   const [palette, setPalette] = useState(false)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(() => searchParams.get("app")) // Set by the spotlight
   const [panel, setPanel] = useState<SidePanel>(readPanel)
   const togglePanel = (p: Exclude<SidePanel, null>) => setPanel((cur) => { const next = cur === p ? null : p; savePanel(next); return next })
   const projects = useQuery({
     queryKey: ["projects"],
     queryFn: () => api.get<{ projects: Project[] }>("/projects").then((r) => r.projects),
   })
-  const otherProjects = projects.data?.filter((p) => p.id !== projectId) ?? []
   // Same page instance serves every project, so drop per-project state when jumping
-  const openProject = (id: string) => {
-    setPalette(false)
-    setChosen(null)
-    setSelectedId(null)
-    navigate(`/projects/${id}`)
-  }
+  const leaveProject = useCallback(() => { setChosen(null); setSelectedId(null) }, [])
   const envs = useQuery({
     queryKey: ["environments", projectId],
     queryFn: () => api.get<{ environments: Environment[] }>(`/projects/${projectId}/environments`).then((r) => r.environments),
@@ -1451,11 +1538,6 @@ export function CanvasPage({ me }: { me: Me }) {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault()
-        setPalette((v) => !v)
-        return
-      }
       const target = e.target as HTMLElement
       if (e.key.toLowerCase() === "n" && !e.metaKey && !e.ctrlKey && !target.closest("input, textarea, [role=dialog]") && env && canWrite) {
         e.preventDefault()
@@ -1515,9 +1597,7 @@ export function CanvasPage({ me }: { me: Me }) {
         {env && !env.connected && <Badge variant="destructive">Unreachable, deploys will wait</Badge>}
         <div className="ml-auto flex items-center gap-1">
           {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={setChosen} open={creatingEnv} onOpenChange={setCreatingEnv} />}
-          <Button variant="ghost" size="sm" onClick={() => setPalette(true)} aria-label="Search">
-            <Search /> <kbd className="text-muted-foreground hidden text-xs sm:inline">⌘K</kbd>
-          </Button>
+          <SpotlightButton onClick={() => setPalette(true)} />
           {env && waiting > 0 && (
             <Button size="sm" onClick={() => setReviewing(true)}>
               <Rocket /> {waiting} to approve
@@ -1587,30 +1667,17 @@ export function CanvasPage({ me }: { me: Me }) {
           onAction={() => setSelectedId(null)}
         />
       )}
-      <CommandDialog open={palette} onOpenChange={setPalette}>
-        <Command>
-        <CommandInput placeholder="Find an app, project or action…" />
-        <CommandList>
-          <CommandEmpty>Nothing matches.</CommandEmpty>
-          <CommandGroup heading="Actions">
-            {env && canWrite && <CommandItem onSelect={() => { setPalette(false); startCreate() }}>New app</CommandItem>}
-            {changeTotal > 0 && <CommandItem onSelect={() => { setPalette(false); setReviewing(true) }}>Review changes</CommandItem>}
-          </CommandGroup>
-          <CommandGroup heading="Apps">
-            {apps.data?.apps.map((a) => (
-              <CommandItem key={a.id} value={a.name} onSelect={() => { setPalette(false); setSelectedId(a.id) }}>{a.name}</CommandItem>
-            ))}
-          </CommandGroup>
-          {otherProjects.length > 0 && (
-            <CommandGroup heading="Projects">
-              {otherProjects.map((p) => (
-                <CommandItem key={p.id} value={`project ${p.name}`} onSelect={() => openProject(p.id)}>{p.name}</CommandItem>
-              ))}
-            </CommandGroup>
-          )}
-        </CommandList>
-        </Command>
-      </CommandDialog>
+      <Spotlight open={palette} onOpenChange={setPalette} placeholder="Find an app, project or action…" currentProjectId={projectId} showApps={false} onOpenProject={leaveProject}>
+        <CommandGroup heading="Actions">
+          {env && canWrite && <CommandItem onSelect={() => { setPalette(false); startCreate() }}>New app</CommandItem>}
+          {changeTotal > 0 && <CommandItem onSelect={() => { setPalette(false); setReviewing(true) }}>Review changes</CommandItem>}
+        </CommandGroup>
+        <CommandGroup heading="Apps">
+          {apps.data?.apps.map((a) => (
+            <CommandItem key={a.id} value={a.name} onSelect={() => { setPalette(false); setSelectedId(a.id) }}>{a.name}</CommandItem>
+          ))}
+        </CommandGroup>
+      </Spotlight>
     </div>
   )
 }

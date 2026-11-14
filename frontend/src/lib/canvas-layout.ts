@@ -155,7 +155,27 @@ type Block = { app: Node; urls: Node[]; urlWidth: number; width: number; height:
 // the app they reach, apps that call each other in columns from caller to callee, apps on
 // their own in a grid beneath, the World node and anything outside the environment that only
 // calls in on the left, and everything else on the right. It returns every node's new position.
-export function autoLayout(nodes: Node[], edges: Edge[], labels?: Record<string, Size>): Positions {
+export type Direction = "horizontal" | "vertical"
+
+// autoLayout arranges the canvas so traffic flows left to right, or top to bottom when
+// vertical. Vertical is the same layout turned on its side: it lays out every node and
+// label with width and height swapped, then swaps the result back.
+export function autoLayout(nodes: Node[], edges: Edge[], labels?: Record<string, Size>, direction: Direction = "horizontal"): Positions {
+  if (direction === "horizontal") return flowRight(nodes, edges, labels)
+  const turned = nodes.map((n) => {
+    const s = sizeOf(n)
+    return { ...n, position: { x: n.position.y, y: n.position.x }, measured: { width: s.height, height: s.width }, width: undefined, height: undefined }
+  })
+  const turnedLabels: Record<string, Size> = {}
+  edges.forEach((e) => {
+    const s = labelSize(e, labels)
+    if (s) turnedLabels[e.id] = { width: s.height, height: s.width }
+  })
+  const out = flowRight(turned, edges, turnedLabels)
+  return Object.fromEntries(Object.entries(out).map(([id, p]) => [id, { x: p.y, y: p.x }]))
+}
+
+function flowRight(nodes: Node[], edges: Edge[], labels?: Record<string, Size>): Positions {
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const top = (a: Node, b: Node) => a.position.y - b.position.y || a.position.x - b.position.x
   const apps = nodes.filter((n) => n.type === "app").sort(top)

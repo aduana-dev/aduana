@@ -1,14 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowUpDown, Check, ChevronDown, Database, GitBranch, Globe, LayoutGrid, List, ListFilter, MessagesSquare, Package, Plus, Search, Star, Trash2, Zap } from "lucide-react"
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { ArrowUpDown, Check, ChevronDown, Database, GitBranch, Globe, LayoutGrid, List, ListFilter, MessagesSquare, Package, Plus, Star, Trash2, Zap } from "lucide-react"
+import { useMemo, useState, type ReactNode } from "react"
 import { Link } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { ConfirmDialog, NameDialog } from "@/components/name-dialog"
 import { EmptyState, ErrorNotice, Page } from "@/components/page"
+import { Spotlight, SpotlightButton } from "@/components/spotlight"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, type Me, type Project, type ProjectApp, type ProjectEnvironment } from "@/lib/api"
 import { can } from "@/lib/auth"
@@ -243,23 +243,10 @@ export function ProjectsPage({ me }: { me: Me }) {
     refetchInterval: 30_000,
   })
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["projects"] })
-  const [query, setQuery] = useState("")
+  const [spotlight, setSpotlight] = useState(false)
   const [sort, setSort] = useStored<Sort>("aduana.projects.sort", "activity", ["activity", "name", "created"])
   const [show, setShow] = useStored<Show>("aduana.projects.show", "all", ["all", "favorites", "attention"])
   const [view, setView] = useStored<View>("aduana.projects.view", "grid", ["grid", "list"])
-  const search = useRef<HTMLInputElement>(null)
-
-  // ⌘K jumps to the search box.
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault()
-        search.current?.focus()
-      }
-    }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
-  }, [])
 
   // Stars show at once and roll back if the server says no.
   const favorite = useMutation({
@@ -275,11 +262,9 @@ export function ProjectsPage({ me }: { me: Me }) {
   })
 
   const list = useMemo(() => {
-    const q = query.trim().toLowerCase()
     const rows = (projects.data ?? []).filter((p) =>
       (show !== "favorites" || p.favorite) &&
-      (show !== "attention" || needsAttention(p)) &&
-      (!q || p.name.toLowerCase().includes(q) || p.environments.some((e) => e.apps.some((a) => a.name.toLowerCase().includes(q)))))
+      (show !== "attention" || needsAttention(p)))
     const by: Record<Sort, (a: Project, b: Project) => number> = {
       activity: (a, b) => b.lastActivity.localeCompare(a.lastActivity),
       name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
@@ -287,7 +272,7 @@ export function ProjectsPage({ me }: { me: Me }) {
     }
     // Favorites come first, then the chosen order.
     return rows.sort((a, b) => Number(b.favorite) - Number(a.favorite) || by[sort](a, b))
-  }, [projects.data, query, show, sort])
+  }, [projects.data, show, sort])
 
   const newProject = can(me, "project:create") && (
     <NameDialog
@@ -310,14 +295,7 @@ export function ProjectsPage({ me }: { me: Me }) {
   return (
     <Page title="Projects" action={
       <div className="flex items-center gap-2">
-        {total > 0 && (
-          <div className="relative">
-            <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
-            <Input ref={search} type="search" aria-label="Search projects" placeholder="Search projects…" className="w-56 pr-12 pl-8"
-              value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { setQuery(""); e.currentTarget.blur() } }} />
-            <kbd className="text-muted-foreground pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border px-1 text-[10px]">⌘K</kbd>
-          </div>
-        )}
+        {total > 0 && <SpotlightButton onClick={() => setSpotlight(true)} />}
         {newProject}
       </div>
     }>
@@ -352,7 +330,7 @@ export function ProjectsPage({ me }: { me: Me }) {
           {list.length === 0 && (
             <div className="text-muted-foreground rounded-xl border border-dashed px-6 py-12 text-center text-sm">
               No projects match.{" "}
-              <button type="button" className="text-foreground underline underline-offset-4" onClick={() => { setQuery(""); setShow("all") }}>Show all projects</button>
+              <button type="button" className="text-foreground underline underline-offset-4" onClick={() => setShow("all")}>Show all projects</button>
             </div>
           )}
           {view === "grid" && list.length > 0 && (
@@ -370,6 +348,7 @@ export function ProjectsPage({ me }: { me: Me }) {
           )}
         </>
       )}
+      <Spotlight open={spotlight} onOpenChange={setSpotlight} placeholder="Find an app or project…" />
     </Page>
   )
 }
