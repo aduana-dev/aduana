@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Background, BaseEdge, ControlButton, Controls, EdgeLabelRenderer, getBezierPath, Handle, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState,
-  useReactFlow, useStore, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
+  useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import { ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Server, Settings2, Tags, Trash2 } from "lucide-react"
@@ -17,6 +17,7 @@ import { ChangesBar, ChangesDialog, countChanges, useChanges } from "@/component
 import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
 import { DeleteAppDialog, restoreApp } from "@/components/delete-app-dialog"
 import { InstanceDot } from "@/components/instance-dot"
+import { LinkAppsDialog } from "@/components/link-apps-dialog"
 import { dotOrder, dotState, slotDot, slotName, type DotState } from "@/lib/instances"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { ConfirmDialog } from "@/components/name-dialog"
@@ -369,8 +370,14 @@ function UsageMeter({ label, used, of, format, warnAt }: { label: string; used: 
   )
 }
 
-function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
+// ConnectContext is set when people may drag from one app to another to let it call it.
+const ConnectContext = createContext(false)
+
+function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
   const { app, changeCount = 0 } = data
+  const connectable = useContext(ConnectContext)
+  // While a link is dragged: whether this app is where it started, or the app it would land on.
+  const linking = useConnection((c) => !c.inProgress ? null : c.fromNode.id === id ? "from" : c.toNode?.id === id && c.isValid ? "over" : "idle")
   const desired = app.status?.desired ?? app.spec.instances.min
   const ready = app.status?.ready ?? 0
   const usage = app.deployedRevision !== null && ready > 0 ? app.status?.usage : null
@@ -384,6 +391,7 @@ function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
     <div className={cn(
       "group bg-card text-card-foreground relative w-60 rounded-xl border-2 p-3 shadow-sm transition-[box-shadow,border-color] duration-200",
       busy ? "border-blue-500/25" : changed ? "border-violet-500/70" : phase === "failed" ? "border-destructive" : phase === "ready" ? "border-amber-500" : ringColor(app), selected && "ring-ring ring-2 ring-offset-2 ring-offset-background",
+      linking === "over" && "ring-2 ring-violet-500 ring-offset-2 ring-offset-background",
     )}>
       {changed && (
         <span className="absolute -top-2.5 right-3 rounded border border-violet-500/40 bg-violet-100 px-1.5 py-px text-[10px] font-medium text-violet-700 dark:bg-violet-950 dark:text-violet-300">
@@ -394,6 +402,18 @@ function AppNode({ data, selected }: NodeProps<Node<AppNodeData>>) {
       {/* Links come from network policies, so handles only anchor them. */}
       <Handle type="source" position={Position.Right} className="!opacity-0" isConnectable={false} />
       <Handle type="target" position={Position.Left} className="!opacity-0" isConnectable={false} />
+      {/* Dragging from this dot to another app opens the dialog that lets this app call it.
+          The drop target covers the whole card, and only takes the pointer while a link is dragged. */}
+      {connectable && (
+        <>
+          <Handle type="source" id="connect" position={Position.Right} isConnectableEnd={false}
+            title="Drag to another app to let this one call it" aria-label={`Link ${app.name} to another app`}
+            className={cn("!size-3.5 !border-2 !border-card !bg-violet-500 transition-opacity hover:!scale-125",
+              linking === "from" ? "!opacity-100" : linking ? "!opacity-0" : "!opacity-0 group-hover:!opacity-100")} />
+          <Handle type="target" id="drop" position={Position.Left} isConnectableStart={false}
+            style={{ inset: 0, zIndex: 10, width: "auto", height: "auto", transform: "none", borderRadius: 12, border: 0, background: "transparent" }} />
+        </>
+      )}
       <div className="flex items-center gap-2">
         <Box className="text-muted-foreground size-4 shrink-0" />
         <span className="truncate font-medium">{app.name}</span>
@@ -1040,8 +1060,14 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     onSuccess: (_, { node }) => { toast.success(`Allowed ${node.label}. Apply to deploy it.`); return queryClient.invalidateQueries({ queryKey: ["apps", env.id] }) },
     onError: (e) => toast.error(e.message),
   })
+  const canPolicies = can(me, "app:network_policies", projectId)
+  // Dropping a link from one app onto another asks how to let the first call the second.
+  // The pair stays after closing, so the dialog keeps its text while it fades out.
+  const [linking, setLinking] = useState<{ from: string; to: string; open: boolean } | null>(null)
+  const isValidConnection = useCallback((c: Connection | Edge) =>
+    c.source !== c.target && getNodes().find((n) => n.id === c.target)?.type === "app", [getNodes])
   const allowCtx = {
-    can: can(me, "app:network_policies", projectId),
+    can: canPolicies,
     pending: allowTraffic.isPending,
     appName: (id: string) => data.data?.apps.find((a) => a.id === id)?.name ?? "the app",
     run: (node: ExternalNodeInfo, links: ExternalLink[]) => allowTraffic.mutate({ node, links }),
@@ -1147,6 +1173,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
         onDeleted={() => { if (deleting && selectedId === deleting.id) setSelectedId(null); void refresh(); void deleted.refetch() }}
         onRestored={() => { void refresh(); void deleted.refetch() }} />
       <AllowContext.Provider value={allowCtx}>
+      <ConnectContext.Provider value={canPolicies}>
       <HoverContext.Provider value={hoveredNode}>
       <ReactFlow
         nodes={shownNodes} edges={shownEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
@@ -1184,7 +1211,9 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           const box = (e.currentTarget as HTMLElement).closest(".react-flow")?.getBoundingClientRect()
           setMenuAt({ x: e.clientX - (box?.left ?? 0), y: e.clientY - (box?.top ?? 0) })
         }}
-        onPaneClick={() => setSelectedId(null)} nodesConnectable={false} edgesFocusable={false} zoomOnDoubleClick={false}
+        onPaneClick={() => setSelectedId(null)} nodesConnectable={canPolicies} edgesFocusable={false}
+        isValidConnection={isValidConnection} onConnect={(c) => setLinking({ from: c.source, to: c.target, open: true })}
+        connectionLineStyle={policyEdge("#8b5cf6", 2)} connectionRadius={30} zoomOnDoubleClick={false}
         deleteKeyCode={canWrite ? ["Backspace", "Delete"] : null}
         onDoubleClick={(e) => { if (canWrite && (e.target as HTMLElement).classList.contains("react-flow__pane")) onCreate() }}
         colorMode={dark ? "dark" : "light"} proOptions={{ hideAttribution: true }} minZoom={0.3} maxZoom={1.5}
@@ -1208,7 +1237,11 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
         {apps.length > 6 && <MiniMap pannable zoomable />}
       </ReactFlow>
       </HoverContext.Provider>
+      </ConnectContext.Provider>
       </AllowContext.Provider>
+      <LinkAppsDialog open={!!linking?.open} from={apps.find((a) => a.id === linking?.from) ?? null} to={apps.find((a) => a.id === linking?.to) ?? null}
+        link={data.data?.links.find((l) => l.from === linking?.from && l.to === linking?.to)} base={base} envId={env.id}
+        onClose={() => setLinking((l) => l && { ...l, open: false })} onDone={() => void refresh()} />
       <DestinationDialog node={destinationNode} external={data.data?.external ?? noExternal} apps={apps}
         onShowRule={(l) => { setDestinationNode(null); focusExternal(l.node, l) }} onClose={() => setDestinationNode(null)} />
       <ForeignPolicyDialog node={foreignNode} external={data.data?.external ?? noExternal} appName={allowCtx.appName} canAllow={allowCtx.can}
