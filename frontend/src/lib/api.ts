@@ -45,10 +45,26 @@ export const api = {
 
 export type Next = "" | "change_password" | "enroll_mfa" | "verify_mfa"
 
-export interface Grant {
-  permission: string
-  allProjects: boolean
-  projectIds: string[]
+export type Role = "admin" | "platform" | "user"
+
+export interface ProjectGrant {
+  name: string
+  environments: string[] // Empty means every environment
+}
+
+export interface ProjectAccess {
+  id: string
+  owner: boolean // Created it, so holds every project permission
+  permissions: ProjectGrant[]
+}
+
+export interface Access {
+  role: Role
+  permissions: string[] // Global, from the role
+  allProjects: boolean // Admin and platform reach every project
+  projects: ProjectAccess[]
+  teams: string[]
+  maintains: string[]
 }
 
 export interface Me {
@@ -56,7 +72,7 @@ export interface Me {
   stage: "setup" | "mfa" | "full"
   next: Next
   csrfToken: string
-  permissions: Grant[]
+  access: Access
 }
 
 export interface AuthConfig {
@@ -95,45 +111,68 @@ export interface User {
   email: string
   displayName: string
   isLocal: boolean
+  role: Role
+  roleSource: "manual" | "oidc"
   disabledAt: string | null
   lastLoginAt: string | null
-  groupNames: string[]
+  teamNames: string[]
 }
 
-export interface Group {
+export interface DirectoryUser {
+  id: string
+  email: string
+  displayName: string
+}
+
+export interface Team {
   id: string
   name: string
-  isSystem: boolean
-  allProjects: boolean
+  defaultPermissions: string[]
   memberCount?: number
+  projectCount?: number
 }
 
-export interface GroupMember {
+export interface TeamMember {
   id: string
   email: string
   displayName: string
   disabledAt: string | null
   source: "manual" | "oidc"
+  maintainer: boolean
+  permissions: ProjectGrant[]
 }
 
-export interface GroupDetail {
-  group: Group
-  permissions: string[]
-  projectIds: string[]
-  members: GroupMember[]
+export interface TeamDetail {
+  team: Team
+  members: TeamMember[]
+  projects: { id: string; name: string; slug: string }[]
+  canManage: boolean
+}
+
+export interface ProjectTeam {
+  id: string
+  name: string
+  memberCount: number
 }
 
 export interface PermissionDef {
   name: string
   scope: "project" | "global"
+  envScoped: boolean
   description: string
 }
 
-export interface OIDCMapping {
+export interface OIDCRoleMapping {
   id: string
   claimValue: string
-  groupId: string
-  groupName: string
+  role: Role
+}
+
+export interface OIDCTeamMapping {
+  id: string
+  claimValue: string
+  teamId: string
+  teamName: string
 }
 
 export interface AuditEvent {
@@ -557,6 +596,15 @@ export interface GitConnection {
   baseUrl: string
   pollSeconds: number
   skipTlsVerify: boolean
+  // Projects or organizations apps may build from. Empty allows all.
+  allowedOwners: string[]
+}
+
+// GitOwner is a Bitbucket project, or a GitHub user or organization, a token can see.
+export interface GitOwner {
+  key: string
+  name: string
+  kind: "project" | "organization" | "user"
 }
 
 // RegistrySource signs in to a registry for every image under its address. The secret is
@@ -614,4 +662,24 @@ export interface CustomDomain {
   host: string
   target: string
   verified: boolean
+}
+
+export interface AnalyticsStats {
+  days: number
+  projects: number
+  services: { online: number; total: number } // total counts apps deployed at least once
+  deployTime: {
+    avgSeconds: number | null // Build plus apply, per deploy
+    avgBuildSeconds: number | null // Over the deploys that shipped a new build
+    avgApplySeconds: number | null
+    deploys: number
+    builds: number
+  }
+  builds: { succeeded: number; failed: number } // Finished builds; skipped ones don't count
+}
+
+export interface AnalyticsDay {
+  day: string // YYYY-MM-DD in the browser's time zone
+  total: number
+  failed: number
 }

@@ -80,6 +80,7 @@ const (
 	accessPartial        // Any session, including one mid-setup
 	accessSelf           // A full session; the handler limits results to what the caller may see
 	accessPerm           // A full session holding Route.Perm
+	accessProject        // A full session that can see Route.Project
 )
 
 // Route is one row of the route table. Every route must declare its access; tests
@@ -89,7 +90,7 @@ type Route struct {
 	Path    string
 	Access  access
 	Perm    authz.Permission
-	Project string // URL parameter naming the project that scopes Perm
+	Project string // URL parameter naming the project that scopes Perm. An {environmentID} narrows it further.
 	Handler http.HandlerFunc
 }
 
@@ -113,30 +114,38 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/auth/mfa/confirm", Access: accessPartial, Handler: s.mfaConfirm},
 		{Method: "POST", Path: "/auth/mfa/verify", Access: accessPartial, Handler: s.mfaVerify},
 
-		{Method: "GET", Path: "/permissions", Access: accessPerm, Perm: authz.GroupManage, Handler: s.listPermissions},
+		{Method: "GET", Path: "/permissions", Access: accessSelf, Handler: s.listPermissions},
 
 		{Method: "GET", Path: "/users", Access: accessPerm, Perm: authz.UserManage, Handler: s.listUsers},
-		{Method: "PATCH", Path: "/users/{userID}", Access: accessPerm, Perm: authz.UserManage, Handler: s.updateUser},
+		{Method: "PATCH", Path: "/users/{userID}", Access: accessPerm, Perm: authz.UserManage, Handler: s.updateUser}, // Roles also need role:manage
+		{Method: "GET", Path: "/user-directory", Access: accessSelf, Handler: s.userDirectory},                        // Names only, to add team members
 
-		{Method: "GET", Path: "/groups", Access: accessPerm, Perm: authz.GroupManage, Handler: s.listGroups},
-		{Method: "POST", Path: "/groups", Access: accessPerm, Perm: authz.GroupManage, Handler: s.createGroup},
-		{Method: "GET", Path: "/groups/{groupID}", Access: accessPerm, Perm: authz.GroupManage, Handler: s.getGroup},
-		{Method: "PATCH", Path: "/groups/{groupID}", Access: accessPerm, Perm: authz.GroupManage, Handler: s.renameGroup},
-		{Method: "DELETE", Path: "/groups/{groupID}", Access: accessPerm, Perm: authz.GroupManage, Handler: s.deleteGroup},
-		{Method: "PUT", Path: "/groups/{groupID}/permissions", Access: accessPerm, Perm: authz.GroupManage, Handler: s.setGroupPermissions},
-		{Method: "PUT", Path: "/groups/{groupID}/scope", Access: accessPerm, Perm: authz.GroupManage, Handler: s.setGroupScope},
-		{Method: "POST", Path: "/groups/{groupID}/members", Access: accessPerm, Perm: authz.GroupManage, Handler: s.addGroupMember},
-		{Method: "DELETE", Path: "/groups/{groupID}/members/{userID}", Access: accessPerm, Perm: authz.GroupManage, Handler: s.removeGroupMember},
+		{Method: "GET", Path: "/teams", Access: accessSelf, Handler: s.listTeams}, // Lists the caller's teams, or all with team:manage
+		{Method: "POST", Path: "/teams", Access: accessPerm, Perm: authz.TeamCreate, Handler: s.createTeam},
+		{Method: "GET", Path: "/teams/{teamID}", Access: accessSelf, Handler: s.getTeam}, // Members and team:manage only
+		{Method: "PATCH", Path: "/teams/{teamID}", Access: accessSelf, Handler: s.renameTeam},
+		{Method: "DELETE", Path: "/teams/{teamID}", Access: accessSelf, Handler: s.deleteTeam},
+		{Method: "PUT", Path: "/teams/{teamID}/defaults", Access: accessSelf, Handler: s.setTeamDefaults},
+		{Method: "POST", Path: "/teams/{teamID}/members", Access: accessSelf, Handler: s.addTeamMember},
+		{Method: "PUT", Path: "/teams/{teamID}/members/{userID}", Access: accessSelf, Handler: s.updateTeamMember},
+		{Method: "DELETE", Path: "/teams/{teamID}/members/{userID}", Access: accessSelf, Handler: s.removeTeamMember},
 
-		{Method: "GET", Path: "/oidc-mappings", Access: accessPerm, Perm: authz.GroupManage, Handler: s.listOIDCMappings},
-		{Method: "POST", Path: "/oidc-mappings", Access: accessPerm, Perm: authz.GroupManage, Handler: s.createOIDCMapping},
-		{Method: "DELETE", Path: "/oidc-mappings/{mappingID}", Access: accessPerm, Perm: authz.GroupManage, Handler: s.deleteOIDCMapping},
+		{Method: "GET", Path: "/oidc-mappings/roles", Access: accessPerm, Perm: authz.RoleManage, Handler: s.listOIDCRoleMappings},
+		{Method: "POST", Path: "/oidc-mappings/roles", Access: accessPerm, Perm: authz.RoleManage, Handler: s.createOIDCRoleMapping},
+		{Method: "DELETE", Path: "/oidc-mappings/roles/{mappingID}", Access: accessPerm, Perm: authz.RoleManage, Handler: s.deleteOIDCRoleMapping},
+		{Method: "GET", Path: "/oidc-mappings/teams", Access: accessPerm, Perm: authz.TeamManage, Handler: s.listOIDCTeamMappings},
+		{Method: "POST", Path: "/oidc-mappings/teams", Access: accessPerm, Perm: authz.TeamManage, Handler: s.createOIDCTeamMapping},
+		{Method: "DELETE", Path: "/oidc-mappings/teams/{mappingID}", Access: accessPerm, Perm: authz.TeamManage, Handler: s.deleteOIDCTeamMapping},
 
 		{Method: "GET", Path: "/projects", Access: accessSelf, Handler: s.listProjects}, // Filters by project:read itself
 		{Method: "POST", Path: "/projects", Access: accessPerm, Perm: authz.ProjectCreate, Handler: s.createProject},
 		{Method: "DELETE", Path: "/projects/{projectID}", Access: accessPerm, Perm: authz.ProjectDelete, Project: "projectID", Handler: s.deleteProject},
-		{Method: "PUT", Path: "/projects/{projectID}/favorite", Access: accessPerm, Perm: authz.ProjectRead, Project: "projectID", Handler: s.setFavorite},
-		{Method: "DELETE", Path: "/projects/{projectID}/favorite", Access: accessPerm, Perm: authz.ProjectRead, Project: "projectID", Handler: s.setFavorite},
+		{Method: "PUT", Path: "/projects/{projectID}/favorite", Access: accessProject, Project: "projectID", Handler: s.setFavorite},
+		{Method: "DELETE", Path: "/projects/{projectID}/favorite", Access: accessProject, Project: "projectID", Handler: s.setFavorite},
+
+		{Method: "GET", Path: "/analytics/stats", Access: accessSelf, Handler: s.analyticsStats},             // Visible projects only
+		{Method: "GET", Path: "/analytics/deployments", Access: accessSelf, Handler: s.analyticsDeployments}, // Visible projects only
+		{Method: "GET", Path: "/analytics/activity", Access: accessSelf, Handler: s.analyticsActivity},       // Visible projects only
 
 		{Method: "POST", Path: "/agent/enroll", Access: accessPublic, Handler: s.enroll},
 		{Method: "GET", Path: "/agent/connect", Access: accessPublic, Handler: s.agentConnect},
@@ -169,9 +178,13 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/clusters/{clusterID}/domains", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.addClusterDomain},
 		{Method: "DELETE", Path: "/clusters/{clusterID}/domains/{domainID}", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.deleteClusterDomain},
 
-		{Method: "GET", Path: "/projects/{projectID}/activity", Access: accessPerm, Perm: authz.ProjectRead, Project: "projectID", Handler: s.listActivity},
+		{Method: "GET", Path: "/projects/{projectID}/activity", Access: accessProject, Project: "projectID", Handler: s.listActivity},
 		{Method: "GET", Path: "/projects/{projectID}/activity/{eventID}/changes", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.activityChanges},
-		{Method: "GET", Path: "/projects/{projectID}/environments", Access: accessPerm, Perm: authz.ProjectRead, Project: "projectID", Handler: s.listEnvironments},
+		{Method: "GET", Path: "/projects/{projectID}/teams", Access: accessProject, Project: "projectID", Handler: s.listProjectTeams},
+		{Method: "POST", Path: "/projects/{projectID}/teams", Access: accessPerm, Perm: authz.ProjectTeams, Project: "projectID", Handler: s.addProjectTeam},
+		{Method: "DELETE", Path: "/projects/{projectID}/teams/{teamID}", Access: accessPerm, Perm: authz.ProjectTeams, Project: "projectID", Handler: s.removeProjectTeam},
+		{Method: "GET", Path: "/projects/{projectID}/environments", Access: accessProject, Project: "projectID", Handler: s.listEnvironments},
+		{Method: "GET", Path: "/projects/{projectID}/clusters", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.environmentClusters},
 		{Method: "POST", Path: "/projects/{projectID}/environments", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.createEnvironment},
 		{Method: "DELETE", Path: envPath, Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.deleteEnvironment},
 		{Method: "PUT", Path: envPath + "/layout", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.saveLayout},
@@ -356,13 +369,16 @@ func (s *Server) guard(rt Route) http.Handler {
 			writeError(w, http.StatusForbidden, "setup_required", "finish signing in first")
 			return
 		}
-		if rt.Access == accessPerm && !s.permitted(w, r, rt, sess) {
+		if (rt.Access == accessPerm || rt.Access == accessProject) && !s.permitted(w, r, rt, sess) {
 			return
 		}
 		rt.Handler(w, r)
 	})
 }
 
+// permitted checks a route's permission. Within a project, someone who can't see the
+// project gets a 404, so project IDs don't leak. When the URL names an environment, a
+// permission limited to some environments must cover it.
 func (s *Server) permitted(w http.ResponseWriter, r *http.Request, rt Route, sess *session) bool {
 	var project *uuid.UUID
 	if rt.Project != "" {
@@ -373,23 +389,55 @@ func (s *Server) permitted(w http.ResponseWriter, r *http.Request, rt Route, ses
 		}
 		project = &id // Scope comes from the resource in the URL, never from the body.
 	}
-	eff, err := authz.Load(r.Context(), s.q, sess.UserID)
+	ctx := r.Context()
+	eff, err := authz.Load(ctx, s.q, sess.UserID)
 	if err != nil {
 		s.internal(w, r, err)
 		return false
 	}
-	if eff.Can(rt.Perm, project) {
+	allowed, hidden := false, false
+	switch {
+	case project == nil:
+		allowed = eff.Can(rt.Perm, nil)
+	case !eff.CanSee(*project):
+		hidden = true
+	case rt.Access == accessProject:
+		allowed = true
+	case authz.EnvScoped(rt.Perm) && chi.URLParam(r, "environmentID") != "":
+		envID, err := uuid.Parse(chi.URLParam(r, "environmentID"))
+		if err != nil {
+			writeError(w, http.StatusNotFound, "not_found", "not found")
+			return false
+		}
+		name, err := s.q.EnvironmentName(ctx, store.EnvironmentNameParams{ID: envID, ProjectID: *project})
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "not_found", "not found")
+			return false
+		}
+		if err != nil {
+			s.internal(w, r, err)
+			return false
+		}
+		allowed = eff.CanIn(rt.Perm, *project, name)
+	default:
+		allowed = eff.Can(rt.Perm, project)
+	}
+	if allowed {
 		return true
 	}
 	ev := audit.Event{
 		Action: "access.denied", TargetType: "route", TargetID: rt.Method + " " + rt.Path, ProjectID: project,
 		Changes: map[string]any{"permission": rt.Perm},
 	}
-	if err := s.audit.Deny(r.Context(), ev); err != nil {
+	if err := s.audit.Deny(ctx, ev); err != nil {
 		s.internal(w, r, err)
 		return false
 	}
-	writeError(w, http.StatusForbidden, "forbidden", "you don't have permission to do this")
+	if hidden {
+		writeError(w, http.StatusNotFound, "not_found", "not found")
+	} else {
+		writeError(w, http.StatusForbidden, "forbidden", "you don't have permission to do this")
+	}
 	return false
 }
 

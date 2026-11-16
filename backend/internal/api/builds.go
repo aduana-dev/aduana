@@ -46,6 +46,8 @@ type gitConnectionRequest struct {
 	Token         string `json:"token"`
 	PollSeconds   int32  `json:"pollSeconds"`
 	SkipTLSVerify bool   `json:"skipTlsVerify"`
+	// AllowedOwners limits apps to repos under these projects or organizations. Empty allows all.
+	AllowedOwners []string `json:"allowedOwners"`
 }
 
 func (s *Server) listGitConnections(w http.ResponseWriter, r *http.Request) {
@@ -87,12 +89,12 @@ func (s *Server) createGitConnection(w http.ResponseWriter, r *http.Request) {
 	by := sessionFrom(ctx).UserID
 	var c store.GitConnection
 	ev := audit.Event{Action: "git.connect", TargetType: "git_connection", TargetID: name,
-		Changes: map[string]any{"name": name, "provider": req.Provider, "baseUrl": req.BaseURL, "skipTlsVerify": req.SkipTLSVerify}}
+		Changes: map[string]any{"name": name, "provider": req.Provider, "baseUrl": req.BaseURL, "skipTlsVerify": req.SkipTLSVerify, "allowedOwners": req.AllowedOwners}}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		var err error
 		c, err = q.CreateGitConnection(ctx, store.CreateGitConnectionParams{
 			Name: name, Provider: req.Provider, BaseUrl: req.BaseURL, TokenCipher: tokenCipher, TokenDek: tokenDEK,
-			WebhookCipher: hookCipher, WebhookDek: hookDEK, PollSeconds: req.PollSeconds, SkipTlsVerify: req.SkipTLSVerify, CreatedBy: &by,
+			WebhookCipher: hookCipher, WebhookDek: hookDEK, PollSeconds: req.PollSeconds, SkipTlsVerify: req.SkipTLSVerify, CreatedBy: &by, AllowedOwners: req.AllowedOwners,
 		})
 		if err == nil {
 			ev.TargetID = c.ID.String()
@@ -133,6 +135,17 @@ func validateGitConnection(req *gitConnectionRequest) (string, error) {
 	if req.PollSeconds < 5 {
 		return "", badRequest("poll at most every 5 seconds")
 	}
+	owners := make([]string, 0, len(req.AllowedOwners))
+	for _, o := range req.AllowedOwners {
+		o = strings.TrimSpace(o)
+		if o == "" || strings.Contains(o, "/") {
+			return "", badRequest("allowed projects and organizations are names without slashes")
+		}
+		if !slices.ContainsFunc(owners, func(x string) bool { return strings.EqualFold(x, o) }) {
+			owners = append(owners, o)
+		}
+	}
+	req.AllowedOwners = owners
 	return name, nil
 }
 
@@ -184,13 +197,13 @@ func (s *Server) updateGitConnection(w http.ResponseWriter, r *http.Request) {
 		}
 		// Names, flags, and whether secrets changed. Never the secrets themselves.
 		ev.Changes = map[string]any{
-			"before":        map[string]any{"name": c.Name, "provider": c.Provider, "baseUrl": c.BaseUrl, "pollSeconds": c.PollSeconds, "skipTlsVerify": c.SkipTlsVerify},
-			"after":         map[string]any{"name": name, "provider": req.Provider, "baseUrl": req.BaseURL, "pollSeconds": req.PollSeconds, "skipTlsVerify": req.SkipTLSVerify},
+			"before":        map[string]any{"name": c.Name, "provider": c.Provider, "baseUrl": c.BaseUrl, "pollSeconds": c.PollSeconds, "skipTlsVerify": c.SkipTlsVerify, "allowedOwners": c.AllowedOwners},
+			"after":         map[string]any{"name": name, "provider": req.Provider, "baseUrl": req.BaseURL, "pollSeconds": req.PollSeconds, "skipTlsVerify": req.SkipTLSVerify, "allowedOwners": req.AllowedOwners},
 			"tokenReplaced": req.Token != "", "webhookRotated": req.RotateWebhook,
 		}
 		if err := q.UpdateGitConnection(ctx, store.UpdateGitConnectionParams{
 			ID: id, Name: name, Provider: req.Provider, BaseUrl: req.BaseURL, TokenCipher: tokenCipher, TokenDek: tokenDEK,
-			WebhookCipher: hookCipher, WebhookDek: hookDEK, PollSeconds: req.PollSeconds, SkipTlsVerify: req.SkipTLSVerify,
+			WebhookCipher: hookCipher, WebhookDek: hookDEK, PollSeconds: req.PollSeconds, SkipTlsVerify: req.SkipTLSVerify, AllowedOwners: req.AllowedOwners,
 		}); err != nil {
 			return err
 		}
@@ -221,6 +234,9 @@ type testResult struct {
 	Product       string `json:"product,omitempty"`
 	Version       string `json:"version,omitempty"`
 	DefaultBranch string `json:"defaultBranch,omitempty"`
+	// Owners the token can see, to choose which ones the connection allows.
+	Owners      []gitprovider.Owner `json:"owners,omitempty"`
+	OwnersError string              `json:"ownersError,omitempty"`
 }
 
 // testGitConnection tries settings before they're saved. It changes nothing, but is
@@ -286,6 +302,14 @@ func (s *Server) testGitConnection(w http.ResponseWriter, r *http.Request) {
 		} else {
 			res.OK, res.DefaultBranch = true, repo.DefaultBranch
 			res.Message = "Connected, and the token can read " + req.Repo + "."
+		}
+	}
+	if err == nil {
+		owners, err := provider.Owners(testCtx)
+		if err != nil {
+			res.OwnersError = "We couldn't list projects or organizations: " + describeGitError(err)
+		} else {
+			res.Owners = owners
 		}
 	}
 	outcome := audit.OutcomeSuccess
@@ -526,6 +550,10 @@ func (s *Server) resolveRepo(ctx context.Context, q *store.Queries, req *repoReq
 		path, err := gitprovider.RepoFromURL(c.Provider, c.BaseUrl, req.Repo)
 		if err != nil {
 			lastErr = badRequest(err.Error())
+			continue
+		}
+		if !gitprovider.OwnerAllowed(c.AllowedOwners, path) {
+			lastErr = badRequest(fmt.Sprintf("%s isn't one of the projects or organizations allowed on %s. Ask your Platform team to allow it", gitprovider.OwnerOf(path), c.Name))
 			continue
 		}
 		provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.SkipTlsVerify)

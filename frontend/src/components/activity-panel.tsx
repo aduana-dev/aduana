@@ -42,7 +42,7 @@ export function useActivity(projectId: string, enabled: boolean) {
 }
 
 // describe turns an audit action into what people did, in words.
-function describe(e: ActivityEvent): { text: string; icon: LucideIcon } {
+export function describe(e: ActivityEvent): { text: string; icon: LucideIcon } {
   const d = e.details
   switch (e.action) {
     case "project.create": return { text: "Created the project", icon: FolderPlus }
@@ -104,7 +104,7 @@ function collapse(events: ActivityEvent[]): Row[] {
 
 const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" })
 const units: [number, Intl.RelativeTimeFormatUnit][] = [[60, "second"], [60, "minute"], [24, "hour"], [7, "day"], [4.345, "week"], [12, "month"], [Infinity, "year"]]
-function timeAgo(iso: string) {
+export function timeAgo(iso: string) {
   let v = (new Date(iso).getTime() - Date.now()) / 1000
   for (const [n, unit] of units) {
     if (Math.abs(v) < n) return rtf.format(Math.round(v), unit)

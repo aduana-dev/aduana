@@ -38,7 +38,7 @@ func (s *Server) updateAppNetwork(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		canRead := func(project uuid.UUID) bool { return perms.Can(authz.ProjectRead, &project) }
+		canRead := func(project uuid.UUID) bool { return perms.CanSee(project) }
 		return checkNetworkRefs(r.Context(), q, env, app.Name, req, canRead)
 	}))
 	s.finishSpecPart(w, r, err)

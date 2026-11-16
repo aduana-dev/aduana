@@ -131,8 +131,8 @@ func (q *Queries) CreateBuild(ctx context.Context, arg CreateBuildParams) (Build
 }
 
 const createGitConnection = `-- name: CreateGitConnection :one
-INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, skip_tls_verify, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify
+INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, skip_tls_verify, created_by, allowed_owners)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify, allowed_owners
 `
 
 type CreateGitConnectionParams struct {
@@ -146,6 +146,7 @@ type CreateGitConnectionParams struct {
 	PollSeconds   int32      `json:"pollSeconds"`
 	SkipTlsVerify bool       `json:"skipTlsVerify"`
 	CreatedBy     *uuid.UUID `json:"createdBy"`
+	AllowedOwners []string   `json:"allowedOwners"`
 }
 
 func (q *Queries) CreateGitConnection(ctx context.Context, arg CreateGitConnectionParams) (GitConnection, error) {
@@ -160,6 +161,7 @@ func (q *Queries) CreateGitConnection(ctx context.Context, arg CreateGitConnecti
 		arg.PollSeconds,
 		arg.SkipTlsVerify,
 		arg.CreatedBy,
+		arg.AllowedOwners,
 	)
 	var i GitConnection
 	err := row.Scan(
@@ -175,6 +177,7 @@ func (q *Queries) CreateGitConnection(ctx context.Context, arg CreateGitConnecti
 		&i.CreatedAt,
 		&i.CreatedBy,
 		&i.SkipTlsVerify,
+		&i.AllowedOwners,
 	)
 	return i, err
 }
@@ -430,6 +433,39 @@ func (q *Queries) FinishBuild(ctx context.Context, arg FinishBuildParams) error 
 	return err
 }
 
+const getAppBuild = `-- name: GetAppBuild :one
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message FROM builds WHERE id = $1 AND app_id = $2
+`
+
+type GetAppBuildParams struct {
+	ID    uuid.UUID `json:"id"`
+	AppID uuid.UUID `json:"appId"`
+}
+
+func (q *Queries) GetAppBuild(ctx context.Context, arg GetAppBuildParams) (Build, error) {
+	row := q.db.QueryRow(ctx, getAppBuild, arg.ID, arg.AppID)
+	var i Build
+	err := row.Scan(
+		&i.ID,
+		&i.AppID,
+		&i.ClusterID,
+		&i.CommitSha,
+		&i.Status,
+		&i.Image,
+		&i.ImageDigest,
+		&i.Log,
+		&i.Message,
+		&i.TriggeredBy,
+		&i.CreatedAt,
+		&i.DispatchedAt,
+		&i.FinishedAt,
+		&i.CiChecks,
+		&i.CiCheckedAt,
+		&i.CommitMessage,
+	)
+	return i, err
+}
+
 const getBuild = `-- name: GetBuild :one
 SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message FROM builds WHERE id = $1 AND cluster_id = $2 FOR UPDATE
 `
@@ -464,7 +500,7 @@ func (q *Queries) GetBuild(ctx context.Context, arg GetBuildParams) (Build, erro
 }
 
 const getGitConnection = `-- name: GetGitConnection :one
-SELECT id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify FROM git_connections WHERE id = $1
+SELECT id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify, allowed_owners FROM git_connections WHERE id = $1
 `
 
 func (q *Queries) GetGitConnection(ctx context.Context, id uuid.UUID) (GitConnection, error) {
@@ -483,12 +519,13 @@ func (q *Queries) GetGitConnection(ctx context.Context, id uuid.UUID) (GitConnec
 		&i.CreatedAt,
 		&i.CreatedBy,
 		&i.SkipTlsVerify,
+		&i.AllowedOwners,
 	)
 	return i, err
 }
 
 const getGitConnectionForUpdate = `-- name: GetGitConnectionForUpdate :one
-SELECT id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify FROM git_connections WHERE id = $1 FOR UPDATE
+SELECT id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify, allowed_owners FROM git_connections WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetGitConnectionForUpdate(ctx context.Context, id uuid.UUID) (GitConnection, error) {
@@ -507,6 +544,7 @@ func (q *Queries) GetGitConnectionForUpdate(ctx context.Context, id uuid.UUID) (
 		&i.CreatedAt,
 		&i.CreatedBy,
 		&i.SkipTlsVerify,
+		&i.AllowedOwners,
 	)
 	return i, err
 }
@@ -603,7 +641,7 @@ func (q *Queries) ListBuilds(ctx context.Context, appID uuid.UUID) ([]ListBuilds
 }
 
 const listGitConnections = `-- name: ListGitConnections :many
-SELECT id, name, provider, base_url, poll_seconds, skip_tls_verify, created_at FROM git_connections ORDER BY lower(name)
+SELECT id, name, provider, base_url, poll_seconds, skip_tls_verify, allowed_owners, created_at FROM git_connections ORDER BY lower(name)
 `
 
 type ListGitConnectionsRow struct {
@@ -613,6 +651,7 @@ type ListGitConnectionsRow struct {
 	BaseUrl       string    `json:"baseUrl"`
 	PollSeconds   int32     `json:"pollSeconds"`
 	SkipTlsVerify bool      `json:"skipTlsVerify"`
+	AllowedOwners []string  `json:"allowedOwners"`
 	CreatedAt     time.Time `json:"createdAt"`
 }
 
@@ -632,6 +671,7 @@ func (q *Queries) ListGitConnections(ctx context.Context) ([]ListGitConnectionsR
 			&i.BaseUrl,
 			&i.PollSeconds,
 			&i.SkipTlsVerify,
+			&i.AllowedOwners,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -687,6 +727,20 @@ UPDATE repo_links SET last_polled_at = now() WHERE app_id = $1
 func (q *Queries) MarkPolled(ctx context.Context, appID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, markPolled, appID)
 	return err
+}
+
+const needsFirstBuild = `-- name: NeedsFirstBuild :one
+SELECT (a.deployed_revision IS NULL AND coalesce((SELECT b.status FROM builds b WHERE b.app_id = a.id ORDER BY b.created_at DESC LIMIT 1), 'failed') = 'failed')::boolean AS needs
+FROM apps a WHERE a.id = $1
+`
+
+// A repo app that never ran starts a build when someone deploys it: none was started yet,
+// or the latest one failed, so it will never deploy the app by itself.
+func (q *Queries) NeedsFirstBuild(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, needsFirstBuild, id)
+	var needs bool
+	err := row.Scan(&needs)
+	return needs, err
 }
 
 const pollConnectionNow = `-- name: PollConnectionNow :exec
@@ -762,20 +816,6 @@ func (q *Queries) ReleaseWaitingBuild(ctx context.Context, arg ReleaseWaitingBui
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
-}
-
-const needsFirstBuild = `-- name: NeedsFirstBuild :one
-SELECT (a.deployed_revision IS NULL AND coalesce((SELECT b.status FROM builds b WHERE b.app_id = a.id ORDER BY b.created_at DESC LIMIT 1), 'failed') = 'failed')::boolean AS needs
-FROM apps a WHERE a.id = $1
-`
-
-// A repo app that never ran starts a build when someone deploys it: none was started yet,
-// or the latest one failed, so it will never deploy the app by itself.
-func (q *Queries) NeedsFirstBuild(ctx context.Context, id uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, needsFirstBuild, id)
-	var needs bool
-	err := row.Scan(&needs)
-	return needs, err
 }
 
 const repoAppReleased = `-- name: RepoAppReleased :one
@@ -906,9 +946,29 @@ func (q *Queries) SkipWaitingBuild(ctx context.Context, arg SkipWaitingBuildPara
 	return id, err
 }
 
+const stopAppBuild = `-- name: StopAppBuild :one
+UPDATE builds SET status = 'failed', message = $1, finished_at = now()
+WHERE id = $2 AND app_id = $3 AND status IN ('waiting', 'queued', 'dispatched', 'running')
+RETURNING id
+`
+
+type StopAppBuildParams struct {
+	Message string    `json:"message"`
+	ID      uuid.UUID `json:"id"`
+	AppID   uuid.UUID `json:"appId"`
+}
+
+// Guarded by status, so a build that already finished is left alone.
+func (q *Queries) StopAppBuild(ctx context.Context, arg StopAppBuildParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, stopAppBuild, arg.Message, arg.ID, arg.AppID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const updateGitConnection = `-- name: UpdateGitConnection :exec
 UPDATE git_connections SET name = $2, provider = $3, base_url = $4, token_cipher = $5, token_dek = $6,
-  webhook_cipher = $7, webhook_dek = $8, poll_seconds = $9, skip_tls_verify = $10
+  webhook_cipher = $7, webhook_dek = $8, poll_seconds = $9, skip_tls_verify = $10, allowed_owners = $11
 WHERE id = $1
 `
 
@@ -923,6 +983,7 @@ type UpdateGitConnectionParams struct {
 	WebhookDek    []byte    `json:"webhookDek"`
 	PollSeconds   int32     `json:"pollSeconds"`
 	SkipTlsVerify bool      `json:"skipTlsVerify"`
+	AllowedOwners []string  `json:"allowedOwners"`
 }
 
 func (q *Queries) UpdateGitConnection(ctx context.Context, arg UpdateGitConnectionParams) error {
@@ -937,6 +998,7 @@ func (q *Queries) UpdateGitConnection(ctx context.Context, arg UpdateGitConnecti
 		arg.WebhookDek,
 		arg.PollSeconds,
 		arg.SkipTlsVerify,
+		arg.AllowedOwners,
 	)
 	return err
 }
@@ -1043,57 +1105,4 @@ func (q *Queries) WaitingBuildsDue(ctx context.Context, intervalSeconds int32) (
 		return nil, err
 	}
 	return items, nil
-}
-
-const getAppBuild = `-- name: GetAppBuild :one
-SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message FROM builds WHERE id = $1 AND app_id = $2
-`
-
-type GetAppBuildParams struct {
-	ID    uuid.UUID `json:"id"`
-	AppID uuid.UUID `json:"appId"`
-}
-
-func (q *Queries) GetAppBuild(ctx context.Context, arg GetAppBuildParams) (Build, error) {
-	row := q.db.QueryRow(ctx, getAppBuild, arg.ID, arg.AppID)
-	var i Build
-	err := row.Scan(
-		&i.ID,
-		&i.AppID,
-		&i.ClusterID,
-		&i.CommitSha,
-		&i.Status,
-		&i.Image,
-		&i.ImageDigest,
-		&i.Log,
-		&i.Message,
-		&i.TriggeredBy,
-		&i.CreatedAt,
-		&i.DispatchedAt,
-		&i.FinishedAt,
-		&i.CiChecks,
-		&i.CiCheckedAt,
-		&i.CommitMessage,
-	)
-	return i, err
-}
-
-const stopAppBuild = `-- name: StopAppBuild :one
-UPDATE builds SET status = 'failed', message = $1, finished_at = now()
-WHERE id = $2 AND app_id = $3 AND status IN ('waiting', 'queued', 'dispatched', 'running')
-RETURNING id
-`
-
-type StopAppBuildParams struct {
-	Message string    `json:"message"`
-	ID      uuid.UUID `json:"id"`
-	AppID   uuid.UUID `json:"appId"`
-}
-
-// Guarded by status, so a build that already finished is left alone.
-func (q *Queries) StopAppBuild(ctx context.Context, arg StopAppBuildParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, stopAppBuild, arg.Message, arg.ID, arg.AppID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
 }

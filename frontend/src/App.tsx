@@ -5,15 +5,16 @@ import { AppShell } from "@/components/app-shell"
 import { ErrorNotice } from "@/components/page"
 import { Skeleton } from "@/components/ui/skeleton"
 import { can, useMe } from "@/lib/auth"
+import { AnalyticsPage } from "@/pages/analytics"
 import { AuditPage } from "@/pages/audit"
 import { CanvasPage } from "@/pages/canvas"
 import { ClustersPage } from "@/pages/clusters"
 import { GitPage } from "@/pages/git"
 import { RegistriesPage } from "@/pages/registries"
-import { GroupDetailPage, GroupsPage } from "@/pages/groups"
 import { LoginPage } from "@/pages/login"
 import { ProjectsPage } from "@/pages/projects"
 import { SetupPage } from "@/pages/setup"
+import { TeamDetailPage, TeamsPage } from "@/pages/teams"
 import { UsersPage } from "@/pages/users"
 
 export default function App() {
@@ -47,12 +48,13 @@ export default function App() {
         <Route index element={<Navigate to="/projects" replace />} />
         <Route path="/projects" element={<ProjectsPage me={user} />} />
         <Route path="/projects/:projectId" element={<CanvasPage me={user} />} />
+        <Route path="/analytics" element={<AnalyticsPage />} />
         {can(user, "cluster:read") && <Route path="/clusters" element={<ClustersPage me={user} />} />}
         {can(user, "git:connect") && <Route path="/git" element={<GitPage />} />}
         {can(user, "registry:manage") && <Route path="/registries" element={<RegistriesPage />} />}
         {can(user, "user:manage") && <Route path="/users" element={<UsersPage me={user} />} />}
-        {can(user, "group:manage") && <Route path="/groups" element={<GroupsPage />} />}
-        {can(user, "group:manage") && <Route path="/groups/:id" element={<GroupDetailPage me={user} />} />}
+        <Route path="/teams" element={<TeamsPage me={user} />} />
+        <Route path="/teams/:id" element={<TeamDetailPage me={user} />} />
         {can(user, "audit:read") && <Route path="/audit" element={<AuditPage />} />}
         {can(user, "network:destinations") && <Route path="/network" element={<NetworkPage />} />}
         <Route path="*" element={<Navigate to="/projects" replace />} />

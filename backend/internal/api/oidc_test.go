@@ -17,9 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"crypto"
 
 	"aduana/backend/internal/config"
+	"aduana/backend/internal/store"
 )
 
 // fakeIdP is a minimal OIDC provider that checks PKCE and signs real RS256 ID tokens.
@@ -138,45 +141,79 @@ func (f *fakeIdP) callback(c *client, state string) string {
 	return res.Header.Get("Location")
 }
 
-func TestOIDCSignInMapsGroups(t *testing.T) {
+func TestOIDCSignInMapsRolesAndTeams(t *testing.T) {
 	idp := newIdP(t)
 	e := newEnv(t, withIdP(idp))
 	admin, _ := e.signInAdmin()
-	dev := e.groupID("Developer")
-	admin.must(201, "POST", "/oidc-mappings", mappingRequest{"engineers", dev})
+	var shop store.Project
+	admin.must(201, "POST", "/projects", nameRequest{"Shop"}).json(t, &shop)
+	var team, ops store.Team
+	admin.must(201, "POST", "/teams", createTeamRequest{Name: "Engineers", DefaultPermissions: []string{"app:read"}}).json(t, &team)
+	admin.must(201, "POST", "/teams", createTeamRequest{Name: "Ops"}).json(t, &ops)
+	admin.must(204, "POST", "/projects/"+shop.ID.String()+"/teams", projectTeamRequest{TeamID: team.ID})
+	admin.must(201, "POST", "/oidc-mappings/teams", teamMappingRequest{"engineers", team.ID})
+	admin.must(201, "POST", "/oidc-mappings/roles", roleMappingRequest{"sre", "platform"})
+	if r := admin.do("POST", "/oidc-mappings/roles", roleMappingRequest{"devs", "user"}); r.Status != 400 {
+		t.Fatalf("mapped the user role: %d", r.Status)
+	}
 
 	c := e.client()
-	loc := idp.signIn(c, map[string]any{"sub": "u1", "email": "ada@corp.test", "name": "Ada", "groups": []string{"engineers", "unmapped"}})
+	loc := idp.signIn(c, map[string]any{"sub": "u1", "email": "ada@corp.test", "name": "Ada", "groups": []string{"engineers", "sre", "unmapped"}})
 	if loc != "http://aduana.test/" {
 		t.Fatalf("redirected to %s", loc)
 	}
 	c.refresh()
-	c.must(200, "GET", "/projects", nil) // Developer holds project:read
-	if r := c.do("GET", "/audit", nil); r.Status != 403 {
-		t.Fatalf("mapped developer read audit: %d", r.Status)
+	var list struct{ Projects []store.Project }
+	c.must(200, "GET", "/projects", nil).json(t, &list)
+	if len(list.Projects) != 1 {
+		t.Fatalf("mapped member sees %+v", list.Projects)
 	}
-
-	// Leaving the IdP group takes effect at next sign-in, but a manual grant stays.
-	var userID string
+	c.must(200, "GET", "/audit", nil) // Platform
+	var userID uuid.UUID
 	if err := e.app.QueryRow(context.Background(), "SELECT id FROM users WHERE email = 'ada@corp.test'").Scan(&userID); err != nil {
 		t.Fatal(err)
 	}
-	platform := e.groupID("Platform")
-	admin.must(204, "POST", "/groups/"+platform.String()+"/members", map[string]string{"userId": userID})
+	var perms int
+	if err := e.app.QueryRow(context.Background(), `SELECT count(*) FROM team_member_permissions WHERE user_id = $1 AND team_id = $2`, userID, team.ID).Scan(&perms); err != nil {
+		t.Fatal(err)
+	}
+	if perms != 1 {
+		t.Fatalf("mapped member got %d permissions, want the team's defaults", perms)
+	}
+
+	// Leaving the IdP groups takes effect at next sign-in, but a manual membership stays.
+	admin.must(204, "POST", "/teams/"+ops.ID.String()+"/members", memberRequest{UserID: userID})
 	c2 := e.client()
 	idp.signIn(c2, map[string]any{"sub": "u1", "email": "ada@corp.test", "name": "Ada Lovelace", "groups": []string{}})
+	var role string
 	var members int
-	if err := e.app.QueryRow(context.Background(), `SELECT count(*) FROM group_members WHERE user_id = $1 AND group_id = $2`, userID, dev).Scan(&members); err != nil {
+	if err := e.app.QueryRow(context.Background(), `SELECT role FROM users WHERE id = $1`, userID).Scan(&role); err != nil {
+		t.Fatal(err)
+	}
+	if role != "user" {
+		t.Fatalf("IdP role survived leaving the group: %s", role)
+	}
+	if err := e.app.QueryRow(context.Background(), `SELECT count(*) FROM team_members WHERE user_id = $1 AND team_id = $2`, userID, team.ID).Scan(&members); err != nil {
 		t.Fatal(err)
 	}
 	if members != 0 {
 		t.Fatal("stale OIDC membership survived")
 	}
-	if err := e.app.QueryRow(context.Background(), `SELECT count(*) FROM group_members WHERE user_id = $1 AND group_id = $2`, userID, platform).Scan(&members); err != nil {
+	if err := e.app.QueryRow(context.Background(), `SELECT count(*) FROM team_members WHERE user_id = $1 AND team_id = $2`, userID, ops.ID).Scan(&members); err != nil {
 		t.Fatal(err)
 	}
 	if members != 1 {
 		t.Fatal("sign-in removed a manual membership")
+	}
+
+	// A role set by hand is never changed by a sign-in.
+	admin.must(204, "PATCH", "/users/"+userID.String(), updateUserRequest{Role: ptr("admin")})
+	idp.signIn(e.client(), map[string]any{"sub": "u1", "email": "ada@corp.test", "name": "Ada", "groups": []string{"sre"}})
+	if err := e.app.QueryRow(context.Background(), `SELECT role FROM users WHERE id = $1`, userID).Scan(&role); err != nil {
+		t.Fatal(err)
+	}
+	if role != "admin" {
+		t.Fatalf("sign-in changed a manual role to %s", role)
 	}
 
 	logins := admin.audit("&action=auth.login&outcome=success")
@@ -250,7 +287,7 @@ func TestDisabledOIDCUserCannotSignIn(t *testing.T) {
 	if err := e.app.QueryRow(context.Background(), "SELECT id FROM users WHERE email = 'a@corp.test'").Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	admin.must(204, "PATCH", "/users/"+id, updateUserRequest{ptr(true)})
+	admin.must(204, "PATCH", "/users/"+id, updateUserRequest{Disabled: ptr(true)})
 	c := e.client()
 	if loc := idp.signIn(c, claims); !strings.Contains(loc, "account_disabled") {
 		t.Fatalf("disabled user redirected to %s", loc)

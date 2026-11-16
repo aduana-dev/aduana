@@ -18,6 +18,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"aduana/backend/internal/audit"
+	"aduana/backend/internal/authz"
 	"aduana/backend/internal/config"
 	"aduana/backend/internal/secure"
 	"aduana/backend/internal/store"
@@ -224,11 +225,12 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 			user = u
 			ev.TargetID = u.ID.String()
 		}
-		added, removed, err := syncOIDCGroups(ctx, q, user.ID, groups)
+		changes, err := syncOIDC(ctx, q, user, groups)
 		if err != nil {
 			return err
 		}
-		ev.Changes = map[string]any{"method": "oidc", "created": !known, "groupsAdded": added, "groupsRemoved": removed}
+		changes["method"], changes["created"] = "oidc", !known
+		ev.Changes = changes
 		token, expires, err = newSession(ctx, q, user, stageFull)
 		return err
 	})
@@ -241,41 +243,78 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, s.cfg.PublicURL+"/", http.StatusFound)
 }
 
-// syncOIDCGroups applies the IdP's groups. It only touches memberships that came from
-// OIDC, so a manual membership is never removed by a sign-in.
-func syncOIDCGroups(ctx context.Context, q *store.Queries, userID uuid.UUID, claims []string) (added, removed []uuid.UUID, err error) {
-	want, err := q.GroupsForClaims(ctx, claims)
+// syncOIDC applies the IdP's groups to the user's role and teams. It only changes a role
+// that came from the IdP and memberships that came from it, so nothing set by hand is
+// undone by a sign-in.
+func syncOIDC(ctx context.Context, q *store.Queries, user store.User, claims []string) (map[string]any, error) {
+	changes := map[string]any{}
+	roles, err := q.RolesForClaims(ctx, claims)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	have, err := q.UserOIDCGroups(ctx, userID)
+	// A role set by hand stays. Otherwise the best mapped role applies, and someone the
+	// IdP no longer maps goes back to user.
+	role := authz.RoleUser
+	for _, r := range roles {
+		if authz.RoleRank(authz.Role(r)) > authz.RoleRank(role) {
+			role = authz.Role(r)
+		}
+	}
+	manual := user.RoleSource == "manual" && user.Role != string(authz.RoleUser)
+	if !manual && (string(role) != user.Role || (user.RoleSource != "oidc" && len(roles) > 0)) {
+		allowed := true
+		if user.Role == string(authz.RoleAdmin) {
+			// Keep the last admin rather than lock everyone out.
+			allowed = ensureAdminRemains(ctx, q, user.ID) == nil
+		}
+		if allowed {
+			if err := q.SetUserRole(ctx, store.SetUserRoleParams{ID: user.ID, Role: string(role), RoleSource: "oidc"}); err != nil {
+				return nil, err
+			}
+			if string(role) != user.Role {
+				changes["role"] = map[string]any{"before": user.Role, "after": role}
+			}
+		}
+	}
+
+	want, err := q.TeamsForClaims(ctx, claims)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	have, err := q.UserOIDCTeams(ctx, user.ID)
+	if err != nil {
+		return nil, err
 	}
 	wanted := map[uuid.UUID]bool{}
 	for _, id := range want {
 		wanted[id] = true
 	}
+	added, removed := []uuid.UUID{}, []uuid.UUID{}
 	for _, id := range have {
 		if wanted[id] {
 			delete(wanted, id)
 			continue
 		}
-		if err := ensureAdminRemains(ctx, q, id, userID); err != nil {
-			continue // Keep the last Admin rather than lock everyone out.
-		}
-		if _, err := q.RemoveGroupMember(ctx, store.RemoveGroupMemberParams{GroupID: id, UserID: userID}); err != nil {
-			return nil, nil, err
+		if _, err := q.RemoveTeamMember(ctx, store.RemoveTeamMemberParams{TeamID: id, UserID: user.ID}); err != nil {
+			return nil, err
 		}
 		removed = append(removed, id)
 	}
 	for id := range wanted {
-		if err := q.AddOIDCGroupMember(ctx, store.AddOIDCGroupMemberParams{GroupID: id, UserID: userID}); err != nil {
-			return nil, nil, err
+		n, err := q.AddOIDCTeamMember(ctx, store.AddOIDCTeamMemberParams{TeamID: id, UserID: user.ID})
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			continue // Already a member by hand.
+		}
+		if err := q.SeedMemberPermissions(ctx, store.SeedMemberPermissionsParams{UserID: user.ID, TeamID: id}); err != nil {
+			return nil, err
 		}
 		added = append(added, id)
 	}
-	return added, removed, nil
+	changes["teamsAdded"], changes["teamsRemoved"] = added, removed
+	return changes, nil
 }
 
 func stringList(v any) []string {

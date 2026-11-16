@@ -81,6 +81,22 @@ func (q *Queries) EnvironmentAppsForUpdate(ctx context.Context, environmentID uu
 	return items, nil
 }
 
+const environmentName = `-- name: EnvironmentName :one
+SELECT name FROM environments WHERE id = $1 AND project_id = $2
+`
+
+type EnvironmentNameParams struct {
+	ID        uuid.UUID `json:"id"`
+	ProjectID uuid.UUID `json:"projectId"`
+}
+
+func (q *Queries) EnvironmentName(ctx context.Context, arg EnvironmentNameParams) (string, error) {
+	row := q.db.QueryRow(ctx, environmentName, arg.ID, arg.ProjectID)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
 const environmentOfApp = `-- name: EnvironmentOfApp :one
 SELECT environment_id FROM apps WHERE id = $1
 `

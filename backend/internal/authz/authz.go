@@ -1,8 +1,16 @@
-// Package authz defines the permission catalog and answers access questions.
+// Package authz defines roles and the permission catalog, and answers access questions.
+//
+// Access has two layers. A user's role (admin, platform or user) decides what they may
+// do in Aduana itself, such as managing clusters. Teams decide project access: a project
+// has teams, and each member of a team holds their own project permissions in that
+// team's projects, each optionally limited to some environments by name. Admin and
+// platform reach every project, and whoever created a project holds every project
+// permission in it.
 package authz
 
 import (
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -12,20 +20,10 @@ import (
 type Permission string
 
 const (
-	ProjectRead         Permission = "project:read"
+	// Global permissions, granted by role.
 	ProjectCreate       Permission = "project:create"
-	ProjectDelete       Permission = "project:delete"
-	EnvironmentManage   Permission = "environment:manage"
-	AppRead             Permission = "app:read"
-	AppWrite            Permission = "app:write"
-	AppDelete           Permission = "app:delete"
-	AppDeploy           Permission = "app:deploy"
-	AppApprove          Permission = "app:approve"
-	AppLogs             Permission = "app:logs"
-	AppManifests        Permission = "app:manifests"
-	AppNetworkPolicies  Permission = "app:network_policies"
-	SecretWrite         Permission = "secret:write"
-	DomainCustom        Permission = "domain:custom"
+	TeamCreate          Permission = "team:create"
+	TeamManage          Permission = "team:manage"
 	GitConnect          Permission = "git:connect"
 	ClusterRead         Permission = "cluster:read"
 	ClusterManage       Permission = "cluster:manage"
@@ -33,7 +31,22 @@ const (
 	NetworkDestinations Permission = "network:destinations"
 	AuditRead           Permission = "audit:read"
 	UserManage          Permission = "user:manage"
-	GroupManage         Permission = "group:manage"
+	RoleManage          Permission = "role:manage"
+
+	// Project permissions, granted to team members.
+	ProjectDelete      Permission = "project:delete"
+	ProjectTeams       Permission = "project:teams"
+	EnvironmentManage  Permission = "environment:manage"
+	AppRead            Permission = "app:read"
+	AppWrite           Permission = "app:write"
+	AppDelete          Permission = "app:delete"
+	AppDeploy          Permission = "app:deploy"
+	AppApprove         Permission = "app:approve"
+	AppLogs            Permission = "app:logs"
+	AppManifests       Permission = "app:manifests"
+	AppNetworkPolicies Permission = "app:network_policies"
+	SecretWrite        Permission = "secret:write"
+	DomainCustom       Permission = "domain:custom"
 )
 
 type Scope string
@@ -44,140 +57,334 @@ const (
 )
 
 type Definition struct {
-	Name        Permission `json:"name"`
-	Scope       Scope      `json:"scope"`
-	Description string     `json:"description"`
+	Name  Permission `json:"name"`
+	Scope Scope      `json:"scope"`
+	// EnvScoped project permissions may be limited to some environments.
+	EnvScoped   bool   `json:"envScoped"`
+	Description string `json:"description"`
 }
 
 // Catalog lists every permission. It lives in code because each one must be enforced by code.
 var Catalog = []Definition{
-	{ProjectRead, ScopeProject, "See a project"},
-	{ProjectCreate, ScopeGlobal, "Create projects"},
-	{ProjectDelete, ScopeProject, "Delete a project"},
-	{EnvironmentManage, ScopeProject, "Manage a project's environments"},
-	{AppRead, ScopeProject, "See apps"},
-	{AppWrite, ScopeProject, "Create and change apps"},
-	{AppDelete, ScopeProject, "Delete apps"},
-	{AppDeploy, ScopeProject, "Deploy apps"},
-	{AppApprove, ScopeProject, "Approve deploy requests"},
-	{AppLogs, ScopeProject, "Read app logs"},
-	{AppManifests, ScopeProject, "View rendered manifests"},
-	{AppNetworkPolicies, ScopeProject, "Edit app network policies"},
-	{SecretWrite, ScopeProject, "Set app secrets"},
-	{DomainCustom, ScopeProject, "Add custom domains"},
-	{GitConnect, ScopeGlobal, "Connect Git repositories"},
-	{ClusterRead, ScopeGlobal, "See clusters"},
-	{ClusterManage, ScopeGlobal, "Register and manage clusters"},
-	{RegistryManage, ScopeGlobal, "Manage container registries"},
-	{NetworkDestinations, ScopeGlobal, "Manage named network destinations"},
-	{AuditRead, ScopeGlobal, "Read the audit log"},
-	{UserManage, ScopeGlobal, "Manage users"},
-	{GroupManage, ScopeGlobal, "Manage groups and permissions"},
+	{ProjectCreate, ScopeGlobal, false, "Create projects"},
+	{TeamCreate, ScopeGlobal, false, "Create teams"},
+	{TeamManage, ScopeGlobal, false, "Manage every team"},
+	{GitConnect, ScopeGlobal, false, "Connect Git repositories"},
+	{ClusterRead, ScopeGlobal, false, "See clusters"},
+	{ClusterManage, ScopeGlobal, false, "Register and manage clusters"},
+	{RegistryManage, ScopeGlobal, false, "Manage container registries"},
+	{NetworkDestinations, ScopeGlobal, false, "Manage named network destinations"},
+	{AuditRead, ScopeGlobal, false, "Read the audit log"},
+	{UserManage, ScopeGlobal, false, "Enable and disable users"},
+	{RoleManage, ScopeGlobal, false, "Change users' roles"},
+
+	{ProjectDelete, ScopeProject, false, "Delete the project"},
+	{ProjectTeams, ScopeProject, false, "Choose which teams work on the project"},
+	{EnvironmentManage, ScopeProject, true, "Create and delete environments, and set approvals"},
+	{AppRead, ScopeProject, true, "See apps"},
+	{AppWrite, ScopeProject, true, "Create and change apps"},
+	{AppDelete, ScopeProject, true, "Delete apps"},
+	{AppDeploy, ScopeProject, true, "Deploy apps"},
+	{AppApprove, ScopeProject, true, "Approve deploy requests"},
+	{AppLogs, ScopeProject, true, "Read app logs"},
+	{AppManifests, ScopeProject, true, "View rendered manifests"},
+	{AppNetworkPolicies, ScopeProject, true, "Edit app network policies"},
+	{SecretWrite, ScopeProject, true, "Set app secrets"},
+	{DomainCustom, ScopeProject, true, "Add custom domains"},
+}
+
+type Role string
+
+const (
+	RoleAdmin    Role = "admin"
+	RolePlatform Role = "platform"
+	RoleUser     Role = "user"
+)
+
+// Roles lists every role, most powerful first.
+var Roles = []Role{RoleAdmin, RolePlatform, RoleUser}
+
+// rolePermissions are each role's global permissions. Admin and platform also reach
+// every project with every project permission.
+var rolePermissions = map[Role][]Permission{
+	RoleAdmin: {ProjectCreate, TeamCreate, TeamManage, GitConnect, ClusterRead, ClusterManage, RegistryManage,
+		NetworkDestinations, AuditRead, UserManage, RoleManage},
+	RolePlatform: {ProjectCreate, TeamCreate, TeamManage, GitConnect, ClusterRead, ClusterManage, RegistryManage,
+		NetworkDestinations, AuditRead, UserManage},
+	RoleUser: {ProjectCreate, TeamCreate},
+}
+
+// ValidRole reports whether name is a role.
+func ValidRole(name string) bool { return slices.Contains(Roles, Role(name)) }
+
+// RoleRank orders roles: a higher rank holds more.
+func RoleRank(r Role) int {
+	switch r {
+	case RoleAdmin:
+		return 2
+	case RolePlatform:
+		return 1
+	}
+	return 0
+}
+
+func define(p Permission) (Definition, bool) {
+	for _, d := range Catalog {
+		if d.Name == p {
+			return d, true
+		}
+	}
+	return Definition{}, false
 }
 
 // Known reports whether name is in the catalog.
 func Known(name string) bool {
-	for _, d := range Catalog {
-		if string(d.Name) == name {
+	_, ok := define(Permission(name))
+	return ok
+}
+
+// ProjectPermission reports whether name is a permission a team member may hold.
+func ProjectPermission(name string) bool {
+	d, ok := define(Permission(name))
+	return ok && d.Scope == ScopeProject
+}
+
+// EnvScoped reports whether p may be limited to some environments.
+func EnvScoped(p Permission) bool {
+	d, _ := define(p)
+	return d.EnvScoped
+}
+
+// envSet is where a permission applies: every environment, or the named ones.
+type envSet struct {
+	all   bool
+	names map[string]struct{}
+}
+
+func (s *envSet) add(names []string) {
+	if len(names) == 0 {
+		s.all = true
+		return
+	}
+	for _, n := range names {
+		s.names[n] = struct{}{}
+	}
+}
+
+func (s *envSet) covers(env string) bool {
+	if s.all {
+		return true
+	}
+	_, ok := s.names[env]
+	return ok
+}
+
+// Effective is what one user may do.
+type Effective struct {
+	role     Role
+	global   map[Permission]bool
+	owned    map[uuid.UUID]bool
+	member   map[uuid.UUID]bool // Projects reached through a team
+	grants   map[uuid.UUID]map[Permission]*envSet
+	teams    map[uuid.UUID]bool // Team memberships, true for a maintainer
+	external bool               // Admin and platform reach every project
+}
+
+// Load computes a user's effective permissions.
+func Load(ctx context.Context, q *store.Queries, userID uuid.UUID) (*Effective, error) {
+	u, err := q.GetUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	created, err := q.ProjectsCreatedBy(ctx, &userID)
+	if err != nil {
+		return nil, err
+	}
+	memberships, err := q.UserTeams(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	reach, err := q.UserTeamProjects(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.UserProjectGrants(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	role := Role(u.Role)
+	e := &Effective{
+		role: role, global: map[Permission]bool{}, owned: map[uuid.UUID]bool{}, member: map[uuid.UUID]bool{},
+		grants: map[uuid.UUID]map[Permission]*envSet{}, teams: map[uuid.UUID]bool{},
+		external: role == RoleAdmin || role == RolePlatform,
+	}
+	for _, p := range rolePermissions[role] {
+		e.global[p] = true
+	}
+	for _, id := range created {
+		e.owned[id] = true
+	}
+	for _, m := range memberships {
+		e.teams[m.TeamID] = m.Maintainer
+	}
+	for _, id := range reach {
+		e.member[id] = true
+	}
+	for _, r := range rows {
+		p := Permission(r.Permission)
+		if !ProjectPermission(r.Permission) {
+			continue // A permission removed from code grants nothing.
+		}
+		byPerm := e.grants[r.ProjectID]
+		if byPerm == nil {
+			byPerm = map[Permission]*envSet{}
+			e.grants[r.ProjectID] = byPerm
+		}
+		set := byPerm[p]
+		if set == nil {
+			set = &envSet{names: map[string]struct{}{}}
+			byPerm[p] = set
+		}
+		if EnvScoped(p) {
+			set.add(r.Environments)
+		} else {
+			set.all = true
+		}
+	}
+	return e, nil
+}
+
+// Role is the user's role.
+func (e *Effective) Role() Role { return e.role }
+
+// full reports whether the user holds every project permission in the project.
+func (e *Effective) full(project uuid.UUID) bool { return e.external || e.owned[project] }
+
+// Can answers for one permission. For a project permission, a nil project asks whether
+// the user holds it in any project, and an environment limit counts as holding it.
+func (e *Effective) Can(p Permission, project *uuid.UUID) bool {
+	d, ok := define(p)
+	if !ok {
+		return false
+	}
+	if d.Scope == ScopeGlobal {
+		return e.global[p]
+	}
+	if project == nil {
+		if e.external || len(e.owned) > 0 {
+			return true
+		}
+		for _, byPerm := range e.grants {
+			if byPerm[p] != nil {
+				return true
+			}
+		}
+		return false
+	}
+	return e.full(*project) || e.grants[*project][p] != nil
+}
+
+// CanIn answers for a project permission in one environment of the project.
+func (e *Effective) CanIn(p Permission, project uuid.UUID, env string) bool {
+	if e.full(project) {
+		return e.Can(p, &project)
+	}
+	set := e.grants[project][p]
+	return set != nil && (!EnvScoped(p) || set.covers(env))
+}
+
+// CanSee reports whether the user may see a project at all.
+func (e *Effective) CanSee(project uuid.UUID) bool {
+	return e.full(project) || e.member[project]
+}
+
+// SeesEnvironment reports whether any of the user's permissions apply to an environment.
+func (e *Effective) SeesEnvironment(project uuid.UUID, env string) bool {
+	if e.full(project) {
+		return true
+	}
+	for p, set := range e.grants[project] {
+		if EnvScoped(p) && set.covers(env) {
 			return true
 		}
 	}
 	return false
 }
 
-func scopeOf(p Permission) Scope {
-	for _, d := range Catalog {
-		if d.Name == p {
-			return d.Scope
-		}
-	}
-	return ScopeProject
-}
-
-// Grant is what a user holds for one permission.
-type Grant struct {
-	Permission  Permission  `json:"permission"`
-	AllProjects bool        `json:"allProjects"`
-	ProjectIDs  []uuid.UUID `json:"projectIds"`
-}
-
-// Effective is the union of a user's groups, each limited to its project scope.
-type Effective struct {
-	grants map[Permission]*grant
-}
-
-type grant struct {
-	all      bool
-	projects map[uuid.UUID]struct{}
-}
-
-// Load computes a user's effective permissions.
-func Load(ctx context.Context, q *store.Queries, userID uuid.UUID) (*Effective, error) {
-	rows, err := q.UserGrants(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	scopes, err := q.UserGroupScopes(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	byGroup := map[uuid.UUID][]uuid.UUID{}
-	for _, s := range scopes {
-		byGroup[s.GroupID] = append(byGroup[s.GroupID], s.ProjectID)
-	}
-	e := &Effective{grants: map[Permission]*grant{}}
-	for _, r := range rows {
-		p := Permission(r.Permission)
-		if !Known(r.Permission) {
-			continue // A permission removed from code grants nothing.
-		}
-		g := e.grants[p]
-		if g == nil {
-			g = &grant{projects: map[uuid.UUID]struct{}{}}
-			e.grants[p] = g
-		}
-		if r.AllProjects || scopeOf(p) == ScopeGlobal {
-			g.all = true
-		}
-		if !r.AllProjects {
-			for _, id := range byGroup[r.GroupID] {
-				g.projects[id] = struct{}{}
-			}
-		}
-	}
-	return e, nil
-}
-
-// Can answers for one permission. A nil project asks about the global scope, or for
-// project permissions, whether the user holds it anywhere.
-func (e *Effective) Can(p Permission, project *uuid.UUID) bool {
-	g := e.grants[p]
-	if g == nil {
-		return false
-	}
-	if g.all {
-		return true
-	}
-	if project == nil {
-		return len(g.projects) > 0
-	}
-	_, ok := g.projects[*project]
+// InTeam reports whether the user belongs to a team.
+func (e *Effective) InTeam(team uuid.UUID) bool {
+	_, ok := e.teams[team]
 	return ok
 }
 
-// Grants lists what the user holds, for the UI to hide unavailable actions.
-func (e *Effective) Grants() []Grant {
-	out := make([]Grant, 0, len(e.grants))
+// ManagesTeam reports whether the user may change a team's name, members and permissions.
+func (e *Effective) ManagesTeam(team uuid.UUID) bool {
+	return e.global[TeamManage] || e.teams[team]
+}
+
+// ProjectGrant is one permission a user holds in a project, for the UI.
+type ProjectGrant struct {
+	Name Permission `json:"name"`
+	// Environments the permission is limited to. Empty means every environment.
+	Environments []string `json:"environments"`
+}
+
+// ProjectAccess is what the user holds in one project, for the UI.
+type ProjectAccess struct {
+	ID          uuid.UUID      `json:"id"`
+	Owner       bool           `json:"owner"`
+	Permissions []ProjectGrant `json:"permissions"`
+}
+
+// Access is what the UI needs to hide unavailable actions.
+type Access struct {
+	Role        Role            `json:"role"`
+	Permissions []Permission    `json:"permissions"` // Global
+	AllProjects bool            `json:"allProjects"`
+	Projects    []ProjectAccess `json:"projects"`
+	Teams       []uuid.UUID     `json:"teams"`
+	Maintains   []uuid.UUID     `json:"maintains"`
+}
+
+// Access lists what the user holds.
+func (e *Effective) Access() Access {
+	a := Access{Role: e.role, Permissions: []Permission{}, AllProjects: e.external, Projects: []ProjectAccess{},
+		Teams: []uuid.UUID{}, Maintains: []uuid.UUID{}}
 	for _, d := range Catalog {
-		g := e.grants[d.Name]
-		if g == nil || (!g.all && len(g.projects) == 0) {
-			continue
+		if e.global[d.Name] {
+			a.Permissions = append(a.Permissions, d.Name)
 		}
-		ids := make([]uuid.UUID, 0, len(g.projects))
-		for id := range g.projects {
-			ids = append(ids, id)
-		}
-		out = append(out, Grant{Permission: d.Name, AllProjects: g.all, ProjectIDs: ids})
 	}
-	return out
+	ids := map[uuid.UUID]bool{}
+	for id := range e.owned {
+		ids[id] = true
+	}
+	for id := range e.member {
+		ids[id] = true
+	}
+	for id := range ids {
+		pa := ProjectAccess{ID: id, Owner: e.owned[id], Permissions: []ProjectGrant{}}
+		for _, d := range Catalog {
+			set := e.grants[id][d.Name]
+			if d.Scope != ScopeProject || set == nil {
+				continue
+			}
+			g := ProjectGrant{Name: d.Name, Environments: []string{}}
+			if !set.all {
+				for n := range set.names {
+					g.Environments = append(g.Environments, n)
+				}
+				slices.Sort(g.Environments)
+			}
+			pa.Permissions = append(pa.Permissions, g)
+		}
+		a.Projects = append(a.Projects, pa)
+	}
+	for id, maintainer := range e.teams {
+		a.Teams = append(a.Teams, id)
+		if maintainer {
+			a.Maintains = append(a.Maintains, id)
+		}
+	}
+	return a
 }

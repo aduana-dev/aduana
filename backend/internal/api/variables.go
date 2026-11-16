@@ -122,7 +122,7 @@ func (s *Server) changeVariables(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			if !perms.Can(authz.SecretWrite, &env.ProjectID) {
+			if !perms.CanIn(authz.SecretWrite, env.ProjectID, env.Name) {
 				return forbidden("you can change variables, but not secrets")
 			}
 		}

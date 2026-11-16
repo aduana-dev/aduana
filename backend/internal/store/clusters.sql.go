@@ -263,6 +263,35 @@ func (q *Queries) ListAllClusterDomains(ctx context.Context) ([]ClusterDomain, e
 	return items, nil
 }
 
+const listAppClusters = `-- name: ListAppClusters :many
+SELECT id, name FROM clusters WHERE role = 'apps' ORDER BY lower(name)
+`
+
+type ListAppClustersRow struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+func (q *Queries) ListAppClusters(ctx context.Context) ([]ListAppClustersRow, error) {
+	rows, err := q.db.Query(ctx, listAppClusters)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAppClustersRow{}
+	for rows.Next() {
+		var i ListAppClustersRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listClusterDomains = `-- name: ListClusterDomains :many
 SELECT id, cluster_id, domain, is_default FROM cluster_domains WHERE cluster_id = $1 ORDER BY is_default DESC, domain
 `

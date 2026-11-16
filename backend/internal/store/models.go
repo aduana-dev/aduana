@@ -260,32 +260,7 @@ type GitConnection struct {
 	CreatedAt     time.Time  `json:"createdAt"`
 	CreatedBy     *uuid.UUID `json:"createdBy"`
 	SkipTlsVerify bool       `json:"skipTlsVerify"`
-}
-
-type Group struct {
-	ID          uuid.UUID  `json:"id"`
-	Name        string     `json:"name"`
-	IsSystem    bool       `json:"isSystem"`
-	AllProjects bool       `json:"allProjects"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	UpdatedAt   time.Time  `json:"updatedAt"`
-	CreatedBy   *uuid.UUID `json:"createdBy"`
-}
-
-type GroupMember struct {
-	GroupID uuid.UUID `json:"groupId"`
-	UserID  uuid.UUID `json:"userId"`
-	Source  string    `json:"source"`
-}
-
-type GroupPermission struct {
-	GroupID    uuid.UUID `json:"groupId"`
-	Permission string    `json:"permission"`
-}
-
-type GroupScope struct {
-	GroupID   uuid.UUID `json:"groupId"`
-	ProjectID uuid.UUID `json:"projectId"`
+	AllowedOwners []string   `json:"allowedOwners"`
 }
 
 type NetworkDestination struct {
@@ -309,10 +284,16 @@ type ObservedNetworkPolicy struct {
 	ObservedAt      time.Time `json:"observedAt"`
 }
 
-type OidcGroupMapping struct {
+type OidcRoleMapping struct {
 	ID         uuid.UUID `json:"id"`
 	ClaimValue string    `json:"claimValue"`
-	GroupID    uuid.UUID `json:"groupId"`
+	Role       string    `json:"role"`
+}
+
+type OidcTeamMapping struct {
+	ID         uuid.UUID `json:"id"`
+	ClaimValue string    `json:"claimValue"`
+	TeamID     uuid.UUID `json:"teamId"`
 }
 
 type Project struct {
@@ -328,6 +309,11 @@ type ProjectFavorite struct {
 	UserID    uuid.UUID `json:"userId"`
 	ProjectID uuid.UUID `json:"projectId"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+type ProjectTeam struct {
+	ProjectID uuid.UUID `json:"projectId"`
+	TeamID    uuid.UUID `json:"teamId"`
 }
 
 type RecoveryCode struct {
@@ -403,6 +389,29 @@ type Session struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
+type Team struct {
+	ID                 uuid.UUID  `json:"id"`
+	Name               string     `json:"name"`
+	DefaultPermissions []string   `json:"defaultPermissions"`
+	CreatedAt          time.Time  `json:"createdAt"`
+	UpdatedAt          time.Time  `json:"updatedAt"`
+	CreatedBy          *uuid.UUID `json:"createdBy"`
+}
+
+type TeamMember struct {
+	TeamID     uuid.UUID `json:"teamId"`
+	UserID     uuid.UUID `json:"userId"`
+	Source     string    `json:"source"`
+	Maintainer bool      `json:"maintainer"`
+}
+
+type TeamMemberPermission struct {
+	TeamID       uuid.UUID `json:"teamId"`
+	UserID       uuid.UUID `json:"userId"`
+	Permission   string    `json:"permission"`
+	Environments []string  `json:"environments"`
+}
+
 type User struct {
 	ID                 uuid.UUID  `json:"id"`
 	Email              string     `json:"email"`
@@ -421,6 +430,8 @@ type User struct {
 	LastLoginAt        *time.Time `json:"lastLoginAt"`
 	CreatedAt          time.Time  `json:"createdAt"`
 	UpdatedAt          time.Time  `json:"updatedAt"`
+	Role               string     `json:"role"`
+	RoleSource         string     `json:"roleSource"`
 }
 
 type WorkloadStatus struct {

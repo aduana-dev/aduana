@@ -93,16 +93,16 @@ func TestEveryMutatingRouteIsAudited(t *testing.T) {
 	}
 }
 
-// The default groups in the migration only hold permissions that exist in the catalog.
+// The migration to teams only carries over project permissions that exist in the catalog.
 func TestSeededPermissionsAreInCatalog(t *testing.T) {
-	sql, err := os.ReadFile("../../migrations/00001_foundation.sql")
+	sql, err := os.ReadFile("../../migrations/00030_roles_and_teams.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	seen := 0
-	for _, m := range regexp.MustCompile(`'([a-z]+:[a-z]+)'`).FindAllStringSubmatch(string(sql), -1) {
+	for _, m := range regexp.MustCompile(`'([a-z]+:[a-z_]+)'`).FindAllStringSubmatch(string(sql), -1) {
 		seen++
-		if !authz.Known(m[1]) {
+		if !authz.ProjectPermission(m[1]) {
 			t.Errorf("migration seeds unknown permission %q", m[1])
 		}
 	}

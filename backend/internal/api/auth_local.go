@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
@@ -204,21 +205,22 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	sess := sessionFrom(r.Context())
-	grants := []authz.Grant{}
+	access := authz.Access{Role: authz.Role(sess.User.Role), Permissions: []authz.Permission{}, Projects: []authz.ProjectAccess{},
+		Teams: []uuid.UUID{}, Maintains: []uuid.UUID{}}
 	if sess.Stage == stageFull {
 		eff, err := authz.Load(r.Context(), s.q, sess.UserID)
 		if err != nil {
 			s.internal(w, r, err)
 			return
 		}
-		grants = eff.Grants()
+		access = eff.Access()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]any{
 			"id": sess.User.ID, "email": sess.User.Email, "displayName": sess.User.DisplayName, "isLocal": sess.User.IsLocal,
 		},
 		"stage": sess.Stage, "next": nextStep(sess.User, sess.Stage),
-		"csrfToken": s.keys.CSRFToken(sess.Token), "permissions": grants,
+		"csrfToken": s.keys.CSRFToken(sess.Token), "access": access,
 	})
 }
 
@@ -449,7 +451,7 @@ func (s *Server) checkSecondFactor(ctx context.Context, q *store.Queries, u stor
 	return n == 1, err
 }
 
-// Bootstrap creates the one local Admin on first start. It does nothing afterwards.
+// Bootstrap creates the one local admin on first start. It does nothing afterwards.
 func (s *Server) Bootstrap(ctx context.Context) error {
 	n, err := s.q.CountLocalUsers(ctx)
 	if err != nil || n > 0 {
@@ -470,11 +472,7 @@ func (s *Server) Bootstrap(ctx context.Context) error {
 			return err
 		}
 		ev.TargetID = u.ID.String()
-		admin, err := q.GetAdminGroupForUpdate(ctx)
-		if err != nil {
-			return err
-		}
-		return q.AddGroupMember(ctx, store.AddGroupMemberParams{GroupID: admin.ID, UserID: u.ID, Source: "manual"})
+		return q.SetUserRole(ctx, store.SetUserRoleParams{ID: u.ID, Role: string(authz.RoleAdmin), RoleSource: "manual"})
 	})
 }
 

@@ -1850,9 +1850,9 @@ function useAutosave(base: string, app: App, onChanged: () => void) {
 
 export function AppInspector({ me, projectId, env, app, onClose, onChanged, references = [], appNames = [], policyFocus, tab, onTabChange, openLogs, onLogsOpened, focusSection }: Props) {
   const base = `/projects/${projectId}/environments/${env.id}/apps/${app.id}`
-  const canWrite = can(me, "app:write", projectId)
-  const canSecrets = can(me, "secret:write", projectId)
-  const canLogs = can(me, "app:logs", projectId)
+  const canWrite = can(me, "app:write", projectId, env?.name)
+  const canSecrets = can(me, "secret:write", projectId, env?.name)
+  const canLogs = can(me, "app:logs", projectId, env?.name)
   const { spec, setSpec, status } = useAutosave(base, app, onChanged)
   const undeployed = app.deployedRevision !== app.latestRevision
 
@@ -1926,14 +1926,14 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
               <Alert variant="destructive" className="mb-6"><AlertDescription>{app.status.message}</AlertDescription></Alert>
             )}
             <TabsContent value="deploys">
-              <DeploysTab base={base} app={app} canDeploy={can(me, "app:deploy", projectId)} onChanged={onChanged}
+              <DeploysTab base={base} app={app} canDeploy={can(me, "app:deploy", projectId, env?.name)} onChanged={onChanged}
                 canLogs={canLogs} onViewLogs={(filter) => { setLogsFilter(filter ?? "all"); setLogsOpen(true) }} onViewRoutes={() => { setTab("settings"); setSettingsFocus({ id: "networking", nonce: Date.now() }) }} />
             </TabsContent>
-            {app.fromRepo && <TabsContent value="builds"><BuildsTab base={base} canBuild={can(me, "app:deploy", projectId)} deployed={app.deployedRevision !== null} /></TabsContent>}
+            {app.fromRepo && <TabsContent value="builds"><BuildsTab base={base} canBuild={can(me, "app:deploy", projectId, env?.name)} deployed={app.deployedRevision !== null} /></TabsContent>}
             <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
             <TabsContent value="policies">
               <NetworkPolicies base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}
-                canEdit={can(me, "app:network_policies", projectId)} focus={policyFocus} />
+                canEdit={can(me, "app:network_policies", projectId, env?.name)} focus={policyFocus} />
             </TabsContent>
             <TabsContent value="settings">
               <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} focus={settingsFocus}
@@ -1942,8 +1942,8 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
                 availability={<AvailabilitySettings spec={spec} setSpec={setSpec} canWrite={canWrite} status={app.status} deployed={app.deployedRevision !== null} />}
                 deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite={canWrite} base={base} />}
                 repoSettings={app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}|${app.source.waitForCi}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
-                autoDeploy={!app.fromRepo && <AutoDeploySettings key={app.id} base={base} status={app.autoDeploy} canWrite={canWrite} canDeploy={can(me, "app:deploy", projectId)} onSaved={onChanged} />}
-                danger={can(me, "app:delete", projectId) && (
+                autoDeploy={!app.fromRepo && <AutoDeploySettings key={app.id} base={base} status={app.autoDeploy} canWrite={canWrite} canDeploy={can(me, "app:deploy", projectId, env?.name)} onSaved={onChanged} />}
+                danger={can(me, "app:delete", projectId, env?.name) && (
                   <div className="border-destructive/30 flex items-center justify-between gap-4 rounded-lg border p-4">
                     <div className="grid gap-1">
                       <span className="text-sm font-medium">Delete app</span>

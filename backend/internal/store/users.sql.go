@@ -57,7 +57,7 @@ func (q *Queries) CountLocalUsers(ctx context.Context) (int64, error) {
 const createLocalUser = `-- name: CreateLocalUser :one
 INSERT INTO users (email, display_name, is_local, password_hash, must_change_password)
 VALUES ($1, $2, true, $3, true)
-RETURNING id, email, display_name, is_local, password_hash, must_change_password, totp_secret, totp_confirmed_at, totp_last_step, failed_logins, locked_until, oidc_issuer, oidc_subject, disabled_at, last_login_at, created_at, updated_at
+RETURNING id, email, display_name, is_local, password_hash, must_change_password, totp_secret, totp_confirmed_at, totp_last_step, failed_logins, locked_until, oidc_issuer, oidc_subject, disabled_at, last_login_at, created_at, updated_at, role, role_source
 `
 
 type CreateLocalUserParams struct {
@@ -87,6 +87,8 @@ func (q *Queries) CreateLocalUser(ctx context.Context, arg CreateLocalUserParams
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Role,
+		&i.RoleSource,
 	)
 	return i, err
 }
@@ -94,7 +96,7 @@ func (q *Queries) CreateLocalUser(ctx context.Context, arg CreateLocalUserParams
 const createOIDCUser = `-- name: CreateOIDCUser :one
 INSERT INTO users (email, display_name, oidc_issuer, oidc_subject)
 VALUES ($1, $2, $3, $4)
-RETURNING id, email, display_name, is_local, password_hash, must_change_password, totp_secret, totp_confirmed_at, totp_last_step, failed_logins, locked_until, oidc_issuer, oidc_subject, disabled_at, last_login_at, created_at, updated_at
+RETURNING id, email, display_name, is_local, password_hash, must_change_password, totp_secret, totp_confirmed_at, totp_last_step, failed_logins, locked_until, oidc_issuer, oidc_subject, disabled_at, last_login_at, created_at, updated_at, role, role_source
 `
 
 type CreateOIDCUserParams struct {
@@ -130,6 +132,8 @@ func (q *Queries) CreateOIDCUser(ctx context.Context, arg CreateOIDCUserParams) 
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Role,
+		&i.RoleSource,
 	)
 	return i, err
 }
@@ -158,7 +162,7 @@ func (q *Queries) DeleteRecoveryCodes(ctx context.Context, userID uuid.UUID) err
 }
 
 const getLocalUserByEmail = `-- name: GetLocalUserByEmail :one
-SELECT id, email, display_name, is_local, password_hash, must_change_password, totp_secret, totp_confirmed_at, totp_last_step, failed_logins, locked_until, oidc_issuer, oidc_subject, disabled_at, last_login_at, created_at, updated_at FROM users WHERE is_local AND lower(email) = lower($1)
+SELECT id, email, display_name, is_local, password_hash, must_change_password, totp_secret, totp_confirmed_at, totp_last_step, failed_logins, locked_until, oidc_issuer, oidc_subject, disabled_at, last_login_at, created_at, updated_at, role, role_source FROM users WHERE is_local AND lower(email) = lower($1)
 `
 
 func (q *Queries) GetLocalUserByEmail(ctx context.Context, lower string) (User, error) {
@@ -182,12 +186,14 @@ func (q *Queries) GetLocalUserByEmail(ctx context.Context, lower string) (User, 
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Role,
+		&i.RoleSource,
 	)
 	return i, err
 }
 
 const getOIDCUser = `-- name: GetOIDCUser :one
-SELECT id, email, display_name, is_local, password_hash, must_change_password, totp_secret, totp_confirmed_at, totp_last_step, failed_logins, locked_until, oidc_issuer, oidc_subject, disabled_at, last_login_at, created_at, updated_at FROM users WHERE oidc_issuer = $1 AND oidc_subject = $2 AND NOT is_local
+SELECT id, email, display_name, is_local, password_hash, must_change_password, totp_secret, totp_confirmed_at, totp_last_step, failed_logins, locked_until, oidc_issuer, oidc_subject, disabled_at, last_login_at, created_at, updated_at, role, role_source FROM users WHERE oidc_issuer = $1 AND oidc_subject = $2 AND NOT is_local
 `
 
 type GetOIDCUserParams struct {
@@ -216,12 +222,14 @@ func (q *Queries) GetOIDCUser(ctx context.Context, arg GetOIDCUserParams) (User,
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Role,
+		&i.RoleSource,
 	)
 	return i, err
 }
 
 const getUser = `-- name: GetUser :one
-SELECT id, email, display_name, is_local, password_hash, must_change_password, totp_secret, totp_confirmed_at, totp_last_step, failed_logins, locked_until, oidc_issuer, oidc_subject, disabled_at, last_login_at, created_at, updated_at FROM users WHERE id = $1
+SELECT id, email, display_name, is_local, password_hash, must_change_password, totp_secret, totp_confirmed_at, totp_last_step, failed_logins, locked_until, oidc_issuer, oidc_subject, disabled_at, last_login_at, created_at, updated_at, role, role_source FROM users WHERE id = $1
 `
 
 func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
@@ -245,16 +253,18 @@ func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Role,
+		&i.RoleSource,
 	)
 	return i, err
 }
 
 const listUsers = `-- name: ListUsers :many
-SELECT u.id, u.email, u.display_name, u.is_local, u.disabled_at, u.last_login_at, u.created_at,
-       COALESCE(array_agg(g.name ORDER BY g.name) FILTER (WHERE g.id IS NOT NULL), '{}')::text[] AS group_names
+SELECT u.id, u.email, u.display_name, u.is_local, u.role, u.role_source, u.disabled_at, u.last_login_at, u.created_at,
+       COALESCE(array_agg(t.name ORDER BY t.name) FILTER (WHERE t.id IS NOT NULL), '{}')::text[] AS team_names
 FROM users u
-LEFT JOIN group_members m ON m.user_id = u.id
-LEFT JOIN groups g ON g.id = m.group_id
+LEFT JOIN team_members m ON m.user_id = u.id
+LEFT JOIN teams t ON t.id = m.team_id
 GROUP BY u.id
 ORDER BY lower(u.email)
 `
@@ -264,10 +274,12 @@ type ListUsersRow struct {
 	Email       string     `json:"email"`
 	DisplayName string     `json:"displayName"`
 	IsLocal     bool       `json:"isLocal"`
+	Role        string     `json:"role"`
+	RoleSource  string     `json:"roleSource"`
 	DisabledAt  *time.Time `json:"disabledAt"`
 	LastLoginAt *time.Time `json:"lastLoginAt"`
 	CreatedAt   time.Time  `json:"createdAt"`
-	GroupNames  []string   `json:"groupNames"`
+	TeamNames   []string   `json:"teamNames"`
 }
 
 func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
@@ -284,14 +296,41 @@ func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
 			&i.Email,
 			&i.DisplayName,
 			&i.IsLocal,
+			&i.Role,
+			&i.RoleSource,
 			&i.DisabledAt,
 			&i.LastLoginAt,
 			&i.CreatedAt,
-			&i.GroupNames,
+			&i.TeamNames,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockOtherActiveAdmins = `-- name: LockOtherActiveAdmins :many
+SELECT id FROM users WHERE role = 'admin' AND disabled_at IS NULL AND id <> $1 FOR UPDATE
+`
+
+// Locks the rows so two concurrent demotions can't each count the other as the survivor.
+func (q *Queries) LockOtherActiveAdmins(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockOtherActiveAdmins, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -378,6 +417,21 @@ func (q *Queries) SetUserDisabled(ctx context.Context, arg SetUserDisabledParams
 	return err
 }
 
+const setUserRole = `-- name: SetUserRole :exec
+UPDATE users SET role = $2, role_source = $3, updated_at = now() WHERE id = $1
+`
+
+type SetUserRoleParams struct {
+	ID         uuid.UUID `json:"id"`
+	Role       string    `json:"role"`
+	RoleSource string    `json:"roleSource"`
+}
+
+func (q *Queries) SetUserRole(ctx context.Context, arg SetUserRoleParams) error {
+	_, err := q.db.Exec(ctx, setUserRole, arg.ID, arg.Role, arg.RoleSource)
+	return err
+}
+
 const updateOIDCUserProfile = `-- name: UpdateOIDCUserProfile :exec
 UPDATE users SET email = $2, display_name = $3, last_login_at = now(), updated_at = now() WHERE id = $1
 `
@@ -408,4 +462,34 @@ func (q *Queries) UseRecoveryCode(ctx context.Context, arg UseRecoveryCodeParams
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const userDirectory = `-- name: UserDirectory :many
+SELECT id, email, display_name FROM users WHERE disabled_at IS NULL ORDER BY lower(email)
+`
+
+type UserDirectoryRow struct {
+	ID          uuid.UUID `json:"id"`
+	Email       string    `json:"email"`
+	DisplayName string    `json:"displayName"`
+}
+
+func (q *Queries) UserDirectory(ctx context.Context) ([]UserDirectoryRow, error) {
+	rows, err := q.db.Query(ctx, userDirectory)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UserDirectoryRow{}
+	for rows.Next() {
+		var i UserDirectoryRow
+		if err := rows.Scan(&i.ID, &i.Email, &i.DisplayName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

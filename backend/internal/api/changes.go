@@ -309,7 +309,7 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			if pick("setting:network") && !sameSetting(networkList(deployed.spec.Network), networkList(latest.spec.Network)) && !perms.Can(authz.AppNetworkPolicies, &env.ProjectID) {
+			if pick("setting:network") && !sameSetting(networkList(deployed.spec.Network), networkList(latest.spec.Network)) && !perms.CanIn(authz.AppNetworkPolicies, env.ProjectID, env.Name) {
 				return forbidden("discarding includes network policy changes, which you can't make")
 			}
 		}
@@ -337,7 +337,7 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					return err
 				}
-				if !perms.Can(authz.SecretWrite, &env.ProjectID) {
+				if !perms.CanIn(authz.SecretWrite, env.ProjectID, env.Name) {
 					return forbidden("discarding includes secret changes, which you can't make")
 				}
 				break

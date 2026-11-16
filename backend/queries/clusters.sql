@@ -57,3 +57,6 @@ UPDATE clusters SET gateway_namespace = $2, updated_at = now() WHERE id = $1;
 
 -- name: ListClusterEnvironments :many
 SELECT * FROM environments WHERE cluster_id = $1 ORDER BY created_at FOR UPDATE;
+
+-- name: ListAppClusters :many
+SELECT id, name FROM clusters WHERE role = 'apps' ORDER BY lower(name);

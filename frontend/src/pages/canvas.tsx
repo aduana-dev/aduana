@@ -37,6 +37,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
+import { ProjectAccessDialog } from "@/components/project-access"
 import { autoLayout, borderPoint, intersects, placeNear, rectOf, spreadAlong, type Direction, type Rect, type Side, type Size } from "@/lib/canvas-layout"
 import { cn } from "@/lib/utils"
 
@@ -842,7 +843,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     else focusPolicy(to.id, "ingress", { kind: "app", name: from.name, envId: env.id })
   }
   useLiveEvents(projectId, env.id)
-  const canWrite = can(me, "app:write", projectId)
+  const canWrite = can(me, "app:write", projectId, env?.name)
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const selectedRef = useRef(selectedId)
@@ -1064,7 +1065,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     onSuccess: (_, { node }) => { toast.success(`Allowed ${node.label}. Apply to deploy it.`); return queryClient.invalidateQueries({ queryKey: ["apps", env.id] }) },
     onError: (e) => toast.error(e.message),
   })
-  const canPolicies = can(me, "app:network_policies", projectId)
+  const canPolicies = can(me, "app:network_policies", projectId, env?.name)
   // Dropping a link from one app onto another asks how to let the first call the second.
   // The pair stays after closing, so the dialog keeps its text while it fades out.
   const [linking, setLinking] = useState<{ from: string; to: string; open: boolean } | null>(null)
@@ -1095,9 +1096,9 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   if (data.isError) return <div className="p-6"><ErrorNotice error={data.error} /></div>
   const apps = data.data?.apps ?? []
   const selected = apps.find((a) => a.id === selectedId) ?? null
-  const canLogs = can(me, "app:logs", projectId)
-  const canDelete = can(me, "app:delete", projectId)
-  const canDeploy = can(me, "app:deploy", projectId)
+  const canLogs = can(me, "app:logs", projectId, env?.name)
+  const canDelete = can(me, "app:delete", projectId, env?.name)
+  const canDeploy = can(me, "app:deploy", projectId, env?.name)
   const start = async (a: App) => {
     try {
       await api.post(`${base}/apps/${a.id}/start`)
@@ -1427,8 +1428,8 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
   const [clusterId, setClusterId] = useState("")
   const [copyFrom, setCopyFrom] = useState(NO_COPY)
   const clusters = useQuery({
-    queryKey: ["clusters"], enabled: open,
-    queryFn: () => api.get<{ clusters: Cluster[] }>("/clusters").then((r) => r.clusters),
+    queryKey: ["environment-clusters", projectId], enabled: open,
+    queryFn: () => api.get<{ clusters: Pick<Cluster, "id" | "name">[] }>(`/projects/${projectId}/clusters`).then((r) => r.clusters),
   })
   const envs = useQuery({
     queryKey: ["environments", projectId], enabled: open,
@@ -1548,13 +1549,13 @@ export function CanvasPage({ me }: { me: Me }) {
   })
   const project = projects.data?.find((p) => p.id === projectId)
   const env = envs.data?.find((e) => e.id === chosen) ?? envs.data?.[0]
-  const canEnv = can(me, "environment:manage", projectId) && can(me, "cluster:read")
-  const canWrite = can(me, "app:write", projectId)
+  const canEnv = can(me, "environment:manage", projectId)
+  const canWrite = can(me, "app:write", projectId, env?.name)
   const apps = useApps(projectId, env?.id)
   const appCount = apps.data?.apps.length
   const changes = useChanges(env ? `/projects/${projectId}/environments/${env.id}` : undefined, apps.dataUpdatedAt)
   const changeTotal = countChanges(changes.data).total
-  const canDeploy = can(me, "app:deploy", projectId)
+  const canDeploy = can(me, "app:deploy", projectId, env?.name)
   const envBase = env ? `/projects/${projectId}/environments/${env.id}` : undefined
   const requests = useRequests(envBase, apps.dataUpdatedAt)
   const waiting = requests.data?.requests.length ?? 0
@@ -1615,7 +1616,7 @@ export function CanvasPage({ me }: { me: Me }) {
             </Select>
           </>
         )}
-        {env && can(me, "environment:manage", projectId) && (
+        {env && can(me, "environment:manage", projectId, env.name) && (
           appCount === 0 ? (
             <ConfirmDialog
               trigger={<Button variant="ghost" size="icon" className="size-8" aria-label={`Delete ${env.name}`}><Trash2 /></Button>}
@@ -1630,10 +1631,11 @@ export function CanvasPage({ me }: { me: Me }) {
             </span>
           )
         )}
-        {envBase && requests.data && can(me, "environment:manage", projectId) && <ApprovalSettings base={envBase} requests={requests.data} />}
+        {envBase && requests.data && can(me, "environment:manage", projectId, env?.name) && <ApprovalSettings base={envBase} requests={requests.data} />}
         {env && !env.connected && <Badge variant="destructive">Unreachable, deploys will wait</Badge>}
         <div className="ml-auto flex items-center gap-1">
           {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={setChosen} open={creatingEnv} onOpenChange={setCreatingEnv} />}
+          <ProjectAccessDialog me={me} projectId={projectId} projectName={project?.name} />
           <SpotlightButton onClick={() => setPalette(true)} />
           {env && waiting > 0 && (
             <Button size="sm" onClick={() => setReviewing(true)}>
@@ -1699,7 +1701,7 @@ export function CanvasPage({ me }: { me: Me }) {
       {env && (
         <ChangesDialog
           open={reviewing} onOpenChange={setReviewing} changes={changes.data} base={`/projects/${projectId}/environments/${env.id}`}
-          me={me} canDeploy={canDeploy} canWrite={canWrite} canApprove={can(me, "app:approve", projectId)} requests={requests.data}
+          me={me} canDeploy={canDeploy} canWrite={canWrite} canApprove={can(me, "app:approve", projectId, env?.name)} requests={requests.data}
           onChanged={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })}
           onAction={() => setSelectedId(null)}
         />

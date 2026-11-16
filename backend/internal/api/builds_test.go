@@ -49,7 +49,7 @@ func newBitbucket(t *testing.T) *fakeBitbucket {
 		case "/rest/api/latest/application-properties":
 			fmt.Fprint(w, `{"displayName":"Bitbucket","version":"9.4.3"}`)
 		case "/rest/api/latest/projects":
-			fmt.Fprint(w, `{"values":[],"isLastPage":true}`)
+			fmt.Fprint(w, `{"values":[{"key":"SHOP","name":"Shop"},{"key":"OPS","name":"Operations"}],"isLastPage":true}`)
 		case repo:
 			fmt.Fprintf(w, `{"slug":"web","links":{"clone":[{"href":"%s/scm/shop/web.git","name":"http"},{"href":"ssh://git@x/shop/web.git","name":"ssh"}]}}`, "http://"+r.Host)
 		case repo + "/default-branch":
@@ -682,6 +682,49 @@ func TestTestingAGitConnection(t *testing.T) {
 	if len(admin.audit("&action=git.test")) < 7 {
 		t.Fatal("tests were not audited")
 	}
+}
+
+func TestGitConnectionCanBeLimitedToSomeProjects(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+
+	// A successful test lists what the token can see, to choose from.
+	var res testResult
+	admin.must(200, "POST", "/git-connections/test", testGitConnectionRequest{gitConnectionRequest: gitConnectionRequest{
+		Provider: "bitbucket_dc", BaseURL: s.git.URL, Token: "git-token"}}).json(t, &res)
+	if len(res.Owners) != 2 || res.Owners[0].Key != "SHOP" || res.Owners[1].Name != "Operations" {
+		t.Fatalf("owners: %+v", res)
+	}
+
+	limit := func(owners ...string) {
+		t.Helper()
+		admin.must(200, "PUT", "/git-connections/"+s.connID.String(), updateGitConnectionRequest{gitConnectionRequest: gitConnectionRequest{
+			Name: "bb", Provider: "bitbucket_dc", BaseURL: s.git.URL, AllowedOwners: owners}})
+	}
+	newApp := func(name string) resp {
+		return admin.do("POST", s.envPath()+"/apps", createAppRequest{Name: name, Repo: &repoRequest{Repo: s.git.URL + "/scm/shop/web.git"}})
+	}
+	limit("OPS")
+	if r := newApp("web2"); r.Status != 400 || !strings.Contains(string(r.Body), "isn't one of the projects") {
+		t.Fatalf("repo outside the allowed projects: %d %s", r.Status, r.Body)
+	}
+	// Project keys are case-insensitive.
+	limit("OPS", "Shop")
+	if r := newApp("web3"); r.Status != 201 {
+		t.Fatalf("allowed repo: %d %s", r.Status, r.Body)
+	}
+	var conns struct {
+		Connections []struct {
+			AllowedOwners []string `json:"allowedOwners"`
+		} `json:"connections"`
+	}
+	admin.must(200, "GET", "/git-connections", nil).json(t, &conns)
+	if len(conns.Connections) != 1 || strings.Join(conns.Connections[0].AllowedOwners, ",") != "OPS,Shop" {
+		t.Fatalf("listed: %+v", conns)
+	}
+	admin.must(400, "PUT", "/git-connections/"+s.connID.String(), updateGitConnectionRequest{gitConnectionRequest: gitConnectionRequest{
+		Name: "bb", Provider: "bitbucket_dc", BaseURL: s.git.URL, AllowedOwners: []string{"shop/web"}}})
 }
 
 func TestRepoWithoutBranchUsesTheDefaultBranch(t *testing.T) {

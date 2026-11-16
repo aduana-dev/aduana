@@ -232,11 +232,8 @@ func TestRulesNameEnvironmentsAndApps(t *testing.T) {
 	otherEnv := otherApp.EnvironmentID.String()
 
 	// A user who can only see the Shop project.
-	var g store.Group
-	admin.must(201, "POST", "/groups", nameRequest{"Shop team"}).json(t, &g)
-	admin.must(204, "PUT", "/groups/"+g.ID.String()+"/permissions", permissionsRequest{[]string{"project:read", "app:read", "app:network_policies"}})
-	admin.must(204, "PUT", "/groups/"+g.ID.String()+"/scope", scopeRequest{false, []uuid.UUID{c.Project.ID}})
-	shop, _ := e.addUser("shop@test.local", "Shop team")
+	shop, shopID := e.addUser("shop@test.local")
+	e.addTeam(admin, "Shop team", []uuid.UUID{c.Project.ID}, shopID, "app:read", "app:network_policies")
 
 	type targets struct {
 		Targets []networkTarget `json:"targets"`

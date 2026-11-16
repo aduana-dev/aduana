@@ -53,13 +53,22 @@ func (s *Server) listEnvironments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	eff, err := authz.Load(ctx, s.q, sessionFrom(ctx).UserID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	rows, err := s.q.ListEnvironments(ctx, projectID)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	out := make([]environmentView, len(rows))
-	for i, e := range rows {
+	// Only environments where the person holds some permission are listed.
+	out := []environmentView{}
+	for _, e := range rows {
+		if !eff.SeesEnvironment(projectID, e.Name) {
+			continue
+		}
 		domains, err := s.q.ListClusterDomains(ctx, e.ClusterID)
 		if err != nil {
 			s.internal(w, r, err)
@@ -73,7 +82,7 @@ func (s *Server) listEnvironments(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		v.Connected = e.ClusterLastSeenAt != nil && time.Since(*e.ClusterLastSeenAt) < connectedAfter
-		out[i] = v
+		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"environments": out})
 }
@@ -103,12 +112,15 @@ func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	creator := sessionFrom(ctx).UserID
-	var eff *authz.Effective
-	if req.CopyFrom != nil {
-		if eff, err = authz.Load(ctx, s.q, creator); err != nil {
-			s.internal(w, r, err)
-			return
-		}
+	eff, err := authz.Load(ctx, s.q, creator)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	// Someone limited to some environments may only create those.
+	if !eff.CanIn(authz.EnvironmentManage, projectID, req.Name) {
+		s.fail(w, r, forbidden("you can't manage an environment called "+req.Name+" in this project"))
+		return
 	}
 	var env store.Environment
 	ev := audit.Event{Action: "environment.create", TargetType: "environment", TargetID: req.Name, ProjectID: &projectID,
@@ -176,7 +188,7 @@ func (s *Server) copyEnvironment(ctx context.Context, q *store.Queries, eff *aut
 	if err != nil {
 		return err
 	}
-	if len(apps) > 0 && !eff.Can(authz.AppWrite, &env.ProjectID) {
+	if len(apps) > 0 && !eff.CanIn(authz.AppWrite, env.ProjectID, env.Name) {
 		return forbidden("you can't create apps in this project, so its apps can't be copied")
 	}
 	ids := map[string]string{}
@@ -651,7 +663,7 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if watch {
-			if _, err := checkAutoDeploy(ctx, q, env.ProjectID, uuid.Nil, req.Spec.Image, req.AutoDeploy); err != nil {
+			if _, err := checkAutoDeploy(ctx, q, env, uuid.Nil, req.Spec.Image, req.AutoDeploy); err != nil {
 				return err
 			}
 		}

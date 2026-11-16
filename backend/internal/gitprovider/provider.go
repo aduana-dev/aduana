@@ -2,6 +2,7 @@
 package gitprovider
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -50,6 +52,35 @@ type Provider interface {
 	// CommitChecks lists the CI results reported on a commit, for Wait for CI.
 	CommitChecks(ctx context.Context, repo, commit string) ([]Check, error)
 	GitUsername() string
+	// Owners lists the projects (Bitbucket) or the user and organizations (GitHub) the
+	// token can see, so a connection can be limited to some of them.
+	Owners(ctx context.Context) ([]Owner, error)
+}
+
+// Owner is the first part of a PROJECT/name repo path.
+type Owner struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+	Kind string `json:"kind"` // project, organization, or user
+}
+
+// maxOwners stops paging on servers with very many projects.
+const maxOwners = 1000
+
+// OwnerOf is the owner part of a PROJECT/name repo path.
+func OwnerOf(repo string) string {
+	owner, _, _ := strings.Cut(repo, "/")
+	return owner
+}
+
+// OwnerAllowed reports whether a repo path is under one of the allowed owners. An empty
+// list allows every owner. Bitbucket keys and GitHub logins are case-insensitive.
+func OwnerAllowed(allowed []string, repo string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	owner := OwnerOf(repo)
+	return slices.ContainsFunc(allowed, func(a string) bool { return strings.EqualFold(a, owner) })
 }
 
 // New returns the provider for a stored connection. skipTLSVerify accepts any server
@@ -272,6 +303,33 @@ func (b *bitbucket) HasFile(ctx context.Context, repo, branch, file string) (boo
 
 func (b *bitbucket) GitUsername() string { return "x-token-auth" }
 
+func (b *bitbucket) Owners(ctx context.Context) ([]Owner, error) {
+	var owners []Owner
+	start := 0
+	for len(owners) < maxOwners {
+		var page struct {
+			Values []struct {
+				Key  string `json:"key"`
+				Name string `json:"name"`
+			} `json:"values"`
+			IsLastPage    bool `json:"isLastPage"`
+			NextPageStart int  `json:"nextPageStart"`
+		}
+		q := url.Values{"limit": {"100"}, "start": {fmt.Sprint(start)}}
+		if err := b.get(ctx, b.api("/projects?"+q.Encode()), &page); err != nil {
+			return nil, err
+		}
+		for _, p := range page.Values {
+			owners = append(owners, Owner{Key: p.Key, Name: p.Name, Kind: "project"})
+		}
+		if page.IsLastPage || page.NextPageStart <= start {
+			break
+		}
+		start = page.NextPageStart
+	}
+	return owners, nil
+}
+
 // github uses a token for now. A GitHub App with short-lived tokens is planned.
 type github struct {
 	client
@@ -335,6 +393,34 @@ func (g *github) HasFile(ctx context.Context, repo, branch, path string) (bool, 
 }
 
 func (g *github) GitUsername() string { return "x-access-token" }
+
+// Owners lists the token's own user and its organizations. A fine-grained token may list
+// no organizations even when it can read their repos, so its user is always included.
+func (g *github) Owners(ctx context.Context) ([]Owner, error) {
+	var user struct {
+		Login string `json:"login"`
+		Name  string `json:"name"`
+	}
+	if err := g.get(ctx, g.api+"/user", &user); err != nil {
+		return nil, err
+	}
+	owners := []Owner{{Key: user.Login, Name: cmp.Or(user.Name, user.Login), Kind: "user"}}
+	for page := 1; len(owners) < maxOwners; page++ {
+		var orgs []struct {
+			Login string `json:"login"`
+		}
+		if err := g.get(ctx, fmt.Sprintf("%s/user/orgs?per_page=100&page=%d", g.api, page), &orgs); err != nil {
+			return nil, err
+		}
+		for _, o := range orgs {
+			owners = append(owners, Owner{Key: o.Login, Name: o.Login, Kind: "organization"})
+		}
+		if len(orgs) < 100 {
+			break
+		}
+	}
+	return owners, nil
+}
 
 // RepoFromURL turns a clone or browser URL into the PROJECT/name form the APIs use. The
 // host must be the connection's own server, so a URL can't point a token elsewhere.

@@ -86,7 +86,7 @@ func policyOf(d store.AppAutoDeploy) (imagewatch.Policy, error) {
 
 // checkAutoDeploy validates a policy against the image it would follow and the caller's
 // permissions. It returns the prepared policy.
-func checkAutoDeploy(ctx context.Context, q *store.Queries, projectID, appID uuid.UUID, image string, req *autoDeployRequest) (imagewatch.Policy, error) {
+func checkAutoDeploy(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, image string, req *autoDeployRequest) (imagewatch.Policy, error) {
 	if appID != uuid.Nil {
 		if _, err := q.GetRepoLink(ctx, appID); err == nil {
 			return imagewatch.Policy{}, badRequest("auto-deploy is for apps that run an image. Apps built from a repo deploy on every push already")
@@ -110,7 +110,7 @@ func checkAutoDeploy(ctx context.Context, q *store.Queries, projectID, appID uui
 		if err != nil {
 			return p, err
 		}
-		if !eff.Can(authz.AppDeploy, &projectID) {
+		if !eff.CanIn(authz.AppDeploy, env.ProjectID, env.Name) {
 			return p, forbidden("deploying new versions right away needs permission to deploy. Add them as pending changes instead")
 		}
 	}
@@ -162,7 +162,7 @@ func (s *Server) setAutoDeploy(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if _, err := checkAutoDeploy(ctx, q, env.ProjectID, app.ID, spec.Image, &req); err != nil {
+		if _, err := checkAutoDeploy(ctx, q, env, app.ID, spec.Image, &req); err != nil {
 			return err
 		}
 		ev.Changes = map[string]any{"app": app.Name, "before": before, "after": req.audited()}
@@ -203,7 +203,7 @@ func (s *Server) checkAutoDeployNow(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	p, err := checkAutoDeploy(ctx, s.q, env.ProjectID, app.ID, spec.Image, &req)
+	p, err := checkAutoDeploy(ctx, s.q, env, app.ID, spec.Image, &req)
 	if err != nil {
 		s.fail(w, r, err)
 		return

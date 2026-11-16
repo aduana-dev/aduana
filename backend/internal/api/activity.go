@@ -35,6 +35,57 @@ type activityItem struct {
 // activityDetails are the change fields safe to show anyone who can read the project.
 var activityDetails = []string{"apps", "app", "name", "toRevision", "host", "summary", "commit", "secret", "revision", "abortedRevision", "stopped", "step"}
 
+// activityRow is an audit event as the activity queries select it.
+type activityRow struct {
+	ID         uuid.UUID
+	Seq        int64
+	OccurredAt time.Time
+	ActorType  string
+	ActorLabel string
+	Action     string
+	TargetType string
+	TargetID   string
+	Outcome    string
+	Changes    []byte
+}
+
+// activityName is what an activity target is called now, keyed by its ID.
+type activityName struct {
+	ID              string
+	Name            string
+	EnvironmentName string
+	EnvironmentID   uuid.UUID
+}
+
+// newActivityItem turns an audit event into an activity item, naming its target from
+// names, or from the event itself when the target is gone.
+func newActivityItem(e activityRow, names map[string]activityName) activityItem {
+	item := activityItem{
+		ID: e.ID, Seq: e.Seq, OccurredAt: e.OccurredAt, Actor: e.ActorLabel, ActorType: e.ActorType,
+		Action: e.Action, TargetType: e.TargetType, TargetID: e.TargetID, Failed: e.Outcome == "failed",
+		Details: map[string]any{},
+	}
+	var changes map[string]any
+	_ = json.Unmarshal(e.Changes, &changes)
+	for _, k := range activityDetails {
+		if v, ok := changes[k]; ok && v != nil {
+			item.Details[k] = v
+		}
+	}
+	if n, ok := names[e.TargetID]; ok {
+		item.TargetName = n.Name
+		envID := n.EnvironmentID
+		item.EnvironmentID, item.EnvironmentName = &envID, n.EnvironmentName
+	} else if name, ok := changes["app"].(string); ok {
+		item.TargetName = name // Deleted since
+	} else if name, ok := changes["name"].(string); ok {
+		item.TargetName = name
+	} else if _, err := uuid.Parse(e.TargetID); err != nil {
+		item.TargetName = e.TargetID // Some actions name their target rather than give its ID
+	}
+	return item
+}
+
 func (s *Server) listActivity(w http.ResponseWriter, r *http.Request) {
 	projectID, err := projectIDFrom(r)
 	if err != nil {
@@ -60,37 +111,14 @@ func (s *Server) listActivity(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	byID := make(map[string]store.ProjectActivityNamesRow, len(names))
+	byID := make(map[string]activityName, len(names))
 	for _, n := range names {
-		byID[n.ID] = n
+		byID[n.ID] = activityName(n)
 	}
 
 	out := make([]activityItem, 0, len(rows))
 	for _, e := range rows {
-		item := activityItem{
-			ID: e.ID, Seq: e.Seq, OccurredAt: e.OccurredAt, Actor: e.ActorLabel, ActorType: e.ActorType,
-			Action: e.Action, TargetType: e.TargetType, TargetID: e.TargetID, Failed: e.Outcome == "failed",
-			Details: map[string]any{},
-		}
-		var changes map[string]any
-		_ = json.Unmarshal(e.Changes, &changes)
-		for _, k := range activityDetails {
-			if v, ok := changes[k]; ok && v != nil {
-				item.Details[k] = v
-			}
-		}
-		if n, ok := byID[e.TargetID]; ok {
-			item.TargetName = n.Name
-			envID := n.EnvironmentID
-			item.EnvironmentID, item.EnvironmentName = &envID, n.EnvironmentName
-		} else if name, ok := changes["app"].(string); ok {
-			item.TargetName = name // Deleted since
-		} else if name, ok := changes["name"].(string); ok {
-			item.TargetName = name
-		} else if _, err := uuid.Parse(e.TargetID); err != nil {
-			item.TargetName = e.TargetID // Some actions name their target rather than give its ID
-		}
-		out = append(out, item)
+		out = append(out, newActivityItem(activityRow(e), byID))
 	}
 	var next *int64
 	if len(rows) == limit {

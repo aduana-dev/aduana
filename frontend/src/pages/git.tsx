@@ -14,32 +14,36 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
-import { api, type GitConnection } from "@/lib/api"
+import { Checkbox } from "@/components/ui/checkbox"
+import { api, type GitConnection, type GitOwner } from "@/lib/api"
 
 const providers: Record<string, string> = { bitbucket_dc: "Bitbucket Data Center", github: "GitHub" }
 
 type Hook = { url: string; secret: string }
 
-const blank = { name: "", provider: "bitbucket_dc", baseUrl: "", token: "", pollSeconds: 300, skipTlsVerify: false }
+const blank = { name: "", provider: "bitbucket_dc", baseUrl: "", token: "", pollSeconds: 300, skipTlsVerify: false, allowedOwners: [] as string[] }
 
 // One dialog for connecting and editing. Editing never shows the stored token; leaving
 // the field empty keeps it.
 function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConnection; trigger: ReactNode; onWebhook: (h: Hook) => void }) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
-  const initial = () => (existing ? { ...blank, ...existing, token: "" } : blank)
+  const initial = () => (existing ? { ...blank, ...existing, allowedOwners: existing.allowedOwners ?? [], token: "" } : blank)
   const [form, setForm] = useState(initial)
   const [rotateWebhook, setRotateWebhook] = useState(false)
   const [testRepo, setTestRepo] = useState("")
   const test = useMutation({
-    mutationFn: () => api.post<{ ok: boolean; message: string; product?: string; version?: string; defaultBranch?: string }>("/git-connections/test", {
+    mutationFn: () => api.post<{ ok: boolean; message: string; product?: string; version?: string; defaultBranch?: string; owners?: GitOwner[]; ownersError?: string }>("/git-connections/test", {
       name: form.name || "test", provider: form.provider, baseUrl: form.baseUrl, token: form.token, pollSeconds: form.pollSeconds,
       skipTlsVerify: form.skipTlsVerify, repo: testRepo, ...(existing ? { connectionId: existing.id } : {}),
     }),
   })
   const save = useMutation({
     mutationFn: () => {
-      const body = { name: form.name, provider: form.provider, baseUrl: form.baseUrl, token: form.token, pollSeconds: form.pollSeconds, skipTlsVerify: form.skipTlsVerify }
+      const body = {
+        name: form.name, provider: form.provider, baseUrl: form.baseUrl, token: form.token, pollSeconds: form.pollSeconds,
+        skipTlsVerify: form.skipTlsVerify, allowedOwners: form.allowedOwners,
+      }
       return existing
         ? api.put<{ webhookUrl?: string; webhookSecret?: string }>(`/git-connections/${existing.id}`, { ...body, rotateWebhook })
         : api.post<{ webhookUrl: string; webhookSecret: string }>("/git-connections", body)
@@ -120,6 +124,8 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
               </p>
             )}
           </div>
+          <OwnerPicker provider={form.provider} owners={test.data?.owners} error={test.data?.ownersError}
+            value={form.allowedOwners} onChange={(allowedOwners) => setForm({ ...form, allowedOwners })} />
           {existing && (
             <div className="flex items-start gap-3 rounded-lg border p-3">
               <Switch id="git-rotate" className="mt-0.5" checked={rotateWebhook} onCheckedChange={setRotateWebhook} />
@@ -133,6 +139,56 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+const ownerWord = (provider: string) => (provider === "github" ? "organizations" : "projects")
+
+// OwnerPicker limits a connection to some projects or organizations. The list appears
+// once a test has shown what the token can see. Nothing chosen allows them all.
+function OwnerPicker({ provider, owners, error, value, onChange }: {
+  provider: string; owners?: GitOwner[]; error?: string; value: string[]; onChange: (v: string[]) => void
+}) {
+  const [filter, setFilter] = useState("")
+  const word = ownerWord(provider)
+  const has = (key: string) => value.some((v) => v.toLowerCase() === key.toLowerCase())
+  const toggle = (key: string, on: boolean) => onChange(on ? [...value, key] : value.filter((v) => v.toLowerCase() !== key.toLowerCase()))
+  // Saved choices the token no longer sees stay listed, so they can be removed.
+  const missing = owners ? value.filter((v) => !owners.some((o) => o.key.toLowerCase() === v.toLowerCase())) : []
+  const shown = (owners ?? []).filter((o) => !filter || `${o.key} ${o.name}`.toLowerCase().includes(filter.toLowerCase()))
+  return (
+    <div className="grid gap-2 rounded-lg border p-3">
+      <div className="flex items-center justify-between gap-2">
+        <Label>Allowed {word}</Label>
+        {value.length > 0 && <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => onChange([])}>Allow all</Button>}
+      </div>
+      <p className="text-muted-foreground text-xs">
+        {value.length === 0 ? `Apps may build from any repo the token can read.` : `Apps may only build from repos in ${value.join(", ")}.`}
+      </p>
+      {!owners && !error && <p className="text-muted-foreground text-xs">Test the settings to choose from the {word} this token can see.</p>}
+      {error && <p className="text-destructive text-xs">{error}</p>}
+      {owners && owners.length === 0 && <p className="text-muted-foreground text-xs">The token can't list any {word}. Leave this empty to allow all.</p>}
+      {owners && owners.length > 8 && <Input aria-label={`Filter ${word}`} placeholder={`Filter ${word}`} value={filter} onChange={(e) => setFilter(e.target.value)} />}
+      {owners && owners.length + missing.length > 0 && (
+        <div className="grid max-h-56 gap-1 overflow-y-auto">
+          {missing.map((key) => (
+            <label key={key} className="flex items-center gap-2 text-sm">
+              <Checkbox checked onCheckedChange={() => toggle(key, false)} />
+              <span className="font-mono">{key}</span>
+              <span className="text-muted-foreground text-xs">not visible to this token</span>
+            </label>
+          ))}
+          {shown.map((o) => (
+            <label key={o.key} className="flex items-center gap-2 text-sm">
+              <Checkbox checked={has(o.key)} onCheckedChange={(on) => toggle(o.key, on === true)} />
+              <span className="font-mono">{o.key}</span>
+              {o.name !== o.key && <span className="text-muted-foreground truncate text-xs">{o.name}</span>}
+              {o.kind === "user" && <Badge variant="outline">user</Badge>}
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -166,7 +222,10 @@ export function GitPage() {
                 {c.name}
                 {c.skipTlsVerify && <Badge variant="destructive">Certificate not checked</Badge>}
               </CardTitle>
-              <CardDescription>{providers[c.provider]}, {c.baseUrl}, checks every {c.pollSeconds} seconds</CardDescription>
+              <CardDescription>
+                {providers[c.provider]}, {c.baseUrl}, checks every {c.pollSeconds} seconds.{" "}
+                {c.allowedOwners?.length ? `Only ${ownerWord(c.provider)} ${c.allowedOwners.join(", ")}.` : `All ${ownerWord(c.provider)}.`}
+              </CardDescription>
               <CardAction className="flex gap-1">
                 <ConnectionDialog existing={c} onWebhook={setHook}
                   trigger={<Button variant="ghost" size="icon" aria-label={`Edit ${c.name}`}><Pencil /></Button>} />

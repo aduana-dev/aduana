@@ -45,13 +45,23 @@ UPDATE users SET totp_confirmed_at = now(), totp_last_step = $2, updated_at = no
 UPDATE users SET totp_last_step = $2, updated_at = now() WHERE id = $1 AND totp_last_step < $2;
 
 -- name: ListUsers :many
-SELECT u.id, u.email, u.display_name, u.is_local, u.disabled_at, u.last_login_at, u.created_at,
-       COALESCE(array_agg(g.name ORDER BY g.name) FILTER (WHERE g.id IS NOT NULL), '{}')::text[] AS group_names
+SELECT u.id, u.email, u.display_name, u.is_local, u.role, u.role_source, u.disabled_at, u.last_login_at, u.created_at,
+       COALESCE(array_agg(t.name ORDER BY t.name) FILTER (WHERE t.id IS NOT NULL), '{}')::text[] AS team_names
 FROM users u
-LEFT JOIN group_members m ON m.user_id = u.id
-LEFT JOIN groups g ON g.id = m.group_id
+LEFT JOIN team_members m ON m.user_id = u.id
+LEFT JOIN teams t ON t.id = m.team_id
 GROUP BY u.id
 ORDER BY lower(u.email);
+
+-- name: UserDirectory :many
+SELECT id, email, display_name FROM users WHERE disabled_at IS NULL ORDER BY lower(email);
+
+-- name: SetUserRole :exec
+UPDATE users SET role = $2, role_source = $3, updated_at = now() WHERE id = $1;
+
+-- name: LockOtherActiveAdmins :many
+-- Locks the rows so two concurrent demotions can't each count the other as the survivor.
+SELECT id FROM users WHERE role = 'admin' AND disabled_at IS NULL AND id <> $1 FOR UPDATE;
 
 -- name: SetUserDisabled :exec
 UPDATE users SET disabled_at = $2, updated_at = now() WHERE id = $1;

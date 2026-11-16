@@ -488,16 +488,12 @@ func TestAppAccessIsScopedToTheProject(t *testing.T) {
 
 	var mine store.Project
 	admin.must(201, "POST", "/projects", nameRequest{"Mine"}).json(t, &mine)
-	var g store.Group
-	admin.must(201, "POST", "/groups", nameRequest{"Mine team"}).json(t, &g)
-	admin.must(204, "PUT", "/groups/"+g.ID.String()+"/permissions", permissionsRequest{[]string{"app:read", "app:deploy", "secret:write"}})
-	admin.must(204, "PUT", "/groups/"+g.ID.String()+"/scope", scopeRequest{false, []uuid.UUID{mine.ID}})
 	user, userID := e.addUser("mine@test.local")
-	admin.must(204, "POST", "/groups/"+g.ID.String()+"/members", memberRequest{userID})
+	e.addTeam(admin, "Mine team", []uuid.UUID{mine.ID}, userID, "app:read", "app:deploy", "secret:write")
 
-	// Direct access to the other project is denied.
+	// The other project doesn't exist as far as they can tell.
 	appPath := c.envPath() + "/apps/" + app.ID.String()
-	if r := user.do("POST", appPath+"/deploy", map[string]any{}); r.Status != 403 {
+	if r := user.do("POST", appPath+"/deploy", map[string]any{}); r.Status != 404 {
 		t.Fatalf("deployed in another project: %d", r.Status)
 	}
 	// Naming their own project with another project's Environment finds nothing.

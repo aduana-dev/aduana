@@ -1,9 +1,9 @@
 -- name: CreateGitConnection :one
-INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, skip_tls_verify, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *;
+INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, skip_tls_verify, created_by, allowed_owners)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *;
 
 -- name: ListGitConnections :many
-SELECT id, name, provider, base_url, poll_seconds, skip_tls_verify, created_at FROM git_connections ORDER BY lower(name);
+SELECT id, name, provider, base_url, poll_seconds, skip_tls_verify, allowed_owners, created_at FROM git_connections ORDER BY lower(name);
 
 -- name: GetGitConnection :one
 SELECT * FROM git_connections WHERE id = $1;
@@ -89,7 +89,7 @@ SELECT * FROM git_connections WHERE id = $1 FOR UPDATE;
 
 -- name: UpdateGitConnection :exec
 UPDATE git_connections SET name = $2, provider = $3, base_url = $4, token_cipher = $5, token_dek = $6,
-  webhook_cipher = $7, webhook_dek = $8, poll_seconds = $9, skip_tls_verify = $10
+  webhook_cipher = $7, webhook_dek = $8, poll_seconds = $9, skip_tls_verify = $10, allowed_owners = $11
 WHERE id = $1;
 
 -- name: EnvironmentRepoSources :many

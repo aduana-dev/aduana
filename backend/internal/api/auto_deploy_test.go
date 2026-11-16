@@ -189,11 +189,8 @@ func TestAutoDeployRightAwayNeedsDeployPermission(t *testing.T) {
 	web := e.createApp(admin, c, "web", render.AppSpec{Image: "ghcr.io/acme/web:1.0.0"})
 	path := c.envPath() + "/apps/" + web.ID.String()
 
-	var g store.Group
-	admin.must(201, "POST", "/groups", nameRequest{"Writers"}).json(t, &g)
-	admin.must(204, "PUT", "/groups/"+g.ID.String()+"/permissions", permissionsRequest{[]string{"project:read", "app:read", "app:write"}})
 	user, userID := e.addUser("writer@test.local")
-	admin.must(204, "POST", "/groups/"+g.ID.String()+"/members", memberRequest{userID})
+	e.addTeam(admin, "Writers", []uuid.UUID{c.Project.ID}, userID, "app:read", "app:write")
 
 	user.must(403, "PUT", path+"/auto-deploy", autoDeployRequest{Enabled: true, Policy: "semver", DeployNow: true})
 	user.must(204, "PUT", path+"/auto-deploy", autoDeployRequest{Enabled: true, Policy: "semver"})

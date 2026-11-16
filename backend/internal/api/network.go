@@ -926,7 +926,7 @@ func (s *Server) networkTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []networkTarget{}
 	for _, e := range envs {
-		if e.ID != env.ID && !perms.Can(authz.ProjectRead, &e.ProjectID) {
+		if e.ID != env.ID && !perms.CanSee(e.ProjectID) {
 			continue
 		}
 		names := byEnv[e.ID]

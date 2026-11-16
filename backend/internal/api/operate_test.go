@@ -363,7 +363,11 @@ func TestLogsNeedPermissionAndAConnectedCluster(t *testing.T) {
 	if r := admin.do("GET", path, nil); r.Status != 503 {
 		t.Fatalf("disconnected: %d", r.Status)
 	}
-	other, _ := e.addUser("none@test.local")
+	other, otherID := e.addUser("none@test.local")
+	if r := other.do("GET", path, nil); r.Status != 404 {
+		t.Fatalf("outside the project: %d", r.Status)
+	}
+	e.addTeam(admin, "Readers", []uuid.UUID{c.Project.ID}, otherID, "app:read")
 	if r := other.do("GET", path, nil); r.Status != 403 {
 		t.Fatalf("no permission: %d", r.Status)
 	}

@@ -4,8 +4,9 @@ import { useMemo, useState, type ReactNode } from "react"
 import { Link } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
-import { ConfirmDialog, NameDialog } from "@/components/name-dialog"
+import { ConfirmDialog } from "@/components/name-dialog"
 import { EmptyState, ErrorNotice, Page } from "@/components/page"
+import { NewProjectDialog } from "@/components/project-access"
 import { Spotlight, SpotlightButton } from "@/components/spotlight"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -275,14 +276,7 @@ export function ProjectsPage({ me }: { me: Me }) {
   }, [projects.data, show, sort])
 
   const newProject = can(me, "project:create") && (
-    <NameDialog
-      trigger={<Button><Plus /> New</Button>}
-      title="New project"
-      description="A project groups a team's apps."
-      label="Project name"
-      submitLabel="Create project"
-      onSubmit={(name) => api.post("/projects", { name }).then(refresh)}
-    />
+    <NewProjectDialog me={me} trigger={<Button><Plus /> New</Button>} onCreated={refresh} />
   )
   const total = projects.data?.length ?? 0
   const itemProps = (p: Project): ItemProps => ({
@@ -310,7 +304,7 @@ export function ProjectsPage({ me }: { me: Me }) {
           title="No projects yet"
           body={can(me, "project:create")
             ? "Create your first project to start adding apps."
-            : "You'll see projects here once you're added to one. Ask your Platform team if you need access."}
+            : "You'll see projects here once one of your teams works on one. Ask a team maintainer if you need access."}
           action={newProject || undefined}
         />
       )}

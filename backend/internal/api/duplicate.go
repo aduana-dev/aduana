@@ -85,7 +85,7 @@ func (s *Server) copyApp(ctx context.Context, q *store.Queries, eff *authz.Effec
 	}
 	spec.Routes = nil
 	spec.Security = render.SecuritySpec{} // Filled in at deploy
-	if !eff.Can(authz.AppNetworkPolicies, &to.ProjectID) {
+	if !eff.CanIn(authz.AppNetworkPolicies, to.ProjectID, to.Name) {
 		if spec.Network, err = defaultNetwork(ctx, q); err != nil {
 			return store.App{}, err
 		}
@@ -135,7 +135,7 @@ func (s *Server) copyApp(ctx context.Context, q *store.Queries, eff *authz.Effec
 	// The copy follows the same tags. It deploys them right away only if the person copying
 	// may deploy there.
 	err = q.CopyAutoDeploy(ctx, store.CopyAutoDeployParams{
-		ToAppID: created.ID, FromAppID: src.ID, AllowDeployNow: eff.Can(authz.AppDeploy, &to.ProjectID), UpdatedBy: &by,
+		ToAppID: created.ID, FromAppID: src.ID, AllowDeployNow: eff.CanIn(authz.AppDeploy, to.ProjectID, to.Name), UpdatedBy: &by,
 	})
 	return created, err
 }

@@ -61,6 +61,17 @@ func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"clusters": out})
 }
 
+// environmentClusters lists the clusters a new environment can run on, by name only, so
+// people who manage a project's environments can pick one without seeing cluster details.
+func (s *Server) environmentClusters(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.q.ListAppClusters(r.Context())
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"clusters": rows})
+}
+
 type createClusterRequest struct {
 	Name             string `json:"name"`
 	BaseDomain       string `json:"baseDomain"`
