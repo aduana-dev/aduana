@@ -9,6 +9,7 @@ import { AuditPage } from "@/pages/audit"
 import { CanvasPage } from "@/pages/canvas"
 import { ClustersPage } from "@/pages/clusters"
 import { GitPage } from "@/pages/git"
+import { RegistriesPage } from "@/pages/registries"
 import { GroupDetailPage, GroupsPage } from "@/pages/groups"
 import { LoginPage } from "@/pages/login"
 import { ProjectsPage } from "@/pages/projects"
@@ -48,6 +49,7 @@ export default function App() {
         <Route path="/projects/:projectId" element={<CanvasPage me={user} />} />
         {can(user, "cluster:read") && <Route path="/clusters" element={<ClustersPage me={user} />} />}
         {can(user, "git:connect") && <Route path="/git" element={<GitPage />} />}
+        {can(user, "registry:manage") && <Route path="/registries" element={<RegistriesPage />} />}
         {can(user, "user:manage") && <Route path="/users" element={<UsersPage me={user} />} />}
         {can(user, "group:manage") && <Route path="/groups" element={<GroupsPage />} />}
         {can(user, "group:manage") && <Route path="/groups/:id" element={<GroupDetailPage me={user} />} />}

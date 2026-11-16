@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -335,7 +336,7 @@ func (s *Server) deleteGitConnection(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// gitWebhook only ever prompts an immediate check. It trusts nothing in the payload, so a
+// gitWebhook only ever prompts an immediate check of new commits and of CI on waiting ones. It trusts nothing in the payload, so a
 // forged body can't name a commit; the signature just stops outsiders causing polling.
 func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 	id, err := pathUUID(r, "connectionID")
@@ -374,7 +375,13 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "bad_signature", "signature did not verify")
 		return
 	}
-	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error { return q.PollConnectionNow(ctx, id) })
+	// Any signed hook, such as a push or a CI status change, prompts both checks at once.
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		if err := q.PollConnectionNow(ctx, id); err != nil {
+			return err
+		}
+		return q.CheckWaitingNow(ctx, id)
+	})
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -447,10 +454,11 @@ func (s *Server) registryConfig(reg store.Registry) ([]byte, error) {
 }
 
 type repoRequest struct {
-	ConnectionID uuid.UUID `json:"connectionId"`
+	ConnectionID uuid.UUID `json:"connectionId,omitempty"` // Optional: worked out from the clone URL when unset
 	Repo         string    `json:"repo"`
 	Branch       string    `json:"branch"`
 	Dockerfile   string    `json:"dockerfile"`
+	WaitForCI    bool      `json:"waitForCi"` // Build each commit only once its CI checks pass
 }
 
 // linkRepo connects a new app to its repo. Its first Deploy queues the first build.
@@ -459,20 +467,9 @@ func (s *Server) linkRepo(ctx context.Context, q *store.Queries, env store.Envir
 	if req.Dockerfile, err = cleanDockerfile(req.Dockerfile); err != nil {
 		return err
 	}
-	c, err := q.GetGitConnection(ctx, req.ConnectionID)
-	if err != nil {
-		return badRequest("that Git connection no longer exists")
-	}
-	provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.SkipTlsVerify)
+	c, provider, info, err := s.resolveRepo(ctx, q, req)
 	if err != nil {
 		return err
-	}
-	if req.Repo, err = gitprovider.RepoFromURL(c.Provider, c.BaseUrl, req.Repo); err != nil {
-		return badRequest(err.Error())
-	}
-	info, err := provider.Repo(ctx, req.Repo)
-	if err != nil {
-		return badRequest("we couldn't open that repo: " + err.Error())
 	}
 	if req.Branch == "" {
 		req.Branch = info.DefaultBranch
@@ -488,8 +485,62 @@ func (s *Server) linkRepo(ctx context.Context, q *store.Queries, env store.Envir
 		return badRequest(fmt.Sprintf("there's no %s on %s in that repo", req.Dockerfile, req.Branch))
 	}
 	return q.CreateRepoLink(ctx, store.CreateRepoLinkParams{
-		AppID: app.ID, GitConnectionID: c.ID, Repo: req.Repo, Branch: req.Branch, DockerfilePath: req.Dockerfile,
+		AppID: app.ID, GitConnectionID: c.ID, Repo: req.Repo, Branch: req.Branch, DockerfilePath: req.Dockerfile, WaitForCi: req.WaitForCI,
 	})
+}
+
+// resolveRepo finds the Git connection that serves the clone URL in req.Repo, so
+// developers never pick a server. Connections on the URL's host are tried in turn,
+// and the first whose token can open the repo wins. req.Repo becomes the repo path.
+func (s *Server) resolveRepo(ctx context.Context, q *store.Queries, req *repoRequest) (store.GitConnection, gitprovider.Provider, gitprovider.RepoInfo, error) {
+	var none store.GitConnection
+	var candidates []store.GitConnection
+	if req.ConnectionID != uuid.Nil {
+		c, err := q.GetGitConnection(ctx, req.ConnectionID)
+		if err != nil {
+			return none, nil, gitprovider.RepoInfo{}, badRequest("that Git connection no longer exists")
+		}
+		candidates = append(candidates, c)
+	} else {
+		all, err := q.ListGitConnections(ctx)
+		if err != nil {
+			return none, nil, gitprovider.RepoInfo{}, err
+		}
+		for _, row := range all {
+			if _, err := gitprovider.RepoFromURL(row.Provider, row.BaseUrl, req.Repo); err != nil {
+				continue
+			}
+			c, err := q.GetGitConnection(ctx, row.ID)
+			if err != nil {
+				return none, nil, gitprovider.RepoInfo{}, err
+			}
+			candidates = append(candidates, c)
+		}
+		if len(candidates) == 0 {
+			return none, nil, gitprovider.RepoInfo{}, badRequest("no Git server is set up for that URL. Ask your Platform team to add it")
+		}
+	}
+	var lastErr error
+	for _, c := range candidates {
+		path, err := gitprovider.RepoFromURL(c.Provider, c.BaseUrl, req.Repo)
+		if err != nil {
+			lastErr = badRequest(err.Error())
+			continue
+		}
+		provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.SkipTlsVerify)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		info, err := provider.Repo(ctx, path)
+		if err != nil {
+			lastErr = badRequest("we couldn't open that repo: " + err.Error())
+			continue
+		}
+		req.Repo = path
+		return c, provider, info, nil
+	}
+	return none, nil, gitprovider.RepoInfo{}, lastErr
 }
 
 func (s *Server) gitProvider(kind, base, name string, cipher, dek []byte, skipTLSVerify bool) (gitprovider.Provider, error) {
@@ -508,7 +559,24 @@ func buildCluster(c store.Cluster) uuid.UUID {
 	return c.ID
 }
 
-func (s *Server) queueBuild(ctx context.Context, q *store.Queries, appID uuid.UUID, commit string, by *uuid.UUID) (store.Build, error) {
+// Build states a new build starts in: queued, or waiting for the commit's CI.
+const (
+	buildQueued  = "queued"
+	buildWaiting = "waiting"
+)
+
+// initialBuildStatus is where a build of a new commit starts: waiting, when the app waits
+// for CI.
+func initialBuildStatus(link store.RepoLink) string {
+	if link.WaitForCi {
+		return buildWaiting
+	}
+	return buildQueued
+}
+
+// queueBuild starts a build of commit. A commit known only by its ID, such as for Build now,
+// keeps the message an earlier build of it recorded.
+func (s *Server) queueBuild(ctx context.Context, q *store.Queries, appID uuid.UUID, commit gitprovider.Commit, status string, by *uuid.UUID) (store.Build, error) {
 	var none store.Build
 	envID, err := q.EnvironmentOfApp(ctx, appID)
 	if err != nil {
@@ -534,13 +602,29 @@ func (s *Server) queueBuild(ctx context.Context, q *store.Queries, appID uuid.UU
 	if err != nil {
 		return none, err
 	}
-	image := fmt.Sprintf("%s/%s/%s:%s", reg.Host, project.Slug, app.Name, commit[:min(12, len(commit))])
-	return q.CreateBuild(ctx, store.CreateBuildParams{AppID: appID, ClusterID: buildCluster(cluster), CommitSha: commit, Image: image, TriggeredBy: by})
+	image := fmt.Sprintf("%s/%s/%s:%s", reg.Host, project.Slug, app.Name, commit.ID[:min(12, len(commit.ID))])
+	if commit.Message == "" {
+		known, err := q.CommitMessageOf(ctx, store.CommitMessageOfParams{AppID: appID, CommitSha: commit.ID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+		commit.Message = known
+	}
+	if status == buildWaiting {
+		// Only the newest commit waits; an older one would ship over it.
+		if _, err := q.SkipAppWaitingBuilds(ctx, store.SkipAppWaitingBuildsParams{AppID: appID, Message: "A newer commit replaced it."}); err != nil {
+			return none, err
+		}
+	}
+	return q.CreateBuild(ctx, store.CreateBuildParams{
+		AppID: appID, ClusterID: buildCluster(cluster), CommitSha: commit.ID, CommitMessage: truncate(commit.Message, 4000), Image: image, TriggeredBy: by, Status: status,
+	})
 }
 
 // startFirstBuild queues a new repo app's first build when someone deploys it. The app
 // deploys itself once the build succeeds. It builds the branch's latest commit, or the last
-// one seen when the Git server can't be reached.
+// one seen when the Git server can't be reached. With Wait for CI, it waits for that
+// commit's checks first.
 func (s *Server) startFirstBuild(ctx context.Context, q *store.Queries, app store.App, by *uuid.UUID) error {
 	link, err := q.GetRepoLink(ctx, app.ID)
 	if err != nil {
@@ -559,12 +643,12 @@ func (s *Server) startFirstBuild(ctx context.Context, q *store.Queries, app stor
 		if link.LastSeenCommit == nil {
 			return conflict(fmt.Sprintf("we couldn't read %s from the repo to build %s: %s", link.Branch, app.Name, err))
 		}
-		commit = *link.LastSeenCommit
+		commit = gitprovider.Commit{ID: *link.LastSeenCommit}
 	}
-	if err := q.SetLastSeenCommit(ctx, store.SetLastSeenCommitParams{AppID: app.ID, LastSeenCommit: &commit}); err != nil {
+	if err := q.SetLastSeenCommit(ctx, store.SetLastSeenCommitParams{AppID: app.ID, LastSeenCommit: &commit.ID}); err != nil {
 		return err
 	}
-	_, err = s.queueBuild(ctx, q, app.ID, commit, by)
+	_, err = s.queueBuild(ctx, q, app.ID, commit, initialBuildStatus(link), by)
 	return err
 }
 
@@ -579,6 +663,7 @@ func (s *Server) RunBuilds(ctx context.Context) {
 			return
 		case <-t.C:
 			s.pollRepos(ctx)
+			s.checkWaitingBuilds(ctx)
 			s.dispatchBuilds(ctx)
 			if _, err := s.q.ExpireBuilds(ctx); err != nil && ctx.Err() == nil {
 				slog.Error("builds: expiring", "error", err)
@@ -595,7 +680,7 @@ func (s *Server) pollRepos(ctx context.Context) {
 		}
 		return
 	}
-	checked := map[string]string{} // Apps sharing a repo and branch share one request.
+	checked := map[string]gitprovider.Commit{} // Apps sharing a repo and branch share one request.
 	for _, l := range links {
 		if err := s.q.MarkPolled(ctx, l.AppID); err != nil {
 			slog.Error("builds: marking poll", "error", err)
@@ -624,15 +709,23 @@ func (s *Server) pollRepos(ctx context.Context) {
 			}
 			checked[key] = commit
 		}
-		if l.LastSeenCommit != nil && *l.LastSeenCommit == commit {
+		if l.LastSeenCommit != nil && *l.LastSeenCommit == commit.ID {
 			continue
 		}
-		ev := audit.Event{Action: "build.queue", TargetType: "app", TargetID: l.AppID.String(), Changes: map[string]any{"commit": commit, "repo": l.Repo}}
+		changes := map[string]any{"commit": commit.ID, "repo": l.Repo}
+		if l.WaitForCi {
+			changes["waitForCi"] = true
+		}
+		ev := audit.Event{Action: "build.queue", TargetType: "app", TargetID: l.AppID.String(), Changes: changes}
 		err := s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
-			if err := q.SetLastSeenCommit(ctx, store.SetLastSeenCommitParams{AppID: l.AppID, LastSeenCommit: &commit}); err != nil {
+			if err := q.SetLastSeenCommit(ctx, store.SetLastSeenCommitParams{AppID: l.AppID, LastSeenCommit: &commit.ID}); err != nil {
 				return err
 			}
-			_, err := s.queueBuild(ctx, q, l.AppID, commit, nil)
+			status := buildQueued
+			if l.WaitForCi {
+				status = buildWaiting
+			}
+			_, err := s.queueBuild(ctx, q, l.AppID, commit, status, nil)
 			return err
 		})
 		if err != nil {
@@ -834,15 +927,24 @@ func (s *Server) listBuilds(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	type buildView struct {
+		store.ListBuildsRow
+		CiChecks json.RawMessage `json:"ciChecks"`
+	}
+	builds := make([]buildView, len(rows))
+	for i, row := range rows {
+		builds[i] = buildView{row, json.RawMessage(row.CiChecks)}
+	}
 	link, err := s.q.GetRepoLink(r.Context(), app.ID)
 	var repo any
 	if err == nil {
-		repo = map[string]any{"repo": link.Repo, "branch": link.Branch, "dockerfile": link.DockerfilePath, "lastSeenCommit": link.LastSeenCommit}
+		repo = map[string]any{"repo": link.Repo, "branch": link.Branch, "dockerfile": link.DockerfilePath, "lastSeenCommit": link.LastSeenCommit, "waitForCi": link.WaitForCi}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"builds": rows, "repo": repo})
+	writeJSON(w, http.StatusOK, map[string]any{"builds": builds, "repo": repo})
 }
 
-// startBuild rebuilds the latest commit on request.
+// startBuild rebuilds the latest commit on request. It doesn't wait for CI: a person
+// chose to build, and a commit still waiting is built now instead.
 func (s *Server) startBuild(w http.ResponseWriter, r *http.Request) {
 	app, err := s.appFrom(r)
 	if err != nil {
@@ -867,8 +969,16 @@ func (s *Server) startBuild(w http.ResponseWriter, r *http.Request) {
 		if link.LastSeenCommit == nil {
 			return conflict("the first commit hasn't been seen yet")
 		}
-		ev.Changes = map[string]any{"commit": *link.LastSeenCommit}
-		_, err = s.queueBuild(ctx, q, app.ID, *link.LastSeenCommit, &by)
+		skipped, err := q.SkipAppWaitingBuilds(ctx, store.SkipAppWaitingBuildsParams{AppID: app.ID, Message: "Built without waiting for CI."})
+		if err != nil {
+			return err
+		}
+		changes := map[string]any{"commit": *link.LastSeenCommit}
+		if len(skipped) > 0 {
+			changes["skippedCi"] = true
+		}
+		ev.Changes = changes
+		_, err = s.queueBuild(ctx, q, app.ID, gitprovider.Commit{ID: *link.LastSeenCommit}, buildQueued, &by)
 		return err
 	})
 	if err != nil {
@@ -904,10 +1014,12 @@ func cleanDockerfile(p string) (string, error) {
 type repoUpdate struct {
 	Branch     string `json:"branch"`
 	Dockerfile string `json:"dockerfile"`
+	WaitForCI  *bool  `json:"waitForCi,omitempty"` // Unset keeps it as it is
 }
 
-// updateRepo changes the branch or Dockerfile a repo app builds from. The next commit
-// check picks up the branch; Build now uses the new settings at once.
+// updateRepo changes the branch or Dockerfile a repo app builds from, and whether it waits
+// for CI. The next commit check picks up the branch; Build now uses the new settings at
+// once. Turning Wait for CI off builds the commit that was waiting.
 func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 	app, err := s.appFrom(r)
 	if err != nil {
@@ -938,30 +1050,105 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.SkipTlsVerify)
-	if err != nil {
-		s.internal(w, r, err)
-		return
+	waitForCI := link.WaitForCi
+	if req.WaitForCI != nil {
+		waitForCI = *req.WaitForCI
 	}
-	found, err := provider.HasFile(ctx, link.Repo, req.Branch, req.Dockerfile)
-	if err != nil {
-		s.fail(w, r, badRequest("we couldn't read that repo: "+err.Error()))
-		return
+	// Only a new branch or Dockerfile needs the repo checked, so the switch works even
+	// while the Git server is slow.
+	if req.Branch != link.Branch || req.Dockerfile != link.DockerfilePath {
+		provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.SkipTlsVerify)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		found, err := provider.HasFile(ctx, link.Repo, req.Branch, req.Dockerfile)
+		if err != nil {
+			s.fail(w, r, badRequest("we couldn't read that repo: "+err.Error()))
+			return
+		}
+		if !found {
+			s.fail(w, r, badRequest(fmt.Sprintf("there's no %s on %s in that repo", req.Dockerfile, req.Branch)))
+			return
+		}
 	}
-	if !found {
-		s.fail(w, r, badRequest(fmt.Sprintf("there's no %s on %s in that repo", req.Dockerfile, req.Branch)))
-		return
-	}
-	ev := audit.Event{Action: "app.repo.update", TargetType: "app", TargetID: app.ID.String(), Changes: map[string]any{
+	changes := map[string]any{
 		"branch":     map[string]string{"from": link.Branch, "to": req.Branch},
 		"dockerfile": map[string]string{"from": link.DockerfilePath, "to": req.Dockerfile},
-	}}
+		"waitForCi":  map[string]bool{"from": link.WaitForCi, "to": waitForCI},
+	}
+	ev := audit.Event{Action: "app.repo.update", TargetType: "app", TargetID: app.ID.String(), Changes: changes}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
-		return q.UpdateRepoLink(ctx, store.UpdateRepoLinkParams{AppID: app.ID, Branch: req.Branch, DockerfilePath: req.Dockerfile})
+		if err := q.UpdateRepoLink(ctx, store.UpdateRepoLinkParams{AppID: app.ID, Branch: req.Branch, DockerfilePath: req.Dockerfile}); err != nil {
+			return err
+		}
+		if err := q.SetWaitForCI(ctx, store.SetWaitForCIParams{AppID: app.ID, WaitForCi: waitForCI}); err != nil {
+			return err
+		}
+		if waitForCI {
+			return nil
+		}
+		released, err := q.ReleaseAppWaitingBuilds(ctx, app.ID)
+		if len(released) > 0 {
+			changes["released"] = released[0].CommitSha // Its build starts now
+		}
+		return err
 	})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// fillCommitMessages reads, from the Git server, the messages of deployed commits whose
+// builds didn't record one, which is every build made before messages were kept. Each
+// message found is stored, so it's read only once. When the server can't be reached, the
+// deploys show the commit without its message.
+func (s *Server) fillCommitMessages(ctx context.Context, appID uuid.UUID, rows []store.ListDeploymentsRow) {
+	var missing []string
+	for _, d := range rows {
+		if d.CommitSha != "" && d.CommitMessage == "" && !slices.Contains(missing, d.CommitSha) {
+			missing = append(missing, d.CommitSha)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	link, err := s.q.GetRepoLink(ctx, appID)
+	if err != nil {
+		return
+	}
+	c, err := s.q.GetGitConnection(ctx, link.GitConnectionID)
+	if err != nil {
+		return
+	}
+	provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.SkipTlsVerify)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	found := map[string]string{}
+	for _, sha := range missing[:min(len(missing), 5)] { // The rest fill in on later views.
+		commit, err := provider.CommitByID(ctx, link.Repo, sha)
+		if err != nil {
+			slog.Warn("builds: reading a commit message", "repo", link.Repo, "commit", sha, "error", err)
+			break
+		}
+		if commit.Message == "" {
+			continue
+		}
+		message := truncate(commit.Message, 4000)
+		if err := s.q.SetCommitMessage(ctx, store.SetCommitMessageParams{AppID: appID, CommitSha: sha, CommitMessage: message}); err != nil {
+			slog.Error("builds: storing a commit message", "error", err)
+			break
+		}
+		found[sha] = message
+	}
+	for i := range rows {
+		if m, ok := found[rows[i].CommitSha]; ok {
+			rows[i].CommitMessage = m
+		}
+	}
 }

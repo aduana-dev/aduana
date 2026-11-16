@@ -27,13 +27,14 @@ import (
 // fakeBitbucket answers the Bitbucket Data Center REST calls aduana makes.
 type fakeBitbucket struct {
 	*httptest.Server
-	mu     sync.Mutex
-	commit string
-	calls  int
+	mu       sync.Mutex
+	commit   string
+	calls    int
+	statuses map[string]string // Commit to the JSON of its build statuses, for Wait for CI
 }
 
 func newBitbucket(t *testing.T) *fakeBitbucket {
-	f := &fakeBitbucket{commit: strings.Repeat("a", 40)}
+	f := &fakeBitbucket{commit: strings.Repeat("a", 40), statuses: map[string]string{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer git-token" {
 			w.WriteHeader(401)
@@ -59,7 +60,10 @@ func newBitbucket(t *testing.T) *fakeBitbucket {
 				return
 			}
 			f.calls++
-			fmt.Fprintf(w, `{"values":[{"id":%q}]}`, f.commit)
+			fmt.Fprintf(w, `{"values":[{"id":%q,"message":%q}]}`, f.commit, "Change "+f.commit[:4]+"\n\nWith a body.")
+		case repo + "/commits/" + strings.Repeat("0", 40):
+			f.calls++
+			fmt.Fprint(w, `{"id":"0000000000000000000000000000000000000000","message":"Older change\n\nRecorded before messages were."}`)
 		case repo + "/browse/dockerfile":
 			if r.URL.Query().Get("type") != "true" || r.URL.Query().Get("at") != "refs/heads/main" {
 				w.WriteHeader(400)
@@ -67,6 +71,10 @@ func newBitbucket(t *testing.T) *fakeBitbucket {
 			}
 			fmt.Fprint(w, `{"type":"FILE"}`)
 		default:
+			if sha, ok := strings.CutPrefix(r.URL.Path, "/rest/build-status/latest/commits/"); ok {
+				fmt.Fprintf(w, `{"isLastPage":true,"values":[%s]}`, f.statuses[sha])
+				return
+			}
 			w.WriteHeader(404)
 		}
 	}))
@@ -122,6 +130,7 @@ func (s *buildSetup) deploy(c *client) deployResult {
 func (e *env) tick() {
 	ctx := audit.WithActor(context.Background(), audit.System)
 	e.srv.pollRepos(ctx)
+	e.srv.checkWaitingBuilds(ctx)
 	e.srv.dispatchBuilds(ctx)
 }
 
@@ -649,5 +658,96 @@ func TestRepoWithoutBranchUsesTheDefaultBranch(t *testing.T) {
 	p, _ := s.agent.readBuild()
 	if !strings.HasSuffix(p.CloneUrl, "/scm/shop/web.git") || !strings.HasPrefix(p.CloneUrl, "http://127.0.0.1") {
 		t.Fatalf("clone URL should come from the server's links: %s", p.CloneUrl)
+	}
+}
+
+// report sets a commit's build statuses, as CI would post them.
+func (f *fakeBitbucket) report(sha string, statuses ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statuses[sha] = strings.Join(statuses, ",")
+}
+
+func TestDeploysSayWhichCommitRuns(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	type deploy struct {
+		AppRevision   int32  `json:"appRevision"`
+		CommitSha     string `json:"commitSha"`
+		CommitMessage string `json:"commitMessage"`
+	}
+	deploys := func() []deploy {
+		var out struct {
+			Deployments []deploy `json:"deployments"`
+		}
+		admin.must(200, "GET", s.appPath+"/deployments", nil).json(t, &out)
+		return out.Deployments
+	}
+	build := func(digit string) {
+		e.tick()
+		p, _ := s.agent.readBuild()
+		before := len(deploys())
+		s.agent.finishBuild(p.BuildId, "sha256:"+strings.Repeat(digit, 64))
+		e.eventually("deployed", func() bool { return len(deploys()) > before })
+	}
+
+	first := s.git.commit
+	s.deploy(admin)
+	build("b")
+	second := strings.Repeat("c", 40)
+	s.git.push(second)
+	if _, err := e.app.Exec(context.Background(), "UPDATE repo_links SET last_polled_at = NULL"); err != nil {
+		t.Fatal(err)
+	}
+	build("d")
+	got := deploys()
+	if len(got) != 2 || got[0].CommitSha != second || got[0].CommitMessage != "Change cccc\n\nWith a body." ||
+		got[1].CommitSha != first || got[1].CommitMessage != "Change aaaa\n\nWith a body." {
+		t.Fatalf("deploys: %+v", got)
+	}
+
+	// Build now knows the commit only by its ID, and keeps the message seen before.
+	admin.must(202, "POST", s.appPath+"/builds", nil)
+	build("e")
+	if got := deploys()[0]; got.CommitSha != second || got.CommitMessage != "Change cccc\n\nWith a body." {
+		t.Fatalf("after Build now: %+v", got)
+	}
+}
+
+func TestOlderDeploysGetTheirCommitMessage(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	old := strings.Repeat("0", 40)
+	s.git.push(old)
+	s.deploy(admin)
+	e.tick()
+	p, _ := s.agent.readBuild()
+	s.agent.finishBuild(p.BuildId, "sha256:"+strings.Repeat("b", 64))
+	e.eventually("deployed", func() bool { return e.deployedRevision(s.app) != nil })
+	// As if built before messages were recorded.
+	if _, err := e.app.Exec(context.Background(), "UPDATE builds SET commit_message = ''"); err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Deployments []struct {
+			CommitSha     string `json:"commitSha"`
+			CommitMessage string `json:"commitMessage"`
+		} `json:"deployments"`
+	}
+	admin.must(200, "GET", s.appPath+"/deployments", nil).json(t, &out)
+	want := "Older change\n\nRecorded before messages were."
+	if len(out.Deployments) != 1 || out.Deployments[0].CommitSha != old || out.Deployments[0].CommitMessage != want {
+		t.Fatalf("deploys: %+v", out.Deployments)
+	}
+	var stored string
+	if err := e.app.QueryRow(context.Background(), "SELECT commit_message FROM builds").Scan(&stored); err != nil || stored != want {
+		t.Fatalf("not stored: %q, %v", stored, err)
+	}
+	calls := s.git.calls
+	admin.must(200, "GET", s.appPath+"/deployments", nil)
+	if s.git.calls != calls {
+		t.Fatal("read the message from the Git server again")
 	}
 }

@@ -32,13 +32,23 @@ type RepoInfo struct {
 	CloneURL      string `json:"cloneUrl"`
 }
 
+// Commit is a commit as the Git server describes it.
+type Commit struct {
+	ID      string `json:"id"`
+	Message string `json:"message"`
+}
+
 // Provider is what aduana needs from a Git server.
 type Provider interface {
 	// Check proves the server answers and accepts the token.
 	Check(ctx context.Context) (ServerInfo, error)
 	Repo(ctx context.Context, repo string) (RepoInfo, error)
-	LatestCommit(ctx context.Context, repo, branch string) (string, error)
+	LatestCommit(ctx context.Context, repo, branch string) (Commit, error)
+	// CommitByID reads one commit, such as to fill in the message of an older build.
+	CommitByID(ctx context.Context, repo, id string) (Commit, error)
 	HasFile(ctx context.Context, repo, branch, path string) (bool, error)
+	// CommitChecks lists the CI results reported on a commit, for Wait for CI.
+	CommitChecks(ctx context.Context, repo, commit string) ([]Check, error)
 	GitUsername() string
 }
 
@@ -207,24 +217,37 @@ func (b *bitbucket) Repo(ctx context.Context, repo string) (RepoInfo, error) {
 	return info, nil
 }
 
-func (b *bitbucket) LatestCommit(ctx context.Context, repo, branch string) (string, error) {
+func (b *bitbucket) LatestCommit(ctx context.Context, repo, branch string) (Commit, error) {
 	path, err := b.repoPath(repo)
 	if err != nil {
-		return "", err
+		return Commit{}, err
 	}
 	var out struct {
 		Values []struct {
-			ID string `json:"id"`
+			ID      string `json:"id"`
+			Message string `json:"message"`
 		} `json:"values"`
 	}
 	q := url.Values{"until": {"refs/heads/" + branch}, "limit": {"1"}}
 	if err := b.get(ctx, b.api(path+"/commits?"+q.Encode()), &out); err != nil {
-		return "", err
+		return Commit{}, err
 	}
 	if len(out.Values) == 0 {
-		return "", ErrNotFound
+		return Commit{}, ErrNotFound
 	}
-	return out.Values[0].ID, nil
+	return Commit{ID: out.Values[0].ID, Message: out.Values[0].Message}, nil
+}
+
+func (b *bitbucket) CommitByID(ctx context.Context, repo, id string) (Commit, error) {
+	path, err := b.repoPath(repo)
+	if err != nil {
+		return Commit{}, err
+	}
+	var out Commit
+	if err := b.get(ctx, b.api(path+"/commits/"+url.PathEscape(id)), &out); err != nil {
+		return Commit{}, err
+	}
+	return out, nil
 }
 
 func (b *bitbucket) HasFile(ctx context.Context, repo, branch, file string) (bool, error) {
@@ -277,18 +300,26 @@ func (g *github) Repo(ctx context.Context, repo string) (RepoInfo, error) {
 	return RepoInfo{DefaultBranch: out.DefaultBranch, CloneURL: out.CloneURL}, nil
 }
 
-func (g *github) LatestCommit(ctx context.Context, repo, branch string) (string, error) {
+func (g *github) LatestCommit(ctx context.Context, repo, branch string) (Commit, error) {
 	o, r, err := splitRepo(repo)
 	if err != nil {
-		return "", err
+		return Commit{}, err
 	}
 	var out struct {
-		SHA string `json:"sha"`
+		SHA    string `json:"sha"`
+		Commit struct {
+			Message string `json:"message"`
+		} `json:"commit"`
 	}
 	if err := g.get(ctx, fmt.Sprintf("%s/repos/%s/%s/commits/%s", g.api, o, r, url.PathEscape(branch)), &out); err != nil {
-		return "", err
+		return Commit{}, err
 	}
-	return out.SHA, nil
+	return Commit{ID: out.SHA, Message: out.Commit.Message}, nil
+}
+
+// CommitByID uses the same resource as LatestCommit, which takes a SHA as well as a branch.
+func (g *github) CommitByID(ctx context.Context, repo, id string) (Commit, error) {
+	return g.LatestCommit(ctx, repo, id)
 }
 
 func (g *github) HasFile(ctx context.Context, repo, branch, path string) (bool, error) {

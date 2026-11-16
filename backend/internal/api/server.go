@@ -21,6 +21,8 @@ import (
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/authz"
 	"aduana/backend/internal/config"
+	"aduana/backend/internal/ecr"
+	"aduana/backend/internal/imagewatch"
 	"aduana/backend/internal/secretstore"
 	"aduana/backend/internal/secure"
 	"aduana/backend/internal/store"
@@ -46,12 +48,19 @@ type Server struct {
 
 	secrets     secretstore.Store
 	lookupCNAME func(context.Context, string) (string, error)
+	listTags    func(context.Context, string, imagewatch.Auth) ([]string, error)
+	checkLogin  func(context.Context, string, imagewatch.Auth) error
+	getECRToken func(ctx context.Context, host, accessKey, secretKey string) (ecr.Token, error)
+	ecr         ecrTokens
 }
 
 func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit.Jobs, keys *secure.Keys) *Server {
 	s := &Server{cfg: cfg, pool: pool, q: store.New(pool), audit: rec, jobs: jobs, keys: keys, hub: newHub(), done: make(chan struct{})}
 	s.secrets = secretstore.Builtin{Keys: keys}
 	s.lookupCNAME = net.DefaultResolver.LookupCNAME
+	s.listTags = imagewatch.ListTags
+	s.checkLogin = imagewatch.CheckLogin
+	s.getECRToken = ecr.Client{}.GetToken
 	if cfg.SecretStore == "vault" {
 		v := cfg.Vault
 		s.secrets = secretstore.NewVault(secretstore.VaultConfig{Addr: v.Addr, Mount: v.Mount, Auth: v.Auth, Role: v.Role, SecretID: v.SecretID, Token: v.Token})
@@ -142,6 +151,12 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/network-destinations", Access: accessPerm, Perm: authz.NetworkDestinations, Handler: s.createDestination},
 		{Method: "PUT", Path: "/network-destinations/{destinationID}", Access: accessPerm, Perm: authz.NetworkDestinations, Handler: s.updateDestination},
 		{Method: "DELETE", Path: "/network-destinations/{destinationID}", Access: accessPerm, Perm: authz.NetworkDestinations, Handler: s.deleteDestination},
+		{Method: "GET", Path: "/registry-sources", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.listRegistrySources},
+		{Method: "POST", Path: "/registry-sources", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.createRegistrySource},
+		{Method: "POST", Path: "/registry-sources/test", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.testRegistrySource},
+		{Method: "GET", Path: "/registry-sources/match", Access: accessSelf, Handler: s.registrySourceMatch}, // Names the source an image would use, never its credentials
+		{Method: "PUT", Path: "/registry-sources/{sourceID}", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.updateRegistrySource},
+		{Method: "DELETE", Path: "/registry-sources/{sourceID}", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.deleteRegistrySource},
 		{Method: "GET", Path: "/registries", Access: accessPerm, Perm: authz.ClusterRead, Handler: s.listRegistries},
 		{Method: "PUT", Path: "/clusters/{clusterID}/registry", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.setRegistry},
 
@@ -178,6 +193,8 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: appPath + "/deployments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeployments},
 		{Method: "GET", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listBuilds},
 		{Method: "PUT", Path: appPath + "/repo", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateRepo},
+		{Method: "PUT", Path: appPath + "/auto-deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.setAutoDeploy},
+		{Method: "GET", Path: appPath + "/auto-deploy/check", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.checkAutoDeployNow},
 		{Method: "POST", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.startBuild},
 		{Method: "GET", Path: appPath + "/logs", Access: accessPerm, Perm: authz.AppLogs, Project: "projectID", Handler: s.appLogs},
 		{Method: "POST", Path: appPath + "/rollout/promote", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.promoteRollout},
@@ -211,6 +228,8 @@ func (s *Server) Run(ctx context.Context) {
 	go s.CleanSessions(ctx)
 	go s.RunBuilds(ctx)
 	go s.RunRollouts(ctx)
+	go s.RunAutoDeploy(ctx)
+	go s.RunRegistryRefresh(ctx)
 	go s.PurgeDeletedApps(ctx)
 	s.hub.listen(ctx, s.pool)
 	close(s.done)

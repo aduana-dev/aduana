@@ -8,7 +8,8 @@ SELECT jsonb_build_object(
   'repoLinks', COALESCE((SELECT jsonb_agg(to_jsonb(l)) FROM repo_links l WHERE l.app_id = @app_id), '[]'::jsonb),
   'domains', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM custom_domains d WHERE d.app_id = @app_id), '[]'::jsonb),
   'deployments', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM deployments d WHERE d.app_id = @app_id), '[]'::jsonb),
-  'rollouts', COALESCE((SELECT jsonb_agg(to_jsonb(o)) FROM app_rollouts o WHERE o.app_id = @app_id), '[]'::jsonb)
+  'rollouts', COALESCE((SELECT jsonb_agg(to_jsonb(o)) FROM app_rollouts o WHERE o.app_id = @app_id), '[]'::jsonb),
+  'autoDeploy', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM app_auto_deploy d WHERE d.app_id = @app_id), '[]'::jsonb)
 )::jsonb AS snapshot;
 
 -- name: SaveDeletedApp :exec

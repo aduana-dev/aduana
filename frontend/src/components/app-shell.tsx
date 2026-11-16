@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { ChevronsUpDown, FolderKanban, GitBranch, LogOut, Moon, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
+import { Boxes, ChevronsUpDown, FolderKanban, GitBranch, LogOut, Moon, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 
 import { Brand } from "@/components/brand"
@@ -64,6 +64,7 @@ export function AppShell({ me }: { me: Me }) {
               <SidebarMenu>
                 <NavItem to="/projects" icon={FolderKanban} label="Projects" />
                 {can(me, "git:connect") && <NavItem to="/git" icon={GitBranch} label="Git" />}
+                {can(me, "registry:manage") && <NavItem to="/registries" icon={Boxes} label="Registries" />}
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>

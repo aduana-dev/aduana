@@ -4,6 +4,7 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -79,6 +80,10 @@ type Recorder struct {
 
 func NewRecorder(pool *pgxpool.Pool) *Recorder { return &Recorder{pool: pool} }
 
+// ErrNoChange is what fn returns to Mutate when it finds nothing left to do, such as work
+// another process already did. The transaction rolls back and nothing is recorded.
+var ErrNoChange = errors.New("audit: nothing changed")
+
 // Mutate runs fn and writes the audit record in one transaction, so a change cannot
 // succeed without its record. If fn fails, the change is rolled back and a failed
 // record is written on its own. fn may edit ev, such as to fill in a new target ID.
@@ -90,7 +95,7 @@ func (r *Recorder) Mutate(ctx context.Context, ev Event, fn func(q *store.Querie
 		}
 		return insert(ctx, q, ev)
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrNoChange) {
 		failed := ev
 		failed.Outcome = OutcomeFailed
 		failed.Changes = map[string]any{"error": err.Error()}

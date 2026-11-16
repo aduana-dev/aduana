@@ -27,10 +27,20 @@ func (q *Queries) AppendBuildLog(ctx context.Context, arg AppendBuildLogParams) 
 	return err
 }
 
+const checkWaitingNow = `-- name: CheckWaitingNow :exec
+UPDATE builds SET ci_checked_at = NULL
+WHERE status = 'waiting' AND app_id IN (SELECT l.app_id FROM repo_links l WHERE l.git_connection_id = $1)
+`
+
+func (q *Queries) CheckWaitingNow(ctx context.Context, gitConnectionID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, checkWaitingNow, gitConnectionID)
+	return err
+}
+
 const claimQueuedBuild = `-- name: ClaimQueuedBuild :one
 UPDATE builds SET status = 'dispatched', dispatched_at = now()
 WHERE builds.id = (SELECT n.id FROM builds n WHERE n.status = 'queued' AND n.cluster_id = $1 ORDER BY n.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at
+RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message
 `
 
 func (q *Queries) ClaimQueuedBuild(ctx context.Context, clusterID uuid.UUID) (Build, error) {
@@ -50,20 +60,42 @@ func (q *Queries) ClaimQueuedBuild(ctx context.Context, clusterID uuid.UUID) (Bu
 		&i.CreatedAt,
 		&i.DispatchedAt,
 		&i.FinishedAt,
+		&i.CiChecks,
+		&i.CiCheckedAt,
+		&i.CommitMessage,
 	)
 	return i, err
 }
 
+const commitMessageOf = `-- name: CommitMessageOf :one
+SELECT commit_message FROM builds WHERE app_id = $1 AND commit_sha = $2 AND commit_message <> ''
+ORDER BY created_at DESC LIMIT 1
+`
+
+type CommitMessageOfParams struct {
+	AppID     uuid.UUID `json:"appId"`
+	CommitSha string    `json:"commitSha"`
+}
+
+func (q *Queries) CommitMessageOf(ctx context.Context, arg CommitMessageOfParams) (string, error) {
+	row := q.db.QueryRow(ctx, commitMessageOf, arg.AppID, arg.CommitSha)
+	var commit_message string
+	err := row.Scan(&commit_message)
+	return commit_message, err
+}
+
 const createBuild = `-- name: CreateBuild :one
-INSERT INTO builds (app_id, cluster_id, commit_sha, image, triggered_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at
+INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, triggered_by, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message
 `
 
 type CreateBuildParams struct {
-	AppID       uuid.UUID  `json:"appId"`
-	ClusterID   uuid.UUID  `json:"clusterId"`
-	CommitSha   string     `json:"commitSha"`
-	Image       string     `json:"image"`
-	TriggeredBy *uuid.UUID `json:"triggeredBy"`
+	AppID         uuid.UUID  `json:"appId"`
+	ClusterID     uuid.UUID  `json:"clusterId"`
+	CommitSha     string     `json:"commitSha"`
+	CommitMessage string     `json:"commitMessage"`
+	Image         string     `json:"image"`
+	TriggeredBy   *uuid.UUID `json:"triggeredBy"`
+	Status        string     `json:"status"`
 }
 
 func (q *Queries) CreateBuild(ctx context.Context, arg CreateBuildParams) (Build, error) {
@@ -71,8 +103,10 @@ func (q *Queries) CreateBuild(ctx context.Context, arg CreateBuildParams) (Build
 		arg.AppID,
 		arg.ClusterID,
 		arg.CommitSha,
+		arg.CommitMessage,
 		arg.Image,
 		arg.TriggeredBy,
+		arg.Status,
 	)
 	var i Build
 	err := row.Scan(
@@ -89,6 +123,9 @@ func (q *Queries) CreateBuild(ctx context.Context, arg CreateBuildParams) (Build
 		&i.CreatedAt,
 		&i.DispatchedAt,
 		&i.FinishedAt,
+		&i.CiChecks,
+		&i.CiCheckedAt,
+		&i.CommitMessage,
 	)
 	return i, err
 }
@@ -143,7 +180,7 @@ func (q *Queries) CreateGitConnection(ctx context.Context, arg CreateGitConnecti
 }
 
 const createRepoLink = `-- name: CreateRepoLink :exec
-INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path) VALUES ($1, $2, $3, $4, $5)
+INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path, wait_for_ci) VALUES ($1, $2, $3, $4, $5, $6)
 `
 
 type CreateRepoLinkParams struct {
@@ -152,6 +189,7 @@ type CreateRepoLinkParams struct {
 	Repo            string    `json:"repo"`
 	Branch          string    `json:"branch"`
 	DockerfilePath  string    `json:"dockerfilePath"`
+	WaitForCi       bool      `json:"waitForCi"`
 }
 
 func (q *Queries) CreateRepoLink(ctx context.Context, arg CreateRepoLinkParams) error {
@@ -161,6 +199,7 @@ func (q *Queries) CreateRepoLink(ctx context.Context, arg CreateRepoLinkParams) 
 		arg.Repo,
 		arg.Branch,
 		arg.DockerfilePath,
+		arg.WaitForCi,
 	)
 	return err
 }
@@ -175,7 +214,7 @@ func (q *Queries) DeleteGitConnection(ctx context.Context, id uuid.UUID) error {
 }
 
 const dueRepoLinks = `-- name: DueRepoLinks :many
-SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
+SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, l.wait_for_ci, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
 FROM repo_links l JOIN git_connections c ON c.id = l.git_connection_id
 WHERE l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds)
 `
@@ -188,6 +227,7 @@ type DueRepoLinksRow struct {
 	DockerfilePath  string     `json:"dockerfilePath"`
 	LastSeenCommit  *string    `json:"lastSeenCommit"`
 	LastPolledAt    *time.Time `json:"lastPolledAt"`
+	WaitForCi       bool       `json:"waitForCi"`
 	Provider        string     `json:"provider"`
 	BaseUrl         string     `json:"baseUrl"`
 	TokenCipher     []byte     `json:"tokenCipher"`
@@ -212,6 +252,7 @@ func (q *Queries) DueRepoLinks(ctx context.Context) ([]DueRepoLinksRow, error) {
 			&i.DockerfilePath,
 			&i.LastSeenCommit,
 			&i.LastPolledAt,
+			&i.WaitForCi,
 			&i.Provider,
 			&i.BaseUrl,
 			&i.TokenCipher,
@@ -294,7 +335,7 @@ func (q *Queries) EnvironmentRepoApps(ctx context.Context, environmentID uuid.UU
 }
 
 const environmentRepoSources = `-- name: EnvironmentRepoSources :many
-SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, c.provider, c.base_url
+SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, l.wait_for_ci, c.provider, c.base_url
 FROM repo_links l JOIN apps a ON a.id = l.app_id JOIN git_connections c ON c.id = l.git_connection_id
 WHERE a.environment_id = $1
 `
@@ -304,6 +345,7 @@ type EnvironmentRepoSourcesRow struct {
 	Repo           string    `json:"repo"`
 	Branch         string    `json:"branch"`
 	DockerfilePath string    `json:"dockerfilePath"`
+	WaitForCi      bool      `json:"waitForCi"`
 	Provider       string    `json:"provider"`
 	BaseUrl        string    `json:"baseUrl"`
 }
@@ -322,6 +364,7 @@ func (q *Queries) EnvironmentRepoSources(ctx context.Context, environmentID uuid
 			&i.Repo,
 			&i.Branch,
 			&i.DockerfilePath,
+			&i.WaitForCi,
 			&i.Provider,
 			&i.BaseUrl,
 		); err != nil {
@@ -388,7 +431,7 @@ func (q *Queries) FinishBuild(ctx context.Context, arg FinishBuildParams) error 
 }
 
 const getBuild = `-- name: GetBuild :one
-SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at FROM builds WHERE id = $1 AND cluster_id = $2 FOR UPDATE
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message FROM builds WHERE id = $1 AND cluster_id = $2 FOR UPDATE
 `
 
 type GetBuildParams struct {
@@ -413,6 +456,9 @@ func (q *Queries) GetBuild(ctx context.Context, arg GetBuildParams) (Build, erro
 		&i.CreatedAt,
 		&i.DispatchedAt,
 		&i.FinishedAt,
+		&i.CiChecks,
+		&i.CiCheckedAt,
+		&i.CommitMessage,
 	)
 	return i, err
 }
@@ -485,7 +531,7 @@ func (q *Queries) GetRegistry(ctx context.Context, clusterID uuid.UUID) (Registr
 }
 
 const getRepoLink = `-- name: GetRepoLink :one
-SELECT app_id, git_connection_id, repo, branch, dockerfile_path, last_seen_commit, last_polled_at FROM repo_links WHERE app_id = $1
+SELECT app_id, git_connection_id, repo, branch, dockerfile_path, last_seen_commit, last_polled_at, wait_for_ci FROM repo_links WHERE app_id = $1
 `
 
 func (q *Queries) GetRepoLink(ctx context.Context, appID uuid.UUID) (RepoLink, error) {
@@ -499,12 +545,13 @@ func (q *Queries) GetRepoLink(ctx context.Context, appID uuid.UUID) (RepoLink, e
 		&i.DockerfilePath,
 		&i.LastSeenCommit,
 		&i.LastPolledAt,
+		&i.WaitForCi,
 	)
 	return i, err
 }
 
 const listBuilds = `-- name: ListBuilds :many
-SELECT b.id, b.commit_sha, b.status, b.image_digest, b.message, b.log, b.created_at, b.finished_at, u.email AS triggered_by_email
+SELECT b.id, b.commit_sha, b.commit_message, b.status, b.image_digest, b.message, b.log, b.ci_checks, b.created_at, b.finished_at, u.email AS triggered_by_email
 FROM builds b LEFT JOIN users u ON u.id = b.triggered_by
 WHERE b.app_id = $1 ORDER BY b.created_at DESC LIMIT 10
 `
@@ -512,10 +559,12 @@ WHERE b.app_id = $1 ORDER BY b.created_at DESC LIMIT 10
 type ListBuildsRow struct {
 	ID               uuid.UUID  `json:"id"`
 	CommitSha        string     `json:"commitSha"`
+	CommitMessage    string     `json:"commitMessage"`
 	Status           string     `json:"status"`
 	ImageDigest      string     `json:"imageDigest"`
 	Message          string     `json:"message"`
 	Log              string     `json:"log"`
+	CiChecks         []byte     `json:"ciChecks"`
 	CreatedAt        time.Time  `json:"createdAt"`
 	FinishedAt       *time.Time `json:"finishedAt"`
 	TriggeredByEmail *string    `json:"triggeredByEmail"`
@@ -533,10 +582,12 @@ func (q *Queries) ListBuilds(ctx context.Context, appID uuid.UUID) ([]ListBuilds
 		if err := rows.Scan(
 			&i.ID,
 			&i.CommitSha,
+			&i.CommitMessage,
 			&i.Status,
 			&i.ImageDigest,
 			&i.Message,
 			&i.Log,
+			&i.CiChecks,
 			&i.CreatedAt,
 			&i.FinishedAt,
 			&i.TriggeredByEmail,
@@ -647,6 +698,72 @@ func (q *Queries) PollConnectionNow(ctx context.Context, gitConnectionID uuid.UU
 	return err
 }
 
+const recordCIChecks = `-- name: RecordCIChecks :exec
+UPDATE builds SET ci_checks = $1::jsonb, message = $2, ci_checked_at = now()
+WHERE id = $3 AND status = 'waiting'
+`
+
+type RecordCIChecksParams struct {
+	CiChecks []byte    `json:"ciChecks"`
+	Message  string    `json:"message"`
+	ID       uuid.UUID `json:"id"`
+}
+
+func (q *Queries) RecordCIChecks(ctx context.Context, arg RecordCIChecksParams) error {
+	_, err := q.db.Exec(ctx, recordCIChecks, arg.CiChecks, arg.Message, arg.ID)
+	return err
+}
+
+const releaseAppWaitingBuilds = `-- name: ReleaseAppWaitingBuilds :many
+UPDATE builds SET status = 'queued', message = ''
+WHERE app_id = $1 AND status = 'waiting'
+RETURNING id, commit_sha
+`
+
+type ReleaseAppWaitingBuildsRow struct {
+	ID        uuid.UUID `json:"id"`
+	CommitSha string    `json:"commitSha"`
+}
+
+func (q *Queries) ReleaseAppWaitingBuilds(ctx context.Context, appID uuid.UUID) ([]ReleaseAppWaitingBuildsRow, error) {
+	rows, err := q.db.Query(ctx, releaseAppWaitingBuilds, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ReleaseAppWaitingBuildsRow{}
+	for rows.Next() {
+		var i ReleaseAppWaitingBuildsRow
+		if err := rows.Scan(&i.ID, &i.CommitSha); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const releaseWaitingBuild = `-- name: ReleaseWaitingBuild :one
+UPDATE builds SET status = 'queued', ci_checks = $1::jsonb, message = '', ci_checked_at = now()
+WHERE id = $2 AND status = 'waiting'
+RETURNING id
+`
+
+type ReleaseWaitingBuildParams struct {
+	CiChecks []byte    `json:"ciChecks"`
+	ID       uuid.UUID `json:"id"`
+}
+
+// Guarded by status, so a build already released or skipped elsewhere is left alone.
+func (q *Queries) ReleaseWaitingBuild(ctx context.Context, arg ReleaseWaitingBuildParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, releaseWaitingBuild, arg.CiChecks, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const repoAppReleased = `-- name: RepoAppReleased :one
 SELECT (a.deployed_revision IS NOT NULL OR EXISTS (SELECT 1 FROM builds b WHERE b.app_id = a.id))::boolean AS released
 FROM apps a WHERE a.id = $1
@@ -676,6 +793,22 @@ func (q *Queries) SetClusterBuildTarget(ctx context.Context, arg SetClusterBuild
 	return err
 }
 
+const setCommitMessage = `-- name: SetCommitMessage :exec
+UPDATE builds SET commit_message = $3 WHERE app_id = $1 AND commit_sha = $2 AND commit_message = ''
+`
+
+type SetCommitMessageParams struct {
+	AppID         uuid.UUID `json:"appId"`
+	CommitSha     string    `json:"commitSha"`
+	CommitMessage string    `json:"commitMessage"`
+}
+
+// Fills in a message that wasn't recorded when the commit was built.
+func (q *Queries) SetCommitMessage(ctx context.Context, arg SetCommitMessageParams) error {
+	_, err := q.db.Exec(ctx, setCommitMessage, arg.AppID, arg.CommitSha, arg.CommitMessage)
+	return err
+}
+
 const setLastSeenCommit = `-- name: SetLastSeenCommit :exec
 UPDATE repo_links SET last_seen_commit = $2 WHERE app_id = $1
 `
@@ -688,6 +821,75 @@ type SetLastSeenCommitParams struct {
 func (q *Queries) SetLastSeenCommit(ctx context.Context, arg SetLastSeenCommitParams) error {
 	_, err := q.db.Exec(ctx, setLastSeenCommit, arg.AppID, arg.LastSeenCommit)
 	return err
+}
+
+const setWaitForCI = `-- name: SetWaitForCI :exec
+UPDATE repo_links SET wait_for_ci = $2 WHERE app_id = $1
+`
+
+type SetWaitForCIParams struct {
+	AppID     uuid.UUID `json:"appId"`
+	WaitForCi bool      `json:"waitForCi"`
+}
+
+func (q *Queries) SetWaitForCI(ctx context.Context, arg SetWaitForCIParams) error {
+	_, err := q.db.Exec(ctx, setWaitForCI, arg.AppID, arg.WaitForCi)
+	return err
+}
+
+const skipAppWaitingBuilds = `-- name: SkipAppWaitingBuilds :many
+UPDATE builds SET status = 'skipped', message = $1, finished_at = now()
+WHERE app_id = $2 AND status = 'waiting'
+RETURNING id, commit_sha
+`
+
+type SkipAppWaitingBuildsParams struct {
+	Message string    `json:"message"`
+	AppID   uuid.UUID `json:"appId"`
+}
+
+type SkipAppWaitingBuildsRow struct {
+	ID        uuid.UUID `json:"id"`
+	CommitSha string    `json:"commitSha"`
+}
+
+func (q *Queries) SkipAppWaitingBuilds(ctx context.Context, arg SkipAppWaitingBuildsParams) ([]SkipAppWaitingBuildsRow, error) {
+	rows, err := q.db.Query(ctx, skipAppWaitingBuilds, arg.Message, arg.AppID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SkipAppWaitingBuildsRow{}
+	for rows.Next() {
+		var i SkipAppWaitingBuildsRow
+		if err := rows.Scan(&i.ID, &i.CommitSha); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const skipWaitingBuild = `-- name: SkipWaitingBuild :one
+UPDATE builds SET status = 'skipped', ci_checks = $1::jsonb, message = $2, ci_checked_at = now(), finished_at = now()
+WHERE id = $3 AND status = 'waiting'
+RETURNING id
+`
+
+type SkipWaitingBuildParams struct {
+	CiChecks []byte    `json:"ciChecks"`
+	Message  string    `json:"message"`
+	ID       uuid.UUID `json:"id"`
+}
+
+func (q *Queries) SkipWaitingBuild(ctx context.Context, arg SkipWaitingBuildParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, skipWaitingBuild, arg.CiChecks, arg.Message, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const updateGitConnection = `-- name: UpdateGitConnection :exec
@@ -769,4 +971,62 @@ func (q *Queries) UpsertRegistry(ctx context.Context, arg UpsertRegistryParams) 
 		arg.Insecure,
 	)
 	return err
+}
+
+const waitingBuildsDue = `-- name: WaitingBuildsDue :many
+SELECT b.id, b.app_id, b.commit_sha, b.created_at, l.repo, l.git_connection_id,
+  c.name AS connection_name, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
+FROM builds b JOIN repo_links l ON l.app_id = b.app_id JOIN git_connections c ON c.id = l.git_connection_id
+WHERE b.status = 'waiting'
+  AND (b.ci_checked_at IS NULL OR b.ci_checked_at < now() - make_interval(secs => $1::int))
+ORDER BY b.ci_checked_at NULLS FIRST, b.created_at
+`
+
+type WaitingBuildsDueRow struct {
+	ID              uuid.UUID `json:"id"`
+	AppID           uuid.UUID `json:"appId"`
+	CommitSha       string    `json:"commitSha"`
+	CreatedAt       time.Time `json:"createdAt"`
+	Repo            string    `json:"repo"`
+	GitConnectionID uuid.UUID `json:"gitConnectionId"`
+	ConnectionName  string    `json:"connectionName"`
+	Provider        string    `json:"provider"`
+	BaseUrl         string    `json:"baseUrl"`
+	TokenCipher     []byte    `json:"tokenCipher"`
+	TokenDek        []byte    `json:"tokenDek"`
+	SkipTlsVerify   bool      `json:"skipTlsVerify"`
+}
+
+// Builds waiting for CI whose commit statuses haven't been read lately.
+func (q *Queries) WaitingBuildsDue(ctx context.Context, intervalSeconds int32) ([]WaitingBuildsDueRow, error) {
+	rows, err := q.db.Query(ctx, waitingBuildsDue, intervalSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []WaitingBuildsDueRow{}
+	for rows.Next() {
+		var i WaitingBuildsDueRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AppID,
+			&i.CommitSha,
+			&i.CreatedAt,
+			&i.Repo,
+			&i.GitConnectionID,
+			&i.ConnectionName,
+			&i.Provider,
+			&i.BaseUrl,
+			&i.TokenCipher,
+			&i.TokenDek,
+			&i.SkipTlsVerify,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

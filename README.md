@@ -95,6 +95,24 @@ python3 deploy/dev/fake-bitbucket.py /tmp/aduana-git
 
 Create that bare repo with `http.receivepack` on and a Dockerfile on `main`. Then connect it on the Git page. Use your machine's network address in the URL, because the cluster must reach it too. Add an app from a repo using its clone URL, `http://<address>:7990/scm/demo/app.git`, and each push to `main` builds and deploys it.
 
+## Wait for CI
+
+A repo app can wait for CI before it builds: switch on Wait for CI in the New app dialog or in Settings → Source. Each new commit then waits until every check the Git server reports on it has passed. A failed check skips the commit, a newer commit replaces one still waiting, and a commit with no result after 2 hours is skipped. Build now doesn't wait.
+
+aduana reads Bitbucket build statuses, and GitHub commit statuses and check runs (so GitHub Actions counts). The Git token needs read access to them: repo read on Bitbucket; on GitHub, `repo` for a classic token, or Commit statuses and Checks read access for a fine-grained one. Statuses are read every 15 seconds while a commit waits, and at once when a signed webhook arrives. To try it with the stand-in, post a status as CI would (see the top of `deploy/dev/fake-bitbucket.py`).
+
+## Follow new image versions
+
+Apps that run an image can turn on auto-deploy, in the New app dialog or in Settings → Source. The backend then lists the image's tags every 30 seconds, so it needs outbound HTTPS access to those registries. It signs in the same way pulls do (see below).
+
+## Private registries
+
+People with permission to manage registries add credentials on the Registries page: Docker Hub, GHCR, Amazon ECR, Google Artifact Registry, Azure, GitLab, Quay, Nexus, Harbor, Artifactory, or any registry that takes a username and password. Each one covers every image under its address, such as `nexus.example.com:8443` or `ghcr.io/acme`; when two match, the longer address wins.
+
+Developers only type the image. When it matches a registry, aduana adds a pull secret to the app's namespace, the app's pods use it, and auto-deploy lists tags with it. The New app dialog shows which registry an image will pull with, never the credentials. Adding, editing or deleting a registry reaches running apps at once, without a deploy.
+
+For ECR, enter an IAM access key. aduana exchanges it for registry tokens, which last 12 hours, and renews pull secrets every 6 hours. Images that no registry covers are pulled anonymously, except images on the cluster's build registry, which use its credentials as before.
+
 ## Upgrade an agent
 
 Run `make agent-image`. On the Clusters page, click Update agent and apply the file. It holds no token, so the agent keeps its identity, and running apps aren't affected.

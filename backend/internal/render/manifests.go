@@ -42,6 +42,8 @@ type Environment struct {
 	Namespace   string
 	GatewayFrom string // Namespace the Gateway's proxy pods run in
 	RegistryKey string // Sealed value holding the registry's pull credentials
+	// PullSecrets are registry sources' pull secrets that apps in this Environment use.
+	PullSecrets []PullSecret
 	// Destinations maps the ID of each admin-kept network destination to its addresses.
 	Destinations map[string]Destination
 	// Workloads maps environment IDs that network rules name to where they live.
@@ -64,6 +66,12 @@ type Secret struct {
 // SealedKey names this exact version among the sealed values sent with a bundle.
 func (s Secret) SealedKey() string { return s.ID + ":" + strconv.Itoa(int(s.Version)) }
 
+// PullSecret is a registry source's pull secret, sealed as Key and named Name.
+type PullSecret struct {
+	Name string
+	Key  string
+}
+
 // App is one app at its deployed revision.
 type App struct {
 	ID          string
@@ -73,6 +81,7 @@ type App struct {
 	Secrets     []Secret
 	CustomHosts []string // Verified custom domains
 	Built       bool     // Its image comes from aduana builds, so it pulls with registry credentials
+	PullSecrets []string // Pull secrets of the registry sources that cover its image
 	RestartedAt string   // Set by a rolling restart. A new value replaces the pods
 	// Stopped is an app someone shut down: every workload runs no instances, and nothing
 	// scales it back up, until it is started again.
@@ -179,6 +188,12 @@ func EnvironmentBundle(e Environment, apps []App, clusterID string, revision int
 			})
 			break
 		}
+	}
+	for _, ps := range e.PullSecrets {
+		b.payload.SecretRefs = append(b.payload.SecretRefs, &agentv1.SecretRef{
+			Namespace: e.Namespace, Name: ps.Name, Labels: labels, Type: "kubernetes.io/dockerconfigjson",
+			Entries: map[string]string{".dockerconfigjson": ps.Key},
+		})
 	}
 	refs := lookup{}
 	for _, a := range apps {
@@ -464,8 +479,15 @@ func (b *builder) workload(e Environment, app App, w Workload, refs lookup, prim
 			},
 		},
 	}
+	var pullWith []obj
 	if a.Built {
-		deployment["spec"].(obj)["template"].(obj)["spec"].(obj)["imagePullSecrets"] = []obj{{"name": pullSecret}}
+		pullWith = append(pullWith, obj{"name": pullSecret})
+	}
+	for _, name := range a.PullSecrets {
+		pullWith = append(pullWith, obj{"name": name})
+	}
+	if len(pullWith) > 0 {
+		deployment["spec"].(obj)["template"].(obj)["spec"].(obj)["imagePullSecrets"] = pullWith
 	}
 	switch {
 	case app.Stopped:

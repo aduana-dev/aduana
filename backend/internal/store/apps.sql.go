@@ -833,8 +833,16 @@ func (q *Queries) ListApps(ctx context.Context, environmentID uuid.UUID) ([]List
 }
 
 const listDeployments = `-- name: ListDeployments :many
-SELECT d.id, d.app_revision, d.status, d.error, d.message, d.created_at, d.finished_at, u.email AS triggered_by_email
+SELECT d.id, d.app_revision, d.status, d.error, d.message, d.created_at, d.finished_at, u.email AS triggered_by_email,
+  COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message
 FROM deployments d LEFT JOIN users u ON u.id = d.triggered_by
+LEFT JOIN app_revisions r ON r.app_id = d.app_id AND r.number = d.app_revision
+LEFT JOIN LATERAL (
+  SELECT x.commit_sha, x.commit_message FROM builds x
+  WHERE x.app_id = d.app_id AND x.status = 'succeeded' AND x.image_digest <> ''
+    AND right(r.spec->>'image', length(x.image_digest) + 1) = '@' || x.image_digest
+  ORDER BY x.created_at DESC LIMIT 1
+) b ON true
 WHERE d.app_id = $1 ORDER BY d.created_at DESC LIMIT 20
 `
 
@@ -847,8 +855,13 @@ type ListDeploymentsRow struct {
 	CreatedAt        time.Time  `json:"createdAt"`
 	FinishedAt       *time.Time `json:"finishedAt"`
 	TriggeredByEmail *string    `json:"triggeredByEmail"`
+	CommitSha        string     `json:"commitSha"`
+	CommitMessage    string     `json:"commitMessage"`
 }
 
+// A repo app's revision runs the image a build made, pinned by digest, and later revisions
+// keep that image until the next build. So the build whose digest the revision's image ends
+// with says which commit it runs.
 func (q *Queries) ListDeployments(ctx context.Context, appID uuid.UUID) ([]ListDeploymentsRow, error) {
 	rows, err := q.db.Query(ctx, listDeployments, appID)
 	if err != nil {
@@ -867,6 +880,8 @@ func (q *Queries) ListDeployments(ctx context.Context, appID uuid.UUID) ([]ListD
 			&i.CreatedAt,
 			&i.FinishedAt,
 			&i.TriggeredByEmail,
+			&i.CommitSha,
+			&i.CommitMessage,
 		); err != nil {
 			return nil, err
 		}

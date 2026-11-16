@@ -23,7 +23,7 @@ SELECT * FROM registries WHERE cluster_id = $1;
 SELECT cluster_id, host, username, insecure FROM registries;
 
 -- name: CreateRepoLink :exec
-INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path) VALUES ($1, $2, $3, $4, $5);
+INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path, wait_for_ci) VALUES ($1, $2, $3, $4, $5, $6);
 
 -- name: GetRepoLink :one
 SELECT * FROM repo_links WHERE app_id = $1;
@@ -46,7 +46,15 @@ UPDATE repo_links SET last_seen_commit = $2 WHERE app_id = $1;
 UPDATE repo_links SET last_polled_at = NULL WHERE git_connection_id = $1;
 
 -- name: CreateBuild :one
-INSERT INTO builds (app_id, cluster_id, commit_sha, image, triggered_by) VALUES ($1, $2, $3, $4, $5) RETURNING *;
+INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, triggered_by, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *;
+
+-- name: SetCommitMessage :exec
+-- Fills in a message that wasn't recorded when the commit was built.
+UPDATE builds SET commit_message = $3 WHERE app_id = $1 AND commit_sha = $2 AND commit_message = '';
+
+-- name: CommitMessageOf :one
+SELECT commit_message FROM builds WHERE app_id = $1 AND commit_sha = $2 AND commit_message <> ''
+ORDER BY created_at DESC LIMIT 1;
 
 -- name: ClaimQueuedBuild :one
 UPDATE builds SET status = 'dispatched', dispatched_at = now()
@@ -69,7 +77,7 @@ WHERE status IN ('dispatched', 'running') AND dispatched_at < now() - interval '
 RETURNING id, app_id;
 
 -- name: ListBuilds :many
-SELECT b.id, b.commit_sha, b.status, b.image_digest, b.message, b.log, b.created_at, b.finished_at, u.email AS triggered_by_email
+SELECT b.id, b.commit_sha, b.commit_message, b.status, b.image_digest, b.message, b.log, b.ci_checks, b.created_at, b.finished_at, u.email AS triggered_by_email
 FROM builds b LEFT JOIN users u ON u.id = b.triggered_by
 WHERE b.app_id = $1 ORDER BY b.created_at DESC LIMIT 10;
 
@@ -85,7 +93,7 @@ UPDATE git_connections SET name = $2, provider = $3, base_url = $4, token_cipher
 WHERE id = $1;
 
 -- name: EnvironmentRepoSources :many
-SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, c.provider, c.base_url
+SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, l.wait_for_ci, c.provider, c.base_url
 FROM repo_links l JOIN apps a ON a.id = l.app_id JOIN git_connections c ON c.id = l.git_connection_id
 WHERE a.environment_id = $1;
 
@@ -107,3 +115,44 @@ SELECT DISTINCT ON (b.app_id) b.app_id, b.commit_sha, b.status, b.message, b.cre
 FROM builds b JOIN apps a ON a.id = b.app_id
 WHERE a.environment_id = $1
 ORDER BY b.app_id, b.created_at DESC;
+
+-- name: SetWaitForCI :exec
+UPDATE repo_links SET wait_for_ci = $2 WHERE app_id = $1;
+
+-- name: WaitingBuildsDue :many
+-- Builds waiting for CI whose commit statuses haven't been read lately.
+SELECT b.id, b.app_id, b.commit_sha, b.created_at, l.repo, l.git_connection_id,
+  c.name AS connection_name, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
+FROM builds b JOIN repo_links l ON l.app_id = b.app_id JOIN git_connections c ON c.id = l.git_connection_id
+WHERE b.status = 'waiting'
+  AND (b.ci_checked_at IS NULL OR b.ci_checked_at < now() - make_interval(secs => @interval_seconds::int))
+ORDER BY b.ci_checked_at NULLS FIRST, b.created_at;
+
+-- name: RecordCIChecks :exec
+UPDATE builds SET ci_checks = @ci_checks::jsonb, message = @message, ci_checked_at = now()
+WHERE id = @id AND status = 'waiting';
+
+-- name: ReleaseWaitingBuild :one
+-- Guarded by status, so a build already released or skipped elsewhere is left alone.
+UPDATE builds SET status = 'queued', ci_checks = @ci_checks::jsonb, message = '', ci_checked_at = now()
+WHERE id = @id AND status = 'waiting'
+RETURNING id;
+
+-- name: SkipWaitingBuild :one
+UPDATE builds SET status = 'skipped', ci_checks = @ci_checks::jsonb, message = @message, ci_checked_at = now(), finished_at = now()
+WHERE id = @id AND status = 'waiting'
+RETURNING id;
+
+-- name: SkipAppWaitingBuilds :many
+UPDATE builds SET status = 'skipped', message = @message, finished_at = now()
+WHERE app_id = @app_id AND status = 'waiting'
+RETURNING id, commit_sha;
+
+-- name: ReleaseAppWaitingBuilds :many
+UPDATE builds SET status = 'queued', message = ''
+WHERE app_id = @app_id AND status = 'waiting'
+RETURNING id, commit_sha;
+
+-- name: CheckWaitingNow :exec
+UPDATE builds SET ci_checked_at = NULL
+WHERE status = 'waiting' AND app_id IN (SELECT l.app_id FROM repo_links l WHERE l.git_connection_id = $1);

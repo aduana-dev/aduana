@@ -128,9 +128,15 @@ func (s *Server) copyApp(ctx context.Context, q *store.Queries, eff *authz.Effec
 	}
 	if fromRepo {
 		err = q.CreateRepoLink(ctx, store.CreateRepoLinkParams{
-			AppID: created.ID, GitConnectionID: link.GitConnectionID, Repo: link.Repo, Branch: link.Branch, DockerfilePath: link.DockerfilePath,
+			AppID: created.ID, GitConnectionID: link.GitConnectionID, Repo: link.Repo, Branch: link.Branch, DockerfilePath: link.DockerfilePath, WaitForCi: link.WaitForCi,
 		})
+		return created, err
 	}
+	// The copy follows the same tags. It deploys them right away only if the person copying
+	// may deploy there.
+	err = q.CopyAutoDeploy(ctx, store.CopyAutoDeployParams{
+		ToAppID: created.ID, FromAppID: src.ID, AllowDeployNow: eff.Can(authz.AppDeploy, &to.ProjectID), UpdatedBy: &by,
+	})
 	return created, err
 }
 

@@ -310,6 +310,11 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 		apps[i].Built = built[apps[i].ID]
 		apps[i].CustomHosts = hosts[apps[i].ID]
 	}
+	sources, err := q.ListRegistrySources(ctx)
+	if err != nil {
+		return store.Bundle{}, err
+	}
+	pulls := pullSecrets(sources, apps)
 	revision, err := q.NextBundleRevision(ctx, store.NextBundleRevisionParams{ClusterID: env.ClusterID, Scope: env.ID.String()})
 	if err != nil {
 		return store.Bundle{}, err
@@ -335,7 +340,7 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 	}
 	payload, err := render.EnvironmentBundle(render.Environment{
 		ID: env.ID.String(), Project: project.Slug, Name: env.Name, Namespace: env.Namespace, GatewayFrom: cluster.GatewayNamespace,
-		RegistryKey: "registry:" + env.ClusterID.String(), Destinations: destinations, Workloads: workloads,
+		RegistryKey: "registry:" + env.ClusterID.String(), PullSecrets: pulls, Destinations: destinations, Workloads: workloads,
 	}, apps, env.ClusterID.String(), revision)
 	var refErr *render.RefError
 	if errors.As(err, &refErr) {
@@ -506,10 +511,11 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		URL        string `json:"url"`
 		Branch     string `json:"branch"`
 		Dockerfile string `json:"dockerfile"`
+		WaitForCI  bool   `json:"waitForCi"`
 	}
 	sources := map[string]repoSource{}
 	for _, row := range srcRows {
-		sources[row.AppID.String()] = repoSource{URL: gitprovider.WebURL(row.Provider, row.BaseUrl, row.Repo), Branch: row.Branch, Dockerfile: row.DockerfilePath}
+		sources[row.AppID.String()] = repoSource{URL: gitprovider.WebURL(row.Provider, row.BaseUrl, row.Repo), Branch: row.Branch, Dockerfile: row.DockerfilePath, WaitForCI: row.WaitForCi}
 	}
 	names, err := s.q.EnvironmentSecretNames(ctx, env.ID)
 	if err != nil {
@@ -531,7 +537,16 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	for _, b := range latest {
 		builds[b.AppID.String()] = b
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": repoApps, "repoSources": sources, "builds": builds, "secretNames": secretNames, "links": links, "external": external, "positions": json.RawMessage(positions)})
+	watched, err := s.q.EnvironmentAutoDeploys(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	autoDeploy := map[string]autoDeployView{}
+	for _, d := range watched {
+		autoDeploy[d.AppID.String()] = viewAutoDeploy(d)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": repoApps, "repoSources": sources, "builds": builds, "secretNames": secretNames, "links": links, "external": external, "autoDeploy": autoDeploy, "positions": json.RawMessage(positions)})
 }
 
 func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {
@@ -587,6 +602,8 @@ type createAppRequest struct {
 	Name string         `json:"name"`
 	Spec render.AppSpec `json:"spec"`
 	Repo *repoRequest   `json:"repo,omitempty"` // Set for apps built from a repo
+	// AutoDeploy follows the image's newer tags. Only apps that run an image may set it.
+	AutoDeploy *autoDeployRequest `json:"autoDeploy,omitempty"`
 }
 
 func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
@@ -607,6 +624,11 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	creator := sessionFrom(ctx).UserID
 	var app store.App
+	watch := req.AutoDeploy != nil && req.AutoDeploy.Enabled
+	if watch && req.Repo != nil {
+		s.fail(w, r, badRequest("auto-deploy is for apps that run an image. Apps built from a repo deploy on every push already"))
+		return
+	}
 	ev := audit.Event{Action: "app.create", TargetType: "app", TargetID: req.Name, ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		if req.Repo != nil {
@@ -628,6 +650,11 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 		if err := s.checkSpec(ctx, q, env, uuid.Nil, &req.Spec); err != nil {
 			return err
 		}
+		if watch {
+			if _, err := checkAutoDeploy(ctx, q, env.ProjectID, uuid.Nil, req.Spec.Image, req.AutoDeploy); err != nil {
+				return err
+			}
+		}
 		raw, err := json.Marshal(req.Spec)
 		if err != nil {
 			return err
@@ -637,9 +664,14 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		ev.TargetID = app.ID.String()
-		ev.Changes = map[string]any{"name": req.Name, "spec": req.Spec}
+		changes := map[string]any{"name": req.Name, "spec": req.Spec}
+		ev.Changes = changes
 		if err := newRevision(ctx, q, app.ID, 1, raw, creator); err != nil {
 			return err
+		}
+		if watch {
+			changes["autoDeploy"] = req.AutoDeploy.audited()
+			return saveAutoDeploy(ctx, q, app.ID, *req.AutoDeploy, creator)
 		}
 		if req.Repo != nil {
 			return s.linkRepo(ctx, q, env, app, req.Repo)
@@ -768,6 +800,7 @@ func (s *Server) listDeployments(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	s.fillCommitMessages(r.Context(), app.ID, rows)
 	writeJSON(w, http.StatusOK, map[string]any{"deployments": rows})
 }
 

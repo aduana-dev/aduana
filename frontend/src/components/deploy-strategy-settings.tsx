@@ -58,7 +58,7 @@ export function DeployStrategySettings({ spec, setSpec, canWrite, base }: Props)
   )
 }
 
-function RadioCards<T extends string>({ label, value, onChange, options }: {
+export function RadioCards<T extends string>({ label, value, onChange, options }: {
   label: string; value: T; onChange: (v: T) => void
   options: { value: T; title: string; description: ReactNode; badge?: string; disabled?: boolean }[]
 }) {

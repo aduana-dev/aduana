@@ -3,6 +3,8 @@ import { ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, Cir
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
+import { AutoDeploySettings } from "@/components/auto-deploy-settings"
+import { RegistryMatch } from "@/components/registry-match"
 import { AvailabilitySettings } from "@/components/availability-settings"
 import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
 import { DeleteAppDialog } from "@/components/delete-app-dialog"
@@ -26,9 +28,9 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTi
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
 import { Slider } from "@/components/ui/slider"
-import { api, type App, type AppPort, type AppSpec, type Build, type Deployment, type Environment, type HealthSpec, type Instance, type Me, type Route, routeURL, cpuLabel, cpuSteps, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, defaultResources, defaultScaleDownDelay, defaultSurge, defaultTargetCpu, defaultUnavailable, maxInstances, memoryLabel, memorySteps, previewHost } from "@/lib/api"
+import { api, type App, type AppPort, type AppSpec, type Build, type Deployment, type Environment, type HealthSpec, type Instance, type Me, type CICheck, type RepoSource, type Route, routeURL, cpuLabel, cpuSteps, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, defaultResources, defaultScaleDownDelay, defaultSurge, defaultTargetCpu, defaultUnavailable, maxInstances, memoryLabel, memorySteps, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
-import { cn } from "@/lib/utils"
+import { cn, timeAgo } from "@/lib/utils"
 
 interface Props {
   me: Me
@@ -384,9 +386,9 @@ function SettingItem({ title, description, htmlFor, children }: { title: string;
 
 // SettingsTab lays the settings out as a timeline of sections, with a filter and a
 // side navigation that follows the section being read.
-function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, routes, internal, availability, deployment, danger, focus }: {
+function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy, routes, internal, availability, deployment, danger, focus }: {
   spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean; source?: App["source"]
-  repoSettings?: ReactNode; routes?: ReactNode; internal?: ReactNode; availability?: ReactNode; deployment?: ReactNode; danger?: ReactNode
+  repoSettings?: ReactNode; autoDeploy?: ReactNode; routes?: ReactNode; internal?: ReactNode; availability?: ReactNode; deployment?: ReactNode; danger?: ReactNode
   focus?: { id: string; nonce: number } // A section to scroll to, such as Networking from "View routes"
 }) {
   const [filter, setFilter] = useState("")
@@ -395,7 +397,7 @@ function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, routes, in
 
   const sections: SettingsSection[] = [
     {
-      id: "source", title: "Source", icon: Code, keywords: "repository repo branch dockerfile image start command entrypoint",
+      id: "source", title: "Source", icon: Code, keywords: "repository repo branch dockerfile image start command entrypoint auto deploy update upgrade version tag semver",
       content: (
         <>
           {source ? (
@@ -406,11 +408,15 @@ function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, routes, in
               </div>
             </SettingItem>
           ) : (
-            <fieldset disabled={!canWrite}>
-              <SettingItem title="Image" htmlFor="image" description="The container image every instance runs.">
-                <Input id="image" value={spec.image} onChange={(e) => setSpec({ ...spec, image: e.target.value })} />
-              </SettingItem>
-            </fieldset>
+            <>
+              <fieldset disabled={!canWrite}>
+                <SettingItem title="Image" htmlFor="image" description="The container image every instance runs.">
+                  <Input id="image" value={spec.image} onChange={(e) => setSpec({ ...spec, image: e.target.value })} />
+                  <RegistryMatch image={spec.image} />
+                </SettingItem>
+              </fieldset>
+              {autoDeploy && <SettingItem title="Auto-deploy">{autoDeploy}</SettingItem>}
+            </>
           )}
           {repoSettings}
           <fieldset disabled={!canWrite}><StartCommand spec={spec} setSpec={setSpec} /></fieldset>
@@ -1104,18 +1110,6 @@ function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
   )
 }
 
-const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" })
-const units: [number, Intl.RelativeTimeFormatUnit][] = [[60, "second"], [60, "minute"], [24, "hour"], [7, "day"], [4.345, "week"], [12, "month"], [Infinity, "year"]]
-
-function timeAgo(iso: string) {
-  let v = (new Date(iso).getTime() - Date.now()) / 1000
-  for (const [n, unit] of units) {
-    if (Math.abs(v) < n) return rtf.format(Math.round(v), unit)
-    v /= n
-  }
-  return ""
-}
-
 type Tone = "success" | "danger" | "progress" | "muted"
 
 const toneBadge: Record<Tone, string> = {
@@ -1377,6 +1371,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
 
   const card = (d: Deployment, isActive: boolean, body?: ReactNode) => {
     const isIncoming = d === incoming
+    const subject = commitSubject(d.commitMessage)
     const [tone, label] = deployTone(d, isActive, isIncoming)
     const menu = [
       ...(canLogs && isIncoming ? [{ label: "View logs", icon: <ScrollText />, onSelect: () => onViewLogs(`slot:${r!.activeSlot === "blue" ? "green" : "blue"}`) }] : []),
@@ -1390,8 +1385,12 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
       <Row key={d.id} highlight={isActive}
         status={<StatusBadge tone={tone}>{label}</StatusBadge>}
         who={<Who email={d.triggeredByEmail} icon={app.fromRepo ? <GitBranch /> : <Package />} />}
-        title={<span title={d.message}>{d.message || `Revision ${d.appRevision}`}</span>}
-        meta={<>{timeAgo(d.createdAt)}{d.triggeredByEmail ? ` by ${d.triggeredByEmail}` : ""} · revision {d.appRevision}</>}
+        title={<span title={d.message || d.commitMessage}>{d.message || subject || `Revision ${d.appRevision}`}</span>}
+        meta={<>
+          {timeAgo(d.createdAt)}{d.triggeredByEmail ? ` by ${d.triggeredByEmail}` : ""} · revision {d.appRevision}
+          {d.commitSha && <> · <code className="font-mono" title={d.commitSha}>{d.commitSha.slice(0, 7)}</code></>}
+          {d.message && subject && <span title={d.commitMessage}> · {subject}</span>}
+        </>}
         actions={<>
           {(isActive || isIncoming) && canLogs && (
             <Button variant="outline" size="sm" onClick={() => isIncoming ? onViewLogs(`slot:${r!.activeSlot === "blue" ? "green" : "blue"}`) : onViewLogs()}>View logs</Button>
@@ -1399,6 +1398,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
           <DeployMenu items={menu} />
         </>}>
         {d.error && <p className="text-destructive border-t px-4 py-3 text-xs break-words">{d.error}</p>}
+        {isActive && d.commitSha && <CommitMessage sha={d.commitSha} message={d.commitMessage} />}
         {body}
       </Row>
     )
@@ -1490,7 +1490,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
               </button>
               {stepsOpen && (
                 <ul className="py-1 pr-4 pl-[8.5rem]">
-                  {app.fromRepo && <Step state="done" label="Build" detail={app.source?.branch} />}
+                  {app.fromRepo && <Step state="done" label="Build" detail={[app.source?.branch, active.commitSha.slice(0, 7)].filter(Boolean).join(" @ ")} />}
                   <Step state="done" label="Deploy" detail={`revision ${active.appRevision}`} />
                   <Step state={phase === "degraded" ? "failed" : phase === "progressing" ? "running" : app.status ? "done" : "waiting"}
                     label="Instances healthy" detail={app.status ? `${app.status.ready}/${app.status.desired}` : undefined} />
@@ -1518,17 +1518,23 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
 }
 
 // RepoSettings saves when a field loses focus or on Enter, not while typing: saving checks
-// the Dockerfile exists in the repo.
-function RepoSettings({ base, repo, canEdit, onSaved }: { base: string; repo: { branch: string; dockerfile: string }; canEdit: boolean; onSaved: () => void }) {
+// the Dockerfile exists in the repo. Wait for CI saves as soon as it's switched.
+function RepoSettings({ base, repo, canEdit, onSaved }: { base: string; repo: RepoSource; canEdit: boolean; onSaved: () => void }) {
   const [branch, setBranch] = useState(repo.branch)
   const [dockerfile, setDockerfile] = useState(repo.dockerfile)
+  const [waitForCi, setWaitForCi] = useState(repo.waitForCi)
   const dirty = branch !== repo.branch || dockerfile !== repo.dockerfile
   const save = useMutation({
-    mutationFn: () => api.put(`${base}/repo`, { branch, dockerfile }),
-    onSuccess: () => { toast.success("Saved. The next build uses these settings."); onSaved() },
-    onError: (e) => toast.error(e.message),
+    mutationFn: (wait: boolean) => api.put(`${base}/repo`, { branch: repo.branch, dockerfile: repo.dockerfile, ...(dirty ? { branch, dockerfile } : {}), waitForCi: wait }),
+    onSuccess: (_, wait) => {
+      if (wait !== repo.waitForCi) toast.success(wait ? "New commits now wait for CI." : "New commits build without waiting for CI.")
+      else toast.success("Saved. The next build uses these settings.")
+      onSaved()
+    },
+    onError: (e, wait) => { if (wait !== repo.waitForCi) setWaitForCi(repo.waitForCi); toast.error(e.message) },
   })
-  const commit = () => { if (canEdit && dirty && !save.isPending) save.mutate() }
+  const toggleWait = (on: boolean) => { setWaitForCi(on); save.mutate(on) }
+  const commit = () => { if (canEdit && dirty && !save.isPending) save.mutate(waitForCi) }
   const onKeyDown = (e: React.KeyboardEvent) => { if (e.key === "Enter") commit() }
   return (
     <fieldset disabled={!canEdit} className="grid gap-4 rounded-md border p-4">
@@ -1546,15 +1552,76 @@ function RepoSettings({ base, repo, canEdit, onSaved }: { base: string; repo: { 
         Relative to the repo root, such as docker/api.Dockerfile. The build context stays the repo root.
         {save.isPending && " Saving…"}
       </p>
+      <div className="flex items-start gap-3 border-t pt-4">
+        <Switch id="repo-wait-for-ci" checked={waitForCi} disabled={save.isPending} onCheckedChange={toggleWait} className="mt-0.5" />
+        <Label htmlFor="repo-wait-for-ci" className="grid gap-1 font-normal">
+          <span>Wait for CI</span>
+          <span className="text-muted-foreground text-xs leading-relaxed">
+            Build a new commit only after its CI checks pass on the Git server. Commits whose checks fail, or that get no result within 2 hours, are skipped. Build now doesn't wait.
+          </span>
+        </Label>
+      </div>
     </fieldset>
   )
+}
+
+// CommitMessage shows the running commit in full: its SHA and whole message.
+function CommitMessage({ sha, message }: { sha: string; message: string }) {
+  const [open, setOpen] = useState(false)
+  const text = message.trim()
+  const long = text.split("\n").length > 4 || text.length > 320
+  return (
+    <div className="flex gap-3 border-t px-4 py-3 text-xs">
+      <GitCommitHorizontal className="text-muted-foreground mt-px size-4 shrink-0" />
+      <div className="grid min-w-0 gap-1">
+        <code className="text-muted-foreground font-mono" title={sha}>{sha.slice(0, 12)}</code>
+        {text ? (
+          <>
+            <p className={cn("break-words whitespace-pre-wrap", !open && long && "line-clamp-4")}>{text}</p>
+            {long && <button type="button" className="text-muted-foreground hover:text-foreground w-fit" onClick={() => setOpen((v) => !v)}>{open ? "Show less" : "Show more"}</button>}
+          </>
+        ) : <p className="text-muted-foreground">The commit message isn't available.</p>}
+      </div>
+    </div>
+  )
+}
+
+// commitSubject is a commit message's first line.
+function commitSubject(message: string | undefined) {
+  return (message ?? "").split("\n", 1)[0].trim()
 }
 
 function buildTone(b: Build): [Tone, string] {
   if (b.status === "succeeded") return ["success", "Built"]
   if (b.status === "failed") return ["danger", "Failed"]
   if (b.status === "running") return ["progress", "Building"]
+  if (b.status === "waiting") return ["progress", "Waiting for CI"]
+  if (b.status === "skipped") return ["muted", "Skipped"]
   return ["muted", "Queued"]
+}
+
+const ciIcon = { success: CircleCheck, failure: CircleX, pending: CircleDashed }
+const ciColor = { success: "text-emerald-600 dark:text-emerald-400", failure: "text-destructive", pending: "text-muted-foreground" }
+
+// CIChecks lists what CI reported on a waiting or skipped commit. Links come from the Git
+// server, so only web addresses become links.
+function CIChecks({ checks }: { checks: CICheck[] }) {
+  return (
+    <ul className="grid gap-1.5 border-t px-4 py-3 text-xs">
+      {checks.map((c, i) => {
+        const Icon = ciIcon[c.state] ?? CircleDashed
+        const web = c.url && /^https?:\/\//i.test(c.url)
+        return (
+          <li key={`${c.name}-${i}`} className="flex min-w-0 items-center gap-2">
+            <Icon className={cn("size-3.5 shrink-0", ciColor[c.state], c.state === "pending" && "animate-pulse")} />
+            {web ? (
+              <a href={c.url} target="_blank" rel="noreferrer noopener" className="truncate hover:underline">{c.name}<ExternalLink className="ml-1 inline size-3 opacity-60" /></a>
+            ) : <span className="truncate">{c.name}</span>}
+          </li>
+        )
+      })}
+    </ul>
+  )
 }
 
 function BuildRow({ b, defaultOpen }: { b: Build; defaultOpen: boolean }) {
@@ -1563,14 +1630,18 @@ function BuildRow({ b, defaultOpen }: { b: Build; defaultOpen: boolean }) {
   return (
     <Row status={<StatusBadge tone={tone}>{label}</StatusBadge>}
       who={<Who email={b.triggeredByEmail} icon={<GitCommitHorizontal />} />}
-      title={<code className="font-mono text-[13px]">{b.commitSha.slice(0, 12)}</code>}
+      title={<span className="flex min-w-0 items-baseline gap-2" title={b.commitMessage || b.commitSha}>
+        <code className="shrink-0 font-mono text-[13px]">{b.commitSha.slice(0, 7)}</code>
+        {commitSubject(b.commitMessage) && <span className="truncate">{commitSubject(b.commitMessage)}</span>}
+      </span>}
       meta={<>{timeAgo(b.createdAt)}{b.triggeredByEmail ? ` by ${b.triggeredByEmail}` : " on a new commit"}</>}
       actions={b.log ? (
         <Button variant="ghost" size="sm" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
           {open ? "Hide log" : "View log"}<ChevronDown className={cn("transition-transform", open && "rotate-180")} />
         </Button>
       ) : undefined}>
-      {b.message && <p className="text-destructive border-t px-4 py-3 text-xs leading-relaxed break-words">{b.message}</p>}
+      {b.message && <p className={cn("border-t px-4 py-3 text-xs leading-relaxed break-words", b.status === "waiting" || b.status === "skipped" ? "text-muted-foreground" : "text-destructive")}>{b.message}</p>}
+      {(b.status === "waiting" || b.status === "skipped") && !!b.ciChecks?.length && <CIChecks checks={b.ciChecks} />}
       {open && b.log && (
         <div className="border-t p-3">
           <LogView className="max-h-[calc(100dvh-22rem)] min-h-48 break-words whitespace-pre-wrap" empty="" deps={b.log}>
@@ -1588,7 +1659,7 @@ function BuildsTab({ base, canBuild, deployed }: { base: string; canBuild: boole
   const queryClient = useQueryClient()
   const builds = useQuery({
     queryKey: ["builds", base],
-    queryFn: () => api.get<{ builds: Build[]; repo: { repo: string; branch: string; dockerfile: string } | null }>(`${base}/builds`),
+    queryFn: () => api.get<{ builds: Build[]; repo: { repo: string; branch: string; dockerfile: string; waitForCi: boolean } | null }>(`${base}/builds`),
     refetchInterval: 2000,
   })
   const rebuild = useMutation({
@@ -1604,6 +1675,7 @@ function BuildsTab({ base, canBuild, deployed }: { base: string; canBuild: boole
         <span className="flex min-w-0 items-center gap-2">
           <GitBranch className="size-4 shrink-0" />
           {repo ? <span className="truncate font-mono text-xs"><span className="text-foreground">{repo.branch}</span> · {repo.dockerfile || "Dockerfile"}</span> : <span className="text-xs">Repository</span>}
+          {repo?.waitForCi && <span className="shrink-0 text-xs" title="New commits build once their CI checks pass">· waits for CI</span>}
         </span>
         {canBuild && released && <Button variant="outline" size="sm" disabled={rebuild.isPending} onClick={() => rebuild.mutate()}><Hammer />Build now</Button>}
       </div>
@@ -1860,7 +1932,8 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
                 internal={<InternalEndpoint env={env} app={app} />}
                 availability={<AvailabilitySettings spec={spec} setSpec={setSpec} canWrite={canWrite} status={app.status} deployed={app.deployedRevision !== null} />}
                 deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite={canWrite} base={base} />}
-                repoSettings={app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
+                repoSettings={app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}|${app.source.waitForCi}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
+                autoDeploy={!app.fromRepo && <AutoDeploySettings key={app.id} base={base} status={app.autoDeploy} canWrite={canWrite} canDeploy={can(me, "app:deploy", projectId)} onSaved={onChanged} />}
                 danger={can(me, "app:delete", projectId) && (
                   <div className="border-destructive/30 flex items-center justify-between gap-4 rounded-lg border p-4">
                     <div className="grid gap-1">

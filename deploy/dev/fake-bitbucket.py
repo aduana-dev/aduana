@@ -4,14 +4,22 @@ Git over HTTP through git http-backend. Not a test of real Bitbucket behaviour.
 
 Usage: fake-bitbucket.py <directory> [port]. Serves project DEMO, repo app, branch main,
 from <directory>/demo/app.git. The token is dev-token.
+
+Build statuses, for Wait for CI, are kept in memory. Post one as CI would:
+  curl -H 'Authorization: Bearer dev-token' -H 'Content-Type: application/json' \\
+    -d '{"key":"ci","name":"Unit tests","state":"SUCCESSFUL","url":"https://ci.example/1"}' \\
+    http://localhost:7990/rest/api/latest/projects/DEMO/repos/app/commits/<sha>/builds
+States: SUCCESSFUL, FAILED, INPROGRESS, CANCELLED, UNKNOWN.
 """
-import base64, json, os, subprocess, sys
+import base64, json, os, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = sys.argv[1]
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 7990
 TOKEN = "dev-token"
 BARE = os.path.join(ROOT, "demo", "app.git")
+STATUSES = {}  # Commit to {key: status}, newest last
+LOCK = threading.Lock()
 
 
 def git(*args):
@@ -57,13 +65,43 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps({"id": "refs/heads/main", "displayId": "main", "type": "BRANCH"}).encode())
         if path == repo + "/commits":
             sha = git("rev-parse", "refs/heads/main").stdout.strip()
-            return self.reply(200, json.dumps({"values": [{"id": sha}]}).encode())
+            message = git("log", "-1", "--format=%B", "refs/heads/main").stdout.strip()
+            return self.reply(200, json.dumps({"values": [{"id": sha, "message": message}]}).encode())
+        if path.startswith(repo + "/commits/") and "/" not in path[len(repo + "/commits/"):]:
+            sha = path[len(repo + "/commits/"):]
+            found = git("cat-file", "-e", sha + "^{commit}").returncode == 0
+            if not found:
+                return self.reply(404, json.dumps({"errors": [{"message": "Commit not found"}]}).encode())
+            message = git("log", "-1", "--format=%B", sha).stdout.strip()
+            return self.reply(200, json.dumps({"id": sha, "message": message}).encode())
+        if path.startswith(repo + "/commits/") and path.endswith("/builds") and self.command == "POST":
+            return self.post_status(path[len(repo + "/commits/"):-len("/builds")])
+        if path.startswith("/rest/build-status/latest/commits/"):
+            sha = path.rsplit("/", 1)[1]
+            if self.command == "POST":
+                return self.post_status(sha)
+            with LOCK:
+                values = list(reversed(list(STATUSES.get(sha, {}).values())))
+            return self.reply(200, json.dumps({"values": values, "isLastPage": True, "size": len(values), "start": 0}).encode())
         if path.startswith(repo + "/browse/"):
             name = path.rsplit("/browse/", 1)[1]
             found = git("cat-file", "-e", "refs/heads/main:" + name).returncode == 0
             body = {"type": "FILE"} if found else {"errors": [{"message": "The path does not exist"}]}
             return self.reply(200 if found else 404, json.dumps(body).encode())
         self.reply(404)
+
+    def post_status(self, sha):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        if body.get("state") not in ("SUCCESSFUL", "FAILED", "INPROGRESS", "CANCELLED", "UNKNOWN") or not body.get("key"):
+            return self.reply(400, json.dumps({"errors": [{"message": "Enter a key and a valid state."}]}).encode())
+        body.setdefault("name", body["key"])
+        body["updatedDate"] = int(time.time() * 1000)
+        with LOCK:
+            statuses = STATUSES.setdefault(sha, {})
+            statuses.pop(body["key"], None)
+            statuses[body["key"]] = body
+        self.reply(204)
 
     def git_http(self, path, query):
         length = int(self.headers.get("Content-Length") or 0)

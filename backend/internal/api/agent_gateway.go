@@ -275,6 +275,20 @@ func (s *Server) sealSecrets(ctx context.Context, cluster store.Cluster, digest 
 	values := &agentv1.SecretValues{Values: map[string][]byte{}}
 	for _, ref := range payload.SecretRefs {
 		for _, key := range ref.Entries {
+			if idText, ok := strings.CutPrefix(key, registrySourcePrefix); ok {
+				id, err := uuid.Parse(idText)
+				if err != nil {
+					return nil, fmt.Errorf("bad registry source reference %q", key)
+				}
+				config, found, err := s.sourceDockerConfig(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				if found { // Deleted since this bundle was rendered; a newer bundle drops it.
+					values.Values[key] = config
+				}
+				continue
+			}
 			if strings.HasPrefix(key, "registry:") {
 				reg, err := s.q.GetRegistry(ctx, cluster.ID)
 				if err != nil {

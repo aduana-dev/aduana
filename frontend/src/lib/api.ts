@@ -269,6 +269,30 @@ export interface DeploySpec {
   }
 }
 
+// AutoDeployPolicy is how an image app follows its image's newer tags. It saves at once,
+// outside the app's settings, so it isn't a change to apply. Repo apps never have one.
+export type AutoDeployKind = "semver" | "alphabetical" | "numeric"
+export type SemverLevel = "patch" | "minor" | "major"
+export interface AutoDeployPolicy {
+  policy: AutoDeployKind
+  semverLevel: SemverLevel
+  prerelease: string // Glob on the part after "-", such as rc.*; empty means stable versions only
+  tagFilter: string // Regular expression; its first capture group, if any, is what's compared
+  deployNow: boolean // Deploy a new tag right away instead of adding it as a pending change
+}
+export interface AutoDeployStatus extends AutoDeployPolicy {
+  lastCheckedAt: string | null
+  lastOfferedTag: string | null
+  lastError: string | null
+}
+export interface AutoDeployCheck {
+  current: string
+  picked: string
+  matching: string[]
+  error: string
+}
+export const defaultAutoDeploy: AutoDeployPolicy = { policy: "semver", semverLevel: "minor", prerelease: "", tagFilter: "", deployNow: false }
+
 export const defaultSurge = "25%"
 export const defaultUnavailable = "25%"
 export const defaultBlueGreenDelay = 300
@@ -482,9 +506,20 @@ export interface App {
   // stoppedAt is when someone shut the app down: it runs no instances until started again.
   stoppedAt: string | null
   fromRepo?: boolean
-  source?: { url: string; branch: string; dockerfile: string }
+  source?: RepoSource
   // The latest build of a repo app; none until its first Deploy starts one.
   build?: LatestBuild
+  // How an image app follows newer tags; unset when it doesn't.
+  autoDeploy?: AutoDeployStatus
+}
+
+// RepoSource is where a repo app builds from.
+export interface RepoSource {
+  url: string
+  branch: string
+  dockerfile: string
+  // Each new commit waits for its CI checks to pass before it builds.
+  waitForCi: boolean
 }
 
 export interface LatestBuild {
@@ -525,6 +560,10 @@ export interface Deployment {
   message: string
   createdAt: string
   triggeredByEmail: string | null
+  // For repo apps: the commit the deployed revision's image was built from. Empty for image
+  // apps, and the message is empty for builds made before messages were recorded.
+  commitSha: string
+  commitMessage: string
 }
 
 export type Positions = Record<string, { x: number; y: number }>
@@ -539,6 +578,19 @@ export interface GitConnection {
   skipTlsVerify: boolean
 }
 
+// RegistrySource signs in to a registry for every image under its address. The secret is
+// never returned.
+export interface RegistrySource {
+  id: string
+  name: string
+  provider: string
+  address: string
+  username: string
+  insecure: boolean
+  createdAt: string
+  updatedAt: string
+}
+
 export interface Registry {
   clusterId: string
   host: string
@@ -549,12 +601,23 @@ export interface Registry {
 export interface Build {
   id: string
   commitSha: string
-  status: "queued" | "dispatched" | "running" | "succeeded" | "failed"
+  commitMessage: string
+  // waiting: held until the commit's CI checks pass. skipped: never built, because a check
+  // failed, CI never reported, a newer commit replaced it, or Build now built it instead.
+  status: "waiting" | "queued" | "dispatched" | "running" | "succeeded" | "failed" | "skipped"
   imageDigest: string
   message: string
   log: string
+  ciChecks?: CICheck[]
   createdAt: string
   triggeredByEmail: string | null
+}
+
+// CICheck is one CI result on a commit, as the Git server reported it.
+export interface CICheck {
+  name: string
+  state: "pending" | "success" | "failure"
+  url?: string
 }
 
 export interface DeployRequest {

@@ -188,7 +188,7 @@ function RawEditor({ open, onOpenChange, rows, revealed, canSecrets, references,
             Paste or edit an env file. Lines you remove are deleted.{hidden > 0 ? ` ${hidden} sealed or hidden ${hidden === 1 ? "secret isn't" : "secrets aren't"} shown and won't change.` : ""}
           </DialogDescription>
         </DialogHeader>
-        <RefTextarea aria-label="Env file" rows={16} spellCheck={false} className="font-mono text-xs" references={references} value={text} onValueChange={setText} placeholder={"API_URL=https://api.example.com\nDATABASE_URL=${{ db.DATABASE_URL }}"} />
+        <RefTextarea aria-label="Env file" rows={16} spellCheck={false} className="font-mono text-xs h-80 max-h-[50vh] resize-none overflow-y-auto field-sizing-fixed" references={references} value={text} onValueChange={setText} placeholder={"API_URL=https://api.example.com\nDATABASE_URL=${{ db.DATABASE_URL }}"} />
         {canSecrets && (
           <label className="flex items-center gap-2 text-sm">
             <Checkbox checked={newAsSecrets} onCheckedChange={(v) => setNewAsSecrets(v === true)} />

@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useMutation } from "@tanstack/react-query"
 import { GitBranch, LayoutTemplate, Package } from "lucide-react"
 import { useEffect, useState, type FormEvent } from "react"
 
@@ -8,9 +8,10 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
-import { api, type Environment, type GitConnection } from "@/lib/api"
+import { AutoDeployFields } from "@/components/auto-deploy-settings"
+import { RegistryMatch } from "@/components/registry-match"
+import { api, defaultAutoDeploy, type AutoDeployPolicy, type Environment } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 function SourceCard({ icon: Icon, title, body, soon, onClick }: {
@@ -34,8 +35,9 @@ function SourceCard({ icon: Icon, title, body, soon, onClick }: {
 
 export type CreateStep = "source" | "image" | "repo"
 
-export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated, initialStep = "source" }: {
+export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated, initialStep = "source", canDeploy = false }: {
   initialStep?: CreateStep // Set when a source was already picked, such as from the canvas menu
+  canDeploy?: boolean // Whether "deploy right away" may be chosen for auto-deploy
   open: boolean
   onOpenChange: (v: boolean) => void
   projectId: string
@@ -44,35 +46,33 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
 }) {
   const [step, setStep] = useState<CreateStep>(initialStep)
   useEffect(() => { if (open) setStep(initialStep) }, [open, initialStep])
-  const [connectionId, setConnectionId] = useState("")
   const [repo, setRepo] = useState("")
   const [branch, setBranch] = useState("")
   const [dockerfile, setDockerfile] = useState("Dockerfile")
-  const connections = useQuery({
-    queryKey: ["git-connections"], enabled: open, retry: false,
-    queryFn: () => api.get<{ connections: GitConnection[] }>("/git-connections").then((r) => r.connections),
-  })
   const [name, setName] = useState("")
   const [image, setImage] = useState("")
-  const [port, setPort] = useState("8080")
-  const [isPublic, setIsPublic] = useState(true)
-  const [networking, setNetworking] = useState(true) // Off for workers nothing connects to
-  const host = `${name || "my-app"}-${env.name}.${env.defaultDomain}`
+  // Image apps only: repo apps deploy on every push already.
+  const [autoDeploy, setAutoDeploy] = useState(false)
+  const [policy, setPolicy] = useState<AutoDeployPolicy>(defaultAutoDeploy)
+  // Repo apps only: build each commit once its CI checks pass.
+  const [waitForCi, setWaitForCi] = useState(false)
 
   function reset() {
     setStep("source")
     setName("")
     setImage("")
-    setPort("8080")
-    setIsPublic(true)
-    setNetworking(true)
+    setAutoDeploy(false)
+    setPolicy(defaultAutoDeploy)
+    setWaitForCi(false)
     create.reset()
   }
+  // Networking starts off. Ports and routes are set up later in the app's settings.
   const create = useMutation({
     mutationFn: () => api.post<{ id: string }>(`/projects/${projectId}/environments/${env.id}/apps`, {
       name,
-      spec: { image, port: networking ? Number(port) : 0, routes: networking && isPublic ? [{ host, path: "/" }] : [] },
-      ...(step === "repo" ? { repo: { connectionId, repo, branch, dockerfile } } : {}),
+      spec: { image, port: 0, routes: [] },
+      ...(step === "repo" ? { repo: { repo, branch, dockerfile, waitForCi } } : {}),
+      ...(step === "image" && autoDeploy ? { autoDeploy: { enabled: true, ...policy } } : {}),
     }),
     onSuccess: (app) => {
       onCreated(app.id)
@@ -87,7 +87,7 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
 
   return (
     <Dialog open={open} onOpenChange={(v) => { onOpenChange(v); if (!v) reset() }}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
         {step === "source" ? (
           <>
             <DialogHeader>
@@ -115,21 +115,15 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
               <div className="grid gap-2">
                 <Label htmlFor="app-image">Image</Label>
                 <Input id="app-image" required placeholder="ghcr.io/acme/checkout:1.4.2" value={image} onChange={(e) => setImage(e.target.value)} />
-                <p className="text-muted-foreground text-xs">The image must be public and run as a normal user, not as root.</p>
+                <RegistryMatch image={image} />
+                <p className="text-muted-foreground text-xs">The image must run as a normal user, not as root. Private images work when your Platform team has added their registry.</p>
               </div>
             ) : (
               <>
                 <div className="grid gap-2">
-                  <Label>Git server</Label>
-                  <Select value={connectionId} onValueChange={setConnectionId}>
-                    <SelectTrigger aria-label="Git server"><SelectValue placeholder="Choose a server" /></SelectTrigger>
-                    <SelectContent>{connections.data?.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}</SelectContent>
-                  </Select>
-                </div>
-                <div className="grid gap-2">
                   <Label htmlFor="app-repo">Clone URL</Label>
                   <Input id="app-repo" required placeholder="https://bitbucket.example.com/scm/PROJECT/checkout.git" value={repo} onChange={(e) => setRepo(e.target.value)} />
-                  <p className="text-muted-foreground text-xs">Copy it from the repo's Clone button. HTTP and SSH both work.</p>
+                  <p className="text-muted-foreground text-xs">Copy it from the repo's Clone button. HTTP and SSH both work. We find the matching Git server for you.</p>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div className="grid gap-2">
@@ -142,33 +136,30 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
                   </div>
                 </div>
                 <p className="text-muted-foreground text-xs">The built image must run as a normal user, not as root.</p>
-              </>
-            )}
-            <div className="flex items-start gap-3 rounded-lg border p-3">
-              <Switch id="app-networking" checked={networking} onCheckedChange={setNetworking} className="mt-0.5" />
-              <Label htmlFor="app-networking" className="grid gap-1 font-normal">
-                <span>It accepts connections</span>
-                <span className="text-muted-foreground text-xs">Turn off for workers that only make outbound connections.</span>
-              </Label>
-            </div>
-            {networking && (
-              <>
-                <div className="grid gap-2">
-                  <Label htmlFor="app-port">Port your app listens on</Label>
-                  <Input id="app-port" type="number" min={1} max={65535} required className="w-32" value={port} onChange={(e) => setPort(e.target.value)} />
-                </div>
                 <div className="flex items-start gap-3 rounded-lg border p-3">
-                  <Switch id="app-public" checked={isPublic} onCheckedChange={setIsPublic} className="mt-0.5" />
-                  <Label htmlFor="app-public" className="grid gap-1 font-normal">
-                    <span>Give it a public address</span>
-                    {isPublic && <span className="text-muted-foreground text-xs break-all">{host}</span>}
+                  <Switch id="app-wait-for-ci" checked={waitForCi} onCheckedChange={setWaitForCi} className="mt-0.5" />
+                  <Label htmlFor="app-wait-for-ci" className="grid gap-1 font-normal">
+                    <span>Wait for CI</span>
+                    <span className="text-muted-foreground text-xs">Build a new commit only after its CI checks pass on the Git server. Commits whose checks fail are skipped.</span>
                   </Label>
                 </div>
               </>
             )}
+            {step === "image" && (
+              <div className="grid gap-4 rounded-lg border p-3">
+                <div className="flex items-start gap-3">
+                  <Switch id="app-auto-deploy" checked={autoDeploy} onCheckedChange={setAutoDeploy} className="mt-0.5" />
+                  <Label htmlFor="app-auto-deploy" className="grid gap-1 font-normal">
+                    <span>Follow new image versions</span>
+                    <span className="text-muted-foreground text-xs">When a newer tag of this image is published, update the app to it.</span>
+                  </Label>
+                </div>
+                {autoDeploy && <AutoDeployFields value={policy} onChange={setPolicy} canDeploy={canDeploy} />}
+              </div>
+            )}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setStep("source")}>Back</Button>
-              <Button type="submit" disabled={create.isPending || (step === "repo" && !connectionId)}>Add to canvas</Button>
+              <Button type="submit" disabled={create.isPending}>Add to canvas</Button>
             </DialogFooter>
           </form>
         )}

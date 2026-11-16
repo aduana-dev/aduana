@@ -23,6 +23,20 @@ type App struct {
 	StoppedAt        *time.Time `json:"stoppedAt"`
 }
 
+type AppAutoDeploy struct {
+	AppID          uuid.UUID  `json:"appId"`
+	Policy         string     `json:"policy"`
+	SemverLevel    string     `json:"semverLevel"`
+	Prerelease     string     `json:"prerelease"`
+	TagFilter      string     `json:"tagFilter"`
+	DeployNow      bool       `json:"deployNow"`
+	LastCheckedAt  *time.Time `json:"lastCheckedAt"`
+	LastOfferedTag *string    `json:"lastOfferedTag"`
+	LastError      *string    `json:"lastError"`
+	UpdatedBy      *uuid.UUID `json:"updatedBy"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
+}
+
 type AppRevision struct {
 	AppID         uuid.UUID  `json:"appId"`
 	Number        int32      `json:"number"`
@@ -91,19 +105,22 @@ type AuditSeal struct {
 }
 
 type Build struct {
-	ID           uuid.UUID  `json:"id"`
-	AppID        uuid.UUID  `json:"appId"`
-	ClusterID    uuid.UUID  `json:"clusterId"`
-	CommitSha    string     `json:"commitSha"`
-	Status       string     `json:"status"`
-	Image        string     `json:"image"`
-	ImageDigest  string     `json:"imageDigest"`
-	Log          string     `json:"log"`
-	Message      string     `json:"message"`
-	TriggeredBy  *uuid.UUID `json:"triggeredBy"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	DispatchedAt *time.Time `json:"dispatchedAt"`
-	FinishedAt   *time.Time `json:"finishedAt"`
+	ID            uuid.UUID  `json:"id"`
+	AppID         uuid.UUID  `json:"appId"`
+	ClusterID     uuid.UUID  `json:"clusterId"`
+	CommitSha     string     `json:"commitSha"`
+	Status        string     `json:"status"`
+	Image         string     `json:"image"`
+	ImageDigest   string     `json:"imageDigest"`
+	Log           string     `json:"log"`
+	Message       string     `json:"message"`
+	TriggeredBy   *uuid.UUID `json:"triggeredBy"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	DispatchedAt  *time.Time `json:"dispatchedAt"`
+	FinishedAt    *time.Time `json:"finishedAt"`
+	CiChecks      []byte     `json:"ciChecks"`
+	CiCheckedAt   *time.Time `json:"ciCheckedAt"`
+	CommitMessage string     `json:"commitMessage"`
 }
 
 type Bundle struct {
@@ -330,6 +347,21 @@ type Registry struct {
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
+type RegistrySource struct {
+	ID           uuid.UUID  `json:"id"`
+	Name         string     `json:"name"`
+	Provider     string     `json:"provider"`
+	Address      string     `json:"address"`
+	Username     string     `json:"username"`
+	SecretCipher []byte     `json:"secretCipher"`
+	SecretDek    []byte     `json:"secretDek"`
+	Insecure     bool       `json:"insecure"`
+	RefreshedAt  *time.Time `json:"refreshedAt"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	CreatedBy    *uuid.UUID `json:"createdBy"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
+}
+
 type RepoLink struct {
 	AppID           uuid.UUID  `json:"appId"`
 	GitConnectionID uuid.UUID  `json:"gitConnectionId"`
@@ -338,6 +370,7 @@ type RepoLink struct {
 	DockerfilePath  string     `json:"dockerfilePath"`
 	LastSeenCommit  *string    `json:"lastSeenCommit"`
 	LastPolledAt    *time.Time `json:"lastPolledAt"`
+	WaitForCi       bool       `json:"waitForCi"`
 }
 
 type Secret struct {

@@ -35,7 +35,7 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type Cluster, type LatestBuild, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
+import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { autoLayout, borderPoint, intersects, placeNear, rectOf, spreadAlong, type Direction, type Rect, type Side, type Size } from "@/lib/canvas-layout"
 import { cn } from "@/lib/utils"
@@ -190,9 +190,10 @@ function DestinationDialog({ node, external, apps, onShowRule, onClose }: {
   )
 }
 
-const buildActive = (app: App) => !!app.build && ["queued", "dispatched", "running"].includes(app.build.status)
-// A repo app that never ran, whose latest build failed: it waits for a new commit or Build now.
-const firstBuildFailed = (app: App) => app.deployedRevision === null && app.build?.status === "failed"
+const buildActive = (app: App) => !!app.build && ["waiting", "queued", "dispatched", "running"].includes(app.build.status)
+// A repo app that never ran, whose latest build failed or was skipped by CI: it waits for a
+// new commit or Build now.
+const firstBuildFailed = (app: App) => app.deployedRevision === null && (app.build?.status === "failed" || app.build?.status === "skipped")
 
 const ringColor = (app: App) => {
   if (firstBuildFailed(app)) return "border-dashed border-destructive"
@@ -325,10 +326,12 @@ function buildLine(app: App): string | null {
   const b = app.build
   if (!b) return null
   const sha = b.commitSha.slice(0, 7)
+  if (b.status === "waiting") return `Waiting for CI on ${sha}`
   if (b.status === "queued") return `Waiting to build ${sha}`
   if (b.status === "dispatched" || b.status === "running") return `Building ${sha}…`
   if (app.deployedRevision !== null) return null
   if (b.status === "failed") return b.message ? `Build failed · ${b.message}` : "Build failed"
+  if (b.status === "skipped") return b.message || `Skipped ${sha}`
   return `Built ${sha} · deploying…`
 }
 
@@ -739,8 +742,8 @@ function useApps(projectId: string, envId: string | undefined) {
   return useQuery({
     queryKey: ["apps", envId],
     enabled: !!envId,
-    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, { url: string; branch: string; dockerfile: string }>; builds?: Record<string, LatestBuild>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
-      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id], build: r.builds?.[a.id] })) })),
+    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, RepoSource>; builds?: Record<string, LatestBuild>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; autoDeploy?: Record<string, AutoDeployStatus>; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
+      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id], build: r.builds?.[a.id], autoDeploy: r.autoDeploy?.[a.id] })) })),
     refetchInterval: 15_000, // A safety net; live events do the real work.
   })
 }
@@ -1686,7 +1689,7 @@ export function CanvasPage({ me }: { me: Me }) {
       </div>
       {env && (
         <CreateAppDialog
-          open={creating} onOpenChange={setCreating} projectId={projectId} env={env} initialStep={createStep}
+          open={creating} onOpenChange={setCreating} projectId={projectId} env={env} initialStep={createStep} canDeploy={canDeploy}
           onCreated={async () => {
             await queryClient.invalidateQueries({ queryKey: ["apps", env.id] })
           }}

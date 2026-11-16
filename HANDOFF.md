@@ -114,6 +114,42 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - **Status:** backend tests and the frontend typecheck pass. Not yet tried in a browser or on a cluster.
 - **Code:** `backend/internal/render/spec.go`, `manifests.go`, `backend/internal/api/apps.go` (`checkRouteCollisions`), and `RoutesTab` in `frontend/src/components/app-inspector.tsx`.
 
+**Not committed yet: New app dialog and image auto-deploy.**
+- **New app dialog:** it no longer asks about networking. New apps start with networking off (`port: 0`), and ports and routes are set up later in Settings → Networking.
+- **Auto-deploy:** image apps can follow newer tags of their image. Repo apps can't, because they deploy on every push already. The API refuses it for them and the watcher skips them.
+  - **Storage:** the policy lives in `app_auto_deploy` (migration 00025), not in `AppSpec`. It saves at once, isn't a change to apply, and is audited as `app.auto_deploy.set`. It travels with duplicate, environment copy, and delete/restore.
+  - **Policies:** semver (patch, minor, or major, plus an optional pre-release glob such as `rc.*`), alphabetical, or numeric. Every policy can add a regex tag filter; for alphabetical and numeric, the filter's first capture group is the part compared. The logic is in `backend/internal/imagewatch`, which is pure and table-tested.
+  - **Watcher:** `RunAutoDeploy` ticks every 10s and checks each app every 30s. The backend lists tags itself over the registry API (go-containerregistry). It uses the cluster registry's credentials when the image is on that host, and signs in anonymously everywhere else.
+  - **What happens when a newer tag is found:** a revision of the latest settings with only the tag swapped, audited as `app.auto_deploy.update`.
+    - By default it waits as a pending change. `last_offered_tag` stops a discarded tag from being offered again.
+    - With "deploy right away" it ships, or asks for approval when the environment requires it. It falls back to a pending change if the app has undeployed edits or is stopped.
+    - Choosing "deploy right away" needs `app:deploy`.
+  - **UI:** a switch in the New app dialog (image step only), and an Auto-deploy item under Settings → Source, with a "Check now" dry run (`GET …/auto-deploy/check`).
+  - **Status:** backend tests and the frontend typecheck pass. Not yet tried in a browser or against a real registry.
+  - **Code:** `backend/internal/api/auto_deploy.go`, `backend/internal/imagewatch/`, `frontend/src/components/auto-deploy-settings.tsx`.
+
+**Not committed yet: registry sources (migration 00027).** Shared registry credentials, managed like Git servers by anyone with `registry:manage`, on a new Registries page.
+- **Matching:** each source has a normalized address (host plus optional path; Docker Hub is always `index.docker.io`). An image uses the source whose address covers it most narrowly (`imagewatch.Best`). Developers never enter credentials; `GET /registry-sources/match?image=` tells any signed-in user which source an image would use, and the New app dialog and Settings → Source show it.
+- **Pulling:** `buildEnvironmentBundle` gives each non-built app the matching source's pull secret (`aduana-pull-<source id>`, a `dockerconfigjson` SecretRef keyed `registry-source:<id>`) and adds it to `imagePullSecrets`. The value is sealed when the agent fetches the bundle (`sourceDockerConfig` in `sealSecrets`), so no agent change was needed. Creating, editing or deleting a source re-issues bundles for environments running covered images (`rerenderCovered`).
+- **ECR:** the source stores an access key; `internal/ecr` signs `GetAuthorizationToken` with hand-written SigV4 (checked against the AWS test suite) and tokens are cached per source version. `RunRegistryRefresh` re-issues covered bundles every 6 hours, before the 12-hour tokens expire, audited as `registry_source.refresh`.
+- **Auto-deploy** lists tags with the matching source, then the cluster's build registry, then anonymously. The short-lived per-app sign-in (migration 00026) was replaced; 00027 drops its columns.
+- **Not done:** the agent still pins digests without credentials, so private images run by tag rather than digest. The cluster's build registry stays separate. "Plain HTTP or untrusted certificate" only affects tag listing; nodes must trust the registry themselves.
+- **Code:** `backend/internal/api/registry_sources.go`, `backend/internal/imagewatch/address.go`, `backend/internal/ecr/`, `frontend/src/pages/registries.tsx`, `frontend/src/components/registry-match.tsx`.
+
+**Not committed yet: Wait for CI (migration 00028).** Repo apps can hold each new commit until its CI passes.
+- **Storage:** `repo_links.wait_for_ci`, set in the New app dialog (repo step) or Settings → Source through `PUT …/repo`. Turning it on or off doesn't check the repo again and doesn't count as a change to apply; it's audited in `app.repo.update`. Duplicate and environment copy keep it, and delete/restore carries it with the repo link.
+- **Flow:** with the switch on, a new commit's build starts as `waiting` rather than `queued`. The first Deploy works the same way. `checkWaitingBuilds` runs on the build tick and reads each waiting commit's checks every 15 seconds; a signed webhook triggers a read at once (`CheckWaitingNow`). Once every check passes, the build becomes `queued` (`build.ci.passed`) and builds and deploys as before. One failure makes it `skipped` (`build.ci.failed`). No result within 2 hours also skips it (`build.ci.timeout`), and so does having no checks at all. A newer commit skips the one still waiting. Build now skips the waiting build and builds at once. Turning the switch off queues the waiting build. Checks are kept on `builds.ci_checks` and shown in the Builds tab.
+- **Providers:** `gitprovider.CommitChecks`, with the pure `Summarize`. Bitbucket 9.4 has no current resource that lists all build statuses of a commit (the repo-scoped `…/commits/{id}/builds` reads one by key), so the code reads the deprecated `/rest/build-status/latest/commits/{id}` (newest 100). GitHub reads the commit statuses and the check runs (`filter=latest`).
+- **Races:** a waiting build moves on only through guarded updates (`WHERE status = 'waiting'`). When something else already moved it, `audit.ErrNoChange` rolls back without recording anything.
+- **Status:** backend tests (`wait_for_ci_test.go`, `gitprovider/ci_test.go`) and the frontend typecheck pass. Not yet tried in a browser, or against real Bitbucket or GitHub.
+- **Not done:** required checks can't be chosen, so every reported check counts. The 2-hour timeout and the 15-second interval are constants.
+- **Code:** `backend/internal/api/wait_for_ci.go`, `backend/internal/gitprovider/ci.go`, `RepoSettings`/`BuildRow` in `frontend/src/components/app-inspector.tsx`.
+
+**Not committed yet: which commit is deployed (migration 00029).** Deploy cards in the Deploys tab show the commit for repo apps: its short SHA, and its subject as the title when the deploy has no message of its own. The full message appears on hover. The active deploy's "Build" step reads `branch @ sha`, and the Builds tab shows each build's subject.
+- **How:** `LatestCommit` now returns the commit message too, and the message is stored on `builds.commit_message`. Build now queues a commit known only by its ID, so it copies the message from an earlier build of that commit (`CommitMessageOf`). `ListDeployments` finds a deploy's commit through the succeeded build whose digest its revision's image ends with. Settings-only revisions and rollbacks therefore show the commit they actually run.
+- **Older builds:** builds made before 00029 have no message. When the Deploys tab lists one, `fillCommitMessages` reads it from the Git server (`CommitByID`), at most 5 per request with a 5-second limit, and stores it on the build. When the server can't be reached, the deploy shows only the SHA.
+- **Active deploy:** its card also shows the full SHA and the whole commit message, clamped to 4 lines with "Show more".
+
 ## Known gaps
 
 - Real Bitbucket and GitHub are untested. Only the stand-in at `deploy/dev/fake-bitbucket.py` was used.

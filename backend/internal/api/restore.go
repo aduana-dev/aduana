@@ -30,6 +30,7 @@ type appSnapshot struct {
 	Domains        json.RawMessage `json:"domains"`
 	Deployments    json.RawMessage `json:"deployments"`
 	Rollouts       json.RawMessage `json:"rollouts"`
+	AutoDeploy     json.RawMessage `json:"autoDeploy"` // Missing from snapshots taken before auto-deploy
 }
 
 // snapshotApp keeps an app's rows before it is deleted, so the deletion can be undone.
@@ -116,6 +117,7 @@ func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request) {
 			{snap.RepoLinks, q.RestoreRepoLinks},
 			{snap.Deployments, q.RestoreDeployments},
 			{snap.Rollouts, q.RestoreRollouts},
+			{orEmpty(snap.AutoDeploy), q.RestoreAutoDeploy},
 		} {
 			if err := step.put(ctx, step.rows); err != nil {
 				return err
@@ -198,4 +200,12 @@ func (s *Server) purgeDeletedApps(ctx context.Context) {
 			slog.Error("deleted apps: purging", "app", row.AppID, "error", err)
 		}
 	}
+}
+
+// orEmpty stands in an empty list for rows a snapshot doesn't have.
+func orEmpty(rows json.RawMessage) json.RawMessage {
+	if len(rows) == 0 {
+		return json.RawMessage("[]")
+	}
+	return rows
 }
