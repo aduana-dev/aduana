@@ -764,6 +764,20 @@ func (q *Queries) ReleaseWaitingBuild(ctx context.Context, arg ReleaseWaitingBui
 	return id, err
 }
 
+const needsFirstBuild = `-- name: NeedsFirstBuild :one
+SELECT (a.deployed_revision IS NULL AND coalesce((SELECT b.status FROM builds b WHERE b.app_id = a.id ORDER BY b.created_at DESC LIMIT 1), 'failed') = 'failed')::boolean AS needs
+FROM apps a WHERE a.id = $1
+`
+
+// A repo app that never ran starts a build when someone deploys it: none was started yet,
+// or the latest one failed, so it will never deploy the app by itself.
+func (q *Queries) NeedsFirstBuild(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, needsFirstBuild, id)
+	var needs bool
+	err := row.Scan(&needs)
+	return needs, err
+}
+
 const repoAppReleased = `-- name: RepoAppReleased :one
 SELECT (a.deployed_revision IS NOT NULL OR EXISTS (SELECT 1 FROM builds b WHERE b.app_id = a.id))::boolean AS released
 FROM apps a WHERE a.id = $1
@@ -1029,4 +1043,57 @@ func (q *Queries) WaitingBuildsDue(ctx context.Context, intervalSeconds int32) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const getAppBuild = `-- name: GetAppBuild :one
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message FROM builds WHERE id = $1 AND app_id = $2
+`
+
+type GetAppBuildParams struct {
+	ID    uuid.UUID `json:"id"`
+	AppID uuid.UUID `json:"appId"`
+}
+
+func (q *Queries) GetAppBuild(ctx context.Context, arg GetAppBuildParams) (Build, error) {
+	row := q.db.QueryRow(ctx, getAppBuild, arg.ID, arg.AppID)
+	var i Build
+	err := row.Scan(
+		&i.ID,
+		&i.AppID,
+		&i.ClusterID,
+		&i.CommitSha,
+		&i.Status,
+		&i.Image,
+		&i.ImageDigest,
+		&i.Log,
+		&i.Message,
+		&i.TriggeredBy,
+		&i.CreatedAt,
+		&i.DispatchedAt,
+		&i.FinishedAt,
+		&i.CiChecks,
+		&i.CiCheckedAt,
+		&i.CommitMessage,
+	)
+	return i, err
+}
+
+const stopAppBuild = `-- name: StopAppBuild :one
+UPDATE builds SET status = 'failed', message = $1, finished_at = now()
+WHERE id = $2 AND app_id = $3 AND status IN ('waiting', 'queued', 'dispatched', 'running')
+RETURNING id
+`
+
+type StopAppBuildParams struct {
+	Message string    `json:"message"`
+	ID      uuid.UUID `json:"id"`
+	AppID   uuid.UUID `json:"appId"`
+}
+
+// Guarded by status, so a build that already finished is left alone.
+func (q *Queries) StopAppBuild(ctx context.Context, arg StopAppBuildParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, stopAppBuild, arg.Message, arg.ID, arg.AppID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }

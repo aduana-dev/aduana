@@ -388,8 +388,9 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
   const phase = app.rollout?.phase
   const rolling = app.deployedRevision !== null && (app.deployStatus === "pending" || app.status?.phase === "progressing"
     || phase === "deploying" || phase === "entering" || phase === "leaving")
-  // A first build animates the card like a rollout: Deploy started it, and the app goes live when it ends.
-  const busy = rolling || (app.deployedRevision === null && buildActive(app))
+  // A build animates the card like a rollout, from waiting for CI until it's built: the app
+  // deploys itself when it ends.
+  const busy = rolling || buildActive(app)
   return (
     <div className={cn(
       "group bg-card text-card-foreground relative w-60 rounded-xl border-2 p-3 shadow-sm transition-[box-shadow,border-color] duration-200",

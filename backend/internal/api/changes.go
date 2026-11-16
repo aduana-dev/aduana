@@ -54,7 +54,6 @@ var settingFields = []settingField{
 	{"ports", "Extra ports", func(s render.AppSpec) any { return portList(s.Ports) }},
 	{"resources", "Resources", func(s render.AppSpec) any { return s.Resources.Summary() }},
 	{"instances", "Instances", func(s render.AppSpec) any { return s.Instances.Summary() }},
-	{"availability", "Availability during maintenance", func(s render.AppSpec) any { return s.Availability.Summary(s.Instances) }},
 	{"deploy", "Deployment strategy", func(s render.AppSpec) any { return s.Deploy.Summary() }},
 	{"health", "Health check", func(s render.AppSpec) any { return s.Health.Summary() }},
 	{"routes", "Routes", func(s render.AppSpec) any { return routeList(s.Routes) }},
@@ -186,7 +185,8 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A repo app whose first build already started deploys itself once built, so it
-	// has nothing left to apply.
+	// has nothing left to apply. One whose first build failed never will: applying it
+	// starts that build again.
 	built, err := s.q.EnvironmentLatestBuilds(ctx, env.ID)
 	if err != nil {
 		s.internal(w, r, err)
@@ -194,7 +194,7 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	building := map[uuid.UUID]bool{}
 	for _, b := range built {
-		building[b.AppID] = true
+		building[b.AppID] = b.Status != buildFailed
 	}
 	out := []appChanges{}
 	for _, a := range apps {
@@ -423,8 +423,6 @@ func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
 		spec.Resources = from.Resources
 	case "instances":
 		spec.Instances = from.Instances
-	case "availability":
-		spec.Availability = from.Availability
 	case "deploy":
 		spec.Deploy = from.Deploy
 	case "health":

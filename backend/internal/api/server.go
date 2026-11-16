@@ -196,6 +196,8 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: appPath + "/auto-deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.setAutoDeploy},
 		{Method: "GET", Path: appPath + "/auto-deploy/check", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.checkAutoDeployNow},
 		{Method: "POST", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.startBuild},
+		{Method: "POST", Path: appPath + "/builds/{buildID}/stop", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.stopBuild},
+		{Method: "POST", Path: appPath + "/builds/{buildID}/restart", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.restartBuild},
 		{Method: "GET", Path: appPath + "/logs", Access: accessPerm, Perm: authz.AppLogs, Project: "projectID", Handler: s.appLogs},
 		{Method: "POST", Path: appPath + "/rollout/promote", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.promoteRollout},
 		{Method: "POST", Path: appPath + "/rollout/abort", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.abortRollout},

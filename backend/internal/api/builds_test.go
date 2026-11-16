@@ -402,6 +402,48 @@ func TestDeployStartsARepoAppsFirstBuild(t *testing.T) {
 	}
 }
 
+// A failed first build never deploys the app, so its edits are still changes to apply, and
+// applying them builds again.
+func TestFailedFirstBuildCanBeAppliedAgain(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	s.deploy(admin)
+	e.tick()
+	p, _ := s.agent.readBuild()
+	s.agent.send(&agentv1.AgentMessage{Message: &agentv1.AgentMessage_BuildUpdate{BuildUpdate: &agentv1.BuildUpdate{
+		BuildId: p.BuildId, Phase: "failed", Log: "boom\n",
+	}}})
+	e.eventually("build failed", func() bool {
+		var status string
+		_ = e.app.QueryRow(context.Background(), "SELECT status FROM builds").Scan(&status)
+		return status == "failed"
+	})
+
+	var changes struct {
+		Apps []appChanges `json:"apps"`
+	}
+	admin.must(200, "GET", s.envPath()+"/changes", nil).json(t, &changes)
+	if len(changes.Apps) != 1 || !changes.Apps[0].New {
+		t.Fatalf("a failed first build left nothing to apply: %+v", changes)
+	}
+	res := s.deploy(admin)
+	if len(res.Building) != 1 || res.Building[0] != "web" {
+		t.Fatalf("result: %+v", res)
+	}
+	var builds int
+	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM builds").Scan(&builds); err != nil {
+		t.Fatal(err)
+	}
+	if builds != 2 {
+		t.Fatalf("builds after applying again: %d", builds)
+	}
+	admin.must(200, "GET", s.envPath()+"/changes", nil).json(t, &changes)
+	if len(changes.Apps) != 0 {
+		t.Fatalf("a building app is still a change to apply: %+v", changes)
+	}
+}
+
 func TestSavingGatewayNamespaceKeepsTheBuildCluster(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()

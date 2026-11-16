@@ -251,7 +251,6 @@ export interface AppSpec {
   health?: HealthSpec
   appSecurity?: AppSecurity
   network?: NetworkSpec
-  availability?: Availability
   deploy?: DeploySpec
 }
 
@@ -323,24 +322,6 @@ export const defaultTargetCpu = 75
 export const defaultTargetMemory = 80
 export const defaultScaleDownDelay = 300
 export const maxInstances = 50
-
-// Availability is how much of the app planned maintenance, such as a node upgrade, may
-// stop at once. It renders to a PodDisruptionBudget.
-export type AvailabilityMode = "none" | "one-at-a-time" | "percent" | "count"
-// An unset mode is the default, which follows the number of instances until someone picks
-// an option: see effectiveAvailability.
-export interface Availability {
-  mode?: AvailabilityMode
-  value?: number // Percent to keep for "percent", instances to keep for "count"
-}
-
-// effectiveAvailability is the option that applies: by default two or more instances are
-// taken down one at a time, and a single instance, with nothing to keep running while it
-// moves, isn't protected.
-export function effectiveAvailability(a: Availability | undefined, instances: Instances): Availability {
-  if (a?.mode) return a
-  return { mode: instances.min >= 2 ? "one-at-a-time" : "none" }
-}
 
 // Resources is what each instance gets: a CPU request with no limit, and guaranteed memory.
 // Values are the Kubernetes quantities in cpuSteps and memorySteps.

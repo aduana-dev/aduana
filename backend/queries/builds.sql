@@ -110,6 +110,12 @@ WHERE app_id = $1;
 SELECT (a.deployed_revision IS NOT NULL OR EXISTS (SELECT 1 FROM builds b WHERE b.app_id = a.id))::boolean AS released
 FROM apps a WHERE a.id = $1;
 
+-- name: NeedsFirstBuild :one
+-- A repo app that never ran starts a build when someone deploys it: none was started yet,
+-- or the latest one failed, so it will never deploy the app by itself.
+SELECT (a.deployed_revision IS NULL AND coalesce((SELECT b.status FROM builds b WHERE b.app_id = a.id ORDER BY b.created_at DESC LIMIT 1), 'failed') = 'failed')::boolean AS needs
+FROM apps a WHERE a.id = $1;
+
 -- name: EnvironmentLatestBuilds :many
 SELECT DISTINCT ON (b.app_id) b.app_id, b.commit_sha, b.status, b.message, b.created_at
 FROM builds b JOIN apps a ON a.id = b.app_id
@@ -156,3 +162,12 @@ RETURNING id, commit_sha;
 -- name: CheckWaitingNow :exec
 UPDATE builds SET ci_checked_at = NULL
 WHERE status = 'waiting' AND app_id IN (SELECT l.app_id FROM repo_links l WHERE l.git_connection_id = $1);
+
+-- name: GetAppBuild :one
+SELECT * FROM builds WHERE id = $1 AND app_id = $2;
+
+-- name: StopAppBuild :one
+-- Guarded by status, so a build that already finished is left alone.
+UPDATE builds SET status = 'failed', message = @message, finished_at = now()
+WHERE id = @id AND app_id = @app_id AND status IN ('waiting', 'queued', 'dispatched', 'running')
+RETURNING id;

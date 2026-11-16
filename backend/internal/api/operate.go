@@ -120,11 +120,11 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 			ready = append(ready, a)
 			continue
 		}
-		released, err := q.RepoAppReleased(ctx, a.ID)
+		needs, err := q.NeedsFirstBuild(ctx, a.ID)
 		if err != nil {
 			return none, out, err
 		}
-		if !released {
+		if needs {
 			unbuilt = append(unbuilt, a)
 		}
 	}
@@ -241,7 +241,8 @@ type deployResult struct {
 	shipped
 }
 
-// newRepoApp tells whether an app waits for its first Deploy to start building.
+// newRepoApp tells whether deploying an app starts its first build: it never ran, and no
+// build was started yet or the last one failed.
 func newRepoApp(ctx context.Context, q *store.Queries, app store.App) (bool, error) {
 	if app.DeployedRevision != nil {
 		return false, nil
@@ -251,8 +252,7 @@ func newRepoApp(ctx context.Context, q *store.Queries, app store.App) (bool, err
 	} else if err != nil {
 		return false, err
 	}
-	released, err := q.RepoAppReleased(ctx, app.ID)
-	return !released, err
+	return q.NeedsFirstBuild(ctx, app.ID)
 }
 
 func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {

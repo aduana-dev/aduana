@@ -147,23 +147,16 @@ func TestValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(*AppSpec){
-		"no image":       func(s *AppSpec) { s.Image = "" },
-		"shell in image": func(s *AppSpec) { s.Image = "nginx; rm" },
-		"bad port":       func(s *AppSpec) { s.Port = 70000 },
-		"min above max":  func(s *AppSpec) { s.Instances = Instances{Min: 5, Max: 2, Autoscale: true, TargetCPU: 75} },
-		"too many":       func(s *AppSpec) { s.Instances = Instances{Min: 1, Max: 51, Autoscale: true, TargetCPU: 75} },
-		"too many fixed": func(s *AppSpec) { s.Instances = Instances{Min: 51, Max: 51} },
-		"autoscale flat": func(s *AppSpec) { s.Instances = Instances{Min: 3, Max: 3, Autoscale: true, TargetCPU: 75} },
-		"cpu target":     func(s *AppSpec) { s.Instances = Instances{Min: 1, Max: 3, Autoscale: true, TargetCPU: 99} },
-		"memory target":  func(s *AppSpec) { s.Instances = Instances{Min: 1, Max: 3, Autoscale: true, TargetMemory: 5} },
-		"scale by none":  func(s *AppSpec) { s.Instances = Instances{Min: 1, Max: 3, Autoscale: true} },
-		"keep all":       func(s *AppSpec) { s.Availability = AvailabilitySpec{Mode: AvailabilityCount, Value: 1} },
-		"keep too many": func(s *AppSpec) {
-			s.Instances = Instances{Min: 3, Max: 3}
-			s.Availability = AvailabilitySpec{Mode: AvailabilityCount, Value: 3}
-		},
-		"keep 100%":       func(s *AppSpec) { s.Availability = AvailabilitySpec{Mode: AvailabilityPercent, Value: 100} },
-		"unknown avail":   func(s *AppSpec) { s.Availability = AvailabilitySpec{Mode: "always"} },
+		"no image":        func(s *AppSpec) { s.Image = "" },
+		"shell in image":  func(s *AppSpec) { s.Image = "nginx; rm" },
+		"bad port":        func(s *AppSpec) { s.Port = 70000 },
+		"min above max":   func(s *AppSpec) { s.Instances = Instances{Min: 5, Max: 2, Autoscale: true, TargetCPU: 75} },
+		"too many":        func(s *AppSpec) { s.Instances = Instances{Min: 1, Max: 51, Autoscale: true, TargetCPU: 75} },
+		"too many fixed":  func(s *AppSpec) { s.Instances = Instances{Min: 51, Max: 51} },
+		"autoscale flat":  func(s *AppSpec) { s.Instances = Instances{Min: 3, Max: 3, Autoscale: true, TargetCPU: 75} },
+		"cpu target":      func(s *AppSpec) { s.Instances = Instances{Min: 1, Max: 3, Autoscale: true, TargetCPU: 99} },
+		"memory target":   func(s *AppSpec) { s.Instances = Instances{Min: 1, Max: 3, Autoscale: true, TargetMemory: 5} },
+		"scale by none":   func(s *AppSpec) { s.Instances = Instances{Min: 1, Max: 3, Autoscale: true} },
 		"unknown cpu":     func(s *AppSpec) { s.Resources.CPU = "750m" },
 		"unknown memory":  func(s *AppSpec) { s.Resources.Memory = "300Mi" },
 		"bad variable":    func(s *AppSpec) { s.Variables = map[string]string{"A-B": "1"} },
@@ -379,20 +372,16 @@ func TestLegacyRangeTurnsAutoscalingOn(t *testing.T) {
 
 func TestAvailabilityBudgets(t *testing.T) {
 	for _, c := range []struct {
-		spec      AvailabilitySpec
-		instances int32
+		instances Instances
 		want      string // "" for no budget
 	}{
-		{AvailabilitySpec{Mode: AvailabilityNone}, 3, ""},
-		{AvailabilitySpec{}, 3, `"maxUnavailable":1`}, // The default protects several instances
-		{AvailabilitySpec{}, 1, ""},                   // and leaves a single one alone
-		{AvailabilitySpec{Mode: AvailabilityOneAtATime}, 3, `"maxUnavailable":1`},
-		{AvailabilitySpec{Mode: AvailabilityPercent, Value: 70}, 3, `"maxUnavailable":"30%"`},
-		{AvailabilitySpec{Mode: AvailabilityCount, Value: 2}, 3, `"minAvailable":2`},
+		{Instances{Min: 1, Max: 1}, ""}, // A single instance has nothing to keep running
+		{Instances{Min: 1, Max: 4, Autoscale: true, TargetCPU: 75}, ""},
+		{Instances{Min: 2, Max: 2}, `"maxUnavailable":1`}, // Several are stopped one at a time
+		{Instances{Min: 3, Max: 6, Autoscale: true, TargetCPU: 75}, `"maxUnavailable":1`},
 	} {
 		a := app(func(a *App) {
-			a.Spec.Instances = Instances{Min: c.instances, Max: c.instances}
-			a.Spec.Availability = c.spec
+			a.Spec.Instances = c.instances
 			a.Spec.Normalize()
 		})
 		p, err := EnvironmentBundle(env, []App{a}, "c1", 1)
@@ -402,12 +391,12 @@ func TestAvailabilityBudgets(t *testing.T) {
 		pdb, ok := decodeAll(t, p.Manifests)["PodDisruptionBudget/checkout"]
 		if c.want == "" {
 			if ok {
-				t.Errorf("%+v with %d: unexpected budget", c.spec, c.instances)
+				t.Errorf("%+v: unexpected budget", c.instances)
 			}
 			continue
 		}
 		if !ok || !strings.Contains(mustJSON(t, pdb["spec"]), c.want) || !strings.Contains(mustJSON(t, pdb["spec"]), `"aduana.io/app":"checkout"`) {
-			t.Errorf("%+v with %d: got %v", c.spec, c.instances, pdb)
+			t.Errorf("%+v: got %v", c.instances, pdb)
 		}
 	}
 }

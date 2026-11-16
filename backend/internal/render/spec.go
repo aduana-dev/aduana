@@ -80,8 +80,6 @@ type AppSpec struct {
 	AppSecurity AppSecurity `json:"appSecurity"`
 	// Network is the network policy settings, changed only with app:network_policies.
 	Network NetworkSpec `json:"network"`
-	// Availability is how many instances planned maintenance may stop at once.
-	Availability AvailabilitySpec `json:"availability"`
 	// Deploy is how a new revision replaces the running one.
 	Deploy DeploySpec `json:"deploy"`
 }
@@ -269,7 +267,6 @@ func (s *AppSpec) Normalize() {
 	s.Health.normalize()
 	s.Security.normalize()
 	s.Network.normalize()
-	s.Availability.normalize()
 	s.Deploy.normalize()
 }
 
@@ -305,9 +302,6 @@ func (s *AppSpec) Validate(domains []string) error {
 		return err
 	}
 	if err := s.Instances.validate(); err != nil {
-		return err
-	}
-	if err := s.Availability.validate(s.Instances); err != nil {
 		return err
 	}
 	if err := s.Deploy.validate(s); err != nil {

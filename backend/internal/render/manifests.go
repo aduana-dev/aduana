@@ -306,7 +306,7 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 			"spec": hpa,
 		})
 	}
-	if pdb := s.Availability.Effective(s.Instances).budget(selector); pdb != nil && !a.Stopped {
+	if pdb := s.Instances.budget(selector); pdb != nil && !a.Stopped {
 		b.add(obj{
 			"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "metadata": meta(a.Name, e.Namespace, labels),
 			"spec": pdb,

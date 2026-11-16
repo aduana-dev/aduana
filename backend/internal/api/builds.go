@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
@@ -563,6 +564,8 @@ func buildCluster(c store.Cluster) uuid.UUID {
 const (
 	buildQueued  = "queued"
 	buildWaiting = "waiting"
+	// buildFailed is where a build ends when it can't produce an image.
+	buildFailed = "failed"
 )
 
 // initialBuildStatus is where a build of a new commit starts: waiting, when the app waits
@@ -840,6 +843,10 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 		if err != nil {
 			return err
 		}
+		// A build someone stopped stays stopped, whatever the agent reports later.
+		if b.Status != "dispatched" && b.Status != "running" {
+			return nil
+		}
 		if err := q.AppendBuildLog(ctx, store.AppendBuildLogParams{Chunk: u.Log, ID: id}); err != nil {
 			return err
 		}
@@ -869,8 +876,12 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 func (s *Server) touchBuild(ctx context.Context, cluster store.Cluster, id uuid.UUID, chunk string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
-		if _, err := q.GetBuild(ctx, store.GetBuildParams{ID: id, ClusterID: cluster.ID}); err != nil {
+		b, err := q.GetBuild(ctx, store.GetBuildParams{ID: id, ClusterID: cluster.ID})
+		if err != nil {
 			return err
+		}
+		if b.Status != "dispatched" && b.Status != "running" {
+			return nil
 		}
 		return q.AppendBuildLog(ctx, store.AppendBuildLogParams{Chunk: chunk, ID: id})
 	})
@@ -979,6 +990,87 @@ func (s *Server) startBuild(w http.ResponseWriter, r *http.Request) {
 		}
 		ev.Changes = changes
 		_, err = s.queueBuild(ctx, q, app.ID, gitprovider.Commit{ID: *link.LastSeenCommit}, buildQueued, &by)
+		return err
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// stopBuild ends a build that hasn't finished. The agent isn't told, so its pod may run on,
+// but anything it reports afterwards is ignored and never deploys.
+func (s *Server) stopBuild(w http.ResponseWriter, r *http.Request) {
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "buildID"))
+	if err != nil {
+		s.fail(w, r, badRequest("invalid build id"))
+		return
+	}
+	ctx := r.Context()
+	ev := audit.Event{Action: "build.stop", TargetType: "build", TargetID: id.String()}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		return stopOpenBuild(ctx, q, app.ID, id, ev)
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func stopOpenBuild(ctx context.Context, q *store.Queries, appID, id uuid.UUID, ev *audit.Event) error {
+	b, err := q.GetAppBuild(ctx, store.GetAppBuildParams{ID: id, AppID: appID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &apiError{http.StatusNotFound, "not_found", "build not found"}
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := q.StopAppBuild(ctx, store.StopAppBuildParams{ID: id, AppID: appID, Message: "Stopped by a person."}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return conflict("this build already finished")
+		}
+		return err
+	}
+	ev.Changes = map[string]any{"commit": b.CommitSha}
+	return nil
+}
+
+// restartBuild builds the same commit again, stopping the old build first if it's still open.
+// It doesn't wait for CI, since the person chose to build it.
+func (s *Server) restartBuild(w http.ResponseWriter, r *http.Request) {
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "buildID"))
+	if err != nil {
+		s.fail(w, r, badRequest("invalid build id"))
+		return
+	}
+	ctx := r.Context()
+	by := sessionFrom(ctx).UserID
+	ev := audit.Event{Action: "build.restart", TargetType: "build", TargetID: id.String()}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		b, err := q.GetAppBuild(ctx, store.GetAppBuildParams{ID: id, AppID: app.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return &apiError{http.StatusNotFound, "not_found", "build not found"}
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := q.StopAppBuild(ctx, store.StopAppBuildParams{ID: id, AppID: app.ID, Message: "Stopped to restart it."}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		ev.Changes = map[string]any{"commit": b.CommitSha}
+		_, err = s.queueBuild(ctx, q, app.ID, gitprovider.Commit{ID: b.CommitSha, Message: b.CommitMessage}, buildQueued, &by)
 		return err
 	})
 	if err != nil {

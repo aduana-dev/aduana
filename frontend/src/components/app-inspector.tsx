@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, LoaderCircle, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, ScrollText, Search, Server, Shield, ShieldCheck, Trash2, TriangleAlert, X } from "lucide-react"
+import { ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, LoaderCircle, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldCheck, Square, Trash2, TriangleAlert, X } from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
@@ -453,7 +453,7 @@ function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy
     },
     {
       id: "availability", title: "Availability", icon: ShieldCheck,
-      keywords: "instances replicas scale scaling autoscale autoscaling hpa cpu memory usage maintenance disruption budget pdb drain upgrade",
+      keywords: "instances replicas scale scaling autoscale autoscaling hpa cpu memory usage",
       content: availability,
     },
     {
@@ -1624,9 +1624,15 @@ function CIChecks({ checks }: { checks: CICheck[] }) {
   )
 }
 
-function BuildRow({ b, defaultOpen }: { b: Build; defaultOpen: boolean }) {
+const isOpenBuild = (b: Build) => b.status === "waiting" || b.status === "queued" || b.status === "dispatched" || b.status === "running"
+
+function BuildRow({ b, defaultOpen, canBuild, onStop, onRestart }: { b: Build; defaultOpen: boolean; canBuild: boolean; onStop: () => void; onRestart: () => void }) {
   const [open, setOpen] = useState(defaultOpen)
   const [tone, label] = buildTone(b)
+  const menu = !canBuild ? [] : [
+    ...(isOpenBuild(b) ? [{ label: "Stop build", icon: <Square />, onSelect: onStop }] : []),
+    { label: "Restart build", icon: <RotateCw />, onSelect: onRestart },
+  ]
   return (
     <Row status={<StatusBadge tone={tone}>{label}</StatusBadge>}
       who={<Who email={b.triggeredByEmail} icon={<GitCommitHorizontal />} />}
@@ -1635,11 +1641,14 @@ function BuildRow({ b, defaultOpen }: { b: Build; defaultOpen: boolean }) {
         {commitSubject(b.commitMessage) && <span className="truncate">{commitSubject(b.commitMessage)}</span>}
       </span>}
       meta={<>{timeAgo(b.createdAt)}{b.triggeredByEmail ? ` by ${b.triggeredByEmail}` : " on a new commit"}</>}
-      actions={b.log ? (
-        <Button variant="ghost" size="sm" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-          {open ? "Hide log" : "View log"}<ChevronDown className={cn("transition-transform", open && "rotate-180")} />
-        </Button>
-      ) : undefined}>
+      actions={<>
+        {b.log && (
+          <Button variant="ghost" size="sm" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+            {open ? "Hide log" : "View log"}<ChevronDown className={cn("transition-transform", open && "rotate-180")} />
+          </Button>
+        )}
+        <DeployMenu items={menu} />
+      </>}>
       {b.message && <p className={cn("border-t px-4 py-3 text-xs leading-relaxed break-words", b.status === "waiting" || b.status === "skipped" ? "text-muted-foreground" : "text-destructive")}>{b.message}</p>}
       {(b.status === "waiting" || b.status === "skipped") && !!b.ciChecks?.length && <CIChecks checks={b.ciChecks} />}
       {open && b.log && (
@@ -1667,6 +1676,16 @@ function BuildsTab({ base, canBuild, deployed }: { base: string; canBuild: boole
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["builds", base] }),
     onError: (e) => toast.error(e.message),
   })
+  const stop = useMutation({
+    mutationFn: (id: string) => api.post(`${base}/builds/${id}/stop`),
+    onSuccess: () => { toast.success("Build stopped."); void queryClient.invalidateQueries({ queryKey: ["builds", base] }) },
+    onError: (e) => toast.error(e.message),
+  })
+  const restart = useMutation({
+    mutationFn: (id: string) => api.post(`${base}/builds/${id}/restart`),
+    onSuccess: () => { toast.success("Build restarted."); void queryClient.invalidateQueries({ queryKey: ["builds", base] }) },
+    onError: (e) => toast.error(e.message),
+  })
   const repo = builds.data?.repo
   const released = deployed || (builds.data?.builds.length ?? 0) > 0
   return (
@@ -1683,7 +1702,7 @@ function BuildsTab({ base, canBuild, deployed }: { base: string; canBuild: boole
         <div className="text-muted-foreground rounded-lg border border-dashed px-6 py-10 text-center text-sm">Deploy this app to start its first build. It goes live once the build succeeds.</div>
       )}
       <div className="grid gap-3">
-        {builds.data?.builds.map((b, i) => <BuildRow key={b.id} b={b} defaultOpen={i === 0} />)}
+        {builds.data?.builds.map((b, i) => <BuildRow key={b.id} b={b} defaultOpen={i === 0} canBuild={canBuild} onStop={() => stop.mutate(b.id)} onRestart={() => restart.mutate(b.id)} />)}
       </div>
     </div>
   )
@@ -1697,19 +1716,12 @@ function healthKey(h: HealthSpec | undefined) {
   return [h.type, h.path || "", h.port || 0, h.command ?? [], h.initialDelaySeconds ?? null, h.periodSeconds ?? null, h.timeoutSeconds ?? null, h.failureThreshold ?? null]
 }
 
-// scaleKey and availabilityKey fill in what the server would, so a toggle compares equal
-// to the spec that comes back.
+// scaleKey fills in what the server would, so a toggle compares equal to the spec that
+// comes back.
 function scaleKey(i: AppSpec["instances"]) {
   return i.autoscale
     ? [i.min, i.max, true, i.targetCpu || (i.targetMemory ? 0 : defaultTargetCpu), i.targetMemory || 0, i.scaleDownDelaySeconds ?? defaultScaleDownDelay]
     : [i.min, i.min, false]
-}
-
-function availabilityKey(a: AppSpec["availability"]) {
-  const mode = a?.mode || "default"
-  if (mode === "percent") return [mode, a?.value || 50]
-  if (mode === "count") return [mode, a?.value || 1]
-  return [mode]
 }
 
 // deployKey fills in the strategy's defaults and leaves out the parts of other strategies.
@@ -1727,7 +1739,7 @@ function deployKey(d: AppSpec["deploy"]) {
 
 function specKey(s: AppSpec) {
   return JSON.stringify({ ...s, image: s.image.trim(), command: s.command?.length ? s.command : undefined, health: healthKey(s.health),
-    instances: scaleKey(s.instances), availability: availabilityKey(s.availability), deploy: deployKey(s.deploy), variables: null })
+    instances: scaleKey(s.instances), deploy: deployKey(s.deploy), variables: null })
 }
 
 // specProblem catches values that are only half typed, so they aren't sent to the server.
@@ -1745,9 +1757,6 @@ function specProblem(s: AppSpec): string | null {
     return `instances must be between 1 and ${maxInstances}, with the minimum no higher than the maximum`
   if (autoscale && max === min) return "set a maximum above the minimum, or turn automatic scaling off"
   if (autoscale && !s.instances.targetCpu && !s.instances.targetMemory) return "choose CPU, memory, or both to scale by"
-  const a = s.availability
-  if (a?.mode === "count" && (!Number.isInteger(a.value) || (a.value ?? 0) < 1 || (a.value ?? 0) >= min))
-    return min < 2 ? "keeping a minimum running needs at least 2 instances" : `keep at most ${min - 1} instances running, so maintenance can still move one`
   const d = s.deploy
   if (!d?.strategy || d.strategy === "rolling") {
     const amount = /^(\d{1,3}%|\d{1,4})$/
