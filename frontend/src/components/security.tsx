@@ -1,0 +1,232 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { toast } from "@yusufceng1z/ding-react"
+import { ChevronDown, ExternalLink, LoaderCircle, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion, ShieldX } from "lucide-react"
+import { useMemo, useState, type ReactNode } from "react"
+
+import { Button } from "@/components/ui/button"
+import { Switch } from "@/components/ui/switch"
+import { api, severities, type Build, type Finding, type ScanSummary, type Severity } from "@/lib/api"
+import { cn, timeAgo } from "@/lib/utils"
+
+const severityStyle: Record<Severity, string> = {
+  critical: "border-red-600/30 bg-red-600/10 text-red-700 dark:text-red-400",
+  high: "border-orange-500/30 bg-orange-500/10 text-orange-700 dark:text-orange-400",
+  medium: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+  low: "border-slate-500/30 bg-slate-500/10 text-slate-700 dark:text-slate-300",
+  unknown: "text-muted-foreground",
+}
+
+const severityIcon: Record<Severity, string> = {
+  critical: "text-red-600 dark:text-red-400",
+  high: "text-orange-600 dark:text-orange-400",
+  medium: "text-amber-600 dark:text-amber-400",
+  low: "text-muted-foreground",
+  unknown: "text-muted-foreground",
+}
+
+function SeverityPill({ severity, children }: { severity: Severity; children: ReactNode }) {
+  return <span className={cn("inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium whitespace-nowrap", severityStyle[severity])}>{children}</span>
+}
+
+const checking = (s: ScanSummary) => s.status === "queued" || s.status === "scanning" || s.status === "pending" || s.status === "matching"
+// A re-check keeps the findings it's about to replace, so they stay visible meanwhile.
+const hasResult = (s: ScanSummary) => s.status === "succeeded" || ((s.status === "pending" || s.status === "matching") && !!s.finishedAt)
+
+const total = (s: ScanSummary) => severities.reduce((n, sev) => n + (s.counts[sev] ?? 0), 0)
+const worst = (s: ScanSummary): Severity => severities.find((sev) => s.counts[sev] > 0) ?? "unknown"
+const breakdown = (s: ScanSummary) => severities.filter((sev) => s.counts[sev] > 0).map((sev) => `${s.counts[sev]} ${sev}`).join(", ")
+
+// SecurityFlag marks an app card whose deployed image has known critical, high or medium
+// vulnerabilities. Low ones alone don't flag a card, so the canvas stays quiet.
+// compact leaves the severity's name out, for tight spots such as canvas cards: the colour
+// says it, and hovering shows the full breakdown.
+export function SecurityFlag({ scan, compact, className }: { scan: ScanSummary; compact?: boolean; className?: string }) {
+  if (!hasResult(scan)) return null
+  const sev = worst(scan)
+  if (!["critical", "high", "medium"].includes(sev)) return null
+  const label = `Known vulnerabilities in the deployed image: ${breakdown(scan)}`
+  return (
+    <span className={cn("flex shrink-0 items-center gap-1 rounded border px-1.5 py-px text-[10px] font-medium", severityStyle[sev], className)}
+      title={label} aria-label={label}>
+      <ShieldAlert className="size-3" />{scan.counts[sev]}{!compact && ` ${sev}`}
+    </span>
+  )
+}
+
+// ScanLine sums up a scan in one row, for a build or for an app's deployed image.
+function ScanLine({ scan, action }: { scan: ScanSummary; action?: ReactNode }) {
+  if (checking(scan) && !hasResult(scan)) {
+    return (
+      <p className="text-muted-foreground flex items-center gap-2 text-xs">
+        <LoaderCircle className="size-3.5 shrink-0 animate-spin" />Checking the image for known vulnerabilities…
+      </p>
+    )
+  }
+  if (scan.status === "failed") {
+    return (
+      <p className="text-muted-foreground flex items-start gap-2 text-xs leading-relaxed break-words">
+        <ShieldX className="mt-px size-3.5 shrink-0" />
+        <span>The image couldn't be scanned. {scan.message}</span>
+      </p>
+    )
+  }
+  const count = total(scan)
+  if (count === 0) {
+    return (
+      <p className="flex items-center gap-2 text-xs">
+        <ShieldCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />No known vulnerabilities in this image.
+      </p>
+    )
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <ShieldAlert className={cn("size-3.5 shrink-0", severityIcon[worst(scan)])} />
+      <span className="font-medium">{count} known {count === 1 ? "vulnerability" : "vulnerabilities"}</span>
+      {severities.filter((s) => scan.counts[s] > 0).map((s) => <SeverityPill key={s} severity={s}>{scan.counts[s]} {s}</SeverityPill>)}
+      <span className="text-muted-foreground">{scan.fixable === count ? "All have a fix." : scan.fixable === 0 ? "None has a fix yet." : `${scan.fixable} have a fix.`}</span>
+      {action}
+    </div>
+  )
+}
+
+// BuildScan shows what the scan of a build's image found, and lists the vulnerabilities
+// on request.
+export function BuildScan({ base, build }: { base: string; build: Build }) {
+  const [open, setOpen] = useState(false)
+  const scan = build.scan
+  if (!scan) return null
+  const listable = hasResult(scan) && total(scan) > 0
+  return (
+    <div className="border-t">
+      <div className="px-4 py-2.5">
+        <ScanLine scan={scan} action={listable && (
+          <Button variant="ghost" size="sm" className="ml-auto h-7" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+            {open ? "Hide" : "View"}<ChevronDown className={cn("transition-transform", open && "rotate-180")} />
+          </Button>
+        )} />
+      </div>
+      {open && <BuildFindings base={base} buildId={build.id} />}
+    </div>
+  )
+}
+
+function BuildFindings({ base, buildId }: { base: string; buildId: string }) {
+  const findings = useQuery({
+    queryKey: ["findings", base, buildId],
+    queryFn: () => api.get<{ findings: Finding[] }>(`${base}/builds/${buildId}/findings`),
+  })
+  if (findings.isPending) return <p className="text-muted-foreground border-t px-4 py-3 text-xs">Loading…</p>
+  if (findings.isError) return <p className="text-destructive border-t px-4 py-3 text-xs">{findings.error.message}</p>
+  return <FindingList findings={findings.data.findings} className="max-h-96 overflow-y-auto border-t" />
+}
+
+function FindingList({ findings, className }: { findings: Finding[]; className?: string }) {
+  return (
+    <ul className={cn("divide-y text-xs", className)}>
+      {findings.map((f) => (
+        <li key={`${f.ruleId}-${f.package}-${f.installed}`} className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 gap-y-0.5 px-4 py-2.5">
+          <div className="row-span-3 pt-px"><SeverityPill severity={f.severity}>{f.severity}</SeverityPill></div>
+          <div className="flex min-w-0 items-baseline gap-2">
+            <span className="shrink-0 font-mono font-medium">{f.package}</span>
+            <span className="text-muted-foreground truncate font-mono">
+              {f.installed}{f.fixed ? <> → <span className="text-foreground">{f.fixed}</span></> : " · no fix yet"}
+            </span>
+          </div>
+          <div className="text-muted-foreground flex min-w-0 items-baseline gap-2">
+            {f.url ? (
+              <a href={f.url} target="_blank" rel="noreferrer noopener" className="text-foreground shrink-0 hover:underline">{f.ruleId}<ExternalLink className="ml-0.5 inline size-3 opacity-60" /></a>
+            ) : <span className="text-foreground shrink-0">{f.ruleId}</span>}
+            {f.title && <span className="truncate" title={f.title}>{f.title}</span>}
+          </div>
+          {f.location && <div className="text-muted-foreground truncate font-mono text-[11px]" title={f.location}>{f.location}</div>}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+// SecurityTab lists the known vulnerabilities in the image an app has deployed.
+export function SecurityTab({ base, fromRepo, canScan }: { base: string; fromRepo: boolean; canScan: boolean }) {
+  const queryClient = useQueryClient()
+  const scanNow = useMutation({
+    mutationFn: () => api.post(`${base}/security/scan`),
+    onSuccess: () => {
+      toast.success("Scan started.")
+      void queryClient.invalidateQueries({ queryKey: ["security", base] })
+    },
+    onError: (e) => toast.error(e.message),
+  })
+  const security = useQuery({
+    queryKey: ["security", base],
+    queryFn: () => api.get<{ scan: ScanSummary | null; findings: Finding[] }>(`${base}/security`),
+    refetchInterval: (q) => (q.state.data?.scan && checking(q.state.data.scan) ? 3000 : 30000),
+  })
+  const [shown, setShown] = useState<Set<Severity>>(new Set(severities))
+  const [fixableOnly, setFixableOnly] = useState(false)
+  const findings = security.data?.findings
+  const visible = useMemo(() => (findings ?? []).filter((f) => shown.has(f.severity) && (!fixableOnly || f.fixed)), [findings, shown, fixableOnly])
+
+  if (security.isPending) return <p className="text-muted-foreground text-sm">Loading…</p>
+  if (security.isError) return <p className="text-destructive text-sm">{security.error.message}</p>
+  const scan = security.data.scan
+  const busy = scanNow.isPending || (!!scan && checking(scan))
+  const scanButton = canScan && (
+    <Button variant="outline" size="sm" disabled={busy} onClick={() => scanNow.mutate()}
+      title="Check the deployed image against today's vulnerability database">
+      <RefreshCw className={cn(busy && "animate-spin")} />Scan now
+    </Button>
+  )
+  if (!scan) {
+    return (
+      <div className="text-muted-foreground flex flex-col items-center gap-2 rounded-lg border border-dashed px-6 py-10 text-center text-sm">
+        <ShieldQuestion className="size-5" />
+        <p>The image this app runs hasn't been scanned yet.</p>
+        <p className="max-w-sm text-xs">
+          {fromRepo
+            ? "Images built from a repo are scanned after each successful build. Older ones are scanned on the app's cluster within a minute of being deployed, once its agent is at 0.5.0 or later."
+            : "Deployed images are scanned on the app's cluster within a minute, once its agent is at 0.5.0 or later. An image shows here after its first deploy, when it's pinned to a digest."}
+        </p>
+        {scanButton && <div className="mt-2">{scanButton}</div>}
+      </div>
+    )
+  }
+  const toggle = (s: Severity) => setShown((prev) => {
+    const next = new Set(prev)
+    if (next.has(s)) next.delete(s)
+    else next.add(s)
+    return next
+  })
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-4">
+      <div className="bg-card flex items-start gap-4 rounded-lg border px-4 py-3">
+        <div className="grid min-w-0 flex-1 gap-2">
+          <ScanLine scan={scan} />
+          <p className="text-muted-foreground truncate font-mono text-[11px]" title={scan.digest}>
+            Deployed image {scan.digest?.slice(0, 19)}{scan.finishedAt && <> · checked {timeAgo(scan.finishedAt)}</>}
+          </p>
+        </div>
+        {scanButton}
+      </div>
+      {!!findings?.length && (
+        <>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {severities.filter((s) => scan.counts[s] > 0).map((s) => (
+              <button key={s} type="button" onClick={() => toggle(s)} aria-pressed={shown.has(s)}
+                className={cn("transition-opacity", !shown.has(s) && "opacity-40")}>
+                <SeverityPill severity={s}>{scan.counts[s]} {s}</SeverityPill>
+              </button>
+            ))}
+            <label className="text-muted-foreground ml-auto flex items-center gap-2">
+              Only with a fix<Switch checked={fixableOnly} onCheckedChange={setFixableOnly} />
+            </label>
+          </div>
+          <div className="bg-card overflow-hidden rounded-lg border">
+            {visible.length === 0
+              ? <p className="text-muted-foreground px-4 py-6 text-center text-xs">No vulnerabilities match these filters.</p>
+              : <FindingList findings={visible} />}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}

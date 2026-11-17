@@ -247,6 +247,21 @@ type Environment struct {
 	DefaultEgressApplied []uuid.UUID `json:"defaultEgressApplied"`
 }
 
+type Finding struct {
+	Subject    string     `json:"subject"`
+	Kind       string     `json:"kind"`
+	RuleID     string     `json:"ruleId"`
+	Package    string     `json:"package"`
+	Installed  string     `json:"installed"`
+	Fixed      string     `json:"fixed"`
+	Severity   string     `json:"severity"`
+	Title      string     `json:"title"`
+	Location   string     `json:"location"`
+	Url        string     `json:"url"`
+	FirstSeen  time.Time  `json:"firstSeen"`
+	ResolvedAt *time.Time `json:"resolvedAt"`
+}
+
 type GitConnection struct {
 	ID            uuid.UUID  `json:"id"`
 	Name          string     `json:"name"`
@@ -357,6 +372,30 @@ type RepoLink struct {
 	LastSeenCommit  *string    `json:"lastSeenCommit"`
 	LastPolledAt    *time.Time `json:"lastPolledAt"`
 	WaitForCi       bool       `json:"waitForCi"`
+}
+
+type Sbom struct {
+	Digest       string     `json:"digest"`
+	ScanID       *uuid.UUID `json:"scanId"`
+	Sbom         []byte     `json:"sbom"`
+	PackageCount int32      `json:"packageCount"`
+	CreatedAt    time.Time  `json:"createdAt"`
+}
+
+type Scan struct {
+	ID           uuid.UUID  `json:"id"`
+	Kind         string     `json:"kind"`
+	Subject      string     `json:"subject"`
+	BuildID      *uuid.UUID `json:"buildId"`
+	ClusterID    *uuid.UUID `json:"clusterId"`
+	Status       string     `json:"status"`
+	Message      string     `json:"message"`
+	TrivyVersion string     `json:"trivyVersion"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	ClaimedAt    *time.Time `json:"claimedAt"`
+	FinishedAt   *time.Time `json:"finishedAt"`
+	Image        string     `json:"image"`
+	DispatchedAt *time.Time `json:"dispatchedAt"`
 }
 
 type Secret struct {

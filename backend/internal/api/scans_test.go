@@ -1,0 +1,543 @@
+package api
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/nacl/box"
+	"google.golang.org/protobuf/proto"
+
+	"aduana/backend/internal/config"
+	"aduana/backend/internal/render"
+	agentv1 "aduana/proto/agent/v1"
+)
+
+func withScanning(c *config.Config) {
+	c.Scan = config.Scan{Enabled: true, TrivyImage: "aquasec/trivy:test", TrivyPath: "trivy", CacheDir: "/tmp/trivy-test",
+		StorageRequest: "2Gi", StorageLimit: "10Gi"}
+}
+
+func gzipped(t *testing.T, s string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := gzip.NewWriter(&b)
+	_, _ = w.Write([]byte(s))
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+const testSBOM = `{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"name":"lodash"},{"name":"libcrypto3"}]}`
+
+const testReport = `{"Results":[{"Target":"Node.js","Vulnerabilities":[
+  {"VulnerabilityID":"CVE-2021-23337","PkgName":"lodash","InstalledVersion":"4.17.15","FixedVersion":"4.17.21","Severity":"CRITICAL","Title":"Command injection","PrimaryURL":"https://avd.aquasec.com/nvd/cve-2021-23337"},
+  {"VulnerabilityID":"CVE-2020-28500","PkgName":"lodash","InstalledVersion":"4.17.15","FixedVersion":"4.17.21","Severity":"MEDIUM"}]},
+ {"Target":"alpine 3.20","Vulnerabilities":[
+  {"VulnerabilityID":"CVE-2024-9143","PkgName":"libcrypto3","InstalledVersion":"3.3.2-r0","Severity":"LOW"}]}]}`
+
+func (a *fakeAgent) reportScan(r *agentv1.ScanResult) {
+	a.send(&agentv1.AgentMessage{Message: &agentv1.AgentMessage_ScanResult{ScanResult: r}})
+}
+
+type buildsView struct {
+	Builds []struct {
+		ID   string `json:"id"`
+		Scan *struct {
+			Status  string           `json:"status"`
+			Message string           `json:"message"`
+			Counts  map[string]int64 `json:"counts"`
+			Fixable int64            `json:"fixable"`
+		} `json:"scan"`
+	} `json:"builds"`
+}
+
+// builtAndScanned runs a build to success and returns its ID.
+func builtAndScanned(t *testing.T, e *env, admin *client) (*buildSetup, string) {
+	t.Helper()
+	s := e.setupBuilds(admin)
+	s.deploy(admin)
+	e.tick()
+	p, _ := s.agent.readBuild()
+	if p.TrivyImage != "aquasec/trivy:test" || p.ScanStorageRequest != "2Gi" || p.ScanStorageLimit != "10Gi" {
+		t.Fatalf("scan settings missing from the build: %+v", p)
+	}
+	s.agent.finishBuild(p.BuildId, "sha256:"+strings.Repeat("c", 64))
+	e.waitFor("the build to finish", "SELECT count(*) FROM builds WHERE status = 'succeeded'")
+	return s, p.BuildId
+}
+
+func (e *env) waitFor(what, query string) {
+	e.t.Helper()
+	for range 50 {
+		var n int
+		if err := e.app.QueryRow(context.Background(), query).Scan(&n); err != nil {
+			e.t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	e.t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestBuiltImagesAreScanned(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	s, buildID := builtAndScanned(t, e, admin)
+
+	var calls []string
+	e.srv.runTrivy = func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		if args[0] == "version" {
+			return []byte(`{"Version":"0.58.1"}`), nil
+		}
+		return []byte(testReport), nil
+	}
+
+	s.agent.reportScan(&agentv1.ScanResult{ScanId: buildID, Kind: "image", Phase: "succeeded", Report: gzipped(t, testSBOM)})
+	e.waitFor("the scan", "SELECT count(*) FROM scans WHERE status = 'pending'")
+	e.srv.matchScans(context.Background())
+
+	if len(calls) == 0 || !strings.HasPrefix(calls[0], "sbom ") || !strings.Contains(calls[0], "--cache-dir /tmp/trivy-test") {
+		t.Fatalf("trivy calls: %v", calls)
+	}
+	var view buildsView
+	admin.must(200, "GET", s.appPath+"/builds", nil).json(t, &view)
+	sc := view.Builds[0].Scan
+	if sc == nil || sc.Status != "succeeded" || sc.Counts["critical"] != 1 || sc.Counts["medium"] != 1 || sc.Counts["low"] != 1 || sc.Fixable != 2 {
+		t.Fatalf("scan summary: %+v", sc)
+	}
+	var findings struct {
+		Findings []struct {
+			RuleID   string `json:"ruleId"`
+			Package  string `json:"package"`
+			Fixed    string `json:"fixed"`
+			Severity string `json:"severity"`
+			URL      string `json:"url"`
+		} `json:"findings"`
+	}
+	admin.must(200, "GET", s.appPath+"/builds/"+buildID+"/findings", nil).json(t, &findings)
+	if len(findings.Findings) != 3 || findings.Findings[0].RuleID != "CVE-2021-23337" || findings.Findings[0].Fixed != "4.17.21" {
+		t.Fatalf("findings: %+v", findings.Findings)
+	}
+	// The app's deployed image is the build's, so the app carries the same findings.
+	var envApps struct {
+		Security map[string]struct {
+			Status string           `json:"status"`
+			Digest string           `json:"digest"`
+			Counts map[string]int64 `json:"counts"`
+		} `json:"security"`
+	}
+	admin.must(200, "GET", s.envPath()+"/apps", nil).json(t, &envApps)
+	if sec := envApps.Security[s.app.String()]; sec.Status != "succeeded" || sec.Counts["critical"] != 1 || sec.Digest != "sha256:"+strings.Repeat("c", 64) {
+		t.Fatalf("app security: %+v", envApps.Security)
+	}
+	var appSec struct {
+		Scan     *struct{ Status string } `json:"scan"`
+		Findings []struct {
+			RuleID string `json:"ruleId"`
+		} `json:"findings"`
+	}
+	admin.must(200, "GET", s.appPath+"/security", nil).json(t, &appSec)
+	if appSec.Scan == nil || len(appSec.Findings) != 3 {
+		t.Fatalf("app security tab: %+v", appSec)
+	}
+
+	var version string
+	if err := e.app.QueryRow(context.Background(), "SELECT trivy_version FROM scans").Scan(&version); err != nil || version != "0.58.1" {
+		t.Fatalf("version %q, %v", version, err)
+	}
+
+	// A fixed CVE is resolved when the SBOM is matched again.
+	e.srv.runTrivy = func(_ context.Context, args ...string) ([]byte, error) {
+		return []byte(strings.Replace(testReport, `"CVE-2020-28500"`, `""`, 1)), nil
+	}
+	if _, err := e.app.Exec(context.Background(), "UPDATE scans SET status = 'pending'"); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.matchScans(context.Background())
+	admin.must(200, "GET", s.appPath+"/builds", nil).json(t, &view)
+	if c := view.Builds[0].Scan.Counts; c["medium"] != 0 || c["critical"] != 1 {
+		t.Fatalf("after a re-match: %v", c)
+	}
+
+	// The agent can't report the same build twice.
+	s.agent.reportScan(&agentv1.ScanResult{ScanId: buildID, Kind: "image", Phase: "failed", Message: "late"})
+	time.Sleep(200 * time.Millisecond)
+	var scans int
+	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM scans").Scan(&scans); err != nil || scans != 1 {
+		t.Fatalf("scans: %d %v", scans, err)
+	}
+}
+
+func TestFailedScansSayWhy(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	s, buildID := builtAndScanned(t, e, admin)
+
+	s.agent.reportScan(&agentv1.ScanResult{ScanId: buildID, Kind: "image", Phase: "failed", Message: "The scanner couldn't read the image: UNAUTHORIZED"})
+	e.waitFor("the scan", "SELECT count(*) FROM scans")
+	var view buildsView
+	admin.must(200, "GET", s.appPath+"/builds", nil).json(t, &view)
+	if sc := view.Builds[0].Scan; sc == nil || sc.Status != "failed" || !strings.Contains(sc.Message, "UNAUTHORIZED") {
+		t.Fatalf("scan: %+v", sc)
+	}
+}
+
+func TestMatchingFailuresAreReported(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	s, buildID := builtAndScanned(t, e, admin)
+	e.srv.runTrivy = func(context.Context, ...string) ([]byte, error) {
+		return nil, errors.New("Matching against the vulnerability database failed: no network")
+	}
+	s.agent.reportScan(&agentv1.ScanResult{ScanId: buildID, Kind: "image", Phase: "succeeded", Report: gzipped(t, testSBOM)})
+	e.waitFor("the scan", "SELECT count(*) FROM scans")
+	e.srv.matchScans(context.Background())
+	var view buildsView
+	admin.must(200, "GET", s.appPath+"/builds", nil).json(t, &view)
+	if sc := view.Builds[0].Scan; sc == nil || sc.Status != "failed" || !strings.Contains(sc.Message, "no network") {
+		t.Fatalf("scan: %+v", sc)
+	}
+}
+
+func TestANewerScannerIsExplained(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	s, buildID := builtAndScanned(t, e, admin)
+	e.srv.runTrivy = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "version" {
+			return []byte(`{"Version":"0.58.1"}`), nil
+		}
+		return nil, errors.New("Matching against the vulnerability database failed: FATAL CycloneDX decode error: invalid specification version")
+	}
+	s.agent.reportScan(&agentv1.ScanResult{ScanId: buildID, Kind: "image", Phase: "succeeded", Report: gzipped(t, testSBOM)})
+	e.waitFor("the scan", "SELECT count(*) FROM scans")
+	e.srv.matchScans(context.Background())
+	var view buildsView
+	admin.must(200, "GET", s.appPath+"/builds", nil).json(t, &view)
+	if sc := view.Builds[0].Scan; sc == nil || !strings.Contains(sc.Message, "(0.58.1)") || !strings.Contains(sc.Message, "aquasec/trivy:test") {
+		t.Fatalf("scan: %+v", sc)
+	}
+}
+
+func TestReportsThatArentSBOMsAreRefused(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	s, buildID := builtAndScanned(t, e, admin)
+	s.agent.reportScan(&agentv1.ScanResult{ScanId: buildID, Kind: "image", Phase: "succeeded", Report: gzipped(t, `{"spdxVersion":"SPDX-2.3"}`)})
+	e.waitFor("the scan", "SELECT count(*) FROM scans WHERE status = 'failed'")
+	var sboms int
+	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM sboms").Scan(&sboms); err != nil || sboms != 0 {
+		t.Fatalf("stored %d SBOMs (%v)", sboms, err)
+	}
+}
+
+func TestOneClusterCannotReportAnothersScan(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	_, buildID := builtAndScanned(t, e, admin)
+
+	var other struct {
+		InstallManifest string `json:"installManifest"`
+	}
+	admin.must(201, "POST", "/clusters", createClusterRequest{Name: "o", BaseDomain: "o.test", GatewayClass: "g", ClusterIssuer: "i"}).json(t, &other)
+	evil := e.newAgentKeys()
+	evil.enroll(e.client(), tokenFrom(t, other.InstallManifest))
+	if err := evil.connect(); err != nil {
+		t.Fatal(err)
+	}
+	evil.reportScan(&agentv1.ScanResult{ScanId: buildID, Kind: "image", Phase: "succeeded", Report: gzipped(t, testSBOM)})
+	time.Sleep(300 * time.Millisecond)
+	var scans int
+	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM scans").Scan(&scans); err != nil || scans != 0 {
+		t.Fatalf("another cluster stored a scan: %d %v", scans, err)
+	}
+}
+
+func TestAppsWithoutAScanHaveNoSecurity(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	s, _ := builtAndScanned(t, e, admin)
+	var appSec struct {
+		Scan     *struct{} `json:"scan"`
+		Findings []any     `json:"findings"`
+	}
+	admin.must(200, "GET", s.appPath+"/security", nil).json(t, &appSec)
+	if appSec.Scan != nil || appSec.Findings == nil || len(appSec.Findings) != 0 {
+		t.Fatalf("unscanned app: %+v", appSec)
+	}
+}
+
+func TestBuildsCarryNoScannerWhenScanningIsOff(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	s.deploy(admin)
+	e.tick()
+	if p, _ := s.agent.readBuild(); p.TrivyImage != "" {
+		t.Fatalf("scanner sent with scanning off: %s", p.TrivyImage)
+	}
+}
+
+func (a *fakeAgent) readScan() (*agentv1.ScanPayload, map[string][]byte) {
+	a.t.Helper()
+	for range 20 {
+		m := a.mustRead().GetStartScan()
+		if m == nil {
+			continue
+		}
+		p := &agentv1.ScanPayload{}
+		if err := proto.Unmarshal(m.Payload, p); err != nil {
+			a.t.Fatal(err)
+		}
+		raw, ok := box.OpenAnonymous(nil, m.Secrets.Sealed, a.sealPub, a.sealPriv)
+		if !ok {
+			a.t.Fatal("couldn't open scan credentials")
+		}
+		v := &agentv1.SecretValues{}
+		if err := proto.Unmarshal(raw, v); err != nil {
+			a.t.Fatal(err)
+		}
+		return p, v.Values
+	}
+	a.t.Fatal("no scan arrived")
+	return nil, nil
+}
+
+// imageAppSetup deploys an image app pinned by digest on a connected cluster.
+func imageAppSetup(t *testing.T, e *env, admin *client, image string) (*cluster, *fakeAgent, string) {
+	t.Helper()
+	c := e.setupCluster(admin)
+	agent := e.newAgentKeys()
+	agent.enroll(e.client(), c.Token)
+	if err := agent.connect(); err != nil {
+		t.Fatal(err)
+	}
+	app := e.createApp(admin, c, "api", render.AppSpec{Image: image})
+	appPath := c.envPath() + "/apps/" + app.ID.String()
+	admin.must(202, "POST", appPath+"/deploy", map[string]any{})
+	return c, agent, appPath
+}
+
+func TestImageAppsAreScannedOnTheirCluster(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	admin.must(201, "POST", "/registry-sources", registrySourceRequest{Name: "GHCR", Provider: "ghcr", Address: "ghcr.io/acme", Username: "robot", Secret: "ghcr-token"})
+	digest := "sha256:" + strings.Repeat("d", 64)
+	c, agent, appPath := imageAppSetup(t, e, admin, "ghcr.io/acme/api@"+digest)
+
+	e.srv.runTrivy = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "version" {
+			return []byte(`{"Version":"0.76.2"}`), nil
+		}
+		return []byte(testReport), nil
+	}
+	e.srv.scanTick(context.Background())
+	p, creds := agent.readScan()
+	if p.Image != "ghcr.io/acme/api@"+digest || p.ClusterId != c.ID.String() || p.TrivyImage != "aquasec/trivy:test" || p.StorageLimit != "10Gi" {
+		t.Fatalf("payload: %+v", p)
+	}
+	if !strings.Contains(string(creds["registry_config"]), "ghcr.io") || !strings.Contains(string(creds["registry_config"]), "ghcr-token") {
+		t.Fatalf("credentials: %s", creds["registry_config"])
+	}
+	if strings.Contains(p.String(), "ghcr-token") {
+		t.Fatal("token in the signed payload")
+	}
+
+	// A second tick doesn't scan the same digest again.
+	e.srv.scanTick(context.Background())
+	var scans int
+	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM scans").Scan(&scans); err != nil || scans != 1 {
+		t.Fatalf("scans: %d %v", scans, err)
+	}
+
+	agent.reportScan(&agentv1.ScanResult{ScanId: p.ScanId, Kind: "image", Phase: "succeeded", Report: gzipped(t, testSBOM)})
+	e.waitFor("the SBOM", "SELECT count(*) FROM scans WHERE status = 'pending'")
+	e.srv.scanTick(context.Background())
+
+	var appSec struct {
+		Scan *struct {
+			Status string           `json:"status"`
+			Digest string           `json:"digest"`
+			Counts map[string]int64 `json:"counts"`
+		} `json:"scan"`
+		Findings []struct{} `json:"findings"`
+	}
+	admin.must(200, "GET", appPath+"/security", nil).json(t, &appSec)
+	if appSec.Scan == nil || appSec.Scan.Status != "succeeded" || appSec.Scan.Digest != digest || appSec.Scan.Counts["critical"] != 1 || len(appSec.Findings) != 3 {
+		t.Fatalf("security: %+v", appSec)
+	}
+
+	// Six hours on, the SBOM is matched again without another scan.
+	if _, err := e.owner.Exec(context.Background(), "UPDATE scans SET finished_at = now() - interval '7 hours'"); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.runTrivy = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "version" {
+			return []byte(`{"Version":"0.76.2"}`), nil
+		}
+		return []byte(`{"Results":[]}`), nil
+	}
+	e.srv.scanTick(context.Background())
+	admin.must(200, "GET", appPath+"/security", nil).json(t, &appSec)
+	if appSec.Scan.Counts["critical"] != 0 || len(appSec.Findings) != 0 {
+		t.Fatalf("after a re-check: %+v", appSec)
+	}
+	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM scans").Scan(&scans); err != nil || scans != 1 {
+		t.Fatalf("re-check scanned again: %d", scans)
+	}
+}
+
+func TestImageScansFailAndAreRetriedLater(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	_, agent, appPath := imageAppSetup(t, e, admin, "docker.io/library/nginx@sha256:"+strings.Repeat("e", 64))
+	e.srv.scanTick(context.Background())
+	p, creds := agent.readScan()
+	if string(creds["registry_config"]) != `{"auths":{}}` {
+		t.Fatalf("public image got credentials: %s", creds["registry_config"])
+	}
+	agent.reportScan(&agentv1.ScanResult{ScanId: p.ScanId, Kind: "image", Phase: "failed", Message: "The scanner couldn't read the image: MANIFEST_UNKNOWN"})
+	e.waitFor("the failure", "SELECT count(*) FROM scans WHERE status = 'failed'")
+
+	var appSec struct {
+		Scan *struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		} `json:"scan"`
+	}
+	admin.must(200, "GET", appPath+"/security", nil).json(t, &appSec)
+	if appSec.Scan == nil || appSec.Scan.Status != "failed" || !strings.Contains(appSec.Scan.Message, "MANIFEST_UNKNOWN") {
+		t.Fatalf("security: %+v", appSec.Scan)
+	}
+	e.srv.scanTick(context.Background())
+	var scans int
+	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM scans").Scan(&scans); err != nil || scans != 1 {
+		t.Fatalf("retried at once: %d", scans)
+	}
+	if _, err := e.owner.Exec(context.Background(), "UPDATE scans SET created_at = now() - interval '7 hours'"); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.scanTick(context.Background())
+	agent.readScan()
+	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM scans").Scan(&scans); err != nil || scans != 2 {
+		t.Fatalf("not retried after 6 hours: %d", scans)
+	}
+}
+
+func TestScansWaitForAnAgentThatCanRunThem(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	c, _, _ := imageAppSetup(t, e, admin, "nginx@sha256:"+strings.Repeat("f", 64))
+	if _, err := e.owner.Exec(context.Background(), "UPDATE clusters SET agent_version = '0.4.0' WHERE id = $1", c.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.scanTick(context.Background())
+	var scans int
+	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM scans").Scan(&scans); err != nil || scans != 0 {
+		t.Fatalf("queued a scan for an agent that can't run it: %d", scans)
+	}
+}
+
+func TestScansThatStopReportingTimeOut(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	_, agent, _ := imageAppSetup(t, e, admin, "nginx@sha256:"+strings.Repeat("a", 64))
+	e.srv.scanTick(context.Background())
+	agent.readScan()
+	if _, err := e.owner.Exec(context.Background(), "UPDATE scans SET dispatched_at = now() - interval '21 minutes'"); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.scanTick(context.Background())
+	var msg string
+	if err := e.app.QueryRow(context.Background(), "SELECT message FROM scans WHERE status = 'failed'").Scan(&msg); err != nil || !strings.Contains(msg, "timed out") {
+		t.Fatalf("message %q, %v", msg, err)
+	}
+}
+
+func TestScanNowChecksTheDeployedImageAgain(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	_, agent, appPath := imageAppSetup(t, e, admin, "nginx@sha256:"+strings.Repeat("b", 64))
+	e.srv.runTrivy = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "version" {
+			return []byte(`{"Version":"0.76.2"}`), nil
+		}
+		return []byte(testReport), nil
+	}
+	count := func(where string) int {
+		t.Helper()
+		var n int
+		if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM scans WHERE "+where).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// Nothing listed the image's packages yet, so Scan now sends a scan to the cluster.
+	admin.must(202, "POST", appPath+"/security/scan", nil)
+	admin.must(409, "POST", appPath+"/security/scan", nil) // Already under way
+	e.srv.scanTick(context.Background())
+	p, _ := agent.readScan()
+	agent.reportScan(&agentv1.ScanResult{ScanId: p.ScanId, Kind: "image", Phase: "failed", Message: "registry down"})
+	e.waitFor("the failure", "SELECT count(*) FROM scans WHERE status = 'failed'")
+
+	// After a failure, Scan now tries the cluster again at once rather than in 6 hours.
+	admin.must(202, "POST", appPath+"/security/scan", nil)
+	e.srv.scanTick(context.Background())
+	p, _ = agent.readScan()
+	agent.reportScan(&agentv1.ScanResult{ScanId: p.ScanId, Kind: "image", Phase: "succeeded", Report: gzipped(t, testSBOM)})
+	e.waitFor("the SBOM", "SELECT count(*) FROM scans WHERE status = 'pending'")
+	e.srv.scanTick(context.Background())
+	if n := count("status = 'succeeded'"); n != 1 {
+		t.Fatalf("succeeded scans: %d", n)
+	}
+
+	// With the packages listed, Scan now only matches them again: no new pull.
+	admin.must(202, "POST", appPath+"/security/scan", nil)
+	if n := count("status = 'pending'"); n != 1 {
+		t.Fatalf("pending re-checks: %d", n)
+	}
+	e.srv.scanTick(context.Background())
+	if n := count("status = 'succeeded'"); n != 2 {
+		t.Fatalf("succeeded scans after a re-check: %d", n)
+	}
+	if n := count("status IN ('queued', 'scanning')"); n != 0 {
+		t.Fatalf("re-check pulled the image again: %d", n)
+	}
+	var sec struct {
+		Scan *struct{ Status string } `json:"scan"`
+	}
+	admin.must(200, "GET", appPath+"/security", nil).json(t, &sec)
+	if sec.Scan == nil || sec.Scan.Status != "succeeded" {
+		t.Fatalf("security: %+v", sec.Scan)
+	}
+	scans := 0
+	for _, ev := range admin.audit("&action=app.security.") {
+		if ev.Action == "app.security.scan" && ev.Outcome == "success" {
+			scans++
+		}
+	}
+	if scans != 3 {
+		t.Fatalf("audited scans: %d", scans)
+	}
+}
+
+func TestScanNowNeedsADeployedImage(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	app := e.createApp(admin, c, "api", render.AppSpec{Image: "nginx:1"})
+	r := admin.must(409, "POST", c.envPath()+"/apps/"+app.ID.String()+"/security/scan", nil)
+	if !strings.Contains(string(r.Body), "Deploy it first") {
+		t.Fatalf("body: %s", r.Body)
+	}
+}

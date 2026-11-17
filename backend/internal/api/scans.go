@@ -1,0 +1,550 @@
+package api
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"google.golang.org/protobuf/proto"
+
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/imagewatch"
+	"aduana/backend/internal/scan"
+	"aduana/backend/internal/store"
+	agentv1 "aduana/proto/agent/v1"
+)
+
+const (
+	// minScanAgent is the first agent that runs scans the platform sends.
+	minScanAgent = "0.5.0"
+	scanInterval = 30 * time.Second
+	matchTimeout = 15 * time.Minute // The first match downloads the vulnerability database
+)
+
+// recordScanResult stores what a build's scan step found. The SBOM waits as a pending scan
+// until the backend matches it against the vulnerability database.
+func (s *Server) recordScanResult(ctx context.Context, cluster store.Cluster, r *agentv1.ScanResult) error {
+	id, err := uuid.Parse(r.ScanId)
+	if err != nil {
+		return err
+	}
+	// A scan the platform sent carries its own ID; a build's scan step carries the build's.
+	if handled, err := s.recordImageScan(ctx, cluster, id, r); handled || err != nil {
+		return err
+	}
+	buildID := id
+	stored := false
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		// The query matches the sender's cluster, so one cluster can't report another's scan.
+		b, err := q.GetBuild(ctx, store.GetBuildParams{ID: buildID, ClusterID: cluster.ID})
+		if err != nil {
+			return err
+		}
+		if b.Status != "succeeded" || !strings.HasPrefix(b.ImageDigest, "sha256:") {
+			return fmt.Errorf("build %s has no image to scan", b.ID)
+		}
+		if done, err := q.BuildHasScan(ctx, &b.ID); err != nil || done {
+			return err
+		}
+		scanID := uuid.New()
+		params := store.CreateScanParams{ID: scanID, Kind: "image", Subject: b.ImageDigest, BuildID: &b.ID, ClusterID: &cluster.ID}
+		if r.Phase != "succeeded" {
+			params.Status, params.Message = "failed", truncate(orDefault(r.Message, "The scan failed."), 1000)
+			return q.CreateScan(ctx, params)
+		}
+		raw, err := scan.Unzip(r.Report)
+		if err == nil {
+			var n int
+			if n, err = scan.Packages(raw); err == nil {
+				params.Status = "pending"
+				if err := q.CreateScan(ctx, params); err != nil {
+					return err
+				}
+				stored = true
+				return q.UpsertSBOM(ctx, store.UpsertSBOMParams{Digest: b.ImageDigest, ScanID: &scanID, Sbom: r.Report, PackageCount: int32(n)})
+			}
+		}
+		params.Status, params.Message = "failed", truncate("The scan's result couldn't be read: "+err.Error(), 1000)
+		return q.CreateScan(ctx, params)
+	})
+	if stored {
+		s.kickScans()
+	}
+	return err
+}
+
+// recordImageScan stores the result of a scan sent with StartScan. handled is false when
+// the ID isn't such a scan.
+func (s *Server) recordImageScan(ctx context.Context, cluster store.Cluster, id uuid.UUID, r *agentv1.ScanResult) (handled bool, err error) {
+	stored := false
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		// The query matches the sender's cluster, so one cluster can't report another's scan.
+		sc, err := q.GetScanForCluster(ctx, store.GetScanForClusterParams{ID: id, ClusterID: &cluster.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		handled = true
+		if sc.Status != "scanning" {
+			return nil // Already reported, or timed out.
+		}
+		fail := func(msg string) error {
+			return q.FinishScan(ctx, store.FinishScanParams{ID: sc.ID, Status: "failed", Message: truncate(msg, 1000)})
+		}
+		if r.Phase != "succeeded" {
+			return fail(orDefault(r.Message, "The scan failed."))
+		}
+		raw, err := scan.Unzip(r.Report)
+		if err != nil {
+			return fail("The scan's result couldn't be read: " + err.Error())
+		}
+		n, err := scan.Packages(raw)
+		if err != nil {
+			return fail("The scan's result couldn't be read: " + err.Error())
+		}
+		if err := q.UpsertSBOM(ctx, store.UpsertSBOMParams{Digest: sc.Subject, ScanID: &sc.ID, Sbom: r.Report, PackageCount: int32(n)}); err != nil {
+			return err
+		}
+		stored = true
+		return q.SetScanPending(ctx, sc.ID)
+	})
+	if stored {
+		s.kickScans()
+	}
+	return handled, err
+}
+
+// queueImageScans queues a scan for each deployed digest that has none. It runs on the
+// app's cluster, which can always reach the app's registry.
+func (s *Server) queueImageScans(ctx context.Context) {
+	if !s.cfg.Scan.Enabled {
+		return
+	}
+	rows, err := s.q.UnscannedDeployedImages(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Error("scans: listing deployed images", "error", err)
+		}
+		return
+	}
+	for _, r := range rows {
+		if r.Image == nil || !agentAtLeast(r.AgentVersion, minScanAgent) {
+			continue
+		}
+		cluster := r.ClusterID
+		err := s.q.QueueImageScan(ctx, store.QueueImageScanParams{ID: uuid.New(), Subject: r.Digest, ClusterID: &cluster, Image: *r.Image})
+		if err != nil {
+			slog.Error("scans: queueing", "digest", r.Digest, "error", err)
+		}
+	}
+}
+
+// dispatchScans sends queued scans to their clusters' agents.
+func (s *Server) dispatchScans(ctx context.Context) {
+	for _, id := range s.hub.connected() {
+		cluster := id
+		for {
+			sc, err := s.q.ClaimQueuedScan(ctx, &cluster)
+			if errors.Is(err, pgx.ErrNoRows) {
+				break
+			}
+			if err != nil {
+				slog.Error("scans: claiming", "error", err)
+				break
+			}
+			if err := s.sendScan(ctx, id, sc); err != nil {
+				slog.Warn("scans: sending", "scan", sc.ID, "error", err)
+				if err := s.q.FinishScan(ctx, store.FinishScanParams{ID: sc.ID, Status: "failed", Message: truncate("The scan couldn't be started: "+err.Error(), 1000)}); err != nil {
+					slog.Error("scans: failing", "error", err)
+				}
+			}
+		}
+	}
+}
+
+// sendScan signs a scan for one cluster and seals the image's pull credentials to its agent.
+func (s *Server) sendScan(ctx context.Context, clusterID uuid.UUID, sc store.Scan) error {
+	cluster, err := s.q.GetCluster(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	repo, _, err := imageRepo(sc.Image)
+	if err != nil {
+		return err
+	}
+	auth, err := s.pullAuth(ctx, s.q, clusterID, repo)
+	if err != nil {
+		return err
+	}
+	config, err := dockerConfigFor(repo, auth)
+	if err != nil {
+		return err
+	}
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(&agentv1.ScanPayload{
+		ScanId: sc.ID.String(), ClusterId: clusterID.String(), Image: sc.Image, InsecureRegistry: auth.Insecure,
+		TrivyImage: s.cfg.Scan.TrivyImage, StorageRequest: s.cfg.Scan.StorageRequest, StorageLimit: s.cfg.Scan.StorageLimit,
+	})
+	if err != nil {
+		return err
+	}
+	digest, sig := s.keys.SignScan(raw)
+	values, err := proto.Marshal(&agentv1.SecretValues{Values: map[string][]byte{"registry_config": config}})
+	if err != nil {
+		return err
+	}
+	sealed, sealSig, err := s.keys.SealFor(cluster.AgentSealingKey, digest, values)
+	if err != nil {
+		return err
+	}
+	return s.hub.send(ctx, clusterID, &agentv1.ServerMessage{Message: &agentv1.ServerMessage_StartScan{StartScan: &agentv1.StartScan{
+		Payload: raw, Signature: sig, Secrets: &agentv1.SealedSecrets{Sealed: sealed, Signature: sealSig},
+	}}})
+}
+
+// dockerConfigFor is a Docker config that signs in to an image's registry, or one with no
+// sign-ins for a public image.
+func dockerConfigFor(repo string, auth imagewatch.Auth) ([]byte, error) {
+	auths := map[string]any{}
+	if auth.Username != "" || auth.Password != "" {
+		canonical, err := imagewatch.CanonicalImage(repo)
+		if err != nil {
+			return nil, err
+		}
+		entry := map[string]string{
+			"username": auth.Username, "password": auth.Password,
+			"auth": base64.StdEncoding.EncodeToString([]byte(auth.Username + ":" + auth.Password)),
+		}
+		for _, k := range imagewatch.DockerConfigKeys(imagewatch.AddressHost(canonical)) {
+			auths[k] = entry
+		}
+	}
+	return json.Marshal(map[string]any{"auths": auths})
+}
+
+func orDefault(s, fallback string) string {
+	if strings.TrimSpace(s) == "" {
+		return fallback
+	}
+	return s
+}
+
+func (s *Server) kickScans() {
+	select {
+	case s.scanKick <- struct{}{}:
+	default:
+	}
+}
+
+// RunScans matches stored SBOMs against the vulnerability database as they arrive.
+func (s *Server) RunScans(ctx context.Context) {
+	s.warnOnVersionMismatch(ctx)
+	t := time.NewTicker(scanInterval)
+	defer t.Stop()
+	for {
+		s.scanTick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-s.scanKick:
+		}
+	}
+}
+
+// scanTick does one round of scanning work: queue, send, expire, re-check, match.
+func (s *Server) scanTick(ctx context.Context) {
+	s.queueImageScans(ctx)
+	s.dispatchScans(ctx)
+	if err := s.q.ExpireScans(ctx); err != nil && ctx.Err() == nil {
+		slog.Error("scans: expiring", "error", err)
+	}
+	if err := s.q.RematchDeployedScans(ctx); err != nil && ctx.Err() == nil {
+		slog.Error("scans: re-checking", "error", err)
+	}
+	s.matchScans(ctx)
+}
+
+// matchScans matches every pending scan, one at a time.
+func (s *Server) matchScans(ctx context.Context) {
+	for ctx.Err() == nil {
+		sc, err := s.q.ClaimScan(ctx)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return
+		}
+		if err != nil {
+			slog.Error("scans: claiming", "error", err)
+			return
+		}
+		status, message := "succeeded", ""
+		version, err := s.matchScan(ctx, sc)
+		if err != nil {
+			if ctx.Err() != nil {
+				return // Claimed again after a restart.
+			}
+			slog.Warn("scans: matching", "scan", sc.ID, "error", err)
+			status, message = "failed", truncate(err.Error(), 1000)
+		}
+		if err := s.q.FinishScan(ctx, store.FinishScanParams{ID: sc.ID, Status: status, Message: message, TrivyVersion: version}); err != nil {
+			slog.Error("scans: finishing", "scan", sc.ID, "error", err)
+		}
+	}
+}
+
+// matchScan runs `trivy sbom` on a scan's SBOM and replaces the image's open findings.
+func (s *Server) matchScan(ctx context.Context, sc store.Scan) (string, error) {
+	gz, err := s.q.GetSBOM(ctx, sc.Subject)
+	if err != nil {
+		return "", fmt.Errorf("The image's package list is missing: %w", err)
+	}
+	raw, err := scan.Unzip(gz)
+	if err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp("", "aduana-sbom-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "sbom.cdx.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		return "", err
+	}
+	args := []string{"sbom", "--quiet", "--format", "json", "--scanners", "vuln", "--cache-dir", s.cfg.Scan.CacheDir}
+	if repo := s.cfg.Scan.DBRepository; repo != "" {
+		args = append(args, "--db-repository", repo)
+	}
+	ctx, cancel := context.WithTimeout(ctx, matchTimeout)
+	defer cancel()
+	out, err := s.runTrivy(ctx, append(args, path)...)
+	if err != nil {
+		if strings.Contains(err.Error(), "invalid specification version") {
+			return "", s.versionMismatch(ctx)
+		}
+		return "", err
+	}
+	found, err := scan.ParseReport(out, path)
+	if err != nil {
+		return "", err
+	}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		if err := q.ResolveFindings(ctx, sc.Subject); err != nil {
+			return err
+		}
+		for _, f := range found {
+			err := q.UpsertFinding(ctx, store.UpsertFindingParams{Subject: sc.Subject, Kind: "vulnerability", RuleID: f.RuleID, Package: f.Package,
+				Installed: f.Installed, Fixed: f.Fixed, Severity: f.Severity, Title: f.Title, Location: f.Location, Url: f.URL})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return s.trivyVersion(ctx), err
+}
+
+// versionMismatch explains an SBOM the platform's Trivy is too old to read: clusters
+// scan with ADUANA_TRIVY_IMAGE, and the backend must run the same version or newer.
+func (s *Server) versionMismatch(ctx context.Context) error {
+	return fmt.Errorf("The platform's Trivy (%s) can't read the package list the cluster's scanner (%s) wrote. Run the same Trivy version in both: rebuild the backend image, or change ADUANA_TRIVY_IMAGE.",
+		orDefault(s.trivyVersion(ctx), "unknown version"), s.cfg.Scan.TrivyImage)
+}
+
+// warnOnVersionMismatch logs when the backend's Trivy isn't the version clusters scan with.
+func (s *Server) warnOnVersionMismatch(ctx context.Context) {
+	if !s.cfg.Scan.Enabled {
+		return
+	}
+	v := s.trivyVersion(ctx)
+	if _, tag, ok := strings.Cut(s.cfg.Scan.TrivyImage[strings.LastIndex(s.cfg.Scan.TrivyImage, "/")+1:], ":"); ok && v != "" && strings.TrimPrefix(tag, "v") != v {
+		slog.Warn("scans: the backend's Trivy differs from the scanner image; SBOMs may not match", "backend", v, "scanner", s.cfg.Scan.TrivyImage)
+	}
+}
+
+// trivyVersion is read once per server.
+func (s *Server) trivyVersion(ctx context.Context) string {
+	s.trivy.Lock()
+	defer s.trivy.Unlock()
+	if s.trivy.version == "" {
+		var v struct{ Version string }
+		if out, err := s.runTrivy(ctx, "version", "--format", "json"); err == nil && json.Unmarshal(out, &v) == nil {
+			s.trivy.version = v.Version
+		}
+	}
+	return s.trivy.version
+}
+
+// execTrivy runs the backend's Trivy and returns what it printed.
+func (s *Server) execTrivy(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, s.cfg.Scan.TrivyPath, args...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		return nil, errors.New("Trivy isn't installed where the platform runs, so findings can't be worked out. Set ADUANA_TRIVY_PATH.")
+	}
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if len(msg) > 600 {
+			msg = msg[len(msg)-600:]
+		}
+		return nil, fmt.Errorf("Matching against the vulnerability database failed: %s", orDefault(msg, err.Error()))
+	}
+	return out, nil
+}
+
+// scanSummary is how a build's scan went, with its open findings counted by severity.
+type scanSummary struct {
+	Status     string           `json:"status"` // pending, matching, succeeded, failed
+	Message    string           `json:"message,omitempty"`
+	FinishedAt *time.Time       `json:"finishedAt,omitempty"`
+	Counts     map[string]int64 `json:"counts"`
+	Fixable    int64            `json:"fixable"`
+	Digest     string           `json:"digest,omitempty"` // Set for an app's deployed image
+}
+
+// environmentSecurity is how the scan of each app's deployed image went, by app ID.
+func (s *Server) environmentSecurity(ctx context.Context, envID uuid.UUID) (map[string]*scanSummary, error) {
+	rows, err := s.q.EnvironmentSecurity(ctx, envID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]*scanSummary{}
+	for _, r := range rows {
+		out[r.AppID.String()] = &scanSummary{Status: r.Status, Message: r.Message, FinishedAt: r.FinishedAt, Fixable: r.Fixable, Digest: r.Subject,
+			Counts: map[string]int64{"critical": r.Critical, "high": r.High, "medium": r.Medium, "low": r.Low, "unknown": r.Unknown}}
+	}
+	return out, nil
+}
+
+// appSecurity shows what the scan of an app's deployed image found. The scan is null when
+// that image hasn't been scanned.
+func (s *Server) appSecurity(w http.ResponseWriter, r *http.Request) {
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	all, err := s.environmentSecurity(r.Context(), app.EnvironmentID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	sc := all[app.ID.String()]
+	findings := []store.SubjectFindingsRow{}
+	if sc != nil {
+		if findings, err = s.q.SubjectFindings(r.Context(), sc.Digest); err != nil {
+			s.internal(w, r, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"scan": sc, "findings": findings})
+}
+
+func (s *Server) buildScans(ctx context.Context, appID uuid.UUID) (map[uuid.UUID]*scanSummary, error) {
+	rows, err := s.q.BuildScans(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID]*scanSummary{}
+	for _, r := range rows {
+		if r.BuildID == nil {
+			continue
+		}
+		out[*r.BuildID] = &scanSummary{Status: r.Status, Message: r.Message, FinishedAt: r.FinishedAt, Fixable: r.Fixable,
+			Counts: map[string]int64{"critical": r.Critical, "high": r.High, "medium": r.Medium, "low": r.Low, "unknown": r.Unknown}}
+	}
+	return out, nil
+}
+
+// listBuildFindings lists the open findings of a build's image.
+func (s *Server) listBuildFindings(w http.ResponseWriter, r *http.Request) {
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "buildID"))
+	if err != nil {
+		s.fail(w, r, badRequest("invalid build id"))
+		return
+	}
+	rows, err := s.q.BuildFindings(r.Context(), store.BuildFindingsParams{BuildID: &id, AppID: app.ID})
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"findings": rows})
+}
+
+// scanAppNow checks an app's deployed image again on request. An image whose packages are
+// already listed is matched against today's vulnerability database, which is all a new
+// scan could find: a digest's packages never change. Otherwise its cluster scans it.
+func (s *Server) scanAppNow(w http.ResponseWriter, r *http.Request) {
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !s.cfg.Scan.Enabled {
+		s.fail(w, r, conflict("Security scanning is turned off on this platform."))
+		return
+	}
+	ctx := r.Context()
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ev := audit.Event{Action: "app.security.scan", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		img, err := q.AppDeployedImage(ctx, app.ID)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !strings.HasPrefix(img.Digest, "sha256:")) {
+			return conflict("This app has no deployed image to scan yet. Deploy it first.")
+		}
+		if err != nil {
+			return err
+		}
+		if busy, err := q.SubjectBusy(ctx, img.Digest); err != nil {
+			return err
+		} else if busy {
+			return conflict("This image is already being checked.")
+		}
+		listed, err := q.HasSBOM(ctx, img.Digest)
+		if err != nil {
+			return err
+		}
+		status := "pending"
+		if !listed {
+			if !agentAtLeast(img.AgentVersion, minScanAgent) {
+				return conflict(fmt.Sprintf("Scanning needs the cluster's agent at %s or later. Ask an admin to update it.", minScanAgent))
+			}
+			status = "queued"
+		}
+		ev.Changes = map[string]any{"digest": img.Digest, "rescan": !listed}
+		cluster := img.ClusterID
+		return q.CreateImageScan(ctx, store.CreateImageScanParams{ID: uuid.New(), Subject: img.Digest, ClusterID: &cluster, Status: status, Image: img.Image})
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.kickScans()
+	w.WriteHeader(http.StatusAccepted)
+}

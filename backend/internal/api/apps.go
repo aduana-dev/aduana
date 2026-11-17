@@ -558,7 +558,13 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	for _, d := range watched {
 		autoDeploy[d.AppID.String()] = viewAutoDeploy(d)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": repoApps, "repoSources": sources, "builds": builds, "secretNames": secretNames, "links": links, "external": external, "autoDeploy": autoDeploy, "positions": json.RawMessage(positions)})
+	// What the scan of each app's deployed image found, so the canvas can flag it.
+	security, err := s.environmentSecurity(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": repoApps, "repoSources": sources, "builds": builds, "secretNames": secretNames, "links": links, "external": external, "autoDeploy": autoDeploy, "security": security, "positions": json.RawMessage(positions)})
 }
 
 func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {

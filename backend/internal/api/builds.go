@@ -829,10 +829,14 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 	if err != nil {
 		return err
 	}
-	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(&agentv1.BuildPayload{
+	payload := &agentv1.BuildPayload{
 		BuildId: b.ID.String(), ClusterId: clusterID.String(), CloneUrl: repoInfo.CloneURL, Branch: link.Branch,
 		Commit: b.CommitSha, Dockerfile: link.DockerfilePath, Image: b.Image, InsecureRegistry: reg.Insecure, GitUsername: provider.GitUsername(), SkipTlsVerify: conn.SkipTlsVerify, GitAuth: gitAuth(conn.Provider),
-	})
+	}
+	if sc := s.cfg.Scan; sc.Enabled {
+		payload.TrivyImage, payload.ScanStorageRequest, payload.ScanStorageLimit = sc.TrivyImage, sc.StorageRequest, sc.StorageLimit
+	}
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(payload)
 	if err != nil {
 		return err
 	}
@@ -966,13 +970,19 @@ func (s *Server) listBuilds(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	scans, err := s.buildScans(r.Context(), app.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	type buildView struct {
 		store.ListBuildsRow
 		CiChecks json.RawMessage `json:"ciChecks"`
+		Scan     *scanSummary    `json:"scan,omitempty"` // Unset when the build's image wasn't scanned
 	}
 	builds := make([]buildView, len(rows))
 	for i, row := range rows {
-		builds[i] = buildView{row, json.RawMessage(row.CiChecks)}
+		builds[i] = buildView{row, json.RawMessage(row.CiChecks), scans[row.ID]}
 	}
 	link, err := s.q.GetRepoLink(r.Context(), app.ID)
 	var repo any

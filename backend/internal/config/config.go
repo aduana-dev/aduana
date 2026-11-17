@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -20,6 +21,18 @@ type OIDC struct {
 }
 
 func (o OIDC) Enabled() bool { return o.Issuer != "" }
+
+// Scan configures security scanning. Clusters run TrivyImage to list an image's packages;
+// the backend runs TrivyPath to match those lists against the vulnerability database.
+type Scan struct {
+	Enabled      bool
+	TrivyImage   string // Scanner image for scan steps in clusters
+	TrivyPath    string // Trivy binary the backend runs
+	CacheDir     string // Where the backend's Trivy keeps its vulnerability database
+	DBRepository string // Optional mirror of the vulnerability database
+	// Ephemeral storage for scan steps, as Kubernetes quantities.
+	StorageRequest, StorageLimit string
+}
 
 // Vault is used when the secret store is vault.
 type Vault struct {
@@ -42,6 +55,7 @@ type Config struct {
 	OIDC                 OIDC
 	TrustProxyHeaders    bool
 	AuditRetentionMonths int
+	Scan                 Scan
 	// DevAdminLogin lets the local Admin sign in with one click, skipping password and
 	// MFA. Load refuses it unless the platform is served over plain HTTP on localhost.
 	DevAdminLogin bool
@@ -71,7 +85,7 @@ func Load() (Config, error) {
 		PublicURL:          strings.TrimRight(os.Getenv("ADUANA_PUBLIC_URL"), "/"),
 		AgentURL:           strings.TrimRight(os.Getenv("ADUANA_AGENT_URL"), "/"),
 		AgentImage:         env("ADUANA_AGENT_IMAGE", "aduana-agent:dev"),
-		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.3.1"),
+		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.5.0"),
 		SecretStore:        env("ADUANA_SECRET_STORE", "builtin"),
 		Vault: Vault{
 			Addr: os.Getenv("ADUANA_VAULT_ADDR"), Mount: env("ADUANA_VAULT_MOUNT", "secret"), Auth: env("ADUANA_VAULT_AUTH", "kubernetes"),
@@ -85,6 +99,15 @@ func Load() (Config, error) {
 			ClientSecret: os.Getenv("ADUANA_OIDC_CLIENT_SECRET"),
 			GroupsClaim:  env("ADUANA_OIDC_GROUPS_CLAIM", "groups"),
 			Label:        env("ADUANA_OIDC_LABEL", "Single sign-on"),
+		},
+		Scan: Scan{
+			Enabled:        os.Getenv("ADUANA_SCANNING") != "off",
+			TrivyImage:     env("ADUANA_TRIVY_IMAGE", "aquasec/trivy:0.76.2"),
+			TrivyPath:      env("ADUANA_TRIVY_PATH", "trivy"),
+			CacheDir:       env("ADUANA_TRIVY_CACHE_DIR", filepath.Join(os.TempDir(), "aduana-trivy")),
+			DBRepository:   os.Getenv("ADUANA_TRIVY_DB_REPOSITORY"),
+			StorageRequest: env("ADUANA_SCAN_STORAGE_REQUEST", "2Gi"),
+			StorageLimit:   env("ADUANA_SCAN_STORAGE_LIMIT", "10Gi"),
 		},
 		TrustProxyHeaders: os.Getenv("ADUANA_TRUST_PROXY_HEADERS") == "true",
 		DevAdminLogin:     os.Getenv("ADUANA_DEV_ADMIN_LOGIN") == "true",

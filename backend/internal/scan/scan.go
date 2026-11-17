@@ -1,0 +1,142 @@
+// Package scan reads what Trivy produces: CycloneDX SBOMs from the agents' scan steps, and
+// the vulnerability reports the backend makes from them with `trivy sbom`.
+package scan
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+)
+
+// maxSBOM caps an SBOM once unzipped, so a small upload can't expand without limit.
+const maxSBOM = 256 << 20
+
+// Severities, most severe first.
+var Severities = []string{"critical", "high", "medium", "low", "unknown"}
+
+// Unzip returns a gzipped SBOM's JSON.
+func Unzip(gz []byte) ([]byte, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(gz))
+	if err != nil {
+		return nil, fmt.Errorf("not a gzipped SBOM: %w", err)
+	}
+	raw, err := io.ReadAll(io.LimitReader(zr, maxSBOM+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading the SBOM: %w", err)
+	}
+	if len(raw) > maxSBOM {
+		return nil, errors.New("the SBOM is too large")
+	}
+	return raw, nil
+}
+
+// Packages checks that raw is a CycloneDX SBOM and counts the packages it lists.
+func Packages(raw []byte) (int, error) {
+	var bom struct {
+		BOMFormat  string            `json:"bomFormat"`
+		Components []json.RawMessage `json:"components"`
+	}
+	if err := json.Unmarshal(raw, &bom); err != nil {
+		return 0, fmt.Errorf("the SBOM isn't valid JSON: %w", err)
+	}
+	if bom.BOMFormat != "CycloneDX" {
+		return 0, fmt.Errorf("the SBOM isn't CycloneDX (got %q)", bom.BOMFormat)
+	}
+	return len(bom.Components), nil
+}
+
+// Finding is one vulnerability in one installed package.
+type Finding struct {
+	RuleID    string
+	Package   string
+	Installed string
+	Fixed     string
+	Severity  string // One of Severities
+	Title     string
+	Location  string // The report target or the package's path in the image
+	URL       string
+}
+
+// Key identifies a finding within one image.
+func (f Finding) Key() string { return f.RuleID + "|" + f.Package + "|" + f.Installed }
+
+// ParseReport reads `trivy sbom --format json` output for the SBOM at sbomPath. A
+// vulnerability reported for the same package in several places counts once, keeping the
+// first place.
+func ParseReport(raw []byte, sbomPath string) ([]Finding, error) {
+	var report struct {
+		Results []struct {
+			Target          string `json:"Target"`
+			Vulnerabilities []struct {
+				VulnerabilityID  string `json:"VulnerabilityID"`
+				PkgName          string `json:"PkgName"`
+				PkgPath          string `json:"PkgPath"`
+				InstalledVersion string `json:"InstalledVersion"`
+				FixedVersion     string `json:"FixedVersion"`
+				Severity         string `json:"Severity"`
+				Title            string `json:"Title"`
+				PrimaryURL       string `json:"PrimaryURL"`
+			} `json:"Vulnerabilities"`
+		} `json:"Results"`
+	}
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return nil, fmt.Errorf("the scanner's report isn't valid JSON: %w", err)
+	}
+	seen := map[string]bool{}
+	out := []Finding{}
+	for _, r := range report.Results {
+		for _, v := range r.Vulnerabilities {
+			if v.VulnerabilityID == "" || v.PkgName == "" {
+				continue
+			}
+			sev := strings.ToLower(v.Severity)
+			if !slices.Contains(Severities, sev) {
+				sev = "unknown"
+			}
+			loc := target(r.Target, sbomPath)
+			if v.PkgPath != "" {
+				loc = v.PkgPath
+			}
+			url := v.PrimaryURL
+			if !strings.HasPrefix(url, "https://") {
+				url = ""
+			}
+			f := Finding{RuleID: v.VulnerabilityID, Package: v.PkgName, Installed: v.InstalledVersion, Fixed: v.FixedVersion,
+				Severity: sev, Title: clip(v.Title, 500), Location: clip(loc, 500), URL: clip(url, 500)}
+			if seen[f.Key()] {
+				continue
+			}
+			seen[f.Key()] = true
+			out = append(out, f)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Finding) int {
+		if d := slices.Index(Severities, a.Severity) - slices.Index(Severities, b.Severity); d != 0 {
+			return d
+		}
+		return strings.Compare(a.Package, b.Package)
+	})
+	return out, nil
+}
+
+// target drops the SBOM's own path from a report target, which Trivy names OS packages
+// after: "/tmp/x/sbom.cdx.json (alpine 3.18.0)" becomes "alpine 3.18.0".
+func target(t, sbomPath string) string {
+	if sbomPath == "" || !strings.HasPrefix(t, sbomPath) {
+		return t
+	}
+	t = strings.TrimSpace(strings.TrimPrefix(t, sbomPath))
+	return strings.TrimSuffix(strings.TrimPrefix(t, "("), ")")
+}
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}

@@ -1,0 +1,158 @@
+-- name: CreateScan :exec
+INSERT INTO scans (id, kind, subject, build_id, cluster_id, status, message, finished_at)
+VALUES (@id, @kind, @subject, @build_id, @cluster_id, @status, @message,
+  CASE WHEN @status::text IN ('succeeded', 'failed') THEN now() END);
+
+-- name: BuildHasScan :one
+SELECT EXISTS (SELECT 1 FROM scans WHERE build_id = $1);
+
+-- name: UpsertSBOM :exec
+INSERT INTO sboms (digest, scan_id, sbom, package_count) VALUES ($1, $2, $3, $4)
+ON CONFLICT (digest) DO UPDATE SET scan_id = EXCLUDED.scan_id, sbom = EXCLUDED.sbom,
+  package_count = EXCLUDED.package_count, created_at = now();
+
+-- name: ClaimScan :one
+-- A scan whose matching stopped part way, such as on a restart, is claimed again later.
+UPDATE scans SET status = 'matching', claimed_at = now()
+WHERE scans.id = (SELECT n.id FROM scans n
+  WHERE n.status = 'pending' OR (n.status = 'matching' AND n.claimed_at < now() - interval '20 minutes')
+  ORDER BY n.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+RETURNING *;
+
+-- name: GetSBOM :one
+SELECT sbom FROM sboms WHERE digest = $1;
+
+-- name: FinishScan :exec
+UPDATE scans SET status = @status, message = @message, trivy_version = @trivy_version, finished_at = now() WHERE id = @id;
+
+-- name: ResolveFindings :exec
+-- Marks every open finding of an image resolved; matching then reopens the ones it finds.
+UPDATE findings SET resolved_at = now() WHERE subject = $1 AND resolved_at IS NULL;
+
+-- name: UpsertFinding :exec
+INSERT INTO findings (subject, kind, rule_id, package, installed, fixed, severity, title, location, url)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (subject, kind, rule_id, package, installed) DO UPDATE SET fixed = EXCLUDED.fixed,
+  severity = EXCLUDED.severity, title = EXCLUDED.title, location = EXCLUDED.location, url = EXCLUDED.url,
+  resolved_at = NULL;
+
+-- name: BuildScans :many
+-- The latest scan of each of an app's builds, with its open findings counted.
+SELECT DISTINCT ON (s.build_id) s.build_id, s.status, s.message, s.finished_at, c.critical, c.high, c.medium, c.low, c.unknown, c.fixable
+FROM scans s
+JOIN builds b ON b.id = s.build_id
+CROSS JOIN LATERAL (
+  SELECT count(*) FILTER (WHERE f.severity = 'critical') AS critical,
+    count(*) FILTER (WHERE f.severity = 'high') AS high,
+    count(*) FILTER (WHERE f.severity = 'medium') AS medium,
+    count(*) FILTER (WHERE f.severity = 'low') AS low,
+    count(*) FILTER (WHERE f.severity = 'unknown') AS unknown,
+    count(*) FILTER (WHERE f.fixed <> '') AS fixable
+  FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
+) c
+WHERE b.app_id = $1
+ORDER BY s.build_id, s.created_at DESC;
+
+-- name: BuildFindings :many
+-- The open findings of a build's image, most severe first.
+SELECT f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
+FROM findings f
+WHERE f.resolved_at IS NULL AND f.subject = (
+  SELECT s.subject FROM scans s JOIN builds b ON b.id = s.build_id
+  WHERE s.build_id = @build_id AND b.app_id = @app_id ORDER BY s.created_at DESC LIMIT 1)
+ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
+  (f.fixed = ''), f.package, f.rule_id;
+
+-- name: EnvironmentSecurity :many
+-- The latest scan of the image each app has deployed, with its open findings counted. An
+-- image counts once it's pinned by digest, as repo builds are.
+SELECT a.id AS app_id, s.subject, s.status, s.message, s.finished_at, c.critical, c.high, c.medium, c.low, c.unknown, c.fixable
+FROM apps a
+JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
+CROSS JOIN LATERAL (
+  SELECT n.subject, n.status, n.message, n.finished_at FROM scans n
+  WHERE n.subject = split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2)
+  ORDER BY n.created_at DESC LIMIT 1
+) s
+CROSS JOIN LATERAL (
+  SELECT count(*) FILTER (WHERE f.severity = 'critical') AS critical,
+    count(*) FILTER (WHERE f.severity = 'high') AS high,
+    count(*) FILTER (WHERE f.severity = 'medium') AS medium,
+    count(*) FILTER (WHERE f.severity = 'low') AS low,
+    count(*) FILTER (WHERE f.severity = 'unknown') AS unknown,
+    count(*) FILTER (WHERE f.fixed <> '') AS fixable
+  FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
+) c
+WHERE a.environment_id = $1;
+
+-- name: SubjectFindings :many
+-- The open findings of one image, most severe first.
+SELECT f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
+FROM findings f
+WHERE f.subject = $1 AND f.resolved_at IS NULL
+ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
+  (f.fixed = ''), f.package, f.rule_id;
+
+-- name: UnscannedDeployedImages :many
+-- Deployed digests with no scan to show: never scanned, or only failed more than 6 hours
+-- ago. A build's own image is left alone while its build Job may still be scanning it.
+SELECT DISTINCT ON (d.digest) d.digest, d.image, e.cluster_id, c.agent_version
+FROM (
+  SELECT split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2) AS digest,
+    coalesce(r.resolved_image, r.spec->>'image') AS image, a.environment_id
+  FROM apps a JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
+) d
+JOIN environments e ON e.id = d.environment_id
+JOIN clusters c ON c.id = e.cluster_id
+WHERE d.digest LIKE 'sha256:%'
+  AND NOT EXISTS (SELECT 1 FROM scans s WHERE s.subject = d.digest AND (s.status <> 'failed' OR s.created_at > now() - interval '6 hours'))
+  AND NOT EXISTS (SELECT 1 FROM builds b WHERE b.image_digest = d.digest AND b.finished_at > now() - interval '30 minutes')
+ORDER BY d.digest, e.cluster_id;
+
+-- name: QueueImageScan :exec
+INSERT INTO scans (id, kind, subject, cluster_id, status, image) VALUES ($1, 'image', $2, $3, 'queued', $4);
+
+-- name: ClaimQueuedScan :one
+UPDATE scans SET status = 'scanning', dispatched_at = now()
+WHERE scans.id = (SELECT n.id FROM scans n WHERE n.status = 'queued' AND n.cluster_id = $1 ORDER BY n.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+RETURNING *;
+
+-- name: GetScanForCluster :one
+SELECT * FROM scans WHERE id = $1 AND cluster_id = $2 FOR UPDATE;
+
+-- name: SetScanPending :exec
+UPDATE scans SET status = 'pending' WHERE id = $1;
+
+-- name: ExpireScans :exec
+UPDATE scans SET status = 'failed', message = 'The scan stopped reporting and timed out.', finished_at = now()
+WHERE status = 'scanning' AND dispatched_at < now() - interval '20 minutes';
+
+-- name: RematchDeployedScans :exec
+-- Matches the SBOMs of deployed images again once their last match is 6 hours old, so new
+-- CVEs show up without pulling the images again.
+UPDATE scans s SET status = 'pending'
+WHERE s.status = 'succeeded' AND s.finished_at < now() - interval '6 hours'
+  AND s.id = (SELECT n.id FROM scans n WHERE n.subject = s.subject ORDER BY n.created_at DESC LIMIT 1)
+  AND EXISTS (SELECT 1 FROM sboms b WHERE b.digest = s.subject)
+  AND EXISTS (SELECT 1 FROM apps a JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
+    WHERE split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2) = s.subject);
+
+-- name: AppDeployedImage :one
+-- The image an app has deployed, once pinned by digest, and the cluster it runs on.
+SELECT split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2)::text AS digest,
+  coalesce(r.resolved_image, r.spec->>'image')::text AS image, e.cluster_id, c.agent_version
+FROM apps a
+JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
+JOIN environments e ON e.id = a.environment_id
+JOIN clusters c ON c.id = e.cluster_id
+WHERE a.id = $1;
+
+-- name: SubjectBusy :one
+-- Whether an image's latest scan is still under way.
+SELECT EXISTS (SELECT 1 FROM scans WHERE subject = $1 AND status IN ('queued', 'scanning', 'pending', 'matching'));
+
+-- name: HasSBOM :one
+SELECT EXISTS (SELECT 1 FROM sboms WHERE digest = $1);
+
+-- name: CreateImageScan :exec
+INSERT INTO scans (id, kind, subject, cluster_id, status, image) VALUES ($1, 'image', $2, $3, $4, $5);

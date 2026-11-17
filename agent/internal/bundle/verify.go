@@ -3,6 +3,7 @@
 package bundle
 
 import (
+	"strings"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
@@ -17,6 +18,7 @@ import (
 const (
 	bundleDomain = "aduana-bundle-v1"
 	buildDomain  = "aduana-build-v1"
+	scanDomain   = "aduana-scan-v1"
 	sealDomain   = "aduana-secrets-v1"
 	helloDomain  = "aduana-agent-hello-v1"
 )
@@ -108,6 +110,41 @@ func VerifyBuild(id *Identity, b *agentv1.StartBuild) (*agentv1.BuildPayload, ma
 	raw, ok := box.OpenAnonymous(nil, b.Secrets.Sealed, &id.SealPublic, &id.SealPrivate)
 	if !ok {
 		return nil, nil, errors.New("build credentials could not be opened")
+	}
+	values := &agentv1.SecretValues{}
+	if err := proto.Unmarshal(raw, values); err != nil {
+		return nil, nil, err
+	}
+	return p, values.Values, nil
+}
+
+// VerifyScan checks that a scan was signed by the platform for this cluster, and opens the
+// registry credentials sealed to it.
+func VerifyScan(id *Identity, b *agentv1.StartScan) (*agentv1.ScanPayload, map[string][]byte, error) {
+	sum := sha256.Sum256(b.Payload)
+	if !ed25519.Verify(id.PlatformKey, append([]byte(scanDomain), sum[:]...), b.Signature) {
+		return nil, nil, errors.New("scan signature did not verify")
+	}
+	p := &agentv1.ScanPayload{}
+	if err := proto.Unmarshal(b.Payload, p); err != nil {
+		return nil, nil, err
+	}
+	if p.ClusterId != id.ClusterID {
+		return nil, nil, errors.New("scan is for another cluster")
+	}
+	if !strings.Contains(p.Image, "@sha256:") {
+		return nil, nil, errors.New("scan image isn't pinned by digest")
+	}
+	if b.Secrets == nil {
+		return nil, nil, errors.New("scan carries no credentials")
+	}
+	msg := append(append([]byte(sealDomain), sum[:]...), b.Secrets.Sealed...)
+	if !ed25519.Verify(id.PlatformKey, msg, b.Secrets.Signature) {
+		return nil, nil, errors.New("scan credentials are not signed for this scan")
+	}
+	raw, ok := box.OpenAnonymous(nil, b.Secrets.Sealed, &id.SealPublic, &id.SealPrivate)
+	if !ok {
+		return nil, nil, errors.New("scan credentials could not be opened")
 	}
 	values := &agentv1.SecretValues{}
 	if err := proto.Unmarshal(raw, values); err != nil {

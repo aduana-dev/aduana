@@ -1,0 +1,571 @@
+{
+ "SchemaVersion": 2,
+ "CreatedAt": "2026-11-17T17:09:51.456618253Z",
+ "ArtifactName": "/work/sbom.cdx.json",
+ "ArtifactType": "cyclonedx",
+ "Metadata": {
+  "OS": {
+   "Family": "alpine",
+   "Name": "3.18.0",
+   "EOSL": true
+  },
+  "ImageConfig": {
+   "architecture": "",
+   "created": "0001-01-01T00:00:00Z",
+   "os": "",
+   "rootfs": {
+    "type": "",
+    "diff_ids": null
+   },
+   "config": {}
+  }
+ },
+ "Results": [
+  {
+   "Target": "/work/sbom.cdx.json (alpine 3.18.0)",
+   "Class": "os-pkgs",
+   "Type": "alpine",
+   "Vulnerabilities": [
+    {
+     "VulnerabilityID": "CVE-2022-48174",
+     "PkgID": "busybox@1.36.0-r9",
+     "PkgName": "busybox",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r1",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2022-48174",
+     "Title": "busybox: stack overflow vulnerability in ash.c leads to arbitrary code execution",
+     "Severity": "CRITICAL"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-42363",
+     "PkgID": "busybox@1.36.0-r9",
+     "PkgName": "busybox",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r7",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-42363",
+     "Title": "busybox: use-after-free in awk",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-42364",
+     "PkgID": "busybox@1.36.0-r9",
+     "PkgName": "busybox",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r7",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-42364",
+     "Title": "busybox: use-after-free",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-42365",
+     "PkgID": "busybox@1.36.0-r9",
+     "PkgName": "busybox",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r7",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-42365",
+     "Title": "busybox: use-after-free",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-42366",
+     "PkgID": "busybox@1.36.0-r9",
+     "PkgName": "busybox",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r6",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-42366",
+     "Title": "busybox: A heap-buffer-overflow",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2022-48174",
+     "PkgID": "busybox-binsh@1.36.0-r9",
+     "PkgName": "busybox-binsh",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r1",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2022-48174",
+     "Title": "busybox: stack overflow vulnerability in ash.c leads to arbitrary code execution",
+     "Severity": "CRITICAL"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-42363",
+     "PkgID": "busybox-binsh@1.36.0-r9",
+     "PkgName": "busybox-binsh",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r7",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-42363",
+     "Title": "busybox: use-after-free in awk",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-42364",
+     "PkgID": "busybox-binsh@1.36.0-r9",
+     "PkgName": "busybox-binsh",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r7",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-42364",
+     "Title": "busybox: use-after-free",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-42365",
+     "PkgID": "busybox-binsh@1.36.0-r9",
+     "PkgName": "busybox-binsh",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r7",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-42365",
+     "Title": "busybox: use-after-free",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-42366",
+     "PkgID": "busybox-binsh@1.36.0-r9",
+     "PkgName": "busybox-binsh",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r6",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-42366",
+     "Title": "busybox: A heap-buffer-overflow",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-5363",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.4-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-5363",
+     "Title": "openssl: Incorrect cipher key and IV length processing",
+     "Severity": "HIGH"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-6119",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.7-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-6119",
+     "Title": "openssl: Possible denial of service in X.509 name checks",
+     "Severity": "HIGH"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-2650",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.1-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-2650",
+     "Title": "openssl: Possible DoS translating ASN.1 object identifiers",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-2975",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.1-r2",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-2975",
+     "Title": "openssl: AES-SIV cipher implementation contains a bug that causes it to ignore empty associated data entries",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-3446",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.1-r3",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-3446",
+     "Title": "openssl: Excessive time spent checking DH keys and parameters",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-3817",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.2-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-3817",
+     "Title": "OpenSSL: Excessive time spent checking DH q parameter value",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-5678",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.4-r1",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-5678",
+     "Title": "openssl: Generating excessively long X9.42 DH keys or checking excessively long X9.42 DH keys or parameters may be very slow",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-6129",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.4-r3",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-6129",
+     "Title": "openssl: POLY1305 MAC implementation corrupts vector registers on PowerPC",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-0727",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.4-r5",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-0727",
+     "Title": "openssl: denial of service via null dereference",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-6237",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.4-r4",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-6237",
+     "Title": "openssl: Excessive time spent checking invalid RSA public keys",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-13176",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.8-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-13176",
+     "Title": "openssl: Timing side-channel in ECDSA signature computation",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-2511",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.4-r6",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-2511",
+     "Title": "openssl: Unbounded memory growth with session handling in TLSv1.3",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-4603",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.5-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-4603",
+     "Title": "openssl: Excessive time spent checking DSA keys and parameters",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-4741",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.6-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-4741",
+     "Title": "openssl: Use After Free with SSL_free_buffers",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-5535",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.6-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-5535",
+     "Title": "openssl: SSL_select_next_proto buffer overread",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-9143",
+     "PkgID": "libcrypto3@3.1.0-r4",
+     "PkgName": "libcrypto3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.7-r1",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-9143",
+     "Title": "openssl: Low-level invalid GF(2^m) parameters lead to OOB memory access",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-5363",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.4-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-5363",
+     "Title": "openssl: Incorrect cipher key and IV length processing",
+     "Severity": "HIGH"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-6119",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.7-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-6119",
+     "Title": "openssl: Possible denial of service in X.509 name checks",
+     "Severity": "HIGH"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-2650",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.1-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-2650",
+     "Title": "openssl: Possible DoS translating ASN.1 object identifiers",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-2975",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.1-r2",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-2975",
+     "Title": "openssl: AES-SIV cipher implementation contains a bug that causes it to ignore empty associated data entries",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-3446",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.1-r3",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-3446",
+     "Title": "openssl: Excessive time spent checking DH keys and parameters",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-3817",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.2-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-3817",
+     "Title": "OpenSSL: Excessive time spent checking DH q parameter value",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-5678",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.4-r1",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-5678",
+     "Title": "openssl: Generating excessively long X9.42 DH keys or checking excessively long X9.42 DH keys or parameters may be very slow",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-6129",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.4-r3",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-6129",
+     "Title": "openssl: POLY1305 MAC implementation corrupts vector registers on PowerPC",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-0727",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.4-r5",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-0727",
+     "Title": "openssl: denial of service via null dereference",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-6237",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.4-r4",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-6237",
+     "Title": "openssl: Excessive time spent checking invalid RSA public keys",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-13176",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.8-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-13176",
+     "Title": "openssl: Timing side-channel in ECDSA signature computation",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-2511",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.4-r6",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-2511",
+     "Title": "openssl: Unbounded memory growth with session handling in TLSv1.3",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-4603",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.5-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-4603",
+     "Title": "openssl: Excessive time spent checking DSA keys and parameters",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-4741",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.6-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-4741",
+     "Title": "openssl: Use After Free with SSL_free_buffers",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-5535",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.6-r0",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-5535",
+     "Title": "openssl: SSL_select_next_proto buffer overread",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2024-9143",
+     "PkgID": "libssl3@3.1.0-r4",
+     "PkgName": "libssl3",
+     "InstalledVersion": "3.1.0-r4",
+     "FixedVersion": "3.1.7-r1",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-9143",
+     "Title": "openssl: Low-level invalid GF(2^m) parameters lead to OOB memory access",
+     "Severity": "LOW"
+    },
+    {
+     "VulnerabilityID": "CVE-2025-26519",
+     "PkgID": "musl@1.2.4-r0",
+     "PkgName": "musl",
+     "InstalledVersion": "1.2.4-r0",
+     "FixedVersion": "1.2.4-r3",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2025-26519",
+     "Title": "musl libc 0.9.13 through 1.2.5 before 1.2.6 has an out-of-bounds write ...",
+     "Severity": "HIGH"
+    },
+    {
+     "VulnerabilityID": "CVE-2025-26519",
+     "PkgID": "musl-utils@1.2.4-r0",
+     "PkgName": "musl-utils",
+     "InstalledVersion": "1.2.4-r0",
+     "FixedVersion": "1.2.4-r3",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2025-26519",
+     "Title": "musl libc 0.9.13 through 1.2.5 before 1.2.6 has an out-of-bounds write ...",
+     "Severity": "HIGH"
+    },
+    {
+     "VulnerabilityID": "CVE-2022-48174",
+     "PkgID": "ssl_client@1.36.0-r9",
+     "PkgName": "ssl_client",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r1",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2022-48174",
+     "Title": "busybox: stack overflow vulnerability in ash.c leads to arbitrary code execution",
+     "Severity": "CRITICAL"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-42363",
+     "PkgID": "ssl_client@1.36.0-r9",
+     "PkgName": "ssl_client",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r7",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-42363",
+     "Title": "busybox: use-after-free in awk",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-42364",
+     "PkgID": "ssl_client@1.36.0-r9",
+     "PkgName": "ssl_client",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r7",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-42364",
+     "Title": "busybox: use-after-free",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-42365",
+     "PkgID": "ssl_client@1.36.0-r9",
+     "PkgName": "ssl_client",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r7",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-42365",
+     "Title": "busybox: use-after-free",
+     "Severity": "MEDIUM"
+    },
+    {
+     "VulnerabilityID": "CVE-2023-42366",
+     "PkgID": "ssl_client@1.36.0-r9",
+     "PkgName": "ssl_client",
+     "InstalledVersion": "1.36.0-r9",
+     "FixedVersion": "1.36.1-r6",
+     "Status": "fixed",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-42366",
+     "Title": "busybox: A heap-buffer-overflow",
+     "Severity": "MEDIUM"
+    }
+   ]
+  }
+ ]
+}

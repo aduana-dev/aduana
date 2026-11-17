@@ -11,6 +11,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
@@ -47,11 +48,41 @@ const buildScript = `set -e
 buildctl-daemonless.sh build --frontend dockerfile.v0 \
   --local context=/workspace --local dockerfile="/workspace/$(dirname "$DOCKERFILE")" --opt filename="$(basename "$DOCKERFILE")" \
   --output "type=image,name=$IMAGE,push=true,registry.insecure=$INSECURE" --metadata-file /tmp/meta.json
-grep -o '"containerimage.digest": *"sha256:[0-9a-f]\{64\}"' /tmp/meta.json | grep -o 'sha256:[0-9a-f]\{64\}' > /dev/termination-log
+grep -o '"containerimage.digest": *"sha256:[0-9a-f]\{64\}"' /tmp/meta.json | grep -o 'sha256:[0-9a-f]\{64\}' > /tmp/digest
+cat /tmp/digest > /dev/termination-log
+if [ -d /out ]; then cp /tmp/digest /out/digest; fi
 `
 
+// scanScript lists the pushed image's packages as a CycloneDX SBOM and prints it, gzipped
+// and base64-encoded, between markers. It always exits 0: what it found is reported, and
+// whether that matters is the platform's call.
+const scanScript = `set -u
+REF="${IMAGE_REF:-$IMAGE_REPO@$(cat /out/digest 2>/dev/null)}"
+set -- --quiet --cache-dir /tmp/trivy --image-src remote --format cyclonedx --output /tmp/sbom.json
+if [ "$INSECURE" = "true" ]; then set -- "$@" --insecure; fi
+echo "Scanning $REF"
+if trivy image "$@" "$REF" 2>/tmp/scan.err; then
+  echo "` + sbomBegin + `"
+  gzip -c /tmp/sbom.json | base64 | fold -w 76
+  echo "` + sbomEnd + `"
+else
+  echo "` + scanFailed + `$(tail -c 600 /tmp/scan.err | tr '\n' ' ')"
+fi
+`
+
+const (
+	sbomBegin  = "::aduana-sbom::"
+	sbomEnd    = "::aduana-sbom-end::"
+	scanFailed = "::aduana-scan-failed::"
+	scanStep   = "scan-image"
+	// maxReport keeps a report under the platform's message size limit.
+	maxReport = 30 << 20
+)
+
 // Run creates the Job, streams its logs through report, and cleans up its credentials.
-func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, secrets map[string][]byte, report func(*agentv1.BuildUpdate)) {
+// When the payload names a scanner, the built image is scanned after the build succeeds,
+// and the result goes to reportScan.
+func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, secrets map[string][]byte, report func(*agentv1.BuildUpdate), reportScan func(*agentv1.ScanResult)) {
 	name := "build-" + p.BuildId[:18]
 	fail := func(msg string) { report(&agentv1.BuildUpdate{BuildId: p.BuildId, Phase: "failed", Message: msg}) }
 
@@ -82,7 +113,9 @@ func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, 
 	for _, c := range []string{"clone", "build"} {
 		streamLogs(ctx, cs, pod, c, p.BuildId, report)
 	}
-	finish(ctx, cs, pod, p.BuildId, report)
+	if finish(ctx, cs, pod, p.BuildId, report) && p.TrivyImage != "" {
+		reportScan(scan(ctx, cs, pod, p.BuildId))
+	}
 }
 
 func job(name string, p *agentv1.BuildPayload) *batchv1.Job {
@@ -94,7 +127,7 @@ func job(name string, p *agentv1.BuildPayload) *batchv1.Job {
 	if p.InsecureRegistry {
 		insecure = "true"
 	}
-	return &batchv1.Job{
+	j := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: &noBackoff, ActiveDeadlineSeconds: &deadlineSeconds, TTLSecondsAfterFinished: &ttl,
@@ -131,6 +164,46 @@ func job(name string, p *agentv1.BuildPayload) *batchv1.Job {
 			},
 		},
 	}
+	if p.TrivyImage == "" {
+		return j
+	}
+	// With a scan, the build becomes the last init container and passes the digest on
+	// through /out, and the scan is the Job's only container.
+	spec := &j.Spec.Template.Spec
+	out := corev1.VolumeMount{Name: "out", MountPath: "/out"}
+	spec.Volumes = append(spec.Volumes, corev1.Volume{Name: "out", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	b := spec.Containers[0]
+	b.VolumeMounts = append(b.VolumeMounts, out)
+	spec.InitContainers = append(spec.InitContainers, b)
+	out.ReadOnly = true
+	spec.Containers = []corev1.Container{{
+		Name: scanStep, Image: p.TrivyImage, Command: []string{"sh", "-c", scanScript},
+		Env: []corev1.EnvVar{{Name: "IMAGE_REPO", Value: repository(p.Image)}, {Name: "INSECURE", Value: insecure},
+			{Name: "DOCKER_CONFIG", Value: "/docker"}, {Name: "HOME", Value: "/tmp"}},
+		Resources:    scanResources(p),
+		VolumeMounts: []corev1.VolumeMount{out, {Name: "docker", MountPath: "/docker", ReadOnly: true}},
+	}}
+	return j
+}
+
+// repository drops the tag from an image reference, keeping a registry port.
+func repository(image string) string {
+	slash := strings.LastIndex(image, "/")
+	if i := strings.LastIndex(image, ":"); i > slash {
+		return image[:i]
+	}
+	return image
+}
+
+func scanResources(p *agentv1.BuildPayload) corev1.ResourceRequirements {
+	var r corev1.ResourceRequirements
+	if q, err := resource.ParseQuantity(p.ScanStorageRequest); err == nil {
+		r.Requests = corev1.ResourceList{corev1.ResourceEphemeralStorage: q}
+	}
+	if q, err := resource.ParseQuantity(p.ScanStorageLimit); err == nil {
+		r.Limits = corev1.ResourceList{corev1.ResourceEphemeralStorage: q}
+	}
+	return r
 }
 
 func waitForPod(ctx context.Context, cs kubernetes.Interface, name string) (string, error) {
@@ -183,7 +256,8 @@ func streamLogs(ctx context.Context, cs kubernetes.Interface, pod, container, id
 	}
 }
 
-func finish(ctx context.Context, cs kubernetes.Interface, pod, id string, report func(*agentv1.BuildUpdate)) {
+// finish reports how the build ended, and says whether it succeeded.
+func finish(ctx context.Context, cs kubernetes.Interface, pod, id string, report func(*agentv1.BuildUpdate)) bool {
 	for range 60 {
 		p, err := cs.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
 		if err == nil {
@@ -194,21 +268,22 @@ func finish(ctx context.Context, cs kubernetes.Interface, pod, id string, report
 				}
 				if t.ExitCode != 0 {
 					report(&agentv1.BuildUpdate{BuildId: id, Phase: "failed", Message: fmt.Sprintf("The %s step failed. Check the build log.", c.Name)})
-					return
+					return false
 				}
 				if c.Name == "build" {
 					report(&agentv1.BuildUpdate{BuildId: id, Phase: "succeeded", Digest: strings.TrimSpace(t.Message)})
-					return
+					return true
 				}
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(time.Second):
 		}
 	}
 	report(&agentv1.BuildUpdate{BuildId: id, Phase: "failed", Message: "The build's result couldn't be read."})
+	return false
 }
 
 // skipTLS is "true" only when the connection chose to skip certificate checks.

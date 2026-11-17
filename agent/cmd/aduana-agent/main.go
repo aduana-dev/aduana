@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	version    = "0.3.1"
+	version    = "0.5.0"
 	maxMessage = 32 << 20
 	maxBackoff = 60 * time.Second
 	// An unreachable registry must not hold up the rest of a bundle for long.
@@ -227,6 +227,8 @@ func (a *agent) session(ctx context.Context) error {
 			a.stopLogs(m.StopLogs.StreamId)
 		case *agentv1.ServerMessage_StartBuild:
 			a.handleBuild(ctx, m.StartBuild)
+		case *agentv1.ServerMessage_StartScan:
+			a.handleScan(ctx, m.StartScan)
 		case *agentv1.ServerMessage_FetchFailed:
 			slog.Warn("bundle unavailable", "scope", m.FetchFailed.Scope, "reason", m.FetchFailed.Reason)
 			// A dependency such as Vault may be down. Try again rather than wait for a reconnect.
@@ -344,7 +346,28 @@ func (a *agent) handleBuild(ctx context.Context, b *agentv1.StartBuild) {
 		if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_BuildUpdate{BuildUpdate: u}}); err != nil {
 			slog.Warn("reporting build", "error", err)
 		}
+	}, func(r *agentv1.ScanResult) {
+		slog.Info("scan finished", "build", p.BuildId, "phase", r.Phase, "message", r.Message)
+		if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_ScanResult{ScanResult: r}}); err != nil {
+			slog.Warn("reporting scan", "error", err)
+		}
 	})
+}
+
+func (a *agent) handleScan(ctx context.Context, m *agentv1.StartScan) {
+	p, secrets, err := bundle.VerifyScan(a.id, m)
+	if err != nil {
+		slog.Error("refusing scan", "error", err)
+		return
+	}
+	slog.Info("starting scan", "scan", p.ScanId, "image", p.Image)
+	go func() {
+		r := build.RunScan(ctx, a.kube.Typed, p, secrets)
+		slog.Info("scan finished", "scan", p.ScanId, "phase", r.Phase, "message", r.Message)
+		if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_ScanResult{ScanResult: r}}); err != nil {
+			slog.Warn("reporting scan", "error", err)
+		}
+	}()
 }
 
 func (a *agent) report(ctx context.Context, res *agentv1.ApplyResult) {

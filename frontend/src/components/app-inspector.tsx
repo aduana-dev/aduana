@@ -9,6 +9,7 @@ import { AvailabilitySettings } from "@/components/availability-settings"
 import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
 import { DeleteAppDialog } from "@/components/delete-app-dialog"
 import { VariablesTab } from "@/components/variables-tab"
+import { BuildScan, SecurityFlag, SecurityTab } from "@/components/security"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { InstanceDot } from "@/components/instance-dot"
@@ -457,7 +458,7 @@ function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy
       content: availability,
     },
     {
-      id: "security", title: "Security", icon: Shield, keywords: "user group fsgroup uid gid run as id identity read-only readonly root filesystem",
+      id: "security", title: "Container Security", icon: Shield, keywords: "user group fsgroup uid gid run as id identity read-only readonly root filesystem",
       content: <fieldset disabled={!canWrite}><AppSecurityFields spec={spec} setSpec={setSpec} /></fieldset>,
     },
     {
@@ -1626,7 +1627,7 @@ function CIChecks({ checks }: { checks: CICheck[] }) {
 
 const isOpenBuild = (b: Build) => b.status === "waiting" || b.status === "queued" || b.status === "dispatched" || b.status === "running"
 
-function BuildRow({ b, defaultOpen, canBuild, onStop, onRestart }: { b: Build; defaultOpen: boolean; canBuild: boolean; onStop: () => void; onRestart: () => void }) {
+function BuildRow({ base, b, defaultOpen, canBuild, onStop, onRestart }: { base: string; b: Build; defaultOpen: boolean; canBuild: boolean; onStop: () => void; onRestart: () => void }) {
   const [open, setOpen] = useState(defaultOpen)
   const [tone, label] = buildTone(b)
   const menu = !canBuild ? [] : [
@@ -1651,6 +1652,7 @@ function BuildRow({ b, defaultOpen, canBuild, onStop, onRestart }: { b: Build; d
       </>}>
       {b.message && <p className={cn("border-t px-4 py-3 text-xs leading-relaxed break-words", b.status === "waiting" || b.status === "skipped" ? "text-muted-foreground" : "text-destructive")}>{b.message}</p>}
       {(b.status === "waiting" || b.status === "skipped") && !!b.ciChecks?.length && <CIChecks checks={b.ciChecks} />}
+      <BuildScan base={base} build={b} />
       {open && b.log && (
         <div className="border-t p-3">
           <LogView className="max-h-[calc(100dvh-22rem)] min-h-48 break-words whitespace-pre-wrap" empty="" deps={b.log}>
@@ -1702,7 +1704,7 @@ function BuildsTab({ base, canBuild, deployed }: { base: string; canBuild: boole
         <div className="text-muted-foreground rounded-lg border border-dashed px-6 py-10 text-center text-sm">Deploy this app to start its first build. It goes live once the build succeeds.</div>
       )}
       <div className="grid gap-3">
-        {builds.data?.builds.map((b, i) => <BuildRow key={b.id} b={b} defaultOpen={i === 0} canBuild={canBuild} onStop={() => stop.mutate(b.id)} onRestart={() => restart.mutate(b.id)} />)}
+        {builds.data?.builds.map((b, i) => <BuildRow key={b.id} base={base} b={b} defaultOpen={i === 0} canBuild={canBuild} onStop={() => stop.mutate(b.id)} onRestart={() => restart.mutate(b.id)} />)}
       </div>
     </div>
   )
@@ -1868,9 +1870,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
   // Healthcheck used to be its own tab; it is a section of Settings now.
   // Healthcheck and Networking used to be tabs; Networking's policies keep a tab of their own.
   const defaultTab = app.fromRepo && app.deployedRevision === null ? "builds" : "deploys"
-  // Security moved to a platform setting, so a remembered Security tab falls back.
-  const currentTab = tab === "health" || tab === "scalability" ? "settings" : tab === "urls" ? "policies"
-    : tab === "security" ? defaultTab : tab ?? defaultTab
+  const currentTab = tab === "health" || tab === "scalability" ? "settings" : tab === "urls" ? "policies" : tab ?? defaultTab
   const setTab = (t: string) => onTabChange?.(t)
   const editsSpec = currentTab === "settings"
   const [settingsFocus, setSettingsFocus] = useState<{ id: string; nonce: number } | undefined>(focusSection)
@@ -1904,13 +1904,14 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
               </SheetClose>
             </SheetHeader>
             <TabsList variant="line" className="-mb-px mt-6 w-full group-data-horizontal/tabs:h-auto justify-start gap-6 overflow-x-auto p-0">
-              {[
+              {([
                 ["deploys", "Deployments", true],
                 ["builds", "Builds", !!app.fromRepo],
+                ["security", <span key="security" className="flex items-center gap-1.5">Security{app.security && <SecurityFlag scan={app.security} />}</span>, true],
                 ["variables", "Variables", true],
                 ["policies", "Network policies", true],
                 ["settings", "Settings", true],
-              ].filter(([, , show]) => show).map(([value, label]) => (
+              ] as [string, ReactNode, boolean][]).filter(([, , show]) => show).map(([value, label]) => (
                 <TabsTrigger key={value as string} value={value as string}
                   className="flex-none rounded-none border-0 px-0 pt-0 pb-3 text-sm group-data-horizontal/tabs:after:bottom-0">
                   {label}
@@ -1930,6 +1931,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
                 canLogs={canLogs} onViewLogs={(filter) => { setLogsFilter(filter ?? "all"); setLogsOpen(true) }} onViewRoutes={() => { setTab("settings"); setSettingsFocus({ id: "networking", nonce: Date.now() }) }} />
             </TabsContent>
             {app.fromRepo && <TabsContent value="builds"><BuildsTab base={base} canBuild={can(me, "app:deploy", projectId, env?.name)} deployed={app.deployedRevision !== null} /></TabsContent>}
+            <TabsContent value="security"><SecurityTab base={base} fromRepo={!!app.fromRepo} canScan={can(me, "app:deploy", projectId, env?.name)} /></TabsContent>
             <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
             <TabsContent value="policies">
               <NetworkPolicies base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -52,6 +53,12 @@ type Server struct {
 	checkLogin  func(context.Context, string, imagewatch.Auth) error
 	getECRToken func(ctx context.Context, host, accessKey, secretKey string) (ecr.Token, error)
 	ecr         ecrTokens
+	runTrivy    func(ctx context.Context, args ...string) ([]byte, error)
+	scanKick    chan struct{}
+	trivy       struct {
+		sync.Mutex
+		version string
+	}
 }
 
 func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit.Jobs, keys *secure.Keys) *Server {
@@ -61,6 +68,8 @@ func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit
 	s.listTags = imagewatch.ListTags
 	s.checkLogin = imagewatch.CheckLogin
 	s.getECRToken = ecr.Client{}.GetToken
+	s.runTrivy = s.execTrivy
+	s.scanKick = make(chan struct{}, 1)
 	if cfg.SecretStore == "vault" {
 		v := cfg.Vault
 		s.secrets = secretstore.NewVault(secretstore.VaultConfig{Addr: v.Addr, Mount: v.Mount, Auth: v.Auth, Role: v.Role, SecretID: v.SecretID, Token: v.Token})
@@ -209,6 +218,9 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: appPath + "/auto-deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.setAutoDeploy},
 		{Method: "GET", Path: appPath + "/auto-deploy/check", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.checkAutoDeployNow},
 		{Method: "POST", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.startBuild},
+		{Method: "GET", Path: appPath + "/security", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.appSecurity},
+		{Method: "POST", Path: appPath + "/security/scan", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.scanAppNow},
+		{Method: "GET", Path: appPath + "/builds/{buildID}/findings", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listBuildFindings},
 		{Method: "POST", Path: appPath + "/builds/{buildID}/stop", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.stopBuild},
 		{Method: "POST", Path: appPath + "/builds/{buildID}/restart", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.restartBuild},
 		{Method: "GET", Path: appPath + "/logs", Access: accessPerm, Perm: authz.AppLogs, Project: "projectID", Handler: s.appLogs},
@@ -242,6 +254,7 @@ func (s *Server) Routes() []Route {
 func (s *Server) Run(ctx context.Context) {
 	go s.CleanSessions(ctx)
 	go s.RunBuilds(ctx)
+	go s.RunScans(ctx)
 	go s.RunRollouts(ctx)
 	go s.RunAutoDeploy(ctx)
 	go s.RunRegistryRefresh(ctx)

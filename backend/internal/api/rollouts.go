@@ -738,7 +738,11 @@ func viewRollout(r store.AppRollout) *rolloutView {
 
 // agentSupportsSlots tells whether an agent version reports blue/green slots apart. An
 // agent that never connected, or a development build, is taken to.
-func agentSupportsSlots(version string) bool {
+func agentSupportsSlots(version string) bool { return agentAtLeast(version, minSlotAgent) }
+
+// agentAtLeast says whether an agent version is minVersion or later. Versions that aren't
+// numbered, such as dev builds, count as recent.
+func agentAtLeast(version, minVersion string) bool {
 	v := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	if v == "" {
 		return true
@@ -747,7 +751,7 @@ func agentSupportsSlots(version string) bool {
 	if !ok {
 		return true
 	}
-	want, _ := parseVersion(minSlotAgent)
+	want, _ := parseVersion(minVersion)
 	for i := range want {
 		if have[i] != want[i] {
 			return have[i] > want[i]

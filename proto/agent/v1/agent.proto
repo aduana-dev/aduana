@@ -17,6 +17,7 @@ message ServerMessage {
     StartBuild start_build = 6;
     StreamLogs stream_logs = 7;
     StopLogs stop_logs = 8;
+    StartScan start_scan = 9;
   }
 }
 
@@ -30,6 +31,7 @@ message AgentMessage {
     BuildUpdate build_update = 5;
     LogChunk log_chunk = 6;
     NetworkPolicyReport network_policies = 7;
+    ScanResult scan_result = 8;
   }
 }
 
@@ -217,6 +219,12 @@ message BuildPayload {
   string git_username = 9;
   bool skip_tls_verify = 10;  // Git server certificate isn't checked
   string git_auth = 11;       // "bearer" sends the token as an Authorization header; otherwise basic
+  // Scanner image for the scan-image step, which lists the pushed image's packages. Empty
+  // leaves the step out. Agents before 0.4.0 ignore it.
+  string trivy_image = 12;
+  // Ephemeral storage for the scan-image step, as Kubernetes quantities. Empty sets none.
+  string scan_storage_request = 13;
+  string scan_storage_limit = 14;
 }
 
 message BuildUpdate {
@@ -225,6 +233,34 @@ message BuildUpdate {
   string digest = 3;  // sha256:..., set on success
   string log = 4;     // New log text
   string message = 5;
+}
+
+// StartScan asks for one image to be scanned. It's signed like a build, so only the
+// platform can make an agent pull an image. Agents before 0.5.0 ignore it.
+message StartScan {
+  bytes payload = 1;          // Serialized ScanPayload, exactly as signed
+  bytes signature = 2;        // Ed25519 over "aduana-scan-v1" + SHA-256 of payload
+  SealedSecrets secrets = 3;  // Holds "registry_config", a Docker config; empty auths when the image is public
+}
+
+message ScanPayload {
+  string scan_id = 1;
+  string cluster_id = 2;
+  string image = 3;           // Always repo@sha256:...
+  bool insecure_registry = 4; // Plain HTTP or an untrusted certificate
+  string trivy_image = 5;     // Scanner image
+  string storage_request = 6; // Ephemeral storage, as Kubernetes quantities; empty sets none
+  string storage_limit = 7;
+}
+
+// ScanResult is what a scan step found. It's sent once, when the scan ends. Scans inside a
+// build carry the build's ID; scans from StartScan carry the scan's.
+message ScanResult {
+  string scan_id = 1;
+  string kind = 2;     // image
+  string phase = 3;    // succeeded, failed
+  bytes report = 4;    // Gzipped CycloneDX SBOM, set on success
+  string message = 5;  // Why it failed, in plain words
 }
 
 // StreamLogs asks for one app's logs while someone is viewing them.

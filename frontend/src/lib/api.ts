@@ -531,6 +531,8 @@ export interface App {
   build?: LatestBuild
   // How an image app follows newer tags; unset when it doesn't.
   autoDeploy?: AutoDeployStatus
+  // What the scan of the deployed image found; unset when that image wasn't scanned.
+  security?: ScanSummary
 }
 
 // RepoSource is where a repo app builds from.
@@ -640,6 +642,39 @@ export interface Build {
   ciChecks?: CICheck[]
   createdAt: string
   triggeredByEmail: string | null
+  // How the built image's scan went. Unset when it wasn't scanned: scanning is off, the
+  // agent is older than 0.4.0, or the build didn't produce an image.
+  scan?: ScanSummary
+}
+
+export type Severity = "critical" | "high" | "medium" | "low" | "unknown"
+
+export const severities: Severity[] = ["critical", "high", "medium", "low", "unknown"]
+
+// ScanSummary counts an image's open vulnerabilities by severity.
+export interface ScanSummary {
+  // queued and scanning: the cluster hasn't listed the image's packages yet. pending and
+  // matching: the list arrived and is being checked against the vulnerability database,
+  // which also happens again every 6 hours for deployed images.
+  status: "queued" | "scanning" | "pending" | "matching" | "succeeded" | "failed"
+  message?: string
+  finishedAt?: string
+  counts: Record<Severity, number>
+  fixable: number // Findings with a fixed version available
+  digest?: string // The image scanned, for an app's deployed image
+}
+
+// Finding is one known vulnerability in one installed package.
+export interface Finding {
+  ruleId: string
+  package: string
+  installed: string
+  fixed: string // Empty when there's no fix yet
+  severity: Severity
+  title: string
+  location: string
+  url: string
+  firstSeen: string
 }
 
 // CICheck is one CI result on a commit, as the Git server reported it.

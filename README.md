@@ -113,6 +113,24 @@ Developers only type the image. When it matches a registry, aduana adds a pull s
 
 For ECR, enter an IAM access key. aduana exchanges it for registry tokens, which last 12 hours, and renews pull secrets every 6 hours. Images that no registry covers are pulled anonymously, except images on the cluster's build registry, which use its credentials as before.
 
+## Security scanning
+
+Every image an app runs is scanned for known vulnerabilities. The canvas flags apps whose deployed image has critical, high or medium findings, and the app panel's Security tab lists them. Scanning needs agent 0.5.0 or later; clusters with older agents just aren't scanned.
+
+- **Images built from a repo** are scanned by a last step of the build Job, right after the push. The scan never holds up the deploy.
+- **Every other deployed image**, including image apps, is scanned once per digest on the app's cluster, by a Job in `aduana-builds` that pulls with the same credentials as the app. An image counts once the agent has pinned it to a digest, at its first deploy.
+- **Matching:** clusters only list each image's packages, as a CycloneDX SBOM. The backend matches the SBOMs against Trivy's vulnerability database with its own `trivy` binary, which the Compose image includes, and matches deployed images again every 6 hours, so new CVEs show up without pulling anything. A failed scan is retried after 6 hours.
+
+The backend's Trivy must be the same version as the scanner image, or newer: an older Trivy can't read the SBOMs a newer one writes. After changing the version, rebuild the backend image with `docker compose up -d --build backend`; `make watch` doesn't rebuild it for `Dockerfile.dev` changes. If you run the backend on your machine, install Trivy, or set `ADUANA_TRIVY_PATH`. The first match downloads the database, so the backend needs outbound HTTPS access to `ghcr.io`, or a mirror in `ADUANA_TRIVY_DB_REPOSITORY`.
+
+| Setting | Default |
+| --- | --- |
+| `ADUANA_SCANNING` | On. Set `off` to stop scanning |
+| `ADUANA_TRIVY_IMAGE` | `aquasec/trivy:0.76.2`, the scanner image clusters use |
+| `ADUANA_TRIVY_PATH` | `trivy`, the backend's binary |
+| `ADUANA_TRIVY_CACHE_DIR` | A temporary folder; Compose keeps it in a volume |
+| `ADUANA_SCAN_STORAGE_REQUEST`, `ADUANA_SCAN_STORAGE_LIMIT` | `2Gi` and `10Gi` of ephemeral storage for each scan |
+
 ## Upgrade an agent
 
 Run `make agent-image`. On the Clusters page, click Update agent and apply the file. It holds no token, so the agent keeps its identity, and running apps aren't affected.

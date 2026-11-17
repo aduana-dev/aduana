@@ -194,3 +194,36 @@ func TestABundleSignatureCannotAuthorizeABuild(t *testing.T) {
 	_, _, err := VerifyBuild(id, b)
 	expect(t, err, "signature")
 }
+
+func signedScan(t *testing.T, p *platform, id *Identity, cluster, image string, domain string) *agentv1.StartScan {
+	t.Helper()
+	raw, _ := proto.Marshal(&agentv1.ScanPayload{ScanId: "s", ClusterId: cluster, Image: image})
+	sum := sha256.Sum256(raw)
+	vals, _ := proto.Marshal(&agentv1.SecretValues{Values: map[string][]byte{"registry_config": []byte(`{"auths":{}}`)}})
+	sealed, err := box.SealAnonymous(nil, vals, &id.SealPublic, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &agentv1.StartScan{
+		Payload: raw, Signature: ed25519.Sign(p.key, append([]byte(domain), sum[:]...)),
+		Secrets: &agentv1.SealedSecrets{Sealed: sealed, Signature: ed25519.Sign(p.key, append(append([]byte(sealDomain), sum[:]...), sealed...))},
+	}
+}
+
+func TestScansMustBeSignedForThisCluster(t *testing.T) {
+	p, id := setup(t)
+	pinned := "nginx@sha256:" + strings.Repeat("a", 64)
+	if sp, v, err := VerifyScan(id, signedScan(t, p, id, "c1", pinned, scanDomain)); err != nil || sp.Image != pinned || string(v["registry_config"]) == "" {
+		t.Fatalf("valid scan: %v", err)
+	}
+	attacker, _ := setup(t)
+	_, _, err := VerifyScan(id, signedScan(t, attacker, id, "c1", pinned, scanDomain))
+	expect(t, err, "signature")
+	_, _, err = VerifyScan(id, signedScan(t, p, id, "c2", pinned, scanDomain))
+	expect(t, err, "another cluster")
+	// A build's signature can't start a scan, and a scan must name a digest.
+	_, _, err = VerifyScan(id, signedScan(t, p, id, "c1", pinned, buildDomain))
+	expect(t, err, "signature")
+	_, _, err = VerifyScan(id, signedScan(t, p, id, "c1", "nginx:latest", scanDomain))
+	expect(t, err, "digest")
+}

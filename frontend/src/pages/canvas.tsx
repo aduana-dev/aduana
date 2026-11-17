@@ -16,6 +16,7 @@ import type { FocusTarget, PolicyFocus } from "@/components/network-policies"
 import { ChangesBar, ChangesDialog, countChanges, useChanges } from "@/components/changes"
 import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
 import { DeleteAppDialog, restoreApp } from "@/components/delete-app-dialog"
+import { SecurityFlag } from "@/components/security"
 import { InstanceDot } from "@/components/instance-dot"
 import { LinkAppsDialog } from "@/components/link-apps-dialog"
 import { dotOrder, dotState, slotDot, slotName, type DotState } from "@/lib/instances"
@@ -35,7 +36,7 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
+import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, type ScanSummary, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { ProjectAccessDialog } from "@/components/project-access"
 import { autoLayout, borderPoint, intersects, placeNear, rectOf, spreadAlong, type Direction, type Rect, type Side, type Size } from "@/lib/canvas-layout"
@@ -446,13 +447,17 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
           <UsageMeter label="Memory" used={usage.memoryBytes} of={usage.memoryLimitBytes} format={formatBytes} warnAt={0.9} />
         </div>
       )}
-      {changed ? (
-        <p className="mt-2 flex items-center gap-1.5 text-xs text-violet-600 dark:text-violet-400">
-          <CircleAlert className="size-3.5" /> {changeCount} {changeCount === 1 ? "change" : "changes"} to apply
-        </p>
-      ) : (
-        <p className={cn("mt-2 line-clamp-2 text-xs", firstBuildFailed(app) ? "text-destructive" : "text-muted-foreground")}>{statusLine(app)}</p>
-      )}
+      {/* The footer carries the security flag, so the name above keeps the whole width. */}
+      <div className="mt-2 flex items-end gap-2">
+        {changed ? (
+          <p className="flex min-w-0 items-center gap-1.5 text-xs text-violet-600 dark:text-violet-400">
+            <CircleAlert className="size-3.5 shrink-0" /> {changeCount} {changeCount === 1 ? "change" : "changes"} to apply
+          </p>
+        ) : (
+          <p className={cn("line-clamp-2 min-w-0 text-xs", firstBuildFailed(app) ? "text-destructive" : "text-muted-foreground")}>{statusLine(app)}</p>
+        )}
+        {app.security && <SecurityFlag scan={app.security} compact className="ml-auto" />}
+      </div>
     </div>
   )
 }
@@ -744,8 +749,8 @@ function useApps(projectId: string, envId: string | undefined) {
   return useQuery({
     queryKey: ["apps", envId],
     enabled: !!envId,
-    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, RepoSource>; builds?: Record<string, LatestBuild>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; autoDeploy?: Record<string, AutoDeployStatus>; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
-      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id], build: r.builds?.[a.id], autoDeploy: r.autoDeploy?.[a.id] })) })),
+    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, RepoSource>; builds?: Record<string, LatestBuild>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; autoDeploy?: Record<string, AutoDeployStatus>; security?: Record<string, ScanSummary>; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
+      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id], build: r.builds?.[a.id], autoDeploy: r.autoDeploy?.[a.id], security: r.security?.[a.id] })) })),
     refetchInterval: 15_000, // A safety net; live events do the real work.
   })
 }
