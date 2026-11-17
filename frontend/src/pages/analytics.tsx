@@ -1,10 +1,11 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { Activity, FolderKanban, Hammer, HeartPulse, Timer } from "lucide-react"
+import { Activity, ExternalLink, FolderKanban, Hammer, HeartPulse, Bug, ScanSearch, ShieldAlert, Timer, Wrench } from "lucide-react"
 import type { ReactNode } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
 
 import { describe, timeAgo, type ActivityEvent } from "@/components/activity-panel"
+import { SeverityPill } from "@/components/security"
 import { ErrorNotice, Page } from "@/components/page"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -13,7 +14,7 @@ import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } f
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { api, type AnalyticsDay, type AnalyticsStats, type DirectoryUser, type Project } from "@/lib/api"
+import { api, severities, type AnalyticsDay, type AnalyticsSecurity, type AnalyticsStats, type DirectoryUser, type Project, type Severity } from "@/lib/api"
 
 const ALL = "all"
 const PAGE = 5
@@ -23,7 +24,7 @@ type AnalyticsEvent = ActivityEvent & { projectId: string; projectName: string }
 
 // Filters live in the URL so a filtered view can be shared. Each has a default that
 // leaves it out of the URL.
-const defaults = { chartProject: ALL, chartDays: "7", project: ALL, service: ALL, user: ALL, range: "7" }
+const defaults = { chartProject: ALL, chartDays: "7", securityProject: ALL, project: ALL, service: ALL, user: ALL, range: "7" }
 type Filter = keyof typeof defaults
 
 function useFilters() {
@@ -167,6 +168,144 @@ function DeploymentsChart({ projects }: { projects: Project[] }) {
   )
 }
 
+// Figure is a stat tile inside a card: one number, what it counts, and its context.
+function Figure({ title, icon: Icon, iconClass, value, detail }: {
+  title: string; icon: typeof Timer; iconClass?: string; value: ReactNode; detail: ReactNode
+}) {
+  return (
+    <div className="grid gap-1 rounded-lg border p-4">
+      <p className="text-muted-foreground flex items-center gap-2 text-sm"><Icon className={`size-4 ${iconClass ?? ""}`} />{title}</p>
+      <p className="text-2xl font-semibold tabular-nums tracking-tight">{value}</p>
+      <p className="text-muted-foreground text-sm">{detail}</p>
+    </div>
+  )
+}
+
+const percent = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : "—")
+
+function SeverityCounts({ counts }: { counts: Record<Severity, number> }) {
+  const shown = severities.filter((s) => counts[s] > 0)
+  if (!shown.length) return <span className="text-muted-foreground">None</span>
+  return <span className="flex flex-wrap gap-1">{shown.map((s) => <SeverityPill key={s} severity={s}>{counts[s]} {s}</SeverityPill>)}</span>
+}
+
+// SecuritySection sums up what scans found in the images deployed services run now.
+function SecuritySection({ projects }: { projects: Project[] }) {
+  const f = useFilters()
+  const navigate = useNavigate()
+  const project = f.get("securityProject")
+  const security = useQuery({
+    queryKey: ["analytics", "security", project],
+    queryFn: () => api.get<AnalyticsSecurity>(`/analytics/security${project === ALL ? "" : `?project=${project}`}`),
+    refetchInterval: 60_000,
+  })
+  const d = security.data
+  const vulns = d && severities.reduce((n, s) => n + d.vulnerabilities.counts[s], 0)
+  const exposed = d ? d.services.withCritical + d.services.withHigh : 0
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><ShieldAlert className="size-4" />Security</CardTitle>
+        <CardDescription>Known vulnerabilities in the images deployed services run now</CardDescription>
+        <CardAction>
+          <FilterSelect label="Project" value={project} onChange={(v) => f.set({ securityProject: v })} className="w-44"
+            options={[[ALL, "All projects"], ...projects.map((p): [string, string] => [p.id, p.name])]} />
+        </CardAction>
+      </CardHeader>
+      <CardContent className="grid gap-6">
+        {security.isError && <ErrorNotice error={security.error} />}
+        {security.isPending && <Skeleton className="h-28" />}
+        {d && (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Figure title="Services at risk" icon={ShieldAlert} iconClass={exposed ? "text-red-600 dark:text-red-400" : ""}
+              value={d.services.scanned ? exposed : "—"}
+              detail={d.services.scanned
+                ? `${d.services.withCritical} with critical, ${d.services.withHigh} with high, of ${d.services.scanned} scanned`
+                : "No scanned services yet"} />
+            <Figure title="Open vulnerabilities" icon={Bug} value={vulns ?? 0}
+              detail={vulns ? `${d.vulnerabilities.counts.critical} critical · ${d.vulnerabilities.counts.high} high, in ${d.vulnerabilities.images} ${d.vulnerabilities.images === 1 ? "image" : "images"}` : "Nothing found"} />
+            <Figure title="Fixable" icon={Wrench} value={percent(d.vulnerabilities.fixable, vulns ?? 0)}
+              detail={vulns ? `${d.vulnerabilities.fixable} of ${vulns} have a fixed version` : "Nothing to fix"} />
+            <Figure title="Scan coverage" icon={ScanSearch} value={percent(d.services.scanned, d.services.deployed)}
+              detail={d.services.deployed
+                ? `${d.services.scanned} of ${d.services.deployed} deployed services scanned`
+                : "Nothing deployed yet"} />
+          </div>
+        )}
+        {d && (
+          <div className="grid gap-6">
+            <div className="grid content-start gap-2">
+              <h3 className="text-sm font-medium">Most exposed services</h3>
+              <div className="overflow-x-auto rounded-lg border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Service</TableHead>
+                      <TableHead>Vulnerabilities</TableHead>
+                      <TableHead className="text-right">Fixable</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {d.topServices.length === 0 && (
+                      <TableRow><TableCell colSpan={3} className="text-muted-foreground py-8 text-center text-sm">No known vulnerabilities in scanned services.</TableCell></TableRow>
+                    )}
+                    {d.topServices.map((s) => {
+                      const open = () => navigate(`/projects/${s.projectId}?env=${s.environmentId}&app=${s.appId}&tab=security`)
+                      return (
+                        <TableRow key={s.appId} className="cursor-pointer" tabIndex={0} onClick={open} onKeyDown={(k) => k.key === "Enter" && open()}>
+                          <TableCell className="max-w-72">
+                            <p className="truncate text-sm font-medium">{s.appName}</p>
+                            <p className="text-muted-foreground truncate text-xs">{s.projectName} · {s.environmentName}</p>
+                          </TableCell>
+                          <TableCell className="text-xs"><SeverityCounts counts={s.counts} /></TableCell>
+                          <TableCell className="text-right text-sm tabular-nums">{s.fixable}</TableCell>
+                        </TableRow>
+                      )
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+            <div className="grid content-start gap-2">
+              <h3 className="text-sm font-medium">Most widespread vulnerabilities</h3>
+              <div className="overflow-x-auto rounded-lg border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Vulnerability</TableHead>
+                      <TableHead>Severity</TableHead>
+                      <TableHead className="text-right">Services</TableHead>
+                      <TableHead>Fix</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {d.topFindings.length === 0 && (
+                      <TableRow><TableCell colSpan={4} className="text-muted-foreground py-8 text-center text-sm">Nothing found.</TableCell></TableRow>
+                    )}
+                    {d.topFindings.map((v) => (
+                      <TableRow key={`${v.ruleId}-${v.package}`}>
+                        <TableCell className="max-w-md">
+                          {v.url ? (
+                            <a href={v.url} target="_blank" rel="noreferrer noopener" className="text-sm font-medium hover:underline">{v.ruleId}<ExternalLink className="ml-1 inline size-3 opacity-60" /></a>
+                          ) : <span className="text-sm font-medium">{v.ruleId}</span>}
+                          <p className="text-muted-foreground truncate font-mono text-xs" title={v.title}>{v.package}{v.title && <span className="font-sans"> · {v.title}</span>}</p>
+                        </TableCell>
+                        <TableCell className="text-xs"><SeverityPill severity={v.severity}>{v.severity}</SeverityPill></TableCell>
+                        <TableCell className="text-right text-sm tabular-nums">{v.services}</TableCell>
+                        <TableCell className="text-muted-foreground text-sm">{v.fixable ? "Available" : "None yet"}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 function ActivityTable({ projects }: { projects: Project[] }) {
   const f = useFilters()
   const navigate = useNavigate()
@@ -276,6 +415,7 @@ export function AnalyticsPage() {
       <Stats />
       {projects.isError && <ErrorNotice error={projects.error} />}
       <DeploymentsChart projects={projects.data ?? []} />
+      <SecuritySection projects={projects.data ?? []} />
       <ActivityTable projects={projects.data ?? []} />
     </Page>
   )

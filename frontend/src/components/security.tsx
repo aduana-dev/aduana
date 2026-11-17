@@ -24,7 +24,7 @@ const severityIcon: Record<Severity, string> = {
   unknown: "text-muted-foreground",
 }
 
-function SeverityPill({ severity, children }: { severity: Severity; children: ReactNode }) {
+export function SeverityPill({ severity, children }: { severity: Severity; children: ReactNode }) {
   return <span className={cn("inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium whitespace-nowrap", severityStyle[severity])}>{children}</span>
 }
 

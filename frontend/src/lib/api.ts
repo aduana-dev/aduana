@@ -713,6 +713,30 @@ export interface AnalyticsStats {
   builds: { succeeded: number; failed: number } // Finished builds; skipped ones don't count
 }
 
+// AnalyticsSecurity sums up what scans found in the deployed images the caller can see.
+export interface AnalyticsSecurity {
+  services: {
+    deployed: number
+    scanned: number // With a scan result to show
+    withCritical: number
+    withHigh: number // High but no critical
+  }
+  // Open findings, counted once per image however many services run it.
+  vulnerabilities: { counts: Record<Severity, number>; fixable: number; images: number }
+  topServices: {
+    projectId: string
+    projectName: string
+    environmentId: string
+    environmentName: string
+    appId: string
+    appName: string
+    counts: Record<Severity, number>
+    fixable: number
+    checkedAt: string | null
+  }[]
+  topFindings: { ruleId: string; package: string; severity: Severity; title: string; url: string; fixable: boolean; services: number }[]
+}
+
 export interface AnalyticsDay {
   day: string // YYYY-MM-DD in the browser's time zone
   total: number

@@ -803,8 +803,16 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   })
   const [inspectorTab, setInspectorTab] = useState<string | undefined>(undefined)
   const [policyFocus, setPolicyFocus] = useState<PolicyFocus | undefined>(undefined)
+  const [searchParams] = useSearchParams()
   const openTab = useRef<string | undefined>(undefined) // The tab a click asked for, kept across the switch
-  useEffect(() => { setInspectorTab(openTab.current); openTab.current = undefined }, [selectedId])
+  // A link can open an app at a tab with ?app=&tab=. It holds until another app is picked,
+  // so running this effect twice, as development mode does, still lands on it.
+  const linkTab = useRef({ app: searchParams.get("app"), tab: searchParams.get("tab") ?? undefined })
+  useEffect(() => {
+    if (selectedId !== linkTab.current.app) linkTab.current.tab = undefined
+    setInspectorTab(openTab.current ?? linkTab.current.tab)
+    openTab.current = undefined
+  }, [selectedId])
   // focusPolicy opens an app's Network policies tab at the rules behind a link or node.
   const focusPolicy = (appId: string, direction: "ingress" | "egress", target: FocusTarget) => {
     if (appId === selectedId) setInspectorTab("policies")

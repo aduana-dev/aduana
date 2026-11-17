@@ -123,3 +123,78 @@ func TestAnalytics(t *testing.T) {
 	}
 	dev.must(404, "GET", "/analytics/activity?project="+otherID, nil)
 }
+
+// Security analytics count deployed services by what their image's scan found, count each
+// image's findings once, and leave out projects the caller can't see.
+func TestSecurityAnalytics(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	d := func(ch string) string { return "sha256:" + strings.Repeat(ch, 64) }
+	web := e.createApp(admin, c, "web", render.AppSpec{Image: "reg.test/shop@" + d("1")})
+	api := e.createApp(admin, c, "api", render.AppSpec{Image: "reg.test/shop@" + d("1")}) // Same image as web
+	worker := e.createApp(admin, c, "worker", render.AppSpec{Image: "reg.test/worker@" + d("2")})
+	fresh := e.createApp(admin, c, "fresh", render.AppSpec{Image: "reg.test/fresh@" + d("4")}) // Not scanned yet
+	e.createApp(admin, c, "draft", render.AppSpec{Image: "reg.test/draft@" + d("5")})              // Never deployed
+	otherEnv := e.createProjectEnv(admin, c, "Other")
+	var hidden store.App
+	admin.must(201, "POST", otherEnv+"/apps", createAppRequest{Name: "hidden", Spec: render.AppSpec{Image: "reg.test/hidden@" + d("3")}}).json(t, &hidden)
+
+	ctx := context.Background()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.owner.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []uuid.UUID{web.ID, api.ID, worker.ID, fresh.ID, hidden.ID} {
+		exec(`UPDATE apps SET deployed_revision = 1 WHERE id = $1`, id)
+	}
+	for _, digest := range []string{d("1"), d("2"), d("3")} {
+		exec(`INSERT INTO scans (id, kind, subject, status, finished_at) VALUES (gen_random_uuid(), 'image', $1, 'succeeded', now())`, digest)
+	}
+	exec(`INSERT INTO findings (subject, kind, rule_id, package, installed, fixed, severity) VALUES
+		($1, 'vulnerability', 'CVE-1', 'openssl', '3.0', '3.1', 'critical'),
+		($1, 'vulnerability', 'CVE-2', 'curl', '8.0', '', 'high'),
+		($2, 'vulnerability', 'CVE-2', 'curl', '8.0', '8.1', 'high'),
+		($2, 'vulnerability', 'CVE-3', 'zlib', '1.2', '', 'medium'),
+		($3, 'vulnerability', 'CVE-9', 'secret-lib', '1.0', '1.1', 'critical')`, d("1"), d("2"), d("3"))
+	exec(`INSERT INTO findings (subject, kind, rule_id, package, installed, severity, resolved_at) VALUES
+		($1, 'vulnerability', 'CVE-OLD', 'old', '1', 'critical', now())`, d("1"))
+
+	dev, devID := e.addUser("dev@test.local")
+	e.addTeam(admin, "Shop team", []uuid.UUID{c.Project.ID}, devID, "app:read")
+
+	var sec analyticsSecurity
+	dev.must(200, "GET", "/analytics/security", nil).json(t, &sec)
+	if s := sec.Services; s.Deployed != 4 || s.Scanned != 3 || s.WithCritical != 2 || s.WithHigh != 1 {
+		t.Fatalf("services: %+v", s)
+	}
+	v := sec.Vulnerabilities
+	if v.Images != 2 || v.Counts["critical"] != 1 || v.Counts["high"] != 2 || v.Counts["medium"] != 1 || v.Fixable != 2 {
+		t.Fatalf("vulnerabilities: %+v", v)
+	}
+	if len(sec.TopServices) != 3 || sec.TopServices[2].AppName != "worker" || sec.TopServices[0].ProjectName != "Shop" {
+		t.Fatalf("top services: %+v", sec.TopServices)
+	}
+	if len(sec.TopFindings) != 3 || sec.TopFindings[0].RuleID != "CVE-1" || sec.TopFindings[0].Services != 2 ||
+		sec.TopFindings[1].RuleID != "CVE-2" || sec.TopFindings[1].Services != 3 || !sec.TopFindings[1].Fixable {
+		t.Fatalf("top findings: %+v", sec.TopFindings)
+	}
+	for _, f := range sec.TopFindings {
+		if f.RuleID == "CVE-9" || f.RuleID == "CVE-OLD" {
+			t.Fatalf("dev sees %s", f.RuleID)
+		}
+	}
+
+	admin.must(200, "GET", "/analytics/security", nil).json(t, &sec)
+	if sec.Services.Deployed != 5 || sec.Services.WithCritical != 3 || sec.Vulnerabilities.Images != 3 {
+		t.Fatalf("admin: %+v %+v", sec.Services, sec.Vulnerabilities)
+	}
+	otherID := strings.Split(otherEnv, "/")[2]
+	admin.must(200, "GET", "/analytics/security?project="+otherID, nil).json(t, &sec)
+	if sec.Services.Deployed != 1 || len(sec.TopServices) != 1 || sec.TopServices[0].AppName != "hidden" {
+		t.Fatalf("project filter: %+v", sec.TopServices)
+	}
+	dev.must(404, "GET", "/analytics/security?project="+otherID, nil)
+}

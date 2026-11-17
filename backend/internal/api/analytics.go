@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -312,4 +313,117 @@ func (s *Server) analyticsActivity(w http.ResponseWriter, r *http.Request) {
 		next = &rows[len(rows)-1].Seq
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": out, "next": next})
+}
+
+// analyticsSecurityService is one deployed app and what its image's latest scan found.
+type analyticsSecurityService struct {
+	ProjectID       uuid.UUID        `json:"projectId"`
+	ProjectName     string           `json:"projectName"`
+	EnvironmentID   uuid.UUID        `json:"environmentId"`
+	EnvironmentName string           `json:"environmentName"`
+	AppID           uuid.UUID        `json:"appId"`
+	AppName         string           `json:"appName"`
+	Counts          map[string]int64 `json:"counts"`
+	Fixable         int64            `json:"fixable"`
+	CheckedAt       *time.Time       `json:"checkedAt"`
+}
+
+type analyticsSecurity struct {
+	// Services counts deployed apps: how many have a scan result, and how many of those
+	// run an image with critical, or high but no critical, vulnerabilities.
+	Services struct {
+		Deployed     int `json:"deployed"`
+		Scanned      int `json:"scanned"`
+		WithCritical int `json:"withCritical"`
+		WithHigh     int `json:"withHigh"`
+	} `json:"services"`
+	// Vulnerabilities counts open findings once per image, however many apps run it.
+	Vulnerabilities struct {
+		Counts  map[string]int64 `json:"counts"`
+		Fixable int64            `json:"fixable"`
+		Images  int              `json:"images"`
+	} `json:"vulnerabilities"`
+	TopServices []analyticsSecurityService      `json:"topServices"` // Most exposed first, at most 10
+	TopFindings []store.AnalyticsTopFindingsRow `json:"topFindings"`
+}
+
+// hasScanResult is true when an image's latest scan has findings to show: it succeeded,
+// or it's a re-check of a scan that did.
+func hasScanResult(status string, finished *time.Time) bool {
+	return status == "succeeded" || ((status == "pending" || status == "matching") && finished != nil)
+}
+
+// analyticsSecurity sums up what scans found in the deployed images of the projects and
+// environments the caller can see, optionally for one project.
+func (s *Server) analyticsSecurity(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	sc, err := s.analyticsScope(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	project, err := sc.project(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	rows, err := s.q.AnalyticsSecurityApps(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out := analyticsSecurity{TopServices: []analyticsSecurityService{}, TopFindings: []store.AnalyticsTopFindingsRow{}}
+	out.Vulnerabilities.Counts = map[string]int64{"critical": 0, "high": 0, "medium": 0, "low": 0, "unknown": 0}
+	images := map[string]bool{}
+	visible := []uuid.UUID{}
+	for _, row := range rows {
+		if (project != nil && row.ProjectID != *project) || !sc.sees(row.ProjectID, row.EnvironmentName) {
+			continue
+		}
+		visible = append(visible, row.AppID)
+		out.Services.Deployed++
+		if !hasScanResult(row.Status, row.FinishedAt) {
+			continue
+		}
+		out.Services.Scanned++
+		switch {
+		case row.Critical > 0:
+			out.Services.WithCritical++
+		case row.High > 0:
+			out.Services.WithHigh++
+		}
+		counts := map[string]int64{"critical": row.Critical, "high": row.High, "medium": row.Medium, "low": row.Low, "unknown": row.Unknown}
+		if !images[row.Digest] {
+			images[row.Digest] = true
+			for k, v := range counts {
+				out.Vulnerabilities.Counts[k] += v
+			}
+			out.Vulnerabilities.Fixable += row.Fixable
+		}
+		if row.Critical+row.High+row.Medium+row.Low+row.Unknown > 0 {
+			out.TopServices = append(out.TopServices, analyticsSecurityService{
+				ProjectID: row.ProjectID, ProjectName: sc.projects[row.ProjectID], EnvironmentID: row.EnvironmentID, EnvironmentName: row.EnvironmentName,
+				AppID: row.AppID, AppName: row.AppName, Counts: counts, Fixable: row.Fixable, CheckedAt: row.FinishedAt,
+			})
+		}
+	}
+	out.Vulnerabilities.Images = len(images)
+	slices.SortStableFunc(out.TopServices, func(a, b analyticsSecurityService) int {
+		for _, sev := range []string{"critical", "high", "medium", "low", "unknown"} {
+			if d := b.Counts[sev] - a.Counts[sev]; d != 0 {
+				return int(d)
+			}
+		}
+		return strings.Compare(a.AppName, b.AppName)
+	})
+	if len(out.TopServices) > 10 {
+		out.TopServices = out.TopServices[:10]
+	}
+	if len(visible) > 0 {
+		if out.TopFindings, err = s.q.AnalyticsTopFindings(ctx, visible); err != nil {
+			s.internal(w, r, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }

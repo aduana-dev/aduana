@@ -214,6 +214,142 @@ func (q *Queries) AnalyticsDeploymentsPerDay(ctx context.Context, arg AnalyticsD
 	return items, nil
 }
 
+const analyticsSecurityApps = `-- name: AnalyticsSecurityApps :many
+SELECT e.project_id, e.id AS environment_id, e.name AS environment_name, a.id AS app_id, a.name AS app_name,
+  split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2)::text AS digest,
+  coalesce(s.status, '')::text AS status, s.finished_at,
+  coalesce(c.critical, 0)::bigint AS critical, coalesce(c.high, 0)::bigint AS high,
+  coalesce(c.medium, 0)::bigint AS medium, coalesce(c.low, 0)::bigint AS low,
+  coalesce(c.unknown, 0)::bigint AS unknown, coalesce(c.fixable, 0)::bigint AS fixable
+FROM apps a
+JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
+JOIN environments e ON e.id = a.environment_id
+LEFT JOIN LATERAL (
+  SELECT n.subject, n.status, n.finished_at FROM scans n
+  WHERE n.subject = split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2)
+  ORDER BY n.created_at DESC LIMIT 1
+) s ON true
+LEFT JOIN LATERAL (
+  SELECT count(*) FILTER (WHERE f.severity = 'critical') AS critical,
+    count(*) FILTER (WHERE f.severity = 'high') AS high,
+    count(*) FILTER (WHERE f.severity = 'medium') AS medium,
+    count(*) FILTER (WHERE f.severity = 'low') AS low,
+    count(*) FILTER (WHERE f.severity = 'unknown') AS unknown,
+    count(*) FILTER (WHERE f.fixed <> '') AS fixable
+  FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
+) c ON s.subject IS NOT NULL
+`
+
+type AnalyticsSecurityAppsRow struct {
+	ProjectID       uuid.UUID  `json:"projectId"`
+	EnvironmentID   uuid.UUID  `json:"environmentId"`
+	EnvironmentName string     `json:"environmentName"`
+	AppID           uuid.UUID  `json:"appId"`
+	AppName         string     `json:"appName"`
+	Digest          string     `json:"digest"`
+	Status          string     `json:"status"`
+	FinishedAt      *time.Time `json:"finishedAt"`
+	Critical        int64      `json:"critical"`
+	High            int64      `json:"high"`
+	Medium          int64      `json:"medium"`
+	Low             int64      `json:"low"`
+	Unknown         int64      `json:"unknown"`
+	Fixable         int64      `json:"fixable"`
+}
+
+// Every deployed app with the latest scan of its deployed image and that image's open
+// findings by severity. Apps whose image isn't pinned or scanned have an empty status.
+func (q *Queries) AnalyticsSecurityApps(ctx context.Context) ([]AnalyticsSecurityAppsRow, error) {
+	rows, err := q.db.Query(ctx, analyticsSecurityApps)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AnalyticsSecurityAppsRow{}
+	for rows.Next() {
+		var i AnalyticsSecurityAppsRow
+		if err := rows.Scan(
+			&i.ProjectID,
+			&i.EnvironmentID,
+			&i.EnvironmentName,
+			&i.AppID,
+			&i.AppName,
+			&i.Digest,
+			&i.Status,
+			&i.FinishedAt,
+			&i.Critical,
+			&i.High,
+			&i.Medium,
+			&i.Low,
+			&i.Unknown,
+			&i.Fixable,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const analyticsTopFindings = `-- name: AnalyticsTopFindings :many
+SELECT f.rule_id, f.package,
+  (array_agg(f.severity ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END))[1]::text AS severity,
+  max(f.title)::text AS title, max(f.url)::text AS url,
+  bool_or(f.fixed <> '')::boolean AS fixable,
+  count(DISTINCT a.id)::bigint AS services
+FROM apps a
+JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
+JOIN findings f ON f.subject = split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2) AND f.resolved_at IS NULL
+WHERE a.id = ANY($1::uuid[])
+GROUP BY f.rule_id, f.package
+ORDER BY min(CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END),
+  count(DISTINCT a.id) DESC, f.rule_id, f.package
+LIMIT 10
+`
+
+type AnalyticsTopFindingsRow struct {
+	RuleID   string `json:"ruleId"`
+	Package  string `json:"package"`
+	Severity string `json:"severity"`
+	Title    string `json:"title"`
+	Url      string `json:"url"`
+	Fixable  bool   `json:"fixable"`
+	Services int64  `json:"services"`
+}
+
+// The open vulnerabilities shared by the most of the given apps' deployed images, most
+// severe first.
+func (q *Queries) AnalyticsTopFindings(ctx context.Context, appIds []uuid.UUID) ([]AnalyticsTopFindingsRow, error) {
+	rows, err := q.db.Query(ctx, analyticsTopFindings, appIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AnalyticsTopFindingsRow{}
+	for rows.Next() {
+		var i AnalyticsTopFindingsRow
+		if err := rows.Scan(
+			&i.RuleID,
+			&i.Package,
+			&i.Severity,
+			&i.Title,
+			&i.Url,
+			&i.Fixable,
+			&i.Services,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAnalyticsActivity = `-- name: ListAnalyticsActivity :many
 SELECT id, seq, occurred_at, actor_type, actor_label, action, target_type, target_id, project_id, outcome, changes
 FROM audit_events
