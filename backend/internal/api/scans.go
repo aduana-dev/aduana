@@ -45,7 +45,7 @@ func (s *Server) recordScanResult(ctx context.Context, cluster store.Cluster, r 
 		return err
 	}
 	buildID := id
-	stored := false
+	stored, digest := false, ""
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		// The query matches the sender's cluster, so one cluster can't report another's scan.
@@ -53,6 +53,7 @@ func (s *Server) recordScanResult(ctx context.Context, cluster store.Cluster, r 
 		if err != nil {
 			return err
 		}
+		digest = b.ImageDigest
 		if b.Status != "succeeded" || !strings.HasPrefix(b.ImageDigest, "sha256:") {
 			return fmt.Errorf("build %s has no image to scan", b.ID)
 		}
@@ -83,13 +84,16 @@ func (s *Server) recordScanResult(ctx context.Context, cluster store.Cluster, r 
 	if stored {
 		s.kickScans()
 	}
+	if err == nil && digest != "" {
+		s.refreshCanvases(ctx, digest)
+	}
 	return err
 }
 
 // recordImageScan stores the result of a scan sent with StartScan. handled is false when
 // the ID isn't such a scan.
 func (s *Server) recordImageScan(ctx context.Context, cluster store.Cluster, id uuid.UUID, r *agentv1.ScanResult) (handled bool, err error) {
-	stored := false
+	stored, subject := false, ""
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		// The query matches the sender's cluster, so one cluster can't report another's scan.
@@ -101,6 +105,7 @@ func (s *Server) recordImageScan(ctx context.Context, cluster store.Cluster, id 
 			return err
 		}
 		handled = true
+		subject = sc.Subject
 		if sc.Status != "scanning" {
 			return nil // Already reported, or timed out.
 		}
@@ -127,6 +132,9 @@ func (s *Server) recordImageScan(ctx context.Context, cluster store.Cluster, id 
 	if stored {
 		s.kickScans()
 	}
+	if handled && err == nil {
+		s.refreshCanvases(ctx, subject)
+	}
 	return handled, err
 }
 
@@ -144,14 +152,16 @@ func (s *Server) queueImageScans(ctx context.Context) {
 		return
 	}
 	for _, r := range rows {
-		if r.Image == nil || !agentAtLeast(r.AgentVersion, minScanAgent) {
+		if r.Image == nil || !canScan(r.AgentVersion) {
 			continue
 		}
 		cluster := r.ClusterID
 		err := s.q.QueueImageScan(ctx, store.QueueImageScanParams{ID: uuid.New(), Subject: r.Digest, ClusterID: &cluster, Image: *r.Image})
 		if err != nil {
 			slog.Error("scans: queueing", "digest", r.Digest, "error", err)
+			continue
 		}
+		s.refreshCanvases(ctx, r.Digest)
 	}
 }
 
@@ -168,7 +178,9 @@ func (s *Server) dispatchScans(ctx context.Context) {
 				slog.Error("scans: claiming", "error", err)
 				break
 			}
-			if err := s.sendScan(ctx, id, sc); err != nil {
+			err = s.sendScan(ctx, id, sc)
+			s.refreshCanvases(ctx, sc.Subject)
+			if err != nil {
 				slog.Warn("scans: sending", "scan", sc.ID, "error", err)
 				if err := s.q.FinishScan(ctx, store.FinishScanParams{ID: sc.ID, Status: "failed", Message: truncate("The scan couldn't be started: "+err.Error(), 1000)}); err != nil {
 					slog.Error("scans: failing", "error", err)
@@ -244,6 +256,27 @@ func orDefault(s, fallback string) string {
 	return s
 }
 
+// refreshCanvases tells the canvases of every environment running an image that its scan
+// changed, so a card's Scanning label and findings update at once.
+func (s *Server) refreshCanvases(ctx context.Context, digest string) {
+	envs, err := s.q.EnvironmentsRunningDigest(ctx, digest)
+	if err != nil {
+		slog.Warn("scans: listing environments to refresh", "error", err)
+		return
+	}
+	for _, env := range envs {
+		if err := notifyAgent(ctx, s.q, agentEvent{Env: env}); err != nil {
+			slog.Warn("scans: refreshing canvases", "error", err)
+		}
+	}
+}
+
+// canScan says whether a cluster's agent runs scans the platform sends. A cluster whose
+// agent never connected has no version and can't.
+func canScan(agentVersion string) bool {
+	return strings.TrimSpace(agentVersion) != "" && agentAtLeast(agentVersion, minScanAgent)
+}
+
 func (s *Server) kickScans() {
 	select {
 	case s.scanKick <- struct{}{}:
@@ -303,6 +336,7 @@ func (s *Server) matchScans(ctx context.Context) {
 		if err := s.q.FinishScan(ctx, store.FinishScanParams{ID: sc.ID, Status: status, Message: message, TrivyVersion: version}); err != nil {
 			slog.Error("scans: finishing", "scan", sc.ID, "error", err)
 		}
+		s.refreshCanvases(ctx, sc.Subject)
 	}
 }
 
@@ -427,6 +461,14 @@ func (s *Server) environmentSecurity(ctx context.Context, envID uuid.UUID) (map[
 	}
 	out := map[string]*scanSummary{}
 	for _, r := range rows {
+		if r.Status == "" {
+			// Not scanned yet. Say it's waiting when the platform will queue it within a
+			// tick; otherwise there's nothing to show.
+			if !s.cfg.Scan.Enabled || !strings.HasPrefix(r.Subject, "sha256:") || !canScan(r.AgentVersion) {
+				continue
+			}
+			r.Status = "queued"
+		}
 		out[r.AppID.String()] = &scanSummary{Status: r.Status, Message: r.Message, FinishedAt: r.FinishedAt, Fixable: r.Fixable, Digest: r.Subject,
 			Counts: map[string]int64{"critical": r.Critical, "high": r.High, "medium": r.Medium, "low": r.Low, "unknown": r.Unknown}}
 	}
@@ -532,7 +574,7 @@ func (s *Server) scanAppNow(w http.ResponseWriter, r *http.Request) {
 		}
 		status := "pending"
 		if !listed {
-			if !agentAtLeast(img.AgentVersion, minScanAgent) {
+			if !canScan(img.AgentVersion) {
 				return conflict(fmt.Sprintf("Scanning needs the cluster's agent at %s or later. Ask an admin to update it.", minScanAgent))
 			}
 			status = "queued"
@@ -546,5 +588,8 @@ func (s *Server) scanAppNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.kickScans()
+	if img, err := s.q.AppDeployedImage(ctx, app.ID); err == nil {
+		s.refreshCanvases(ctx, img.Digest)
+	}
 	w.WriteHeader(http.StatusAccepted)
 }

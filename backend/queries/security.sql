@@ -65,16 +65,26 @@ ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium'
 
 -- name: EnvironmentSecurity :many
 -- The latest scan of the image each app has deployed, with its open findings counted. An
--- image counts once it's pinned by digest, as repo builds are.
-SELECT a.id AS app_id, s.subject, s.status, s.message, s.finished_at, c.critical, c.high, c.medium, c.low, c.unknown, c.fixable
+-- image counts once it's pinned by digest, as repo builds are. An app whose image has no
+-- scan yet has an empty status, with its cluster's agent version so callers can tell
+-- whether a scan will come.
+SELECT a.id AS app_id,
+  split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2)::text AS subject,
+  coalesce(s.status, '')::text AS status, coalesce(s.message, '')::text AS message, s.finished_at,
+  coalesce(c.critical, 0)::bigint AS critical, coalesce(c.high, 0)::bigint AS high,
+  coalesce(c.medium, 0)::bigint AS medium, coalesce(c.low, 0)::bigint AS low,
+  coalesce(c.unknown, 0)::bigint AS unknown, coalesce(c.fixable, 0)::bigint AS fixable,
+  cl.agent_version
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
-CROSS JOIN LATERAL (
+JOIN environments e ON e.id = a.environment_id
+JOIN clusters cl ON cl.id = e.cluster_id
+LEFT JOIN LATERAL (
   SELECT n.subject, n.status, n.message, n.finished_at FROM scans n
   WHERE n.subject = split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2)
   ORDER BY n.created_at DESC LIMIT 1
-) s
-CROSS JOIN LATERAL (
+) s ON true
+LEFT JOIN LATERAL (
   SELECT count(*) FILTER (WHERE f.severity = 'critical') AS critical,
     count(*) FILTER (WHERE f.severity = 'high') AS high,
     count(*) FILTER (WHERE f.severity = 'medium') AS medium,
@@ -82,7 +92,7 @@ CROSS JOIN LATERAL (
     count(*) FILTER (WHERE f.severity = 'unknown') AS unknown,
     count(*) FILTER (WHERE f.fixed <> '') AS fixable
   FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
-) c
+) c ON s.subject IS NOT NULL
 WHERE a.environment_id = $1;
 
 -- name: SubjectFindings :many
@@ -156,3 +166,9 @@ SELECT EXISTS (SELECT 1 FROM sboms WHERE digest = $1);
 
 -- name: CreateImageScan :exec
 INSERT INTO scans (id, kind, subject, cluster_id, status, image) VALUES ($1, 'image', $2, $3, $4, $5);
+
+-- name: EnvironmentsRunningDigest :many
+-- The environments with an app deployed at an image digest, so their canvases can refresh.
+SELECT DISTINCT a.environment_id
+FROM apps a JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
+WHERE split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2) = @digest::text;

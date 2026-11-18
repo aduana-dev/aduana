@@ -40,7 +40,27 @@ const breakdown = (s: ScanSummary) => severities.filter((sev) => s.counts[sev] >
 // vulnerabilities. Low ones alone don't flag a card, so the canvas stays quiet.
 // compact leaves the severity's name out, for tight spots such as canvas cards: the colour
 // says it, and hovering shows the full breakdown.
+// scanStep says which step a scan without a result is on, in plain words.
+function scanStep(s: ScanSummary) {
+  if (s.status === "queued") return "Waiting for the cluster to scan the image"
+  if (s.status === "scanning") return "The cluster is listing the image's packages"
+  return "Checking the packages against the vulnerability database"
+}
+
+// ScanningFlag shows that the first scan of an image is under way, so an app with no
+// result yet doesn't look stuck.
+function ScanningFlag({ scan, className }: { scan: ScanSummary; className?: string }) {
+  const label = `Scanning for vulnerabilities: ${scanStep(scan).toLowerCase()}`
+  return (
+    <span className={cn("text-muted-foreground flex shrink-0 items-center gap-1 rounded border px-1.5 py-px text-[10px] font-medium", className)}
+      title={label} aria-label={label}>
+      <LoaderCircle className="size-3 animate-spin" />Scanning
+    </span>
+  )
+}
+
 export function SecurityFlag({ scan, compact, className }: { scan: ScanSummary; compact?: boolean; className?: string }) {
+  if (checking(scan) && !hasResult(scan)) return <ScanningFlag scan={scan} className={className} />
   if (!hasResult(scan)) return null
   const sev = worst(scan)
   if (!["critical", "high", "medium"].includes(sev)) return null
@@ -58,7 +78,7 @@ function ScanLine({ scan, action }: { scan: ScanSummary; action?: ReactNode }) {
   if (checking(scan) && !hasResult(scan)) {
     return (
       <p className="text-muted-foreground flex items-center gap-2 text-xs">
-        <LoaderCircle className="size-3.5 shrink-0 animate-spin" />Checking the image for known vulnerabilities…
+        <LoaderCircle className="size-3.5 shrink-0 animate-spin" />Scanning for vulnerabilities. {scanStep(scan)}…
       </p>
     )
   }

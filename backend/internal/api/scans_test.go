@@ -262,17 +262,37 @@ func TestOneClusterCannotReportAnothersScan(t *testing.T) {
 	}
 }
 
-func TestAppsWithoutAScanHaveNoSecurity(t *testing.T) {
+// A deployed image with no scan yet shows as waiting, so the app doesn't look stuck before
+// its first result. Without an agent that can scan, there's nothing to wait for.
+func TestUnscannedAppsShowAsWaiting(t *testing.T) {
 	e := newEnv(t, withScanning)
 	admin, _ := e.signInAdmin()
-	s, _ := builtAndScanned(t, e, admin)
+	c, _, appPath := imageAppSetup(t, e, admin, "nginx@sha256:"+strings.Repeat("c", 64))
 	var appSec struct {
-		Scan     *struct{} `json:"scan"`
-		Findings []any     `json:"findings"`
+		Scan *struct {
+			Status string `json:"status"`
+		} `json:"scan"`
+		Findings []any `json:"findings"`
 	}
-	admin.must(200, "GET", s.appPath+"/security", nil).json(t, &appSec)
-	if appSec.Scan != nil || appSec.Findings == nil || len(appSec.Findings) != 0 {
+	admin.must(200, "GET", appPath+"/security", nil).json(t, &appSec)
+	if appSec.Scan == nil || appSec.Scan.Status != "queued" || appSec.Findings == nil || len(appSec.Findings) != 0 {
 		t.Fatalf("unscanned app: %+v", appSec)
+	}
+	var envApps struct {
+		Security map[string]struct{ Status string } `json:"security"`
+	}
+	admin.must(200, "GET", c.envPath()+"/apps", nil).json(t, &envApps)
+	if len(envApps.Security) != 1 {
+		t.Fatalf("canvas security: %+v", envApps.Security)
+	}
+
+	if _, err := e.owner.Exec(context.Background(), "UPDATE clusters SET agent_version = '0.4.0' WHERE id = $1", c.ID); err != nil {
+		t.Fatal(err)
+	}
+	appSec.Scan = nil
+	admin.must(200, "GET", appPath+"/security", nil).json(t, &appSec)
+	if appSec.Scan != nil {
+		t.Fatalf("waiting on an agent that can't scan: %+v", appSec.Scan)
 	}
 }
 
@@ -540,4 +560,39 @@ func TestScanNowNeedsADeployedImage(t *testing.T) {
 	if !strings.Contains(string(r.Body), "Deploy it first") {
 		t.Fatalf("body: %s", r.Body)
 	}
+}
+
+// Canvases refresh as a scan moves on, so a card's Scanning label doesn't wait for a poll.
+func TestScanProgressRefreshesCanvases(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	c, agent, _ := imageAppSetup(t, e, admin, "nginx@sha256:"+strings.Repeat("9", 64))
+	refreshed, stop := e.srv.hub.subscribe(c.Env.ID)
+	defer stop()
+	drain := func() {
+		for {
+			select {
+			case <-refreshed:
+			default:
+				return
+			}
+		}
+	}
+	expect := func(what string) {
+		t.Helper()
+		select {
+		case <-refreshed:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no canvas refresh after %s", what)
+		}
+		drain()
+	}
+	drain()
+	e.srv.queueImageScans(context.Background())
+	expect("queueing")
+	e.srv.dispatchScans(context.Background())
+	expect("sending")
+	p, _ := agent.readScan()
+	agent.reportScan(&agentv1.ScanResult{ScanId: p.ScanId, Kind: "image", Phase: "failed", Message: "nope"})
+	expect("the result")
 }
