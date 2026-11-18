@@ -84,8 +84,15 @@ func (s *Server) stopRequest(r *http.Request, stop bool) (context.Context, audit
 		if err != nil {
 			return err
 		}
-		_, err = q.CreateDeployment(ctx, store.CreateDeploymentParams{AppID: app.ID, AppRevision: *current.DeployedRevision,
+		dep, err := q.CreateDeployment(ctx, store.CreateDeploymentParams{AppID: app.ID, AppRevision: *current.DeployedRevision,
 			BundleID: bundle.ID, TriggeredBy: &by, Message: message})
-		return err
+		if err != nil {
+			return err
+		}
+		kind := kindStart
+		if stop {
+			kind = kindStop
+		}
+		return trackDeployment(ctx, q, dep, runOpts{kind: kind})
 	}, nil
 }

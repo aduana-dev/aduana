@@ -39,6 +39,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, type ScanSummary, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { ProjectAccessDialog } from "@/components/project-access"
+import { ProjectWebhooksDialog } from "@/components/project-webhooks"
 import { autoLayout, borderPoint, intersects, placeNear, rectOf, spreadAlong, type Direction, type Rect, type Side, type Size } from "@/lib/canvas-layout"
 import { cn } from "@/lib/utils"
 
@@ -1649,6 +1650,7 @@ export function CanvasPage({ me }: { me: Me }) {
         <div className="ml-auto flex items-center gap-1">
           {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={setChosen} open={creatingEnv} onOpenChange={setCreatingEnv} />}
           <ProjectAccessDialog me={me} projectId={projectId} projectName={project?.name} />
+          {can(me, "project:webhooks", projectId) && <ProjectWebhooksDialog projectId={projectId} projectName={project?.name} />}
           <SpotlightButton onClick={() => setPalette(true)} />
           {env && waiting > 0 && (
             <Button size="sm" onClick={() => setReviewing(true)}>

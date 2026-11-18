@@ -36,6 +36,7 @@ const (
 	// Project permissions, granted to team members.
 	ProjectDelete      Permission = "project:delete"
 	ProjectTeams       Permission = "project:teams"
+	ProjectWebhooks    Permission = "project:webhooks"
 	EnvironmentManage  Permission = "environment:manage"
 	AppRead            Permission = "app:read"
 	AppWrite           Permission = "app:write"
@@ -80,6 +81,7 @@ var Catalog = []Definition{
 
 	{ProjectDelete, ScopeProject, false, "Delete the project"},
 	{ProjectTeams, ScopeProject, false, "Choose which teams work on the project"},
+	{ProjectWebhooks, ScopeProject, false, "Manage the project's deploy webhooks"},
 	{EnvironmentManage, ScopeProject, true, "Create and delete environments, and set approvals"},
 	{AppRead, ScopeProject, true, "See apps"},
 	{AppWrite, ScopeProject, true, "Create and change apps"},

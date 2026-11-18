@@ -155,6 +155,51 @@ export interface ProjectTeam {
   memberCount: number
 }
 
+export type WebhookEvent = "pre_deploy" | "post_deploy"
+export type WebhookMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+
+export interface WebhookParam {
+  name: string
+  value: string
+}
+
+export interface WebhookHeader {
+  name: string
+  value: string
+  secret: boolean // Hidden after saving; an empty value keeps the saved one
+}
+
+export interface Webhook {
+  id: string
+  name: string
+  url: string
+  events: WebhookEvent[]
+  environmentIds: string[] // Empty means every environment
+  enabled: boolean
+  method: WebhookMethod
+  params: WebhookParam[]
+  headers: WebhookHeader[] // Secret ones come back without their value
+  body: string // Empty sends the event's JSON
+  createdAt: string
+  updatedAt: string
+  lastStatus: "" | "pending" | "delivered" | "failed"
+  secret?: string // Only right after it's made: on create and on rotate
+}
+
+export interface WebhookDelivery {
+  id: string
+  runId: string | null
+  event: WebhookEvent | "ping"
+  payload: { deploy?: { kind: string; status: string }; app?: { name: string }; environment?: { name: string } }
+  status: "pending" | "delivered" | "failed"
+  attempts: number
+  responseCode: number | null
+  lastError: string
+  createdAt: string
+  deliveredAt: string | null
+  nextAttemptAt: string | null
+}
+
 export interface PermissionDef {
   name: string
   scope: "project" | "global"

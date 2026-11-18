@@ -21,7 +21,7 @@ export function useMe() {
 
 // Project permissions come from teams; every other permission comes from the role.
 const projectPermissions = new Set([
-  "project:delete", "project:teams", "environment:manage", "app:read", "app:write", "app:delete", "app:deploy",
+  "project:delete", "project:teams", "project:webhooks", "environment:manage", "app:read", "app:write", "app:delete", "app:deploy",
   "app:approve", "app:logs", "app:manifests", "app:network_policies", "secret:write", "domain:custom",
 ])
 

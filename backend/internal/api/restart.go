@@ -48,9 +48,12 @@ func (s *Server) restartApp(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		_, err = q.CreateDeployment(ctx, store.CreateDeploymentParams{AppID: app.ID, AppRevision: *current.DeployedRevision,
+		dep, err := q.CreateDeployment(ctx, store.CreateDeploymentParams{AppID: app.ID, AppRevision: *current.DeployedRevision,
 			BundleID: bundle.ID, TriggeredBy: &by, Message: "Restart"})
-		return err
+		if err != nil {
+			return err
+		}
+		return trackDeployment(ctx, q, dep, runOpts{kind: kindRestart})
 	})
 	if err != nil {
 		s.fail(w, r, err)

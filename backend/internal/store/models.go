@@ -209,6 +209,22 @@ type DeployRequest struct {
 	Message       string     `json:"message"`
 }
 
+type DeployRun struct {
+	ID            uuid.UUID  `json:"id"`
+	ProjectID     uuid.UUID  `json:"projectId"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	AppID         uuid.UUID  `json:"appId"`
+	Kind          string     `json:"kind"`
+	Status        string     `json:"status"`
+	BuildID       *uuid.UUID `json:"buildId"`
+	DeploymentID  *uuid.UUID `json:"deploymentId"`
+	Revision      *int32     `json:"revision"`
+	TriggeredBy   *uuid.UUID `json:"triggeredBy"`
+	Error         string     `json:"error"`
+	StartedAt     time.Time  `json:"startedAt"`
+	FinishedAt    *time.Time `json:"finishedAt"`
+}
+
 type Deployment struct {
 	ID          uuid.UUID  `json:"id"`
 	AppID       uuid.UUID  `json:"appId"`
@@ -329,6 +345,26 @@ type ProjectFavorite struct {
 type ProjectTeam struct {
 	ProjectID uuid.UUID `json:"projectId"`
 	TeamID    uuid.UUID `json:"teamId"`
+}
+
+type ProjectWebhook struct {
+	ID             uuid.UUID   `json:"id"`
+	ProjectID      uuid.UUID   `json:"projectId"`
+	Name           string      `json:"name"`
+	Url            string      `json:"url"`
+	Method         string      `json:"method"`
+	QueryParams    []byte      `json:"queryParams"`
+	BodyTemplate   string      `json:"bodyTemplate"`
+	HeadersCipher  []byte      `json:"headersCipher"`
+	HeadersDek     []byte      `json:"headersDek"`
+	SecretCipher   []byte      `json:"secretCipher"`
+	SecretDek      []byte      `json:"secretDek"`
+	Events         []string    `json:"events"`
+	EnvironmentIds []uuid.UUID `json:"environmentIds"`
+	Enabled        bool        `json:"enabled"`
+	CreatedBy      *uuid.UUID  `json:"createdBy"`
+	CreatedAt      time.Time   `json:"createdAt"`
+	UpdatedAt      time.Time   `json:"updatedAt"`
 }
 
 type RecoveryCode struct {
@@ -471,6 +507,21 @@ type User struct {
 	UpdatedAt          time.Time  `json:"updatedAt"`
 	Role               string     `json:"role"`
 	RoleSource         string     `json:"roleSource"`
+}
+
+type WebhookDelivery struct {
+	ID            uuid.UUID  `json:"id"`
+	WebhookID     uuid.UUID  `json:"webhookId"`
+	RunID         *uuid.UUID `json:"runId"`
+	Event         string     `json:"event"`
+	Payload       []byte     `json:"payload"`
+	Status        string     `json:"status"`
+	Attempts      int32      `json:"attempts"`
+	NextAttemptAt time.Time  `json:"nextAttemptAt"`
+	ResponseCode  *int32     `json:"responseCode"`
+	LastError     string     `json:"lastError"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	DeliveredAt   *time.Time `json:"deliveredAt"`
 }
 
 type WorkloadStatus struct {

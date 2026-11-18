@@ -69,6 +69,11 @@ func fingerprintOf(ctx context.Context, q *store.Queries, envID uuid.UUID, apps 
 
 // shipApp deploys one app's latest revision. Callers hold the Environment lock.
 func (s *Server) shipApp(ctx context.Context, q *store.Queries, env store.Environment, app store.App, by *uuid.UUID, message string) (store.Bundle, error) {
+	return s.shipAppAs(ctx, q, env, app, by, message, runOpts{kind: kindDeploy})
+}
+
+// shipAppAs is shipApp for a deploy of a given kind, such as a rollback or a build's deploy.
+func (s *Server) shipAppAs(ctx context.Context, q *store.Queries, env store.Environment, app store.App, by *uuid.UUID, message string, opts runOpts) (store.Bundle, error) {
 	if err := prepareRollout(ctx, q, app, app.LatestRevision); err != nil {
 		return store.Bundle{}, err
 	}
@@ -83,8 +88,11 @@ func (s *Server) shipApp(ctx context.Context, q *store.Queries, env store.Enviro
 	if err != nil {
 		return bundle, err
 	}
-	_, err = q.CreateDeployment(ctx, store.CreateDeploymentParams{AppID: app.ID, AppRevision: app.LatestRevision, BundleID: bundle.ID, TriggeredBy: by, Message: message})
-	return bundle, err
+	dep, err := q.CreateDeployment(ctx, store.CreateDeploymentParams{AppID: app.ID, AppRevision: app.LatestRevision, BundleID: bundle.ID, TriggeredBy: by, Message: message})
+	if err != nil {
+		return bundle, err
+	}
+	return bundle, trackDeployment(ctx, q, dep, opts)
 }
 
 // shipped says what a deploy applied: apps rolling out now, and new repo apps whose first
@@ -187,9 +195,13 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 	}
 	for _, a := range apps {
 		if changed[a.ID] {
-			if _, err := q.CreateDeployment(ctx, store.CreateDeploymentParams{
+			dep, err := q.CreateDeployment(ctx, store.CreateDeploymentParams{
 				AppID: a.ID, AppRevision: a.LatestRevision, BundleID: bundle.ID, TriggeredBy: by, Message: message,
-			}); err != nil {
+			})
+			if err != nil {
+				return none, out, err
+			}
+			if err := trackDeployment(ctx, q, dep, runOpts{kind: kindDeploy}); err != nil {
 				return none, out, err
 			}
 		}
@@ -615,7 +627,7 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 			result.Status = "requested"
 			return requestApp(ctx, q, locked, app, fmt.Sprintf("Roll %s back to revision %d", app.Name, req.Revision), &by)
 		}
-		_, err = s.shipApp(ctx, q, locked, app, &by, "")
+		_, err = s.shipAppAs(ctx, q, locked, app, &by, "", runOpts{kind: kindRollback})
 		return err
 	})
 	if err != nil {

@@ -768,7 +768,17 @@ func (s *Server) pollRepos(ctx context.Context) {
 func (s *Server) dispatchBuilds(ctx context.Context) {
 	for _, id := range s.hub.connected() {
 		for {
-			b, err := s.q.ClaimQueuedBuild(ctx, id)
+			// Starting a build starts its deploy run, and tells webhooks so.
+			var b store.Build
+			err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+				q := store.New(tx)
+				var err error
+				if b, err = q.ClaimQueuedBuild(ctx, id); err != nil {
+					return err
+				}
+				_, err = startRun(ctx, q, store.CreateRunParams{AppID: b.AppID, Kind: kindDeploy, Status: runBuilding, BuildID: &b.ID, TriggeredBy: b.TriggeredBy})
+				return err
+			})
 			if errors.Is(err, pgx.ErrNoRows) {
 				break
 			}
@@ -953,9 +963,12 @@ func (s *Server) deployBuild(ctx context.Context, q *store.Queries, envID uuid.U
 	app.LatestRevision = number
 	// A first build was queued by a Deploy, which approval already covered.
 	if locked.RequireApproval && app.DeployedRevision != nil {
-		return requestApp(ctx, q, locked, app, fmt.Sprintf("Deploy %s at %s", app.Name, b.CommitSha[:min(12, len(b.CommitSha))]), b.TriggeredBy)
+		if err := requestApp(ctx, q, locked, app, fmt.Sprintf("Deploy %s at %s", app.Name, b.CommitSha[:min(12, len(b.CommitSha))]), b.TriggeredBy); err != nil {
+			return err
+		}
+		return awaitApproval(ctx, q, app.ID, b.ID)
 	}
-	_, err = s.shipApp(ctx, q, locked, app, b.TriggeredBy, "")
+	_, err = s.shipAppAs(ctx, q, locked, app, b.TriggeredBy, "", runOpts{kind: kindDeploy, buildID: &b.ID})
 	return err
 }
 

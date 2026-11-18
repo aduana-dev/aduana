@@ -193,6 +193,14 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: "/projects/{projectID}/teams", Access: accessProject, Project: "projectID", Handler: s.listProjectTeams},
 		{Method: "POST", Path: "/projects/{projectID}/teams", Access: accessPerm, Perm: authz.ProjectTeams, Project: "projectID", Handler: s.addProjectTeam},
 		{Method: "DELETE", Path: "/projects/{projectID}/teams/{teamID}", Access: accessPerm, Perm: authz.ProjectTeams, Project: "projectID", Handler: s.removeProjectTeam},
+		{Method: "GET", Path: "/projects/{projectID}/webhooks", Access: accessPerm, Perm: authz.ProjectWebhooks, Project: "projectID", Handler: s.listWebhooks},
+		{Method: "POST", Path: "/projects/{projectID}/webhooks", Access: accessPerm, Perm: authz.ProjectWebhooks, Project: "projectID", Handler: s.createWebhook},
+		{Method: "PATCH", Path: "/projects/{projectID}/webhooks/{webhookID}", Access: accessPerm, Perm: authz.ProjectWebhooks, Project: "projectID", Handler: s.updateWebhook},
+		{Method: "DELETE", Path: "/projects/{projectID}/webhooks/{webhookID}", Access: accessPerm, Perm: authz.ProjectWebhooks, Project: "projectID", Handler: s.deleteWebhook},
+		{Method: "POST", Path: "/projects/{projectID}/webhooks/{webhookID}/rotate-secret", Access: accessPerm, Perm: authz.ProjectWebhooks, Project: "projectID", Handler: s.rotateWebhookSecret},
+		{Method: "POST", Path: "/projects/{projectID}/webhooks/{webhookID}/test", Access: accessPerm, Perm: authz.ProjectWebhooks, Project: "projectID", Handler: s.testWebhook},
+		{Method: "GET", Path: "/projects/{projectID}/webhooks/{webhookID}/deliveries", Access: accessPerm, Perm: authz.ProjectWebhooks, Project: "projectID", Handler: s.listDeliveries},
+		{Method: "POST", Path: "/projects/{projectID}/webhooks/{webhookID}/deliveries/{deliveryID}/redeliver", Access: accessPerm, Perm: authz.ProjectWebhooks, Project: "projectID", Handler: s.redeliverWebhook},
 		{Method: "GET", Path: "/projects/{projectID}/environments", Access: accessProject, Project: "projectID", Handler: s.listEnvironments},
 		{Method: "GET", Path: "/projects/{projectID}/clusters", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.environmentClusters},
 		{Method: "POST", Path: "/projects/{projectID}/environments", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.createEnvironment},
@@ -257,6 +265,8 @@ func (s *Server) Run(ctx context.Context) {
 	go s.RunBuilds(ctx)
 	go s.RunScans(ctx)
 	go s.RunRollouts(ctx)
+	go s.RunDeployRuns(ctx)
+	go s.RunWebhooks(ctx)
 	go s.RunAutoDeploy(ctx)
 	go s.RunRegistryRefresh(ctx)
 	go s.PurgeDeletedApps(ctx)
