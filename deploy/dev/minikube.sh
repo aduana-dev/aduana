@@ -8,7 +8,8 @@ K8S_VERSION="${ADUANA_K8S_VERSION:-v1.33.1}"
 
 # Calico enforces NetworkPolicy, which minikube's default CNI does not. containerd keeps
 # the node's runtime the same as a typical managed cluster.
-if ! minikube status -p "$NAME" >/dev/null 2>&1; then
+# minikube status can exit 0 even when the host is missing, so check the host state itself.
+if [ "$(minikube status -p "$NAME" --format '{{.Host}}' 2>/dev/null)" != "Running" ]; then
   minikube start -p "$NAME" --driver=docker --container-runtime=containerd \
     --cni=calico --addons=metrics-server --kubernetes-version="$K8S_VERSION" --wait=all
 fi

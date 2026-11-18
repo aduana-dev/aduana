@@ -7,15 +7,22 @@ CLUSTER="${ADUANA_CLUSTER_NAME:-aduana-dev}"
 # With the docker driver, the node container and its network are both named after the profile.
 NODE="$CLUSTER"
 
+# Pin the registry to the top of the subnet. Without --ip, docker hands out the lowest free
+# address, which can be the one minikube reserves for its node (.2) and breaks a later start.
+SUBNET=$(docker network inspect "$CLUSTER" --format '{{(index .IPAM.Config 0).Subnet}}')
+REGISTRY_IP="${SUBNET%.*}.254"
+
 if ! docker inspect aduana-registry >/dev/null 2>&1; then
   dir=$(mktemp -d)
   docker run --rm --entrypoint htpasswd httpd:2.4-alpine -Bbn aduana aduana-dev > "$dir/htpasswd"
-  docker run -d --name aduana-registry --restart unless-stopped --network "$CLUSTER" \
+  docker run -d --name aduana-registry --restart unless-stopped --network "$CLUSTER" --ip "$REGISTRY_IP" \
     -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=aduana -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd \
     registry:2.8.3 >/dev/null
   docker cp "$dir/htpasswd" aduana-registry:/tmp/htpasswd
   docker exec aduana-registry sh -c 'mkdir -p /auth && cp /tmp/htpasswd /auth/htpasswd'
   docker restart aduana-registry >/dev/null
+elif ! docker inspect aduana-registry --format "{{json .NetworkSettings.Networks}}" | grep -q "\"$CLUSTER\""; then
+  docker network connect --ip "$REGISTRY_IP" "$CLUSTER" aduana-registry
 fi
 
 docker exec "$NODE" sh -c '
