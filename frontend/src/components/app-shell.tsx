@@ -50,7 +50,7 @@ export function AppShell({ me }: { me: Me }) {
     onSuccess: () => queryClient.clear(),
     onSettled: () => window.location.assign("/login"),
   })
-  const admin = can(me, "user:manage") || can(me, "audit:read") || can(me, "cluster:read") || can(me, "network:destinations")
+  const admin = can(me, "user:manage") || can(me, "audit:read") || can(me, "cluster:read") || can(me, "network:destinations") || can(me, "git:connect") || can(me, "registry:manage")
 
   return (
     <SidebarProvider defaultOpen={sidebarOpen()}>
@@ -65,8 +65,6 @@ export function AppShell({ me }: { me: Me }) {
                 <NavItem to="/projects" icon={FolderKanban} label="Projects" />
                 <NavItem to="/analytics" icon={ChartLine} label="Analytics" />
                 <NavItem to="/teams" icon={Users} label="Teams" />
-                {can(me, "git:connect") && <NavItem to="/git" icon={GitBranch} label="Git" />}
-                {can(me, "registry:manage") && <NavItem to="/registries" icon={Boxes} label="Registries" />}
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
@@ -76,6 +74,8 @@ export function AppShell({ me }: { me: Me }) {
               <SidebarGroupContent>
                 <SidebarMenu>
                   {can(me, "cluster:read") && <NavItem to="/clusters" icon={Server} label="Clusters" />}
+                  {can(me, "git:connect") && <NavItem to="/git" icon={GitBranch} label="Git Sources" />}
+                  {can(me, "registry:manage") && <NavItem to="/registries" icon={Boxes} label="Image Registries" />}
                   {can(me, "network:destinations") && <NavItem to="/network" icon={Network} label="Network destinations" />}
                   {can(me, "user:manage") && <NavItem to="/users" icon={UserCog} label="Users" />}
                   {can(me, "audit:read") && <NavItem to="/audit" icon={ScrollText} label="Audit log" />}
