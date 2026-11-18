@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/authz"
@@ -35,9 +37,9 @@ func ensureAdminRemains(ctx context.Context, q *store.Queries, userID uuid.UUID)
 	return nil
 }
 
-// listPermissions describes the catalog and the roles, for the team and user pages.
+// listPermissions describes the catalog, for the team and role pages.
 func (s *Server) listPermissions(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"permissions": authz.Catalog, "roles": authz.Roles})
+	writeJSON(w, http.StatusOK, map[string]any{"permissions": authz.Catalog})
 }
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
@@ -133,8 +135,11 @@ func (s *Server) setUserRole(w http.ResponseWriter, r *http.Request, id uuid.UUI
 		s.fail(w, r, forbidden("only admins change roles"))
 		return
 	}
-	if !authz.ValidRole(role) {
+	if _, err := s.q.GetRole(ctx, role); errors.Is(err, pgx.ErrNoRows) {
 		s.fail(w, r, badRequest("unknown role"))
+		return
+	} else if err != nil {
+		s.internal(w, r, err)
 		return
 	}
 	ev := audit.Event{Action: "user.role_update", TargetType: "user", TargetID: id.String()}

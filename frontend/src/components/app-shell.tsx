@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Boxes, ChartLine, ChevronsUpDown, FolderKanban, GitBranch, LogOut, Moon, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
+import { Boxes, ChartLine, ChevronsUpDown, FolderKanban, GitBranch, KeyRound, LogOut, Moon, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 
 import { Brand } from "@/components/brand"
@@ -78,6 +78,7 @@ export function AppShell({ me }: { me: Me }) {
                   {can(me, "registry:manage") && <NavItem to="/registries" icon={Boxes} label="Image Registries" />}
                   {can(me, "network:destinations") && <NavItem to="/network" icon={Network} label="Network destinations" />}
                   {can(me, "user:manage") && <NavItem to="/users" icon={UserCog} label="Users" />}
+                  {can(me, "role:manage") && <NavItem to="/roles" icon={KeyRound} label="Roles" />}
                   {can(me, "audit:read") && <NavItem to="/audit" icon={ScrollText} label="Audit log" />}
                 </SidebarMenu>
               </SidebarGroupContent>

@@ -410,6 +410,16 @@ type RepoLink struct {
 	WaitForCi       bool       `json:"waitForCi"`
 }
 
+type Role struct {
+	Name        string    `json:"name"`
+	Label       string    `json:"label"`
+	Description string    `json:"description"`
+	Permissions []string  `json:"permissions"`
+	AllProjects bool      `json:"allProjects"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
 type Sbom struct {
 	Digest       string     `json:"digest"`
 	ScanID       *uuid.UUID `json:"scanId"`

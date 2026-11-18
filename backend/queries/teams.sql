@@ -118,7 +118,10 @@ INSERT INTO oidc_team_mappings (claim_value, team_id) VALUES ($1, $2) RETURNING 
 DELETE FROM oidc_team_mappings WHERE id = $1;
 
 -- name: RolesForClaims :many
-SELECT DISTINCT role FROM oidc_role_mappings WHERE claim_value = ANY(@claims::text[]);
+-- The roles the claims map to, most powerful first (see roles.sql).
+SELECT r.name FROM roles r
+WHERE r.name IN (SELECT role FROM oidc_role_mappings WHERE claim_value = ANY(@claims::text[]))
+ORDER BY r.name = 'admin' DESC, r.all_projects DESC, cardinality(r.permissions) DESC, r.name;
 
 -- name: TeamsForClaims :many
 SELECT DISTINCT team_id FROM oidc_team_mappings WHERE claim_value = ANY(@claims::text[]);

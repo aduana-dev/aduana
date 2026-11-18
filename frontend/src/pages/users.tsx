@@ -11,20 +11,17 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { api, type Me, type OIDCRoleMapping, type Role, type User } from "@/lib/api"
+import { api, type Me, type OIDCRoleMapping, type Role, type RoleDef, type User } from "@/lib/api"
 import { can } from "@/lib/auth"
+import { useRoles } from "@/lib/roles"
 
-const roleLabels: Record<Role, string> = { admin: "Admin", platform: "Platform", user: "User" }
-const roleHelp: Record<Role, string> = {
-  admin: "Everything, including changing roles",
-  platform: "Everything except changing roles",
-  user: "Their own projects and their teams' projects",
-}
-
-function RoleMappings() {
+function RoleMappings({ roles }: { roles: RoleDef[] }) {
   const queryClient = useQueryClient()
   const [claim, setClaim] = useState("")
-  const [role, setRole] = useState<Role>("platform")
+  const mappable = roles.filter((r) => r.name !== "user") // Everyone unmapped is a user
+  const [picked, setRole] = useState<Role>("")
+  const role = picked || mappable[0]?.name || ""
+  const labelOf = (name: Role) => roles.find((r) => r.name === name)?.label ?? name
   const mappings = useQuery({
     queryKey: ["oidc-mappings", "roles"],
     queryFn: () => api.get<{ mappings: OIDCRoleMapping[] }>("/oidc-mappings/roles").then((r) => r.mappings),
@@ -50,7 +47,7 @@ function RoleMappings() {
         <h2 className="text-sm font-medium">Roles from single sign-on</h2>
         <p className="text-muted-foreground text-sm">
           People in these identity provider groups get the role when they sign in, and go back to User when they leave
-          the group. A role you set by hand is kept.
+          the group. Someone in several groups gets the most powerful role. A role you set by hand is kept.
         </p>
       </div>
       <form onSubmit={submit} className="flex flex-wrap items-end gap-2">
@@ -58,11 +55,10 @@ function RoleMappings() {
           <Label htmlFor="role-claim">Identity provider group</Label>
           <Input id="role-claim" required value={claim} onChange={(e) => setClaim(e.target.value)} className="w-64" />
         </div>
-        <Select value={role} onValueChange={(v) => setRole(v as Role)}>
-          <SelectTrigger className="w-36" aria-label="Role"><SelectValue /></SelectTrigger>
+        <Select value={role} onValueChange={setRole}>
+          <SelectTrigger className="w-44" aria-label="Role"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="platform">Platform</SelectItem>
-            <SelectItem value="admin">Admin</SelectItem>
+            {mappable.map((r) => <SelectItem key={r.name} value={r.name}>{r.label}</SelectItem>)}
           </SelectContent>
         </Select>
         <Button type="submit" variant="outline" disabled={add.isPending}>Add mapping</Button>
@@ -70,7 +66,7 @@ function RoleMappings() {
       <div className="flex flex-wrap gap-2">
         {mappings.data?.map((m) => (
           <Badge key={m.id} variant="secondary" className="gap-1 pr-1">
-            {m.claimValue} → {roleLabels[m.role]}
+            {m.claimValue} → {labelOf(m.role)}
             <button type="button" aria-label={`Remove ${m.claimValue}`} onClick={() => remove.mutate(m.id)}
               className="hover:bg-muted rounded p-0.5"><X className="size-3" /></button>
           </Badge>
@@ -84,6 +80,8 @@ export function UsersPage({ me }: { me: Me }) {
   const queryClient = useQueryClient()
   const users = useQuery({ queryKey: ["users"], queryFn: () => api.get<{ users: User[] }>("/users").then((r) => r.users) })
   const canRoles = can(me, "role:manage")
+  const roles = useRoles()
+  const labelOf = (name: Role) => roles.data?.find((r) => r.name === name)?.label ?? name
   const refresh = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: ["users"] }),
     queryClient.invalidateQueries({ queryKey: ["me"] }),
@@ -102,7 +100,7 @@ export function UsersPage({ me }: { me: Me }) {
     <Page
       title="Users"
       description={`People appear here after their first sign-in. Disabling a user signs them out at once. ${
-        (["admin", "platform", "user"] as const).map((r) => `${roleLabels[r]}: ${roleHelp[r].toLowerCase()}.`).join(" ")}`}
+        roles.data?.map((r) => r.description ? `${r.label}: ${r.description.toLowerCase()}.` : "").filter(Boolean).join(" ") ?? ""}`}
     >
       {users.isPending && <Skeleton className="h-40" />}
       {users.isError && <ErrorNotice error={users.error} />}
@@ -131,16 +129,16 @@ export function UsersPage({ me }: { me: Me }) {
                   </TableCell>
                   <TableCell>
                     {canRoles ? (
-                      <Select value={u.role} onValueChange={(role) => setRole.mutate({ id: u.id, role: role as Role })}>
-                        <SelectTrigger size="sm" className="w-32" aria-label={`Role of ${u.email}`}><SelectValue /></SelectTrigger>
+                      <Select value={u.role} onValueChange={(role) => setRole.mutate({ id: u.id, role })}>
+                        <SelectTrigger size="sm" className="w-40" aria-label={`Role of ${u.email}`}><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          {(["admin", "platform", "user"] as const).map((r) => (
-                            <SelectItem key={r} value={r} title={roleHelp[r]}>{roleLabels[r]}</SelectItem>
-                          ))}
+                          {roles.data?.map((r) => (
+                            <SelectItem key={r.name} value={r.name} title={r.description}>{r.label}</SelectItem>
+                          )) ?? <SelectItem value={u.role}>{labelOf(u.role)}</SelectItem>}
                         </SelectContent>
                       </Select>
                     ) : (
-                      <span className="text-sm">{roleLabels[u.role]}</span>
+                      <span className="text-sm">{labelOf(u.role)}</span>
                     )}
                     {u.roleSource === "oidc" && u.role !== "user" && <div className="text-muted-foreground text-xs">From SSO</div>}
                   </TableCell>
@@ -165,7 +163,7 @@ export function UsersPage({ me }: { me: Me }) {
           </Table>
         </div>
       )}
-      {canRoles && <RoleMappings />}
+      {canRoles && roles.data && <RoleMappings roles={roles.data} />}
     </Page>
   )
 }

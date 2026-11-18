@@ -15,6 +15,7 @@ import { LoginPage } from "@/pages/login"
 import { ProjectsPage } from "@/pages/projects"
 import { SetupPage } from "@/pages/setup"
 import { TeamDetailPage, TeamsPage } from "@/pages/teams"
+import { RolesPage } from "@/pages/roles"
 import { UsersPage } from "@/pages/users"
 
 export default function App() {
@@ -53,6 +54,7 @@ export default function App() {
         {can(user, "git:connect") && <Route path="/git" element={<GitPage />} />}
         {can(user, "registry:manage") && <Route path="/registries" element={<RegistriesPage />} />}
         {can(user, "user:manage") && <Route path="/users" element={<UsersPage me={user} />} />}
+        {can(user, "role:manage") && <Route path="/roles" element={<RolesPage />} />}
         <Route path="/teams" element={<TeamsPage me={user} />} />
         <Route path="/teams/:id" element={<TeamDetailPage me={user} />} />
         {can(user, "audit:read") && <Route path="/audit" element={<AuditPage />} />}

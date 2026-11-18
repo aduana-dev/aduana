@@ -620,9 +620,12 @@ func (q *Queries) RenameTeam(ctx context.Context, arg RenameTeamParams) error {
 }
 
 const rolesForClaims = `-- name: RolesForClaims :many
-SELECT DISTINCT role FROM oidc_role_mappings WHERE claim_value = ANY($1::text[])
+SELECT r.name FROM roles r
+WHERE r.name IN (SELECT role FROM oidc_role_mappings WHERE claim_value = ANY($1::text[]))
+ORDER BY r.name = 'admin' DESC, r.all_projects DESC, cardinality(r.permissions) DESC, r.name
 `
 
+// The roles the claims map to, most powerful first (see roles.sql).
 func (q *Queries) RolesForClaims(ctx context.Context, claims []string) ([]string, error) {
 	rows, err := q.db.Query(ctx, rolesForClaims, claims)
 	if err != nil {
@@ -631,11 +634,11 @@ func (q *Queries) RolesForClaims(ctx context.Context, claims []string) ([]string
 	defer rows.Close()
 	items := []string{}
 	for rows.Next() {
-		var role string
-		if err := rows.Scan(&role); err != nil {
+		var name string
+		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		items = append(items, role)
+		items = append(items, name)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

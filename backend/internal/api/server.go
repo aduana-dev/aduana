@@ -139,6 +139,11 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: "/teams/{teamID}/members/{userID}", Access: accessSelf, Handler: s.updateTeamMember},
 		{Method: "DELETE", Path: "/teams/{teamID}/members/{userID}", Access: accessSelf, Handler: s.removeTeamMember},
 
+		{Method: "GET", Path: "/roles", Access: accessPerm, Perm: authz.UserManage, Handler: s.listRoles}, // To show and pick roles on the users page
+		{Method: "POST", Path: "/roles", Access: accessPerm, Perm: authz.RoleManage, Handler: s.createRole},
+		{Method: "PUT", Path: "/roles/{roleName}", Access: accessPerm, Perm: authz.RoleManage, Handler: s.updateRole},
+		{Method: "DELETE", Path: "/roles/{roleName}", Access: accessPerm, Perm: authz.RoleManage, Handler: s.deleteRole},
+
 		{Method: "GET", Path: "/oidc-mappings/roles", Access: accessPerm, Perm: authz.RoleManage, Handler: s.listOIDCRoleMappings},
 		{Method: "POST", Path: "/oidc-mappings/roles", Access: accessPerm, Perm: authz.RoleManage, Handler: s.createOIDCRoleMapping},
 		{Method: "DELETE", Path: "/oidc-mappings/roles/{mappingID}", Access: accessPerm, Perm: authz.RoleManage, Handler: s.deleteOIDCRoleMapping},

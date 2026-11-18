@@ -45,7 +45,19 @@ export const api = {
 
 export type Next = "" | "change_password" | "enroll_mfa" | "verify_mfa"
 
-export type Role = "admin" | "platform" | "user"
+// A role's name. Admins define roles; "admin" and "user" always exist.
+export type Role = string
+
+export interface RoleDef {
+  name: Role // Fixed slug
+  label: string
+  description: string
+  permissions: string[] // Global
+  allProjects: boolean // Reaches every project with every project permission
+  userCount: number
+  locked: boolean // Admin: always holds everything
+  permanent: boolean // Admin and user: can't be deleted
+}
 
 export interface ProjectGrant {
   name: string
@@ -61,7 +73,7 @@ export interface ProjectAccess {
 export interface Access {
   role: Role
   permissions: string[] // Global, from the role
-  allProjects: boolean // Admin and platform reach every project
+  allProjects: boolean // The role reaches every project
   projects: ProjectAccess[]
   teams: string[]
   maintains: string[]

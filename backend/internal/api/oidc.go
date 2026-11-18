@@ -255,10 +255,8 @@ func syncOIDC(ctx context.Context, q *store.Queries, user store.User, claims []s
 	// A role set by hand stays. Otherwise the best mapped role applies, and someone the
 	// IdP no longer maps goes back to user.
 	role := authz.RoleUser
-	for _, r := range roles {
-		if authz.RoleRank(authz.Role(r)) > authz.RoleRank(role) {
-			role = authz.Role(r)
-		}
+	if len(roles) > 0 {
+		role = authz.Role(roles[0]) // Most powerful first
 	}
 	manual := user.RoleSource == "manual" && user.Role != string(authz.RoleUser)
 	if !manual && (string(role) != user.Role || (user.RoleSource != "oidc" && len(roles) > 0)) {

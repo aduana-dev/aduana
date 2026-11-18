@@ -1,10 +1,10 @@
 // Package authz defines roles and the permission catalog, and answers access questions.
 //
-// Access has two layers. A user's role (admin, platform or user) decides what they may
-// do in Aduana itself, such as managing clusters. Teams decide project access: a project
+// Access has two layers. A user's role decides what they may do in Aduana itself, such as
+// managing clusters. Admins define roles; admin and user are built in. Teams decide project access: a project
 // has teams, and each member of a team holds their own project permissions in that
-// team's projects, each optionally limited to some environments by name. Admin and
-// platform reach every project, and whoever created a project holds every project
+// team's projects, each optionally limited to some environments by name. A role may
+// reach every project, and whoever created a project holds every project
 // permission in it.
 package authz
 
@@ -77,7 +77,7 @@ var Catalog = []Definition{
 	{NetworkDestinations, ScopeGlobal, false, "Manage named network destinations"},
 	{AuditRead, ScopeGlobal, false, "Read the audit log"},
 	{UserManage, ScopeGlobal, false, "Enable and disable users"},
-	{RoleManage, ScopeGlobal, false, "Change users' roles"},
+	{RoleManage, ScopeGlobal, false, "Define roles and change who holds them (admin only)"},
 
 	{ProjectDelete, ScopeProject, false, "Delete the project"},
 	{ProjectTeams, ScopeProject, false, "Choose which teams work on the project"},
@@ -97,38 +97,42 @@ var Catalog = []Definition{
 
 type Role string
 
+// Two roles are fixed by code. Every other role, platform included, is defined in the
+// database by admins.
 const (
-	RoleAdmin    Role = "admin"
-	RolePlatform Role = "platform"
-	RoleUser     Role = "user"
+	// RoleAdmin holds every permission and reaches every project, whatever its row says.
+	RoleAdmin Role = "admin"
+	// RoleUser is the role everyone starts with, and the one an IdP falls back to.
+	RoleUser Role = "user"
 )
 
-// Roles lists every role, most powerful first.
-var Roles = []Role{RoleAdmin, RolePlatform, RoleUser}
+// Reserved permissions belong to admin alone and can't be given to another role, so no
+// role but admin can grant itself more.
+func Reserved(p Permission) bool { return p == RoleManage }
 
-// rolePermissions are each role's global permissions. Admin and platform also reach
-// every project with every project permission.
-var rolePermissions = map[Role][]Permission{
-	RoleAdmin: {ProjectCreate, TeamCreate, TeamManage, GitConnect, ClusterRead, ClusterManage, RegistryManage,
-		NetworkDestinations, AuditRead, UserManage, RoleManage},
-	RolePlatform: {ProjectCreate, TeamCreate, TeamManage, GitConnect, ClusterRead, ClusterManage, RegistryManage,
-		NetworkDestinations, AuditRead, UserManage},
-	RoleUser: {ProjectCreate, TeamCreate},
+// Assignable reports whether a role may be given p.
+func Assignable(name string) bool {
+	d, ok := define(Permission(name))
+	return ok && d.Scope == ScopeGlobal && !Reserved(d.Name)
 }
 
-// ValidRole reports whether name is a role.
-func ValidRole(name string) bool { return slices.Contains(Roles, Role(name)) }
-
-// RoleRank orders roles: a higher rank holds more.
-func RoleRank(r Role) int {
-	switch r {
-	case RoleAdmin:
-		return 2
-	case RolePlatform:
-		return 1
+// RolePermissions is what a role row grants: its assignable permissions in catalog
+// order, or every global permission for admin.
+func RolePermissions(r store.Role) []Permission {
+	out := []Permission{}
+	for _, d := range Catalog {
+		if d.Scope != ScopeGlobal {
+			continue
+		}
+		if Role(r.Name) == RoleAdmin || (Assignable(string(d.Name)) && slices.Contains(r.Permissions, string(d.Name))) {
+			out = append(out, d.Name)
+		}
 	}
-	return 0
+	return out
 }
+
+// RoleReachesAll reports whether a role reaches every project with every project permission.
+func RoleReachesAll(r store.Role) bool { return Role(r.Name) == RoleAdmin || r.AllProjects }
 
 func define(p Permission) (Definition, bool) {
 	for _, d := range Catalog {
@@ -189,7 +193,7 @@ type Effective struct {
 	member   map[uuid.UUID]bool // Projects reached through a team
 	grants   map[uuid.UUID]map[Permission]*envSet
 	teams    map[uuid.UUID]bool // Team memberships, true for a maintainer
-	external bool               // Admin and platform reach every project
+	external bool               // The role reaches every project
 }
 
 // Load computes a user's effective permissions.
@@ -214,13 +218,16 @@ func Load(ctx context.Context, q *store.Queries, userID uuid.UUID) (*Effective, 
 	if err != nil {
 		return nil, err
 	}
-	role := Role(u.Role)
-	e := &Effective{
-		role: role, global: map[Permission]bool{}, owned: map[uuid.UUID]bool{}, member: map[uuid.UUID]bool{},
-		grants: map[uuid.UUID]map[Permission]*envSet{}, teams: map[uuid.UUID]bool{},
-		external: role == RoleAdmin || role == RolePlatform,
+	roleRow, err := q.GetRole(ctx, u.Role)
+	if err != nil {
+		return nil, err
 	}
-	for _, p := range rolePermissions[role] {
+	e := &Effective{
+		role: Role(u.Role), global: map[Permission]bool{}, owned: map[uuid.UUID]bool{}, member: map[uuid.UUID]bool{},
+		grants: map[uuid.UUID]map[Permission]*envSet{}, teams: map[uuid.UUID]bool{},
+		external: RoleReachesAll(roleRow),
+	}
+	for _, p := range RolePermissions(roleRow) {
 		e.global[p] = true
 	}
 	for _, id := range created {

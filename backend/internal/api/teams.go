@@ -568,11 +568,18 @@ func (s *Server) createOIDCRoleMapping(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if req.Role != string(authz.RoleAdmin) && req.Role != string(authz.RolePlatform) {
-		s.fail(w, r, badRequest("map an IdP group to admin or platform; everyone else is a user"))
+	ctx := r.Context()
+	if req.Role == string(authz.RoleUser) {
+		s.fail(w, r, badRequest("everyone not mapped is a user; map the group to another role"))
 		return
 	}
-	ctx := r.Context()
+	if _, err := s.q.GetRole(ctx, req.Role); errors.Is(err, pgx.ErrNoRows) {
+		s.fail(w, r, badRequest("unknown role"))
+		return
+	} else if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	var m store.OidcRoleMapping
 	ev := audit.Event{Action: "oidc_mapping.create", TargetType: "oidc_mapping", TargetID: claim,
 		Changes: map[string]any{"claimValue": claim, "role": req.Role}}
