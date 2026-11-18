@@ -114,3 +114,34 @@ func TestSlotsReportApart(t *testing.T) {
 		t.Fatalf("unchanged slots reported again: %d", len(again))
 	}
 }
+
+func TestSummarizeIgnoresOutdatedPods(t *testing.T) {
+	crashing := func(p *corev1.Pod) {
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{RestartCount: 4,
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: "back-off"}}}}
+	}
+	one := int32(1)
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Generation: 2}, Spec: appsv1.DeploymentSpec{Replicas: &one}}
+	d.Status.ObservedGeneration = 2
+	pods := []*corev1.Pod{pod("web-old", "old", false, crashing), pod("web-new", "new", false, nil)}
+
+	s := Summarize(d, pods, "new")
+	if s.Phase != "progressing" || s.Reason != "" {
+		t.Errorf("old pod's crash leaked: phase=%s reason=%s", s.Phase, s.Reason)
+	}
+	if s.Restarts != 4 {
+		t.Errorf("restarts = %d, want 4", s.Restarts)
+	}
+
+	// The new pods crash too: that's the problem to show.
+	crashing(pods[1])
+	if s := Summarize(d, pods, "new"); s.Phase != "degraded" || s.Reason != "CrashLoopBackOff" {
+		t.Errorf("new pod's crash hidden: phase=%s reason=%s", s.Phase, s.Reason)
+	}
+
+	// A spec the controller hasn't seen yet: the "current" pods are still the old ones.
+	d.Generation = 3
+	if s := Summarize(d, pods, "new"); s.Reason != "" {
+		t.Errorf("unobserved spec reported reason %s", s.Reason)
+	}
+}

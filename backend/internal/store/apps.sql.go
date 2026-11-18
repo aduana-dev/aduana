@@ -152,6 +152,11 @@ func (q *Queries) CreateBundle(ctx context.Context, arg CreateBundleParams) (Bun
 }
 
 const createDeployment = `-- name: CreateDeployment :one
+WITH cleared AS (
+  UPDATE workload_status SET reason = '', message = '',
+    phase = CASE WHEN phase = 'degraded' THEN 'progressing' ELSE phase END
+  WHERE app_id = $1 AND (reason <> '' OR message <> '' OR phase = 'degraded')
+)
 INSERT INTO deployments (app_id, app_revision, bundle_id, triggered_by, message) VALUES ($1, $2, $3, $4, $5) RETURNING id, app_id, app_revision, bundle_id, status, error, triggered_by, created_at, finished_at, approved_by, message
 `
 
@@ -163,6 +168,9 @@ type CreateDeploymentParams struct {
 	Message     string     `json:"message"`
 }
 
+// A deploy, restart or rollback clears the app's last error, so what shows next is about
+// this deploy. The agent reports every workload again once it applies the bundle, so a
+// problem the deploy didn't fix comes back within seconds.
 func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentParams) (Deployment, error) {
 	row := q.db.QueryRow(ctx, createDeployment,
 		arg.AppID,

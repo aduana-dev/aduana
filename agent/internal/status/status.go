@@ -172,8 +172,9 @@ func (w *Watcher) changes() []*agentv1.WorkloadStatus {
 		}
 		key := workloadKey(id, d.Labels[labelSlot])
 		pods := byWorkload[key]
-		s := Summarize(d, pods)
-		s.Instances = Instances(pods, w.currentHash(d))
+		hash := w.currentHash(d)
+		s := Summarize(d, pods, hash)
+		s.Instances = Instances(pods, hash)
 		if w.usage != nil {
 			addUsage(s, pods, w.usage)
 		}
@@ -291,8 +292,11 @@ var degraded = map[string]bool{
 	"FailedCreate": true, "Unschedulable": true,
 }
 
-// Summarize reduces a Deployment and its pods to one status.
-func Summarize(d *appsv1.Deployment, pods []*corev1.Pod) *agentv1.WorkloadStatus {
+// Summarize reduces a Deployment and its pods to one status. Only pods on the current
+// template explain a problem: after a deploy or restart, the old pods that were failing
+// are on their way out, and their errors would hide whether the new ones work. hash is the
+// current pod-template-hash; with none, every pod counts.
+func Summarize(d *appsv1.Deployment, pods []*corev1.Pod, hash string) *agentv1.WorkloadStatus {
 	s := &agentv1.WorkloadStatus{
 		AppId: d.Labels[labelAppID], Slot: d.Labels[labelSlot], Revision: revisionOf(d), Ready: d.Status.ReadyReplicas, Updated: d.Status.UpdatedReplicas, Desired: 1,
 	}
@@ -304,14 +308,22 @@ func Summarize(d *appsv1.Deployment, pods []*corev1.Pod) *agentv1.WorkloadStatus
 			s.Reason, s.Message = "FailedCreate", c.Message
 		}
 	}
+	// Until the controller sees a new spec, its current ReplicaSet is still the old one.
+	observed := d.Generation == d.Status.ObservedGeneration
 	for _, p := range pods {
+		current := observed && p.DeletionTimestamp == nil && (hash == "" || p.Labels[appsv1.DefaultDeploymentUniqueLabelKey] == hash)
+		for _, c := range p.Status.ContainerStatuses {
+			s.Restarts += c.RestartCount
+		}
+		if !current {
+			continue
+		}
 		for _, c := range p.Status.Conditions {
 			if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == "Unschedulable" {
 				s.Reason, s.Message = "Unschedulable", c.Message
 			}
 		}
 		for _, c := range p.Status.ContainerStatuses {
-			s.Restarts += c.RestartCount
 			if c.State.Waiting != nil && degraded[c.State.Waiting.Reason] {
 				s.Reason, s.Message = c.State.Waiting.Reason, c.State.Waiting.Message
 			}
@@ -321,7 +333,7 @@ func Summarize(d *appsv1.Deployment, pods []*corev1.Pod) *agentv1.WorkloadStatus
 		}
 	}
 	switch {
-	case d.Generation == d.Status.ObservedGeneration && s.Ready >= s.Desired && s.Updated >= s.Desired && d.Status.UnavailableReplicas == 0:
+	case observed && s.Ready >= s.Desired && s.Updated >= s.Desired && d.Status.UnavailableReplicas == 0:
 		s.Phase, s.Reason, s.Message = "healthy", "", ""
 	case degraded[s.Reason]:
 		s.Phase = "degraded"

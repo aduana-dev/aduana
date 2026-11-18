@@ -110,6 +110,14 @@ WHERE cluster_id = @cluster_id AND scope = @scope AND revision = @revision
 RETURNING id;
 
 -- name: CreateDeployment :one
+-- A deploy, restart or rollback clears the app's last error, so what shows next is about
+-- this deploy. The agent reports every workload again once it applies the bundle, so a
+-- problem the deploy didn't fix comes back within seconds.
+WITH cleared AS (
+  UPDATE workload_status SET reason = '', message = '',
+    phase = CASE WHEN phase = 'degraded' THEN 'progressing' ELSE phase END
+  WHERE app_id = $1 AND (reason <> '' OR message <> '' OR phase = 'degraded')
+)
 INSERT INTO deployments (app_id, app_revision, bundle_id, triggered_by, message) VALUES ($1, $2, $3, $4, $5) RETURNING *;
 
 -- name: FinishDeployments :many

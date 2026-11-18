@@ -308,6 +308,9 @@ func (a *agent) handleBundle(ctx context.Context, b *agentv1.Bundle) {
 	}
 	slog.Info("bundle processed", "scope", res.Scope, "revision", res.Revision, "ok", res.Ok, "errors", len(res.Errors))
 	a.report(ctx, res)
+	// The server clears an app's errors when a deploy starts. Report every workload again,
+	// so a problem the deploy didn't change shows up again rather than staying hidden.
+	a.watcher.Reset()
 }
 
 func (a *agent) startLogs(ctx context.Context, m *agentv1.StreamLogs) {
