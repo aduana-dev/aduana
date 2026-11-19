@@ -123,6 +123,13 @@ type Build struct {
 	CommitMessage string     `json:"commitMessage"`
 }
 
+type BuildGate struct {
+	BuildID   uuid.UUID `json:"buildId"`
+	Status    string    `json:"status"`
+	Message   string    `json:"message"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 type Bundle struct {
 	ID         uuid.UUID  `json:"id"`
 	ClusterID  uuid.UUID  `json:"clusterId"`
@@ -263,6 +270,15 @@ type Environment struct {
 	DefaultEgressApplied []uuid.UUID `json:"defaultEgressApplied"`
 }
 
+type EnvironmentSecurityGate struct {
+	EnvironmentID        uuid.UUID  `json:"environmentId"`
+	BlockVulnerabilities bool       `json:"blockVulnerabilities"`
+	MinSeverity          string     `json:"minSeverity"`
+	BlockSecrets         bool       `json:"blockSecrets"`
+	UpdatedBy            *uuid.UUID `json:"updatedBy"`
+	UpdatedAt            time.Time  `json:"updatedAt"`
+}
+
 type Finding struct {
 	Subject    string     `json:"subject"`
 	Kind       string     `json:"kind"`
@@ -292,6 +308,13 @@ type GitConnection struct {
 	CreatedBy     *uuid.UUID `json:"createdBy"`
 	SkipTlsVerify bool       `json:"skipTlsVerify"`
 	AllowedOwners []string   `json:"allowedOwners"`
+}
+
+type ImageSecretScan struct {
+	Digest    string    `json:"digest"`
+	Scanned   bool      `json:"scanned"`
+	Message   string    `json:"message"`
+	ScannedAt time.Time `json:"scannedAt"`
 }
 
 type NetworkDestination struct {

@@ -4,7 +4,7 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Server, Settings2, Tags, Trash2 } from "lucide-react"
+import { ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2 } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -36,7 +36,7 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, type ScanSummary, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
+import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { ProjectAccessDialog } from "@/components/project-access"
 import { ProjectWebhooksDialog } from "@/components/project-webhooks"
@@ -1399,13 +1399,26 @@ function DuplicateDialog({ app, base, onClose, onDone }: { app: App | null; base
   )
 }
 
-function ApprovalSettings({ base, requests }: { base: string; requests: Requests }) {
+// EnvironmentSettings holds approval, for people who manage the environment, and the
+// security gate, which everyone can read and only people with environment:security change.
+function EnvironmentSettings({ base, requests, canManage, canSecure }: { base: string; requests?: Requests; canManage: boolean; canSecure: boolean }) {
   const queryClient = useQueryClient()
   const save = useMutation({
     mutationFn: (v: { requireApproval: boolean; allowSelfApproval: boolean }) => api.put(`${base}/approval`, v),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["requests", base] }),
     onError: (e) => toast.error(e.message),
   })
+  const gate = useQuery({ queryKey: ["security-gate", base], queryFn: () => api.get<SecurityGate>(`${base}/security-gate`) })
+  const saveGate = useMutation({
+    mutationFn: (v: Omit<SecurityGate, "available">) => api.put<SecurityGate>(`${base}/security-gate`, v),
+    onSuccess: (g) => queryClient.setQueryData(["security-gate", base], g),
+    onError: (e) => toast.error(e.message),
+  })
+  const g = gate.data
+  const setGate = (patch: Partial<Omit<SecurityGate, "available">>) => g && saveGate.mutate({
+    blockVulnerabilities: g.blockVulnerabilities, minSeverity: g.minSeverity, blockSecrets: g.blockSecrets, ...patch,
+  })
+  const locked = !canSecure || !g?.available || saveGate.isPending
   return (
     <Dialog>
       <DialogTrigger asChild><Button variant="ghost" size="icon" aria-label="Environment settings"><Settings2 /></Button></DialogTrigger>
@@ -1414,15 +1427,55 @@ function ApprovalSettings({ base, requests }: { base: string; requests: Requests
           <DialogTitle>Environment settings</DialogTitle>
           <DialogDescription>Control how changes reach this environment.</DialogDescription>
         </DialogHeader>
-        <div className="flex items-center gap-3">
-          <Switch id="req-approval" checked={requests.requireApproval}
-            onCheckedChange={(v) => save.mutate({ requireApproval: v, allowSelfApproval: requests.allowSelfApproval })} />
-          <Label htmlFor="req-approval">Require deploy approval</Label>
-        </div>
-        <div className="flex items-center gap-3">
-          <Switch id="self-approval" checked={requests.allowSelfApproval} disabled={!requests.requireApproval}
-            onCheckedChange={(v) => save.mutate({ requireApproval: requests.requireApproval, allowSelfApproval: v })} />
-          <Label htmlFor="self-approval">Let people approve their own deploys</Label>
+        {canManage && requests && (
+          <div className="grid gap-3">
+            <div className="flex items-center gap-3">
+              <Switch id="req-approval" checked={requests.requireApproval}
+                onCheckedChange={(v) => save.mutate({ requireApproval: v, allowSelfApproval: requests.allowSelfApproval })} />
+              <Label htmlFor="req-approval">Require deploy approval</Label>
+            </div>
+            <div className="flex items-center gap-3">
+              <Switch id="self-approval" checked={requests.allowSelfApproval} disabled={!requests.requireApproval}
+                onCheckedChange={(v) => save.mutate({ requireApproval: requests.requireApproval, allowSelfApproval: v })} />
+              <Label htmlFor="self-approval">Let people approve their own deploys</Label>
+            </div>
+          </div>
+        )}
+        <div className={cn("grid gap-3", canManage && "border-t pt-4")}>
+          <div className="grid gap-1">
+            <h3 className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="size-4" />Security gate</h3>
+            <p className="text-muted-foreground text-xs leading-relaxed">
+              A new image is scanned before it deploys here, and refused if the scan finds what you block. Rollbacks aren&apos;t checked.
+            </p>
+          </div>
+          {gate.isPending && <Skeleton className="h-16" />}
+          {gate.isError && <p className="text-destructive text-xs">{gate.error.message}</p>}
+          {g && (
+            <>
+              {!g.available && <p className="text-muted-foreground rounded-md border border-dashed px-3 py-2 text-xs">Scanning is off on this platform, so the gate can&apos;t check anything.</p>}
+              <div className="flex flex-wrap items-center gap-3">
+                <Switch id="gate-vulns" checked={g.blockVulnerabilities} disabled={locked}
+                  onCheckedChange={(v) => setGate({ blockVulnerabilities: v })} />
+                <Label htmlFor="gate-vulns">Block known vulnerabilities</Label>
+                <Select value={g.minSeverity} disabled={locked || !g.blockVulnerabilities}
+                  onValueChange={(v) => setGate({ minSeverity: v as SecurityGate["minSeverity"] })}>
+                  <SelectTrigger size="sm" className="ml-auto w-40" aria-label="Lowest severity to block"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="critical">Critical</SelectItem>
+                    <SelectItem value="high">High or worse</SelectItem>
+                    <SelectItem value="medium">Medium or worse</SelectItem>
+                    <SelectItem value="low">Low or worse</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex items-center gap-3">
+                <Switch id="gate-secrets" checked={g.blockSecrets} disabled={locked}
+                  onCheckedChange={(v) => setGate({ blockSecrets: v })} />
+                <Label htmlFor="gate-secrets">Block images with secrets in their files</Label>
+              </div>
+              {!canSecure && <p className="text-muted-foreground text-xs">Changing the gate needs the environment:security permission.</p>}
+            </>
+          )}
         </div>
       </DialogContent>
     </Dialog>
@@ -1645,7 +1698,10 @@ export function CanvasPage({ me }: { me: Me }) {
             </span>
           )
         )}
-        {envBase && requests.data && can(me, "environment:manage", projectId, env?.name) && <ApprovalSettings base={envBase} requests={requests.data} />}
+        {envBase && (can(me, "environment:manage", projectId, env?.name) || can(me, "app:read", projectId, env?.name)) && (
+          <EnvironmentSettings base={envBase} requests={requests.data}
+            canManage={can(me, "environment:manage", projectId, env?.name)} canSecure={can(me, "environment:security", projectId, env?.name)} />
+        )}
         {env && !env.connected && <Badge variant="destructive">Unreachable, deploys will wait</Badge>}
         <div className="ml-auto flex items-center gap-1">
           {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={setChosen} open={creatingEnv} onOpenChange={setCreatingEnv} />}

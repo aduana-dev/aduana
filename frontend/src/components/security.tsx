@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "@yusufceng1z/ding-react"
-import { ChevronDown, ExternalLink, LoaderCircle, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion, ShieldX } from "lucide-react"
+import { ChevronDown, ExternalLink, KeyRound, LoaderCircle, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion, ShieldX } from "lucide-react"
 import { useMemo, useState, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -62,6 +62,15 @@ function ScanningFlag({ scan, className }: { scan: ScanSummary; className?: stri
 export function SecurityFlag({ scan, compact, className }: { scan: ScanSummary; compact?: boolean; className?: string }) {
   if (checking(scan) && !hasResult(scan)) return <ScanningFlag scan={scan} className={className} />
   if (!hasResult(scan)) return null
+  if (scan.secrets > 0) {
+    const label = `Secrets found in the deployed image's files: ${scan.secrets}`
+    return (
+      <span className={cn("flex shrink-0 items-center gap-1 rounded border px-1.5 py-px text-[10px] font-medium", severityStyle.critical, className)}
+        title={label} aria-label={label}>
+        <KeyRound className="size-3" />{scan.secrets}{!compact && ` ${scan.secrets === 1 ? "secret" : "secrets"}`}
+      </span>
+    )
+  }
   const sev = worst(scan)
   if (!["critical", "high", "medium"].includes(sev)) return null
   const label = `Known vulnerabilities in the deployed image: ${breakdown(scan)}`
@@ -91,20 +100,34 @@ function ScanLine({ scan, action }: { scan: ScanSummary; action?: ReactNode }) {
     )
   }
   const count = total(scan)
+  const secrets = scan.secrets > 0 && (
+    <p className="flex items-center gap-2 text-xs">
+      <KeyRound className={cn("size-3.5 shrink-0", severityIcon.critical)} />
+      <span className="font-medium">{scan.secrets} {scan.secrets === 1 ? "secret" : "secrets"} found in the image's files.</span>
+      <span className="text-muted-foreground">Remove them from the image and rotate them.</span>
+    </p>
+  )
   if (count === 0) {
     return (
-      <p className="flex items-center gap-2 text-xs">
-        <ShieldCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />No known vulnerabilities in this image.
-      </p>
+      <div className="grid gap-2">
+        {secrets}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <ShieldCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />No known vulnerabilities in this image.
+          {scan.secrets > 0 && action}
+        </div>
+      </div>
     )
   }
   return (
+    <div className="grid gap-2">
+    {secrets}
     <div className="flex flex-wrap items-center gap-2 text-xs">
       <ShieldAlert className={cn("size-3.5 shrink-0", severityIcon[worst(scan)])} />
       <span className="font-medium">{count} known {count === 1 ? "vulnerability" : "vulnerabilities"}</span>
       {severities.filter((s) => scan.counts[s] > 0).map((s) => <SeverityPill key={s} severity={s}>{scan.counts[s]} {s}</SeverityPill>)}
       <span className="text-muted-foreground">{scan.fixable === count ? "All have a fix." : scan.fixable === 0 ? "None has a fix yet." : `${scan.fixable} have a fix.`}</span>
       {action}
+    </div>
     </div>
   )
 }
@@ -115,7 +138,7 @@ export function BuildScan({ base, build }: { base: string; build: Build }) {
   const [open, setOpen] = useState(false)
   const scan = build.scan
   if (!scan) return null
-  const listable = hasResult(scan) && total(scan) > 0
+  const listable = hasResult(scan) && (total(scan) > 0 || scan.secrets > 0)
   return (
     <div className="border-t">
       <div className="px-4 py-2.5">
@@ -143,7 +166,19 @@ function BuildFindings({ base, buildId }: { base: string; buildId: string }) {
 function FindingList({ findings, className }: { findings: Finding[]; className?: string }) {
   return (
     <ul className={cn("divide-y text-xs", className)}>
-      {findings.map((f) => (
+      {findings.map((f) => f.kind === "secret" ? (
+        <li key={`secret-${f.ruleId}-${f.package}-${f.installed}`} className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 gap-y-0.5 px-4 py-2.5">
+          <div className="row-span-2 pt-px"><SeverityPill severity={f.severity}>secret</SeverityPill></div>
+          <div className="flex min-w-0 items-baseline gap-2">
+            <KeyRound className={cn("size-3 shrink-0 self-center", severityIcon[f.severity])} />
+            <span className="truncate font-mono font-medium" title={f.location}>{f.location}</span>
+          </div>
+          <div className="text-muted-foreground flex min-w-0 items-baseline gap-2">
+            <span className="text-foreground shrink-0">{f.ruleId}</span>
+            {f.title && <span className="truncate" title={f.title}>{f.title}</span>}
+          </div>
+        </li>
+      ) : (
         <li key={`${f.ruleId}-${f.package}-${f.installed}`} className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 gap-y-0.5 px-4 py-2.5">
           <div className="row-span-3 pt-px"><SeverityPill severity={f.severity}>{f.severity}</SeverityPill></div>
           <div className="flex min-w-0 items-baseline gap-2">
@@ -165,7 +200,8 @@ function FindingList({ findings, className }: { findings: Finding[]; className?:
   )
 }
 
-// SecurityTab lists the known vulnerabilities in the image an app has deployed.
+// SecurityTab lists the known vulnerabilities in the image an app has deployed, and any
+// secrets found in its files.
 export function SecurityTab({ base, fromRepo, canScan }: { base: string; fromRepo: boolean; canScan: boolean }) {
   const queryClient = useQueryClient()
   const scanNow = useMutation({
@@ -184,7 +220,7 @@ export function SecurityTab({ base, fromRepo, canScan }: { base: string; fromRep
   const [shown, setShown] = useState<Set<Severity>>(new Set(severities))
   const [fixableOnly, setFixableOnly] = useState(false)
   const findings = security.data?.findings
-  const visible = useMemo(() => (findings ?? []).filter((f) => shown.has(f.severity) && (!fixableOnly || f.fixed)), [findings, shown, fixableOnly])
+  const visible = useMemo(() => (findings ?? []).filter((f) => f.kind === "secret" || (shown.has(f.severity) && (!fixableOnly || f.fixed))), [findings, shown, fixableOnly])
 
   if (security.isPending) return <p className="text-muted-foreground text-sm">Loading…</p>
   if (security.isError) return <p className="text-destructive text-sm">{security.error.message}</p>

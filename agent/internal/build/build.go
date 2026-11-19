@@ -2,6 +2,7 @@
 package build
 
 import (
+	"strconv"
 	"bufio"
 	"context"
 	"fmt"
@@ -54,8 +55,10 @@ if [ -d /out ]; then cp /tmp/digest /out/digest; fi
 `
 
 // scanScript lists the pushed image's packages as a CycloneDX SBOM and prints it, gzipped
-// and base64-encoded, between markers. It always exits 0: what it found is reported, and
-// whether that matters is the platform's call.
+// and base64-encoded, between markers. With SCAN_SECRETS=true it then looks for secrets
+// left in the image's files and prints one line per finding: rule, category, severity,
+// file, line and title, never the secret itself. It always exits 0: what it found is
+// reported, and whether that matters is the platform's call.
 const scanScript = `set -u
 REF="${IMAGE_REF:-$IMAGE_REPO@$(cat /out/digest 2>/dev/null)}"
 set -- --quiet --cache-dir /tmp/trivy --image-src remote --format cyclonedx --output /tmp/sbom.json
@@ -67,14 +70,42 @@ if trivy image "$@" "$REF" 2>/tmp/scan.err; then
   echo "` + sbomEnd + `"
 else
   echo "` + scanFailed + `$(tail -c 600 /tmp/scan.err | tr '\n' ' ')"
+  exit 0
+fi
+if [ "${SCAN_SECRETS:-false}" = "true" ]; then
+  cat > /tmp/secrets.tpl <<'TEMPLATE'
+` + secretsTemplate + `
+TEMPLATE
+  set -- --quiet --cache-dir /tmp/trivy --image-src remote --scanners secret --format template --template @/tmp/secrets.tpl --output /tmp/secrets.txt
+  if [ "$INSECURE" = "true" ]; then set -- "$@" --insecure; fi
+  echo "Looking for secrets in $REF"
+  if trivy image "$@" "$REF" 2>/tmp/secrets.err; then
+    echo "` + secretsBegin + `"
+    head -n ` + maxSecretsStr + ` /tmp/secrets.txt
+    echo "` + secretsEnd + `"
+  else
+    echo "` + secretsFailed + `$(tail -c 600 /tmp/secrets.err | tr '\n' ' ')"
+  fi
 fi
 `
 
+// secretsTemplate prints one tab-separated line per secret Trivy found. Trivy's own JSON
+// would carry the matched line, masked; the template keeps it out of logs altogether.
+const secretsTemplate = `{{- range .Results }}{{- $file := .Target }}{{- range .Secrets }}` +
+	`{{ printf "S\t%s\t%s\t%s\t%s\t%d\t%s\n" .RuleID .Category .Severity $file .StartLine .Title }}` +
+	`{{- end }}{{- end }}`
+
 const (
-	sbomBegin  = "::aduana-sbom::"
-	sbomEnd    = "::aduana-sbom-end::"
-	scanFailed = "::aduana-scan-failed::"
-	scanStep   = "scan-image"
+	sbomBegin     = "::aduana-sbom::"
+	sbomEnd       = "::aduana-sbom-end::"
+	scanFailed    = "::aduana-scan-failed::"
+	secretsBegin  = "::aduana-secrets::"
+	secretsEnd    = "::aduana-secrets-end::"
+	secretsFailed = "::aduana-secrets-failed::"
+	scanStep      = "scan-image"
+	// maxSecrets bounds how many secret findings one scan reports.
+	maxSecrets    = 500
+	maxSecretsStr = "500"
 	// maxReport keeps a report under the platform's message size limit.
 	maxReport = 30 << 20
 )
@@ -179,7 +210,7 @@ func job(name string, p *agentv1.BuildPayload) *batchv1.Job {
 	spec.Containers = []corev1.Container{{
 		Name: scanStep, Image: p.TrivyImage, Command: []string{"sh", "-c", scanScript},
 		Env: []corev1.EnvVar{{Name: "IMAGE_REPO", Value: repository(p.Image)}, {Name: "INSECURE", Value: insecure},
-			{Name: "DOCKER_CONFIG", Value: "/docker"}, {Name: "HOME", Value: "/tmp"}},
+			{Name: "DOCKER_CONFIG", Value: "/docker"}, {Name: "HOME", Value: "/tmp"}, {Name: "SCAN_SECRETS", Value: strconv.FormatBool(p.ScanSecrets)}},
 		Resources:    scanResources(p),
 		VolumeMounts: []corev1.VolumeMount{out, {Name: "docker", MountPath: "/docker", ReadOnly: true}},
 	}}

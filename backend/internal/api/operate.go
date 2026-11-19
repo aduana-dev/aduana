@@ -74,6 +74,12 @@ func (s *Server) shipApp(ctx context.Context, q *store.Queries, env store.Enviro
 
 // shipAppAs is shipApp for a deploy of a given kind, such as a rollback or a build's deploy.
 func (s *Server) shipAppAs(ctx context.Context, q *store.Queries, env store.Environment, app store.App, by *uuid.UUID, message string, opts runOpts) (store.Bundle, error) {
+	// A rollback is the way out of a bad deploy, so the security gate lets it through.
+	if opts.kind != kindRollback {
+		if err := s.gateDeploy(ctx, q, env, []store.App{app}); err != nil {
+			return store.Bundle{}, err
+		}
+	}
 	if err := prepareRollout(ctx, q, app, app.LatestRevision); err != nil {
 		return store.Bundle{}, err
 	}
@@ -170,6 +176,9 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 	}
 	if len(changed) == 0 && egress == nil {
 		return none, out, nil
+	}
+	if err := s.gateDeploy(ctx, q, env, apps); err != nil {
+		return none, out, err
 	}
 	names := []string{}
 	for _, a := range apps {
@@ -302,6 +311,11 @@ func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if locked.RequireApproval {
+			// The security gate is checked now too, so nobody is asked to approve an image
+			// it would refuse.
+			if err := s.gateDeploy(ctx, q, locked, []store.App{app}); err != nil {
+				return err
+			}
 			result.Status = "requested"
 			ev.Action = "deploy.request"
 			ev.Changes = map[string]any{"app": app.Name, "appRevision": app.LatestRevision}
@@ -370,6 +384,13 @@ func (s *Server) deployEnvironment(w http.ResponseWriter, r *http.Request) {
 			}
 			if waiting {
 				return conflict("these changes are already waiting for approval")
+			}
+			apps, err := q.EnvironmentAppsForUpdate(ctx, env.ID)
+			if err != nil {
+				return err
+			}
+			if err := s.gateDeploy(ctx, q, locked, apps); err != nil {
+				return err
 			}
 			result.Status = "requested"
 			ev.Action = "deploy.request"

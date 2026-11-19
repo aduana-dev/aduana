@@ -98,7 +98,7 @@ func runScan(t *testing.T, trivy string, insecure string) (string, []byte, error
 	}
 	args, _ := os.ReadFile(filepath.Join(dir, "args"))
 	report, perr := parseScan(bytes.NewReader(log))
-	return string(args), report, perr
+	return string(args), report.sbom, perr
 }
 
 func TestScanScriptReportsTheSBOM(t *testing.T) {
@@ -152,11 +152,14 @@ func TestParseScanReadsARealScanLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	report, err := parseScan(f)
+	r, err := parseScan(f)
 	if err != nil {
 		t.Fatal(err)
 	}
-	zr, err := gzip.NewReader(bytes.NewReader(report))
+	if r.secretsScanned {
+		t.Fatal("a scan that didn't look for secrets says it did")
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(r.sbom))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,5 +208,127 @@ func TestScanScriptTakesAnImageRef(t *testing.T) {
 	args, _ := os.ReadFile(filepath.Join(dir, "args"))
 	if !strings.Contains(string(args), "ghcr.io/a/b@sha256:abc") {
 		t.Fatalf("args: %s", args)
+	}
+}
+
+// A stub trivy that writes an SBOM for the first run and the given secrets for a run
+// with --scanners secret, as the real one does with --output.
+func secretsStub(secrets string, fail bool) string {
+	failSecrets := ""
+	if fail {
+		failSecrets = `if [ "$mode" = secret ]; then echo 'secret scanner exploded' >&2; exit 1; fi
+`
+	}
+	return `echo "$@" >> "$ARGS_LOG"
+mode=sbom
+for a in "$@"; do if [ "$a" = secret ]; then mode=secret; fi; done
+` + failSecrets + `while [ $# -gt 0 ]; do if [ "$1" = "--output" ]; then shift; if [ "$mode" = secret ]; then printf '` + secrets + `' > "$1"; else printf '{}' > "$1"; fi; fi; shift; done
+`
+}
+
+func runSecretScan(t *testing.T, stub string, scanSecrets bool) (string, scanReport, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "trivy"), []byte("#!/bin/sh\n"+stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer("/tmp/", dir+"/").Replace(scanScript)
+	cmd := exec.Command("sh", "-c", script)
+	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "IMAGE_REF=ghcr.io/a/b@sha256:abc", "INSECURE=false",
+		"ARGS_LOG=" + filepath.Join(dir, "args"), "SCAN_SECRETS=" + map[bool]string{true: "true", false: "false"}[scanSecrets]}
+	log, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("script failed: %v", err)
+	}
+	args, _ := os.ReadFile(filepath.Join(dir, "args"))
+	tpl, _ := os.ReadFile(filepath.Join(dir, "secrets.tpl"))
+	if scanSecrets && !strings.Contains(string(tpl), ".RuleID") {
+		t.Fatalf("template not written: %q", tpl)
+	}
+	r, perr := parseScan(bytes.NewReader(log))
+	return string(args), r, perr
+}
+
+func TestScanScriptLooksForSecrets(t *testing.T) {
+	lines := `S\taws-access-key-id\tAWS\tCRITICAL\t/app/.env\t3\tAWS Access Key ID\nS\tgithub-pat\tGitHub\tHIGH\t/root/.git-credentials\t1\tGitHub Personal Access Token\n`
+	args, r, err := runSecretScan(t, secretsStub(lines, false), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(args, "--scanners secret") || !strings.Contains(args, "@") || strings.Count(args, "ghcr.io/a/b@sha256:abc") != 2 {
+		t.Fatalf("args: %s", args)
+	}
+	if !r.secretsScanned || len(r.secrets) != 2 || r.sbom == nil {
+		t.Fatalf("report: %+v", r)
+	}
+	f := r.secrets[0]
+	if f.RuleId != "aws-access-key-id" || f.Category != "AWS" || f.Severity != "critical" || f.File != "/app/.env" || f.Line != 3 || f.Title != "AWS Access Key ID" {
+		t.Fatalf("finding: %+v", f)
+	}
+}
+
+func TestScanScriptWithoutSecretsLooksOnlyForPackages(t *testing.T) {
+	args, r, err := runSecretScan(t, secretsStub("", false), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(args, "secret") || r.secretsScanned {
+		t.Fatalf("looked for secrets: %s %+v", args, r)
+	}
+}
+
+func TestScanScriptFindsNoSecrets(t *testing.T) {
+	_, r, err := runSecretScan(t, secretsStub("", false), true)
+	if err != nil || !r.secretsScanned || len(r.secrets) != 0 {
+		t.Fatalf("report: %+v %v", r, err)
+	}
+}
+
+func TestAFailedSecretScanKeepsThePackages(t *testing.T) {
+	_, r, err := runSecretScan(t, secretsStub("", true), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.secretsScanned || !strings.Contains(r.secretsMessage, "exploded") || r.sbom == nil {
+		t.Fatalf("report: %+v", r)
+	}
+}
+
+func TestParseScanDropsAnUnfinishedSecretList(t *testing.T) {
+	log := sbomBegin + "\nH4sIAAAAAAAA/wMAAAAAAAAAAAA=\n" + sbomEnd + "\n" + secretsBegin + "\nS\tr\tc\tHIGH\t/f\t1\tt\n"
+	r, err := parseScan(strings.NewReader(log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.secretsScanned || len(r.secrets) != 0 || r.secretsMessage == "" {
+		t.Fatalf("report: %+v", r)
+	}
+}
+
+func TestSecretLinesNeverCarryMore(t *testing.T) {
+	if parseSecret("S\tonly\tthree") != nil || parseSecret("X\tr\tc\tHIGH\t/f\t1\tt") != nil {
+		t.Fatal("accepted a malformed line")
+	}
+	f := parseSecret("S\tr\tc\tweird\t/f\tnope\ttitle\twith\ttabs")
+	if f == nil || f.Severity != "unknown" || f.Line != 0 || f.Title != "title\twith\ttabs" {
+		t.Fatalf("finding: %+v", f)
+	}
+}
+
+func TestJobsPassTheSecretsSwitch(t *testing.T) {
+	envOf := func(c corev1.Container) map[string]string {
+		m := map[string]string{}
+		for _, e := range c.Env {
+			m[e.Name] = e.Value
+		}
+		return m
+	}
+	b := job("b", &agentv1.BuildPayload{Image: "reg:5000/a/b:t", TrivyImage: "aquasec/trivy:test", ScanSecrets: true}).Spec.Template.Spec
+	if envOf(b.Containers[0])["SCAN_SECRETS"] != "true" {
+		t.Fatal("the build's scan step doesn't look for secrets")
+	}
+	sc := scanJob("scan-x", &agentv1.ScanPayload{ScanId: "0123456789abcdef0123456789", Image: "a@sha256:b", TrivyImage: "t"}).Spec.Template.Spec
+	if envOf(sc.Containers[0])["SCAN_SECRETS"] != "false" {
+		t.Fatal("a scan looks for secrets it wasn't asked to")
 	}
 }

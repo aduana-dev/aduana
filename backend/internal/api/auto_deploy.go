@@ -376,6 +376,17 @@ func (s *Server) offerTag(ctx context.Context, envID uuid.UUID, d store.AppAutoD
 		app.LatestRevision = number
 		changes := map[string]any{"app": app.Name, "from": current, "to": picked, "revision": number}
 		ev.Changes = changes
+		// A new tag the security gate holds or refuses waits as a change instead.
+		gated := ""
+		if d.DeployNow && !pending && app.StoppedAt == nil {
+			if err := s.gateDeploy(ctx, q, locked, []store.App{app}); err != nil {
+				var refused *apiError
+				if !errors.As(err, &refused) {
+					return err
+				}
+				gated = refused.Message
+			}
+		}
 		switch {
 		case !d.DeployNow:
 			changes["outcome"] = "pending"
@@ -385,6 +396,9 @@ func (s *Server) offerTag(ctx context.Context, envID uuid.UUID, d store.AppAutoD
 		case app.StoppedAt != nil:
 			changes["outcome"] = "pending"
 			changes["reason"] = "the app is stopped"
+		case gated != "":
+			changes["outcome"] = "pending"
+			changes["reason"] = gated
 		case locked.RequireApproval:
 			changes["outcome"] = "requested"
 			return requestApp(ctx, q, locked, app, fmt.Sprintf("Auto-deploy %s %s → %s", app.Name, current, picked), nil)

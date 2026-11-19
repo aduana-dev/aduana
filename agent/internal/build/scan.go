@@ -1,6 +1,7 @@
 package build
 
 import (
+	"strconv"
 	"bufio"
 	"bytes"
 	"context"
@@ -86,7 +87,7 @@ func scanJob(name string, p *agentv1.ScanPayload) *batchv1.Job {
 					Containers: []corev1.Container{{
 						Name: scanStep, Image: p.TrivyImage, Command: []string{"sh", "-c", scanScript},
 						Env: []corev1.EnvVar{{Name: "IMAGE_REF", Value: p.Image}, {Name: "INSECURE", Value: insecure},
-							{Name: "DOCKER_CONFIG", Value: "/docker"}, {Name: "HOME", Value: "/tmp"}},
+							{Name: "DOCKER_CONFIG", Value: "/docker"}, {Name: "HOME", Value: "/tmp"}, {Name: "SCAN_SECRETS", Value: strconv.FormatBool(p.ScanSecrets)}},
 						SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &noEscalation},
 						Resources:       res,
 						VolumeMounts:    []corev1.VolumeMount{{Name: "docker", MountPath: "/docker", ReadOnly: true}},
@@ -116,50 +117,110 @@ func scan(ctx context.Context, cs kubernetes.Interface, pod, id string) *agentv1
 			continue
 		}
 		defer stream.Close()
-		report, err := parseScan(stream)
+		r, err := parseScan(stream)
 		if err != nil {
 			return failed(err.Error())
 		}
-		return &agentv1.ScanResult{ScanId: id, Kind: "image", Phase: "succeeded", Report: report}
+		return &agentv1.ScanResult{ScanId: id, Kind: "image", Phase: "succeeded", Report: r.sbom,
+			SecretsScanned: r.secretsScanned, Secrets: r.secrets, SecretsMessage: r.secretsMessage}
 	}
 	return failed("The scan never started. The cluster may be out of capacity, or the scanner image can't be pulled.")
 }
 
-// parseScan reads a scan step's log and returns the gzipped SBOM printed between markers.
-func parseScan(r io.Reader) ([]byte, error) {
+// scanReport is what a scan step printed.
+type scanReport struct {
+	sbom           []byte // Gzipped CycloneDX SBOM
+	secretsScanned bool
+	secrets        []*agentv1.SecretFinding
+	secretsMessage string // Why the secrets couldn't be looked for
+}
+
+// parseScan reads a scan step's log: the gzipped SBOM printed between markers, and, when
+// the step looked for secrets, one line per secret it found.
+func parseScan(r io.Reader) (scanReport, error) {
+	var out scanReport
 	var encoded bytes.Buffer
-	inside, done := false, false
+	inside, done, inSecrets := false, false, false
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		raw := scanner.Text()
+		line := strings.TrimSpace(raw)
 		switch {
 		case strings.HasPrefix(line, scanFailed):
 			reason := strings.TrimSpace(strings.TrimPrefix(line, scanFailed))
 			if reason == "" {
 				reason = "no reason given"
 			}
-			return nil, errors.New("The scanner couldn't read the image: " + reason)
+			return out, errors.New("The scanner couldn't read the image: " + reason)
 		case line == sbomBegin:
 			inside = true
 		case line == sbomEnd && inside:
 			inside, done = false, true
 		case inside:
 			if encoded.Len()+len(line) > maxReport*4/3 {
-				return nil, errors.New("The image's package list is too large to report.")
+				return out, errors.New("The image's package list is too large to report.")
 			}
 			encoded.WriteString(line)
+		case strings.HasPrefix(line, secretsFailed):
+			out.secretsMessage = "The secret scan failed: " + orDefault(strings.TrimSpace(strings.TrimPrefix(line, secretsFailed)), "no reason given")
+		case line == secretsBegin:
+			inSecrets = true
+		case line == secretsEnd && inSecrets:
+			inSecrets, out.secretsScanned = false, true
+		case inSecrets:
+			if f := parseSecret(raw); f != nil && len(out.secrets) < maxSecrets {
+				out.secrets = append(out.secrets, f)
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, errors.New("The scan's output couldn't be read: " + err.Error())
+		return out, errors.New("The scan's output couldn't be read: " + err.Error())
 	}
 	if !done {
-		return nil, errors.New("The scan ended without a result.")
+		return out, errors.New("The scan ended without a result.")
+	}
+	if inSecrets {
+		// The step stopped part way through its list, so the list can't be trusted.
+		out.secrets, out.secretsMessage = nil, "The secret scan ended without a result."
 	}
 	report, err := base64.StdEncoding.DecodeString(encoded.String())
 	if err != nil {
-		return nil, errors.New("The scan's result was damaged: " + err.Error())
+		return out, errors.New("The scan's result was damaged: " + err.Error())
 	}
-	return report, nil
+	out.sbom = report
+	return out, nil
+}
+
+// parseSecret reads one line of secretsTemplate's output.
+func parseSecret(line string) *agentv1.SecretFinding {
+	f := strings.SplitN(strings.TrimRight(line, "\r"), "\t", 7)
+	if len(f) != 7 || f[0] != "S" || f[1] == "" {
+		return nil
+	}
+	n, _ := strconv.Atoi(f[5])
+	return &agentv1.SecretFinding{RuleId: clip(f[1], 200), Category: clip(f[2], 200), Severity: severity(f[3]),
+		File: clip(f[4], 1000), Line: int32(n), Title: clip(f[6], 500)}
+}
+
+func severity(s string) string {
+	switch s = strings.ToLower(strings.TrimSpace(s)); s {
+	case "critical", "high", "medium", "low":
+		return s
+	}
+	return "unknown"
+}
+
+func clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+func orDefault(s, fallback string) string {
+	if s == "" {
+		return fallback
+	}
+	return s
 }

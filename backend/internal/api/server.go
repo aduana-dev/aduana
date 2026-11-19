@@ -50,6 +50,7 @@ type Server struct {
 	secrets     secretstore.Store
 	lookupCNAME func(context.Context, string) (string, error)
 	listTags    func(context.Context, string, imagewatch.Auth) ([]string, error)
+	imageDigest func(context.Context, string, imagewatch.Auth) (string, error)
 	checkLogin  func(context.Context, string, imagewatch.Auth) error
 	getECRToken func(ctx context.Context, host, accessKey, secretKey string) (ecr.Token, error)
 	ecr         ecrTokens
@@ -66,6 +67,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit
 	s.secrets = secretstore.Builtin{Keys: keys}
 	s.lookupCNAME = net.DefaultResolver.LookupCNAME
 	s.listTags = imagewatch.ListTags
+	s.imageDigest = imagewatch.Digest
 	s.checkLogin = imagewatch.CheckLogin
 	s.getECRToken = ecr.Client{}.GetToken
 	s.runTrivy = s.execTrivy
@@ -252,6 +254,8 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: envPath + "/requests/{requestID}/approve", Access: accessPerm, Perm: authz.AppApprove, Project: "projectID", Handler: s.approveDeploy},
 		{Method: "POST", Path: envPath + "/requests/{requestID}/reject", Access: accessPerm, Perm: authz.AppApprove, Project: "projectID", Handler: s.rejectDeploy},
 		{Method: "PUT", Path: envPath + "/approval", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.setApproval},
+		{Method: "GET", Path: envPath + "/security-gate", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.getSecurityGate},
+		{Method: "PUT", Path: envPath + "/security-gate", Access: accessPerm, Perm: authz.EnvironmentSecurity, Project: "projectID", Handler: s.setSecurityGate},
 		{Method: "PATCH", Path: appPath + "/variables", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.changeVariables},
 		{Method: "GET", Path: appPath + "/secrets/values", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.revealSecrets},
 		{Method: "POST", Path: appPath + "/secrets/{name}/seal", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.sealSecret},

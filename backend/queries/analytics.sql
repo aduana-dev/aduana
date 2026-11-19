@@ -100,7 +100,7 @@ LEFT JOIN LATERAL (
     count(*) FILTER (WHERE f.severity = 'low') AS low,
     count(*) FILTER (WHERE f.severity = 'unknown') AS unknown,
     count(*) FILTER (WHERE f.fixed <> '') AS fixable
-  FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
+  FROM findings f WHERE f.subject = s.subject AND f.kind = 'vulnerability' AND f.resolved_at IS NULL
 ) c ON s.subject IS NOT NULL;
 
 -- The open vulnerabilities shared by the most of the given apps' deployed images, most
@@ -113,7 +113,7 @@ SELECT f.rule_id, f.package,
   count(DISTINCT a.id)::bigint AS services
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
-JOIN findings f ON f.subject = split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2) AND f.resolved_at IS NULL
+JOIN findings f ON f.subject = split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2) AND f.kind = 'vulnerability' AND f.resolved_at IS NULL
 WHERE a.id = ANY(@app_ids::uuid[])
 GROUP BY f.rule_id, f.package
 ORDER BY min(CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END),

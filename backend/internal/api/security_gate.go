@@ -1,0 +1,492 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"aduana/backend/internal/audit"
+	"aduana/backend/internal/store"
+)
+
+// The security gate is an environment setting. With it on, an image that is new to an app
+// must be scanned before it reaches the environment, and is refused when the scan found
+// open vulnerabilities at or above a severity, or secrets left in the image's files.
+//
+// A person's deploy is checked as it's asked for: an image not scanned yet is queued for a
+// scan and the deploy is refused until the scan is done. A repo build's deploy is held
+// instead, because the build's own scan is already on its way, and goes out by itself
+// when the scan passes. Rollbacks and restarts aren't checked: they're the way out of a
+// bad deploy.
+
+const (
+	// minSecretScanAgent is the first agent that looks for secrets in images.
+	minSecretScanAgent = "0.6.0"
+	// gateHoldLimit is how long a build's deploy waits for its scan before giving up.
+	gateHoldLimit = 2 * time.Hour
+	// gateSamples is how many findings a refusal names.
+	gateSamples = 3
+)
+
+var severityRank = map[string]int{"critical": 4, "high": 3, "medium": 2, "low": 1}
+
+// securityGate is an environment's gate. The zero value lets everything through; an
+// environment without settings gets defaultGate.
+type securityGate struct {
+	BlockVulnerabilities bool   `json:"blockVulnerabilities"`
+	MinSeverity          string `json:"minSeverity"` // critical, high, medium or low
+	BlockSecrets         bool   `json:"blockSecrets"`
+}
+
+func defaultGate() securityGate {
+	return securityGate{BlockVulnerabilities: true, MinSeverity: "critical", BlockSecrets: true}
+}
+
+func (g securityGate) on() bool { return g.BlockVulnerabilities || g.BlockSecrets }
+
+func gateOf(ctx context.Context, q *store.Queries, envID uuid.UUID) (securityGate, error) {
+	row, err := q.GetSecurityGate(ctx, envID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return defaultGate(), nil
+	}
+	if err != nil {
+		return securityGate{}, err
+	}
+	return securityGate{BlockVulnerabilities: row.BlockVulnerabilities, MinSeverity: row.MinSeverity, BlockSecrets: row.BlockSecrets}, nil
+}
+
+// activeGate is the gate that applies to an environment. Without scanning on the platform
+// nothing can be checked, so no gate applies.
+func (s *Server) activeGate(ctx context.Context, q *store.Queries, envID uuid.UUID) (securityGate, error) {
+	if !s.cfg.Scan.Enabled {
+		return securityGate{}, nil
+	}
+	return gateOf(ctx, q, envID)
+}
+
+type gateState int
+
+const (
+	gatePass  gateState = iota
+	gateWait            // The image is being scanned
+	gateBlock           // The image may not go out
+)
+
+type gateVerdict struct {
+	state   gateState
+	message string
+}
+
+func allow() gateVerdict            { return gateVerdict{state: gatePass} }
+func hold(msg string) gateVerdict   { return gateVerdict{gateWait, msg} }
+func refuse(msg string) gateVerdict { return gateVerdict{gateBlock, msg} }
+func (v gateVerdict) passed() bool  { return v.state == gatePass }
+func (v gateVerdict) err() *apiError {
+	return &apiError{http.StatusConflict, "security_gate", v.message}
+}
+func busyScan(status string) bool {
+	return status == "queued" || status == "scanning" || status == "pending" || status == "matching"
+}
+func agentCanScan(v, min string) bool { return strings.TrimSpace(v) != "" && agentAtLeast(v, min) }
+func shortDigest(digest string) string {
+	return strings.TrimPrefix(digest, "sha256:")[:min(12, len(strings.TrimPrefix(digest, "sha256:")))]
+}
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// pinnedImage splits an image reference pinned by digest into repository and digest.
+func pinnedImage(image string) (repo, digest string, ok bool) {
+	at := strings.LastIndex(image, "@")
+	if at < 0 || !strings.HasPrefix(image[at+1:], "sha256:") {
+		return "", "", false
+	}
+	repo = image[:at]
+	if slash, colon := strings.LastIndex(repo, "/"), strings.LastIndex(repo, ":"); colon > slash {
+		repo = repo[:colon]
+	}
+	return repo, image[at+1:], true
+}
+
+// resolveImage finds the digest an image will run as. An image pinned by digest, as repo
+// builds are, needs no lookup; a tag is looked up in its registry.
+func (s *Server) resolveImage(ctx context.Context, q *store.Queries, clusterID uuid.UUID, image string) (repo, digest string, err error) {
+	if repo, digest, ok := pinnedImage(image); ok {
+		return repo, digest, nil
+	}
+	repo = image
+	if slash, colon := strings.LastIndex(image, "/"), strings.LastIndex(image, ":"); colon > slash {
+		repo = image[:colon]
+	}
+	auth, err := s.pullAuth(ctx, q, clusterID, repo)
+	if err != nil {
+		return "", "", err
+	}
+	digest, err = s.imageDigest(ctx, image, auth)
+	return repo, digest, err
+}
+
+// checkImage decides whether an app may run an image under a gate. With queue, an image
+// that needs a scan gets one; without, the caller waits for a scan already on its way.
+func (s *Server) checkImage(ctx context.Context, q *store.Queries, env store.Environment, g securityGate, app, image string, queue bool) gateVerdict {
+	if !g.on() {
+		return allow()
+	}
+	repo, digest, err := s.resolveImage(ctx, q, env.ClusterID, image)
+	if err != nil {
+		return refuse(fmt.Sprintf("%s can't deploy: the security gate couldn't look up %s to check it (%v).", app, image, err))
+	}
+	cluster, err := q.GetCluster(ctx, env.ClusterID)
+	if err != nil {
+		return refuse(fmt.Sprintf("%s can't deploy: the security gate couldn't read its cluster (%v).", app, err))
+	}
+	need := minScanAgent
+	if g.BlockSecrets {
+		need = minSecretScanAgent
+	}
+	latest, err := q.LatestImageScan(ctx, digest)
+	scanned := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return refuse(fmt.Sprintf("%s can't deploy: the security gate couldn't read the image's scans (%v).", app, err))
+	}
+	secrets, err := q.GetSecretScan(ctx, digest)
+	searched := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return refuse(fmt.Sprintf("%s can't deploy: the security gate couldn't read the image's scans (%v).", app, err))
+	}
+	checking := fmt.Sprintf("%s's image (%s) is being scanned before it can deploy. Deploy again once the scan finishes, usually within a few minutes.", app, shortDigest(digest))
+	if scanned && busyScan(latest.Status) {
+		return hold(checking)
+	}
+	// What the image still needs, if anything.
+	var redo string
+	switch {
+	case !scanned:
+		if expected, err := q.BuildScanExpected(ctx, digest); err == nil && expected {
+			return hold(checking) // Its build's own scan is on its way.
+		}
+	case latest.Status == "failed":
+		redo = fmt.Sprintf("The last scan of %s's image failed: %s", app, latest.Message)
+	case g.BlockSecrets && !searched:
+		// Scanned before secrets were looked for.
+	case g.BlockSecrets && !secrets.Scanned:
+		redo = fmt.Sprintf("The search for secrets in %s's image failed: %s", app, secrets.Message)
+	default:
+		return s.judgeFindings(ctx, q, g, app, digest)
+	}
+	if !queue {
+		if redo != "" {
+			return refuse(redo)
+		}
+		return hold(checking)
+	}
+	if !agentCanScan(cluster.AgentVersion, need) {
+		return refuse(fmt.Sprintf("%s can't deploy: the security gate needs the agent at %s or later on %s to scan its image. Ask an admin to update it.", app, need, cluster.Name))
+	}
+	if err := s.queueGateScan(ctx, env.ClusterID, repo+"@"+digest, digest); err != nil {
+		return refuse(fmt.Sprintf("%s can't deploy: its image couldn't be queued for a scan (%v).", app, err))
+	}
+	if redo != "" {
+		return hold(redo + ". It's being scanned again; deploy once that finishes.")
+	}
+	return hold(checking)
+}
+
+// queueGateScan asks the app's cluster to scan an image, unless a scan is under way. It
+// commits on its own, so the scan stays queued when the deploy that asked is refused.
+func (s *Server) queueGateScan(ctx context.Context, clusterID uuid.UUID, image, digest string) error {
+	busy, err := s.q.SubjectBusy(ctx, digest)
+	if err != nil || busy {
+		return err
+	}
+	if err := s.q.CreateImageScan(ctx, store.CreateImageScanParams{ID: uuid.New(), Subject: digest, ClusterID: &clusterID, Status: "queued", Image: image}); err != nil {
+		return err
+	}
+	s.kickScans()
+	return nil
+}
+
+// judgeFindings refuses an image whose open findings the gate blocks.
+func (s *Server) judgeFindings(ctx context.Context, q *store.Queries, g securityGate, app, digest string) gateVerdict {
+	rows, err := q.OpenFindings(ctx, digest)
+	if err != nil {
+		return refuse(fmt.Sprintf("%s can't deploy: the security gate couldn't read the image's findings (%v).", app, err))
+	}
+	var vulns, secrets []string
+	for _, f := range rows {
+		switch {
+		case f.Kind == "secret" && g.BlockSecrets:
+			secrets = append(secrets, fmt.Sprintf("%s in %s:%s", f.RuleID, f.Package, f.Installed))
+		case f.Kind == "vulnerability" && g.BlockVulnerabilities && severityRank[f.Severity] >= severityRank[g.MinSeverity]:
+			vulns = append(vulns, fmt.Sprintf("%s in %s", f.RuleID, f.Package))
+		}
+	}
+	var reasons []string
+	if len(secrets) > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d %s in its files (%s)", len(secrets), plural(len(secrets), "secret", "secrets"), sample(secrets)))
+	}
+	if len(vulns) > 0 {
+		level := g.MinSeverity
+		if level != "critical" {
+			level += " or worse"
+		}
+		reasons = append(reasons, fmt.Sprintf("%d %s %s (%s)", len(vulns), level, plural(len(vulns), "vulnerability", "vulnerabilities"), sample(vulns)))
+	}
+	if len(reasons) == 0 {
+		return allow()
+	}
+	return refuse(fmt.Sprintf("%s can't deploy: the security gate blocks its image, which has %s. Fix the image, or ask someone who manages this environment's security gate.",
+		app, strings.Join(reasons, " and ")))
+}
+
+func sample(items []string) string {
+	if len(items) <= gateSamples {
+		return strings.Join(items, ", ")
+	}
+	return strings.Join(items[:gateSamples], ", ") + fmt.Sprintf(" and %d more", len(items)-gateSamples)
+}
+
+// shippedImage is the image an app's latest revision runs, and whether a deploy would
+// change it. A repo app's image counts only once a build pinned it: before its first
+// build there's nothing to check, and builds are checked as they finish.
+func shippedImage(ctx context.Context, q *store.Queries, app store.App) (string, bool, error) {
+	if app.DeployedRevision != nil && *app.DeployedRevision == app.LatestRevision {
+		return "", false, nil
+	}
+	spec, err := latestSpec(ctx, q, app.ID, app.LatestRevision)
+	if err != nil || spec.Image == "" {
+		return "", false, err
+	}
+	if _, _, pinned := pinnedImage(spec.Image); !pinned {
+		if _, err := q.GetRepoLink(ctx, app.ID); err == nil {
+			return "", false, nil
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return "", false, err
+		}
+	}
+	if app.DeployedRevision == nil {
+		return spec.Image, true, nil
+	}
+	deployed, err := latestSpec(ctx, q, app.ID, *app.DeployedRevision)
+	if err != nil {
+		return "", false, err
+	}
+	return spec.Image, deployed.Image != spec.Image, nil
+}
+
+// gateDeploy refuses a deploy that would bring any app a new image the environment's gate
+// doesn't let through. Images that still need a scan are queued for one.
+func (s *Server) gateDeploy(ctx context.Context, q *store.Queries, env store.Environment, apps []store.App) error {
+	g, err := s.activeGate(ctx, q, env.ID)
+	if err != nil || !g.on() {
+		return err
+	}
+	for _, a := range apps {
+		image, changed, err := shippedImage(ctx, q, a)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			continue
+		}
+		if v := s.checkImage(ctx, q, env, g, a.Name, image, true); !v.passed() {
+			return v.err()
+		}
+	}
+	return nil
+}
+
+// gateBuild decides whether a build's image may deploy, and records the decision on the
+// build. A build waiting for its scan is picked up again by releaseHeldBuilds.
+func (s *Server) gateBuild(ctx context.Context, q *store.Queries, env store.Environment, app store.App, b store.Build, image string) (gateVerdict, error) {
+	g, err := s.activeGate(ctx, q, env.ID)
+	if err != nil {
+		return gateVerdict{}, err
+	}
+	if !g.on() {
+		return allow(), nil
+	}
+	v := s.checkImage(ctx, q, env, g, app.Name, image, false)
+	status := map[gateState]string{gatePass: "passed", gateWait: "waiting", gateBlock: "blocked"}[v.state]
+	if err := q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: status, Message: truncate(v.message, 1000)}); err != nil {
+		return v, err
+	}
+	if v.state == gateBlock {
+		if run, err := q.BuildingRun(ctx, &b.ID); err == nil {
+			if err := finishRun(ctx, q, run.ID, runFailed, v.message); err != nil {
+				return v, err
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return v, err
+		}
+	}
+	return v, nil
+}
+
+// releaseHeldBuilds deploys the held builds whose scans are done, refuses the ones the
+// gate blocks, and gives up on ones that waited too long.
+func (s *Server) releaseHeldBuilds(ctx context.Context) {
+	ctx = audit.WithActor(ctx, audit.System)
+	rows, err := s.q.WaitingBuildGates(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Error("security gate: listing held builds", "error", err)
+		}
+		return
+	}
+	for _, r := range rows {
+		if err := s.releaseHeldBuild(ctx, r.BuildID); err != nil && !errors.Is(err, audit.ErrNoChange) && ctx.Err() == nil {
+			slog.Warn("security gate: releasing a build", "build", r.BuildID, "error", err)
+		}
+	}
+}
+
+func (s *Server) releaseHeldBuild(ctx context.Context, id uuid.UUID) error {
+	ev := audit.Event{Action: "build.gate", TargetType: "build", TargetID: id.String()}
+	return s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		gate, err := q.GetBuildGateForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		if gate.Status != "waiting" {
+			return audit.ErrNoChange
+		}
+		b, err := q.GetBuildByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		envID, err := q.EnvironmentOfApp(ctx, b.AppID)
+		if err != nil {
+			return err
+		}
+		env, err := q.GetEnvironmentByID(ctx, envID)
+		if err != nil {
+			return err
+		}
+		ev.ProjectID = &env.ProjectID
+		if newer, err := q.NewerSucceededBuild(ctx, store.NewerSucceededBuildParams{AppID: b.AppID, BuildID: b.ID}); err != nil {
+			return err
+		} else if newer {
+			ev.Changes = map[string]any{"commit": b.CommitSha, "outcome": "dropped", "reason": "a newer build replaced it"}
+			return q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: "dropped", Message: "A newer build replaced it."})
+		}
+		v, err := s.deployBuildGated(ctx, q, envID, b, b.ImageDigest)
+		if err != nil {
+			return err
+		}
+		switch v.state {
+		case gateWait:
+			if time.Since(gate.UpdatedAt) < gateHoldLimit {
+				return audit.ErrNoChange
+			}
+			msg := fmt.Sprintf("The deploy gave up after waiting %s for the image's scan. Build again to retry.", gateHoldLimit)
+			ev.Changes = map[string]any{"commit": b.CommitSha, "outcome": "blocked", "reason": msg}
+			if run, err := q.BuildingRun(ctx, &b.ID); err == nil {
+				if err := finishRun(ctx, q, run.ID, runFailed, msg); err != nil {
+					return err
+				}
+			}
+			return q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: "blocked", Message: msg})
+		case gateBlock:
+			ev.Changes = map[string]any{"commit": b.CommitSha, "outcome": "blocked", "reason": v.message}
+		default:
+			ev.Changes = map[string]any{"commit": b.CommitSha, "outcome": "passed"}
+		}
+		return notifyAgent(ctx, q, agentEvent{Env: envID})
+	})
+}
+
+// recordSecrets stores what a scan found when it looked for secrets in an image.
+func recordSecrets(ctx context.Context, q *store.Queries, digest string, scanned bool, message string, found []secretFinding) error {
+	if !scanned {
+		if message == "" {
+			return nil // The scan didn't look; an older agent.
+		}
+		return q.RecordSecretScan(ctx, store.RecordSecretScanParams{Digest: digest, Scanned: false, Message: truncate(message, 1000)})
+	}
+	if err := q.ResolveSecretFindings(ctx, digest); err != nil {
+		return err
+	}
+	for _, f := range found {
+		title := f.Title
+		if f.Category != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(f.Category)) {
+			title = f.Category + ": " + title
+		}
+		err := q.UpsertFinding(ctx, store.UpsertFindingParams{Subject: digest, Kind: "secret", RuleID: f.RuleID, Package: f.File,
+			Installed: fmt.Sprint(f.Line), Severity: f.Severity, Title: truncate(title, 500), Location: fmt.Sprintf("%s:%d", f.File, f.Line)})
+		if err != nil {
+			return err
+		}
+	}
+	return q.RecordSecretScan(ctx, store.RecordSecretScanParams{Digest: digest, Scanned: true})
+}
+
+type secretFinding struct {
+	RuleID, Category, Severity, Title, File string
+	Line                                    int32
+}
+
+// --- Settings ---
+
+type securityGateView struct {
+	securityGate
+	// Available is false when scanning is off on the platform, so no gate can apply.
+	Available bool `json:"available"`
+}
+
+func (s *Server) getSecurityGate(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	g, err := gateOf(r.Context(), s.q, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, securityGateView{g, s.cfg.Scan.Enabled})
+}
+
+func (s *Server) setSecurityGate(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var req securityGate
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if _, ok := severityRank[req.MinSeverity]; !ok {
+		s.fail(w, r, badRequest("the severity must be critical, high, medium or low"))
+		return
+	}
+	ctx := r.Context()
+	by := sessionFrom(ctx).UserID
+	ev := audit.Event{Action: "environment.security_gate.set", TargetType: "environment", TargetID: env.ID.String(), ProjectID: &env.ProjectID,
+		Changes: map[string]any{"blockVulnerabilities": req.BlockVulnerabilities, "minSeverity": req.MinSeverity, "blockSecrets": req.BlockSecrets}}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		if err := q.SetSecurityGate(ctx, store.SetSecurityGateParams{EnvironmentID: env.ID, BlockVulnerabilities: req.BlockVulnerabilities,
+			MinSeverity: req.MinSeverity, BlockSecrets: req.BlockSecrets, UpdatedBy: &by}); err != nil {
+			return err
+		}
+		return notifyAgent(ctx, q, agentEvent{Env: env.ID})
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, securityGateView{req, s.cfg.Scan.Enabled})
+}

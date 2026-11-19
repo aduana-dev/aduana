@@ -845,6 +845,7 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 	}
 	if sc := s.cfg.Scan; sc.Enabled {
 		payload.TrivyImage, payload.ScanStorageRequest, payload.ScanStorageLimit = sc.TrivyImage, sc.StorageRequest, sc.StorageLimit
+		payload.ScanSecrets = true
 	}
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(payload)
 	if err != nil {
@@ -930,46 +931,57 @@ func (s *Server) touchBuild(ctx context.Context, cluster store.Cluster, id uuid.
 }
 
 func (s *Server) deployBuild(ctx context.Context, q *store.Queries, envID uuid.UUID, b store.Build, digest string) error {
+	_, err := s.deployBuildGated(ctx, q, envID, b, digest)
+	return err
+}
+
+// deployBuildGated deploys a build's image once the environment's security gate lets it
+// through. A build whose scan hasn't been matched yet is held, and nothing changes.
+func (s *Server) deployBuildGated(ctx context.Context, q *store.Queries, envID uuid.UUID, b store.Build, digest string) (gateVerdict, error) {
 	env, err := q.GetEnvironmentByID(ctx, envID)
 	if err != nil {
-		return err
+		return gateVerdict{}, err
 	}
 	locked, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: env.ID, ProjectID: env.ProjectID})
 	if err != nil {
-		return err
+		return gateVerdict{}, err
 	}
 	app, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: b.AppID, EnvironmentID: envID})
 	if err != nil {
-		return err
+		return gateVerdict{}, err
 	}
 	raw, err := q.RevisionSpec(ctx, store.RevisionSpecParams{AppID: app.ID, Number: app.LatestRevision})
 	if err != nil {
-		return err
+		return gateVerdict{}, err
 	}
 	var spec render.AppSpec
 	if err := json.Unmarshal(raw, &spec); err != nil {
-		return err
+		return gateVerdict{}, err
 	}
 	repo, _, _ := strings.Cut(b.Image[strings.LastIndex(b.Image, "/"):], ":")
 	spec.Image = b.Image[:strings.LastIndex(b.Image, "/")] + repo + "@" + digest
+	v, err := s.gateBuild(ctx, q, locked, app, b, spec.Image)
+	if err != nil || !v.passed() {
+		return v, err
+	}
 	next, err := json.Marshal(spec)
 	if err != nil {
-		return err
+		return v, err
 	}
 	number := app.LatestRevision + 1
 	if err := newRevisionBy(ctx, q, app.ID, number, next, b.TriggeredBy); err != nil {
-		return err
+		return v, err
 	}
 	app.LatestRevision = number
 	// A first build was queued by a Deploy, which approval already covered.
 	if locked.RequireApproval && app.DeployedRevision != nil {
 		if err := requestApp(ctx, q, locked, app, fmt.Sprintf("Deploy %s at %s", app.Name, b.CommitSha[:min(12, len(b.CommitSha))]), b.TriggeredBy); err != nil {
-			return err
+			return v, err
 		}
-		return awaitApproval(ctx, q, app.ID, b.ID)
+		return v, awaitApproval(ctx, q, app.ID, b.ID)
 	}
 	_, err = s.shipAppAs(ctx, q, locked, app, b.TriggeredBy, "", runOpts{kind: kindDeploy, buildID: &b.ID})
-	return err
+	return v, err
 }
 
 func (s *Server) listBuilds(w http.ResponseWriter, r *http.Request) {
@@ -988,14 +1000,24 @@ func (s *Server) listBuilds(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	gates, err := s.q.AppBuildGates(r.Context(), app.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	gateOf := map[uuid.UUID]*store.AppBuildGatesRow{}
+	for i := range gates {
+		gateOf[gates[i].BuildID] = &gates[i]
+	}
 	type buildView struct {
 		store.ListBuildsRow
-		CiChecks json.RawMessage `json:"ciChecks"`
-		Scan     *scanSummary    `json:"scan,omitempty"` // Unset when the build's image wasn't scanned
+		CiChecks json.RawMessage         `json:"ciChecks"`
+		Scan     *scanSummary            `json:"scan,omitempty"` // Unset when the build's image wasn't scanned
+		Gate     *store.AppBuildGatesRow `json:"gate,omitempty"` // Set when the security gate held or refused its deploy
 	}
 	builds := make([]buildView, len(rows))
 	for i, row := range rows {
-		builds[i] = buildView{row, json.RawMessage(row.CiChecks), scans[row.ID]}
+		builds[i] = buildView{row, json.RawMessage(row.CiChecks), scans[row.ID], gateOf[row.ID]}
 	}
 	link, err := s.q.GetRepoLink(r.Context(), app.ID)
 	var repo any

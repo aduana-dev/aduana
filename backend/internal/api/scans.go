@@ -75,7 +75,10 @@ func (s *Server) recordScanResult(ctx context.Context, cluster store.Cluster, r 
 					return err
 				}
 				stored = true
-				return q.UpsertSBOM(ctx, store.UpsertSBOMParams{Digest: b.ImageDigest, ScanID: &scanID, Sbom: r.Report, PackageCount: int32(n)})
+				if err := q.UpsertSBOM(ctx, store.UpsertSBOMParams{Digest: b.ImageDigest, ScanID: &scanID, Sbom: r.Report, PackageCount: int32(n)}); err != nil {
+					return err
+				}
+				return recordSecrets(ctx, q, b.ImageDigest, r.SecretsScanned, r.SecretsMessage, secretsOf(r))
 			}
 		}
 		params.Status, params.Message = "failed", truncate("The scan's result couldn't be read: "+err.Error(), 1000)
@@ -88,6 +91,14 @@ func (s *Server) recordScanResult(ctx context.Context, cluster store.Cluster, r 
 		s.refreshCanvases(ctx, digest)
 	}
 	return err
+}
+
+func secretsOf(r *agentv1.ScanResult) []secretFinding {
+	out := make([]secretFinding, 0, len(r.Secrets))
+	for _, f := range r.Secrets {
+		out = append(out, secretFinding{RuleID: f.RuleId, Category: f.Category, Severity: f.Severity, Title: f.Title, File: f.File, Line: f.Line})
+	}
+	return out
 }
 
 // recordImageScan stores the result of a scan sent with StartScan. handled is false when
@@ -124,6 +135,9 @@ func (s *Server) recordImageScan(ctx context.Context, cluster store.Cluster, id 
 			return fail("The scan's result couldn't be read: " + err.Error())
 		}
 		if err := q.UpsertSBOM(ctx, store.UpsertSBOMParams{Digest: sc.Subject, ScanID: &sc.ID, Sbom: r.Report, PackageCount: int32(n)}); err != nil {
+			return err
+		}
+		if err := recordSecrets(ctx, q, sc.Subject, r.SecretsScanned, r.SecretsMessage, secretsOf(r)); err != nil {
 			return err
 		}
 		stored = true
@@ -211,6 +225,7 @@ func (s *Server) sendScan(ctx context.Context, clusterID uuid.UUID, sc store.Sca
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(&agentv1.ScanPayload{
 		ScanId: sc.ID.String(), ClusterId: clusterID.String(), Image: sc.Image, InsecureRegistry: auth.Insecure,
 		TrivyImage: s.cfg.Scan.TrivyImage, StorageRequest: s.cfg.Scan.StorageRequest, StorageLimit: s.cfg.Scan.StorageLimit,
+		ScanSecrets: true,
 	})
 	if err != nil {
 		return err
@@ -311,6 +326,7 @@ func (s *Server) scanTick(ctx context.Context) {
 		slog.Error("scans: re-checking", "error", err)
 	}
 	s.matchScans(ctx)
+	s.releaseHeldBuilds(ctx)
 }
 
 // matchScans matches every pending scan, one at a time.
@@ -450,6 +466,7 @@ type scanSummary struct {
 	FinishedAt *time.Time       `json:"finishedAt,omitempty"`
 	Counts     map[string]int64 `json:"counts"`
 	Fixable    int64            `json:"fixable"`
+	Secrets    int64            `json:"secrets"`          // Secrets found in the image's files
 	Digest     string           `json:"digest,omitempty"` // Set for an app's deployed image
 }
 
@@ -469,7 +486,7 @@ func (s *Server) environmentSecurity(ctx context.Context, envID uuid.UUID) (map[
 			}
 			r.Status = "queued"
 		}
-		out[r.AppID.String()] = &scanSummary{Status: r.Status, Message: r.Message, FinishedAt: r.FinishedAt, Fixable: r.Fixable, Digest: r.Subject,
+		out[r.AppID.String()] = &scanSummary{Status: r.Status, Message: r.Message, FinishedAt: r.FinishedAt, Fixable: r.Fixable, Secrets: r.Secrets, Digest: r.Subject,
 			Counts: map[string]int64{"critical": r.Critical, "high": r.High, "medium": r.Medium, "low": r.Low, "unknown": r.Unknown}}
 	}
 	return out, nil
@@ -509,7 +526,7 @@ func (s *Server) buildScans(ctx context.Context, appID uuid.UUID) (map[uuid.UUID
 		if r.BuildID == nil {
 			continue
 		}
-		out[*r.BuildID] = &scanSummary{Status: r.Status, Message: r.Message, FinishedAt: r.FinishedAt, Fixable: r.Fixable,
+		out[*r.BuildID] = &scanSummary{Status: r.Status, Message: r.Message, FinishedAt: r.FinishedAt, Fixable: r.Fixable, Secrets: r.Secrets,
 			Counts: map[string]int64{"critical": r.Critical, "high": r.High, "medium": r.Medium, "low": r.Low, "unknown": r.Unknown}}
 	}
 	return out, nil

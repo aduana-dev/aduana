@@ -43,7 +43,7 @@ func (q *Queries) AppDeployedImage(ctx context.Context, id uuid.UUID) (AppDeploy
 }
 
 const buildFindings = `-- name: BuildFindings :many
-SELECT f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
+SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
 FROM findings f
 WHERE f.resolved_at IS NULL AND f.subject = (
   SELECT s.subject FROM scans s JOIN builds b ON b.id = s.build_id
@@ -58,6 +58,7 @@ type BuildFindingsParams struct {
 }
 
 type BuildFindingsRow struct {
+	Kind      string    `json:"kind"`
 	RuleID    string    `json:"ruleId"`
 	Package   string    `json:"package"`
 	Installed string    `json:"installed"`
@@ -80,6 +81,7 @@ func (q *Queries) BuildFindings(ctx context.Context, arg BuildFindingsParams) ([
 	for rows.Next() {
 		var i BuildFindingsRow
 		if err := rows.Scan(
+			&i.Kind,
 			&i.RuleID,
 			&i.Package,
 			&i.Installed,
@@ -112,16 +114,17 @@ func (q *Queries) BuildHasScan(ctx context.Context, buildID *uuid.UUID) (bool, e
 }
 
 const buildScans = `-- name: BuildScans :many
-SELECT DISTINCT ON (s.build_id) s.build_id, s.status, s.message, s.finished_at, c.critical, c.high, c.medium, c.low, c.unknown, c.fixable
+SELECT DISTINCT ON (s.build_id) s.build_id, s.status, s.message, s.finished_at, c.critical, c.high, c.medium, c.low, c.unknown, c.fixable, c.secrets
 FROM scans s
 JOIN builds b ON b.id = s.build_id
 CROSS JOIN LATERAL (
-  SELECT count(*) FILTER (WHERE f.severity = 'critical') AS critical,
-    count(*) FILTER (WHERE f.severity = 'high') AS high,
-    count(*) FILTER (WHERE f.severity = 'medium') AS medium,
-    count(*) FILTER (WHERE f.severity = 'low') AS low,
-    count(*) FILTER (WHERE f.severity = 'unknown') AS unknown,
-    count(*) FILTER (WHERE f.fixed <> '') AS fixable
+  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical') AS critical,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high') AS high,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium') AS medium,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low') AS low,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown') AS unknown,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '') AS fixable,
+    count(*) FILTER (WHERE f.kind = 'secret') AS secrets
   FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
 ) c
 WHERE b.app_id = $1
@@ -139,6 +142,7 @@ type BuildScansRow struct {
 	Low        int64      `json:"low"`
 	Unknown    int64      `json:"unknown"`
 	Fixable    int64      `json:"fixable"`
+	Secrets    int64      `json:"secrets"`
 }
 
 // The latest scan of each of an app's builds, with its open findings counted.
@@ -162,6 +166,7 @@ func (q *Queries) BuildScans(ctx context.Context, appID uuid.UUID) ([]BuildScans
 			&i.Low,
 			&i.Unknown,
 			&i.Fixable,
+			&i.Secrets,
 		); err != nil {
 			return nil, err
 		}
@@ -289,7 +294,7 @@ SELECT a.id AS app_id,
   coalesce(c.critical, 0)::bigint AS critical, coalesce(c.high, 0)::bigint AS high,
   coalesce(c.medium, 0)::bigint AS medium, coalesce(c.low, 0)::bigint AS low,
   coalesce(c.unknown, 0)::bigint AS unknown, coalesce(c.fixable, 0)::bigint AS fixable,
-  cl.agent_version
+  coalesce(c.secrets, 0)::bigint AS secrets, cl.agent_version
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
 JOIN environments e ON e.id = a.environment_id
@@ -300,12 +305,13 @@ LEFT JOIN LATERAL (
   ORDER BY n.created_at DESC LIMIT 1
 ) s ON true
 LEFT JOIN LATERAL (
-  SELECT count(*) FILTER (WHERE f.severity = 'critical') AS critical,
-    count(*) FILTER (WHERE f.severity = 'high') AS high,
-    count(*) FILTER (WHERE f.severity = 'medium') AS medium,
-    count(*) FILTER (WHERE f.severity = 'low') AS low,
-    count(*) FILTER (WHERE f.severity = 'unknown') AS unknown,
-    count(*) FILTER (WHERE f.fixed <> '') AS fixable
+  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical') AS critical,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high') AS high,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium') AS medium,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low') AS low,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown') AS unknown,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '') AS fixable,
+    count(*) FILTER (WHERE f.kind = 'secret') AS secrets
   FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
 ) c ON s.subject IS NOT NULL
 WHERE a.environment_id = $1
@@ -323,6 +329,7 @@ type EnvironmentSecurityRow struct {
 	Low          int64      `json:"low"`
 	Unknown      int64      `json:"unknown"`
 	Fixable      int64      `json:"fixable"`
+	Secrets      int64      `json:"secrets"`
 	AgentVersion string     `json:"agentVersion"`
 }
 
@@ -351,6 +358,7 @@ func (q *Queries) EnvironmentSecurity(ctx context.Context, environmentID uuid.UU
 			&i.Low,
 			&i.Unknown,
 			&i.Fixable,
+			&i.Secrets,
 			&i.AgentVersion,
 		); err != nil {
 			return nil, err
@@ -511,10 +519,11 @@ func (q *Queries) RematchDeployedScans(ctx context.Context) error {
 }
 
 const resolveFindings = `-- name: ResolveFindings :exec
-UPDATE findings SET resolved_at = now() WHERE subject = $1 AND resolved_at IS NULL
+UPDATE findings SET resolved_at = now() WHERE subject = $1 AND kind = 'vulnerability' AND resolved_at IS NULL
 `
 
-// Marks every open finding of an image resolved; matching then reopens the ones it finds.
+// Marks every open vulnerability of an image resolved; matching then reopens the ones it
+// finds. Secrets are found in the cluster, not by matching, so they stay.
 func (q *Queries) ResolveFindings(ctx context.Context, subject string) error {
 	_, err := q.db.Exec(ctx, resolveFindings, subject)
 	return err
@@ -542,7 +551,7 @@ func (q *Queries) SubjectBusy(ctx context.Context, subject string) (bool, error)
 }
 
 const subjectFindings = `-- name: SubjectFindings :many
-SELECT f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
+SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
 FROM findings f
 WHERE f.subject = $1 AND f.resolved_at IS NULL
 ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
@@ -550,6 +559,7 @@ ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium'
 `
 
 type SubjectFindingsRow struct {
+	Kind      string    `json:"kind"`
 	RuleID    string    `json:"ruleId"`
 	Package   string    `json:"package"`
 	Installed string    `json:"installed"`
@@ -572,6 +582,7 @@ func (q *Queries) SubjectFindings(ctx context.Context, subject string) ([]Subjec
 	for rows.Next() {
 		var i SubjectFindingsRow
 		if err := rows.Scan(
+			&i.Kind,
 			&i.RuleID,
 			&i.Package,
 			&i.Installed,

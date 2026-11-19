@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, LoaderCircle, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldCheck, Square, Trash2, TriangleAlert, X } from "lucide-react"
+import { ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, LoaderCircle, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
@@ -1627,6 +1627,24 @@ function CIChecks({ checks }: { checks: CICheck[] }) {
 
 const isOpenBuild = (b: Build) => b.status === "waiting" || b.status === "queued" || b.status === "dispatched" || b.status === "running"
 
+// BuildGate says what the environment's security gate did with a build's deploy.
+function BuildGate({ gate }: { gate: Build["gate"] }) {
+  if (!gate || gate.status === "passed") return null
+  if (gate.status === "waiting") {
+    return (
+      <p className="text-muted-foreground flex items-center gap-2 border-t px-4 py-2.5 text-xs">
+        <LoaderCircle className="size-3.5 shrink-0 animate-spin" />Deploy held by the security gate until the image's scan is checked.
+      </p>
+    )
+  }
+  return (
+    <p className={cn("flex items-start gap-2 border-t px-4 py-2.5 text-xs leading-relaxed break-words", gate.status === "blocked" ? "text-destructive" : "text-muted-foreground")}>
+      <ShieldX className="mt-px size-3.5 shrink-0" />
+      <span>{gate.status === "blocked" ? "Not deployed. " : "Not deployed: "}{gate.message}</span>
+    </p>
+  )
+}
+
 function BuildRow({ base, b, defaultOpen, canBuild, onStop, onRestart }: { base: string; b: Build; defaultOpen: boolean; canBuild: boolean; onStop: () => void; onRestart: () => void }) {
   const [open, setOpen] = useState(defaultOpen)
   const [tone, label] = buildTone(b)
@@ -1652,6 +1670,7 @@ function BuildRow({ base, b, defaultOpen, canBuild, onStop, onRestart }: { base:
       </>}>
       {b.message && <p className={cn("border-t px-4 py-3 text-xs leading-relaxed break-words", b.status === "waiting" || b.status === "skipped" ? "text-muted-foreground" : "text-destructive")}>{b.message}</p>}
       {(b.status === "waiting" || b.status === "skipped") && !!b.ciChecks?.length && <CIChecks checks={b.ciChecks} />}
+      <BuildGate gate={b.gate} />
       <BuildScan base={base} build={b} />
       {open && b.log && (
         <div className="border-t p-3">

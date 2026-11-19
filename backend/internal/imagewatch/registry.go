@@ -87,3 +87,27 @@ func CheckLogin(ctx context.Context, host string, auth Auth) error {
 	}
 	return nil
 }
+
+// Digest looks up the digest an image reference points at, as a pull would: for an image
+// built for several platforms, the digest of its index.
+func Digest(ctx context.Context, image string, auth Auth) (string, error) {
+	var opts []name.Option
+	if auth.Insecure {
+		opts = append(opts, name.Insecure)
+	}
+	ref, err := name.ParseReference(image, opts...)
+	if err != nil {
+		return "", err
+	}
+	var a authn.Authenticator = authn.Anonymous
+	if auth.Username != "" {
+		a = authn.FromConfig(authn.AuthConfig{Username: auth.Username, Password: auth.Password})
+	}
+	ctx, cancel := context.WithTimeout(ctx, listTimeout)
+	defer cancel()
+	desc, err := remote.Head(ref, remote.WithContext(ctx), remote.WithAuth(a))
+	if err != nil {
+		return "", err
+	}
+	return desc.Digest.String(), nil
+}

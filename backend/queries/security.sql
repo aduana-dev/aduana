@@ -26,8 +26,9 @@ SELECT sbom FROM sboms WHERE digest = $1;
 UPDATE scans SET status = @status, message = @message, trivy_version = @trivy_version, finished_at = now() WHERE id = @id;
 
 -- name: ResolveFindings :exec
--- Marks every open finding of an image resolved; matching then reopens the ones it finds.
-UPDATE findings SET resolved_at = now() WHERE subject = $1 AND resolved_at IS NULL;
+-- Marks every open vulnerability of an image resolved; matching then reopens the ones it
+-- finds. Secrets are found in the cluster, not by matching, so they stay.
+UPDATE findings SET resolved_at = now() WHERE subject = $1 AND kind = 'vulnerability' AND resolved_at IS NULL;
 
 -- name: UpsertFinding :exec
 INSERT INTO findings (subject, kind, rule_id, package, installed, fixed, severity, title, location, url)
@@ -38,16 +39,17 @@ ON CONFLICT (subject, kind, rule_id, package, installed) DO UPDATE SET fixed = E
 
 -- name: BuildScans :many
 -- The latest scan of each of an app's builds, with its open findings counted.
-SELECT DISTINCT ON (s.build_id) s.build_id, s.status, s.message, s.finished_at, c.critical, c.high, c.medium, c.low, c.unknown, c.fixable
+SELECT DISTINCT ON (s.build_id) s.build_id, s.status, s.message, s.finished_at, c.critical, c.high, c.medium, c.low, c.unknown, c.fixable, c.secrets
 FROM scans s
 JOIN builds b ON b.id = s.build_id
 CROSS JOIN LATERAL (
-  SELECT count(*) FILTER (WHERE f.severity = 'critical') AS critical,
-    count(*) FILTER (WHERE f.severity = 'high') AS high,
-    count(*) FILTER (WHERE f.severity = 'medium') AS medium,
-    count(*) FILTER (WHERE f.severity = 'low') AS low,
-    count(*) FILTER (WHERE f.severity = 'unknown') AS unknown,
-    count(*) FILTER (WHERE f.fixed <> '') AS fixable
+  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical') AS critical,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high') AS high,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium') AS medium,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low') AS low,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown') AS unknown,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '') AS fixable,
+    count(*) FILTER (WHERE f.kind = 'secret') AS secrets
   FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
 ) c
 WHERE b.app_id = $1
@@ -55,7 +57,7 @@ ORDER BY s.build_id, s.created_at DESC;
 
 -- name: BuildFindings :many
 -- The open findings of a build's image, most severe first.
-SELECT f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
+SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
 FROM findings f
 WHERE f.resolved_at IS NULL AND f.subject = (
   SELECT s.subject FROM scans s JOIN builds b ON b.id = s.build_id
@@ -74,7 +76,7 @@ SELECT a.id AS app_id,
   coalesce(c.critical, 0)::bigint AS critical, coalesce(c.high, 0)::bigint AS high,
   coalesce(c.medium, 0)::bigint AS medium, coalesce(c.low, 0)::bigint AS low,
   coalesce(c.unknown, 0)::bigint AS unknown, coalesce(c.fixable, 0)::bigint AS fixable,
-  cl.agent_version
+  coalesce(c.secrets, 0)::bigint AS secrets, cl.agent_version
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
 JOIN environments e ON e.id = a.environment_id
@@ -85,19 +87,20 @@ LEFT JOIN LATERAL (
   ORDER BY n.created_at DESC LIMIT 1
 ) s ON true
 LEFT JOIN LATERAL (
-  SELECT count(*) FILTER (WHERE f.severity = 'critical') AS critical,
-    count(*) FILTER (WHERE f.severity = 'high') AS high,
-    count(*) FILTER (WHERE f.severity = 'medium') AS medium,
-    count(*) FILTER (WHERE f.severity = 'low') AS low,
-    count(*) FILTER (WHERE f.severity = 'unknown') AS unknown,
-    count(*) FILTER (WHERE f.fixed <> '') AS fixable
+  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical') AS critical,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high') AS high,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium') AS medium,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low') AS low,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown') AS unknown,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '') AS fixable,
+    count(*) FILTER (WHERE f.kind = 'secret') AS secrets
   FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
 ) c ON s.subject IS NOT NULL
 WHERE a.environment_id = $1;
 
 -- name: SubjectFindings :many
 -- The open findings of one image, most severe first.
-SELECT f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
+SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
 FROM findings f
 WHERE f.subject = $1 AND f.resolved_at IS NULL
 ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,

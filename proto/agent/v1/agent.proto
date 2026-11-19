@@ -225,6 +225,9 @@ message BuildPayload {
   // Ephemeral storage for the scan-image step, as Kubernetes quantities. Empty sets none.
   string scan_storage_request = 13;
   string scan_storage_limit = 14;
+  // Also look for secrets left in the image's files, such as keys and tokens. Agents
+  // before 0.6.0 ignore it.
+  bool scan_secrets = 15;
 }
 
 message BuildUpdate {
@@ -251,6 +254,7 @@ message ScanPayload {
   string trivy_image = 5;     // Scanner image
   string storage_request = 6; // Ephemeral storage, as Kubernetes quantities; empty sets none
   string storage_limit = 7;
+  bool scan_secrets = 8; // Also look for secrets in the image's files. Agents before 0.6.0 ignore it.
 }
 
 // ScanResult is what a scan step found. It's sent once, when the scan ends. Scans inside a
@@ -261,6 +265,21 @@ message ScanResult {
   string phase = 3;    // succeeded, failed
   bytes report = 4;    // Gzipped CycloneDX SBOM, set on success
   string message = 5;  // Why it failed, in plain words
+  // Set when the scan looked for secrets. A scan that couldn't look says why in
+  // secrets_message and leaves secrets_scanned false.
+  bool secrets_scanned = 6;
+  repeated SecretFinding secrets = 7;
+  string secrets_message = 8;
+}
+
+// SecretFinding is where a scan found a secret. It never carries the secret itself.
+message SecretFinding {
+  string rule_id = 1;   // Trivy's rule, such as aws-access-key-id
+  string category = 2;  // Such as AWS or GitHub
+  string severity = 3;  // critical, high, medium, low or unknown
+  string title = 4;
+  string file = 5;      // Path inside the image
+  int32 line = 6;
 }
 
 // StreamLogs asks for one app's logs while someone is viewing them.

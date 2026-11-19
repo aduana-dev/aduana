@@ -702,6 +702,20 @@ export interface Build {
   // How the built image's scan went. Unset when it wasn't scanned: scanning is off, the
   // agent is older than 0.4.0, or the build didn't produce an image.
   scan?: ScanSummary
+  // Set when the environment's security gate held the build's deploy. waiting: until its
+  // scan is checked. passed: it deployed, or asked for approval. blocked: refused, the
+  // message says why. dropped: a newer build replaced it.
+  gate?: { status: "waiting" | "passed" | "blocked" | "dropped"; message: string }
+}
+
+// SecurityGate is an environment's setting: with it on, a new image must be scanned before
+// it deploys, and is refused for vulnerabilities at or above minSeverity or for secrets left
+// in its files. available is false when scanning is off on the platform.
+export interface SecurityGate {
+  blockVulnerabilities: boolean
+  minSeverity: "critical" | "high" | "medium" | "low"
+  blockSecrets: boolean
+  available: boolean
 }
 
 export type Severity = "critical" | "high" | "medium" | "low" | "unknown"
@@ -718,11 +732,14 @@ export interface ScanSummary {
   finishedAt?: string
   counts: Record<Severity, number>
   fixable: number // Findings with a fixed version available
+  secrets: number // Secrets found in the image's files; not counted in counts
   digest?: string // The image scanned, for an app's deployed image
 }
 
-// Finding is one known vulnerability in one installed package.
+// Finding is one known vulnerability in one installed package, or, with kind "secret", a
+// secret found in one of the image's files: package is the file, installed the line.
 export interface Finding {
+  kind: "vulnerability" | "secret"
   ruleId: string
   package: string
   installed: string

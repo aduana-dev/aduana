@@ -1,0 +1,69 @@
+-- name: GetSecurityGate :one
+SELECT environment_id, block_vulnerabilities, min_severity, block_secrets, updated_by, updated_at
+FROM environment_security_gates WHERE environment_id = $1;
+
+-- name: SetSecurityGate :exec
+INSERT INTO environment_security_gates (environment_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (environment_id) DO UPDATE SET block_vulnerabilities = EXCLUDED.block_vulnerabilities,
+  min_severity = EXCLUDED.min_severity, block_secrets = EXCLUDED.block_secrets,
+  updated_by = EXCLUDED.updated_by, updated_at = now();
+
+-- name: CopySecurityGate :exec
+-- An environment copied from another keeps its gate. Without a row the copy keeps the defaults.
+INSERT INTO environment_security_gates (environment_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
+SELECT @to_environment_id::uuid, src.block_vulnerabilities, src.min_severity, src.block_secrets, sqlc.narg(updated_by)::uuid
+FROM environment_security_gates src WHERE src.environment_id = @from_environment_id::uuid
+ON CONFLICT (environment_id) DO NOTHING;
+
+-- name: LatestImageScan :one
+-- The newest scan of an image digest.
+SELECT id, status, message, created_at FROM scans WHERE subject = $1 ORDER BY created_at DESC LIMIT 1;
+
+-- name: OpenFindings :many
+-- An image's open findings of both kinds, most severe first.
+SELECT kind, rule_id, package, installed, severity
+FROM findings WHERE subject = $1 AND resolved_at IS NULL
+ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
+  rule_id, package, installed;
+
+-- name: BuildScanExpected :one
+-- Whether a recent build's own scan of an image may still arrive.
+SELECT EXISTS (SELECT 1 FROM builds b WHERE b.image_digest = $1 AND b.status = 'succeeded'
+  AND b.finished_at > now() - interval '30 minutes'
+  AND NOT EXISTS (SELECT 1 FROM scans s WHERE s.build_id = b.id));
+
+-- name: GetSecretScan :one
+SELECT digest, scanned, message, scanned_at FROM image_secret_scans WHERE digest = $1;
+
+-- name: RecordSecretScan :exec
+-- Once an image was searched, a later search that couldn't run doesn't undo it.
+INSERT INTO image_secret_scans (digest, scanned, message) VALUES ($1, $2, $3)
+ON CONFLICT (digest) DO UPDATE SET scanned = EXCLUDED.scanned, message = EXCLUDED.message, scanned_at = now()
+WHERE EXCLUDED.scanned OR NOT image_secret_scans.scanned;
+
+-- name: ResolveSecretFindings :exec
+UPDATE findings SET resolved_at = now() WHERE subject = $1 AND kind = 'secret' AND resolved_at IS NULL;
+
+-- name: SetBuildGate :exec
+-- updated_at is when the status last changed, so a hold's age survives repeated checks.
+INSERT INTO build_gates (build_id, status, message) VALUES ($1, $2, $3)
+ON CONFLICT (build_id) DO UPDATE SET status = EXCLUDED.status, message = EXCLUDED.message,
+  updated_at = CASE WHEN build_gates.status = EXCLUDED.status THEN build_gates.updated_at ELSE now() END;
+
+-- name: WaitingBuildGates :many
+SELECT g.build_id, g.updated_at FROM build_gates g WHERE g.status = 'waiting' ORDER BY g.updated_at;
+
+-- name: GetBuildGateForUpdate :one
+SELECT build_id, status, message, updated_at FROM build_gates WHERE build_id = $1 FOR UPDATE;
+
+-- name: AppBuildGates :many
+SELECT g.build_id, g.status, g.message FROM build_gates g JOIN builds b ON b.id = g.build_id WHERE b.app_id = $1;
+
+-- name: NewerSucceededBuild :one
+-- Whether an app has a succeeded build newer than the given one.
+SELECT EXISTS (SELECT 1 FROM builds n WHERE n.app_id = @app_id AND n.status = 'succeeded'
+  AND n.created_at > (SELECT b.created_at FROM builds b WHERE b.id = @build_id));
+
+-- name: GetBuildByID :one
+SELECT * FROM builds WHERE id = $1;

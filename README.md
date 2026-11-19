@@ -121,6 +121,20 @@ Every image an app runs is scanned for known vulnerabilities. The canvas flags a
 - **Every other deployed image**, including image apps, is scanned once per digest on the app's cluster, by a Job in `aduana-builds` that pulls with the same credentials as the app. An image counts once the agent has pinned it to a digest, at its first deploy.
 - **Matching:** clusters only list each image's packages, as a CycloneDX SBOM. The backend matches the SBOMs against Trivy's vulnerability database with its own `trivy` binary, which the Compose image includes, and matches deployed images again every 6 hours, so new CVEs show up without pulling anything. A failed scan is retried after 6 hours.
 
+- **Secrets:** scans also look for secrets left in an image's files, such as keys and tokens, with Trivy's secret scanner. Only the rule, file and line leave the cluster, never the secret itself. This needs agent 0.6.0 or later.
+
+### Security gate
+
+Each environment has a security gate, on by default. With it on, an image that is new to an app is scanned before it deploys there, and refused when the scan finds open vulnerabilities at or above a severity (critical by default) or secrets in its files.
+
+- **A person's deploy** of an image that isn't scanned yet is refused with a message, and the image is queued for a scan on the app's cluster. Deploy again once the scan finishes. The same check runs when a deploy is requested for approval, and when it's approved.
+- **A repo build** is held after it succeeds, until its own scan is checked, and then deploys by itself, or is refused. The Builds tab shows why. A build whose scan never comes is given up after 2 hours.
+- **Auto-deploy** leaves a new tag the gate holds or refuses as a pending change.
+- **Rollbacks and restarts** aren't checked: they're the way out of a bad deploy. Changing only settings, without a new image, isn't checked either.
+- **Tags** are looked up in their registry, so the backend needs to reach the registry, as auto-deploy does.
+
+Anyone who can see an environment can read its gate, from the environment settings. Changing it needs the `environment:security` permission. Without scanning on the platform (`ADUANA_SCANNING=off`) no gate applies. Blocking secrets needs agent 0.6.0 or later on the app's cluster; with an older agent such deploys are refused until it's updated.
+
 The backend's Trivy must be the same version as the scanner image, or newer: an older Trivy can't read the SBOMs a newer one writes. After changing the version, rebuild the backend image with `docker compose up -d --build backend`; `make watch` doesn't rebuild it for `Dockerfile.dev` changes. If you run the backend on your machine, install Trivy, or set `ADUANA_TRIVY_PATH`. The first match downloads the database, so the backend needs outbound HTTPS access to `ghcr.io`, or a mirror in `ADUANA_TRIVY_DB_REPOSITORY`.
 
 | Setting | Default |

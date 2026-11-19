@@ -34,20 +34,21 @@ const (
 	RoleManage          Permission = "role:manage"
 
 	// Project permissions, granted to team members.
-	ProjectDelete      Permission = "project:delete"
-	ProjectTeams       Permission = "project:teams"
-	ProjectWebhooks    Permission = "project:webhooks"
-	EnvironmentManage  Permission = "environment:manage"
-	AppRead            Permission = "app:read"
-	AppWrite           Permission = "app:write"
-	AppDelete          Permission = "app:delete"
-	AppDeploy          Permission = "app:deploy"
-	AppApprove         Permission = "app:approve"
-	AppLogs            Permission = "app:logs"
-	AppManifests       Permission = "app:manifests"
-	AppNetworkPolicies Permission = "app:network_policies"
-	SecretWrite        Permission = "secret:write"
-	DomainCustom       Permission = "domain:custom"
+	ProjectDelete       Permission = "project:delete"
+	ProjectTeams        Permission = "project:teams"
+	ProjectWebhooks     Permission = "project:webhooks"
+	EnvironmentManage   Permission = "environment:manage"
+	EnvironmentSecurity Permission = "environment:security"
+	AppRead             Permission = "app:read"
+	AppWrite            Permission = "app:write"
+	AppDelete           Permission = "app:delete"
+	AppDeploy           Permission = "app:deploy"
+	AppApprove          Permission = "app:approve"
+	AppLogs             Permission = "app:logs"
+	AppManifests        Permission = "app:manifests"
+	AppNetworkPolicies  Permission = "app:network_policies"
+	SecretWrite         Permission = "secret:write"
+	DomainCustom        Permission = "domain:custom"
 )
 
 type Scope string
@@ -83,6 +84,7 @@ var Catalog = []Definition{
 	{ProjectTeams, ScopeProject, false, "Choose which teams work on the project"},
 	{ProjectWebhooks, ScopeProject, false, "Manage the project's deploy webhooks"},
 	{EnvironmentManage, ScopeProject, true, "Create and delete environments, and set approvals"},
+	{EnvironmentSecurity, ScopeProject, true, "Turn an environment's security gate on or off"},
 	{AppRead, ScopeProject, true, "See apps"},
 	{AppWrite, ScopeProject, true, "Create and change apps"},
 	{AppDelete, ScopeProject, true, "Delete apps"},
