@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"text/template"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -330,5 +331,62 @@ func TestJobsPassTheSecretsSwitch(t *testing.T) {
 	sc := scanJob("scan-x", &agentv1.ScanPayload{ScanId: "0123456789abcdef0123456789", Image: "a@sha256:b", TrivyImage: "t"}).Spec.Template.Spec
 	if envOf(sc.Containers[0])["SCAN_SECRETS"] != "false" {
 		t.Fatal("a scan looks for secrets it wasn't asked to")
+	}
+}
+
+// Trivy runs a --template against its list of results (types.Results), not the whole
+// report, so the template must range over ".". These types mirror the fields it reads.
+type trivySecret struct {
+	RuleID, Category, Severity, Title, Match string
+	StartLine                                int
+}
+
+type trivyResult struct {
+	Target  string
+	Secrets []trivySecret
+}
+
+func TestSecretsTemplateRunsOnTrivysResultsList(t *testing.T) {
+	tpl, err := template.New("output template").Parse(secretsTemplate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := []trivyResult{
+		{Target: "/app/app.env", Secrets: []trivySecret{{RuleID: "github-pat", Category: "GitHub", Severity: "CRITICAL",
+			Title: "GitHub Personal Access Token", StartLine: 1, Match: "GITHUB_TOKEN=ghp_****"}}},
+		{Target: "/etc/os-release"},
+	}
+	var out strings.Builder
+	if err := tpl.Execute(&out, results); err != nil {
+		t.Fatalf("template can't run on a results list: %v", err)
+	}
+	if strings.Contains(out.String(), "ghp_") {
+		t.Fatal("the template printed the matched secret")
+	}
+	var found []*agentv1.SecretFinding
+	for _, line := range strings.Split(out.String(), "\n") {
+		if f := parseSecret(line); f != nil {
+			found = append(found, f)
+		}
+	}
+	if len(found) != 1 || found[0].RuleId != "github-pat" || found[0].File != "/app/app.env" || found[0].Line != 1 || found[0].Severity != "critical" {
+		t.Fatalf("findings: %+v", found)
+	}
+}
+
+// What aquasec/trivy:0.76.2 printed with secretsTemplate for an image holding a GitHub token.
+func TestParseSecretReadsRealTrivyOutput(t *testing.T) {
+	raw, err := os.ReadFile("testdata/trivy-secrets-0.76.2.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []*agentv1.SecretFinding
+	for _, line := range strings.Split(string(raw), "\n") {
+		if f := parseSecret(line); f != nil {
+			found = append(found, f)
+		}
+	}
+	if len(found) != 1 || found[0].RuleId != "github-pat" || found[0].Title != "GitHub Personal Access Token" || found[0].Severity != "critical" {
+		t.Fatalf("findings: %+v", found)
 	}
 }

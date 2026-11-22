@@ -189,8 +189,18 @@ func TestTheGateNeedsAnAgentThatLooksForSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
-	if !strings.Contains(msg, "agent at 0.6.0") {
+	if !strings.Contains(msg, "agent at 0.6.1") {
 		t.Fatalf("message: %s", msg)
+	}
+	// 0.6.0 looked for secrets, but its search failed on every image.
+	if _, err := e.owner.Exec(context.Background(), "UPDATE clusters SET agent_version = '0.6.0' WHERE id = $1", c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if msg := gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{})); !strings.Contains(msg, "agent at 0.6.1") {
+		t.Fatalf("0.6.0 message: %s", msg)
+	}
+	if _, err := e.owner.Exec(context.Background(), "UPDATE clusters SET agent_version = '0.5.0' WHERE id = $1", c.ID); err != nil {
+		t.Fatal(err)
 	}
 	// Without the secrets check, 0.5.0 can scan for vulnerabilities.
 	admin.must(200, "PUT", c.envPath()+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "critical", "blockSecrets": false})

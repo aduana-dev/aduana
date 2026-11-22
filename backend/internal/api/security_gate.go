@@ -27,8 +27,9 @@ import (
 // bad deploy.
 
 const (
-	// minSecretScanAgent is the first agent that looks for secrets in images.
-	minSecretScanAgent = "0.6.0"
+	// minSecretScanAgent is the first agent whose secret search works. 0.6.0 looked for
+	// secrets too, but its output template failed on every image.
+	minSecretScanAgent = "0.6.1"
 	// gateHoldLimit is how long a build's deploy waits for its scan before giving up.
 	gateHoldLimit = 2 * time.Hour
 	// gateSamples is how many findings a refusal names.

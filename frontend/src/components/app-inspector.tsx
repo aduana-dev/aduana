@@ -398,7 +398,7 @@ function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy
 
   const sections: SettingsSection[] = [
     {
-      id: "source", title: "Source", icon: Code, keywords: "repository repo branch dockerfile image start command entrypoint auto deploy update upgrade version tag semver",
+      id: "source", title: "Source", icon: Code, keywords: "repository repo branch dockerfile image auto deploy update upgrade version tag semver",
       content: (
         <>
           {source ? (
@@ -420,7 +420,16 @@ function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy
             </>
           )}
           {repoSettings}
+        </>
+      ),
+    },
+    {
+      id: "deployment", title: "Deployment", icon: Rocket,
+      keywords: "start command entrypoint strategy rolling update recreate blue green bluegreen preview promote rollout surge unavailable",
+      content: (
+        <>
           <fieldset disabled={!canWrite}><StartCommand spec={spec} setSpec={setSpec} /></fieldset>
+          {deployment}
         </>
       ),
     },
@@ -453,18 +462,13 @@ function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy
       content: <fieldset disabled={!canWrite}><ResourcesField spec={spec} setSpec={setSpec} canWrite={canWrite} /></fieldset>,
     },
     {
-      id: "availability", title: "Availability", icon: ShieldCheck,
+      id: "availability", title: "Scale", icon: ShieldCheck,
       keywords: "instances replicas scale scaling autoscale autoscaling hpa cpu memory usage",
       content: availability,
     },
     {
       id: "security", title: "Container Security", icon: Shield, keywords: "user group fsgroup uid gid run as id identity read-only readonly root filesystem",
       content: <fieldset disabled={!canWrite}><AppSecurityFields spec={spec} setSpec={setSpec} /></fieldset>,
-    },
-    {
-      id: "deployment", title: "Deployment", icon: Rocket,
-      keywords: "strategy rolling update recreate blue green bluegreen preview promote rollout surge unavailable",
-      content: deployment,
     },
   ]
   if (danger) sections.push({ id: "danger", title: "Danger", icon: TriangleAlert, keywords: "delete remove", danger: true, content: danger })

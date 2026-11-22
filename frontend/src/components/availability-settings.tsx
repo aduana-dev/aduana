@@ -21,7 +21,7 @@ interface Props {
   deployed: boolean
 }
 
-// AvailabilitySettings is the Availability section of Settings: how many instances run and
+// AvailabilitySettings is the Scale section of Settings: how many instances run and
 // whether that follows load. Planned maintenance isn't a setting: it follows the instances,
 // stopping two or more one at a time and leaving a single one unprotected.
 export function AvailabilitySettings({ spec, setSpec, canWrite, status, deployed }: Props) {

@@ -91,7 +91,9 @@ fi
 
 // secretsTemplate prints one tab-separated line per secret Trivy found. Trivy's own JSON
 // would carry the matched line, masked; the template keeps it out of logs altogether.
-const secretsTemplate = `{{- range .Results }}{{- $file := .Target }}{{- range .Secrets }}` +
+// Trivy runs a template against the report's list of results, not the report, so it
+// ranges over "." rather than ".Results".
+const secretsTemplate = `{{- range . }}{{- $file := .Target }}{{- range .Secrets }}` +
 	`{{ printf "S\t%s\t%s\t%s\t%s\t%d\t%s\n" .RuleID .Category .Severity $file .StartLine .Title }}` +
 	`{{- end }}{{- end }}`
 
