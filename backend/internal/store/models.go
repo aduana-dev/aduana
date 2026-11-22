@@ -244,6 +244,7 @@ type Deployment struct {
 	FinishedAt  *time.Time `json:"finishedAt"`
 	ApprovedBy  *uuid.UUID `json:"approvedBy"`
 	Message     string     `json:"message"`
+	Gate        string     `json:"gate"`
 }
 
 type EnrollmentToken struct {

@@ -157,7 +157,7 @@ WITH cleared AS (
     phase = CASE WHEN phase = 'degraded' THEN 'progressing' ELSE phase END
   WHERE app_id = $1 AND (reason <> '' OR message <> '' OR phase = 'degraded')
 )
-INSERT INTO deployments (app_id, app_revision, bundle_id, triggered_by, message) VALUES ($1, $2, $3, $4, $5) RETURNING id, app_id, app_revision, bundle_id, status, error, triggered_by, created_at, finished_at, approved_by, message
+INSERT INTO deployments (app_id, app_revision, bundle_id, triggered_by, message) VALUES ($1, $2, $3, $4, $5) RETURNING id, app_id, app_revision, bundle_id, status, error, triggered_by, created_at, finished_at, approved_by, message, gate
 `
 
 type CreateDeploymentParams struct {
@@ -192,6 +192,7 @@ func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentPara
 		&i.FinishedAt,
 		&i.ApprovedBy,
 		&i.Message,
+		&i.Gate,
 	)
 	return i, err
 }
@@ -842,8 +843,13 @@ func (q *Queries) ListApps(ctx context.Context, environmentID uuid.UUID) ([]List
 
 const listDeployments = `-- name: ListDeployments :many
 SELECT d.id, d.app_revision, d.status, d.error, d.message, d.created_at, d.finished_at, u.email AS triggered_by_email,
-  COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message
+  COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message,
+  COALESCE(run.id::text, '')::text AS run_id, COALESCE(run.kind, '')::text AS kind, COALESCE(run.status, '')::text AS run_status
 FROM deployments d LEFT JOIN users u ON u.id = d.triggered_by
+LEFT JOIN LATERAL (
+  SELECT x.id, x.kind, x.status FROM deploy_runs x WHERE x.app_id = d.app_id AND x.deployment_id = d.id
+  ORDER BY x.started_at DESC LIMIT 1
+) run ON true
 LEFT JOIN app_revisions r ON r.app_id = d.app_id AND r.number = d.app_revision
 LEFT JOIN LATERAL (
   SELECT x.commit_sha, x.commit_message FROM builds x
@@ -865,11 +871,16 @@ type ListDeploymentsRow struct {
 	TriggeredByEmail *string    `json:"triggeredByEmail"`
 	CommitSha        string     `json:"commitSha"`
 	CommitMessage    string     `json:"commitMessage"`
+	RunID            string     `json:"runId"`
+	Kind             string     `json:"kind"`
+	RunStatus        string     `json:"runStatus"`
 }
 
 // A repo app's revision runs the image a build made, pinned by digest, and later revisions
 // keep that image until the next build. So the build whose digest the revision's image ends
 // with says which commit it runs.
+// The deploy run that tracked each deployment says what kind of deploy it was and how it
+// ended; deployments from before runs, and default egress updates, have none.
 func (q *Queries) ListDeployments(ctx context.Context, appID uuid.UUID) ([]ListDeploymentsRow, error) {
 	rows, err := q.db.Query(ctx, listDeployments, appID)
 	if err != nil {
@@ -890,6 +901,9 @@ func (q *Queries) ListDeployments(ctx context.Context, appID uuid.UUID) ([]ListD
 			&i.TriggeredByEmail,
 			&i.CommitSha,
 			&i.CommitMessage,
+			&i.RunID,
+			&i.Kind,
+			&i.RunStatus,
 		); err != nil {
 			return nil, err
 		}

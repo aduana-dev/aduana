@@ -229,6 +229,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: envPath + "/deleted-apps/{appID}/restore", Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.restoreApp},
 		{Method: "POST", Path: appPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployApp},
 		{Method: "GET", Path: appPath + "/deployments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeployments},
+		{Method: "GET", Path: appPath + "/deploy-steps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.deploySteps}, // ?deployment=, ?run= or ?build=
 		{Method: "GET", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listBuilds},
 		{Method: "PUT", Path: appPath + "/repo", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateRepo},
 		{Method: "PUT", Path: appPath + "/auto-deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.setAutoDeploy},

@@ -285,26 +285,43 @@ func shippedImage(ctx context.Context, q *store.Queries, app store.App) (string,
 	return spec.Image, deployed.Image != spec.Image, nil
 }
 
+// What gateDeploy did with each app's deploy, kept on its deployment (deployments.gate).
+const (
+	deployGateOff       = "off"       // The environment has no gate
+	deployGateUnchanged = "unchanged" // The image didn't change: nothing to check
+	deployGatePassed    = "passed"    // The new image was checked and let through
+)
+
 // gateDeploy refuses a deploy that would bring any app a new image the environment's gate
-// doesn't let through. Images that still need a scan are queued for one.
-func (s *Server) gateDeploy(ctx context.Context, q *store.Queries, env store.Environment, apps []store.App) error {
+// doesn't let through. Images that still need a scan are queued for one. When it lets the
+// deploy through it says, by app ID, what it checked.
+func (s *Server) gateDeploy(ctx context.Context, q *store.Queries, env store.Environment, apps []store.App) (map[uuid.UUID]string, error) {
+	out := make(map[uuid.UUID]string, len(apps))
 	g, err := s.activeGate(ctx, q, env.ID)
-	if err != nil || !g.on() {
-		return err
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range apps {
+		out[a.ID] = deployGateOff
+	}
+	if !g.on() {
+		return out, nil
 	}
 	for _, a := range apps {
 		image, changed, err := shippedImage(ctx, q, a)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !changed {
+			out[a.ID] = deployGateUnchanged
 			continue
 		}
 		if v := s.checkImage(ctx, q, env, g, a.Name, image, true); !v.passed() {
-			return v.err()
+			return nil, v.err()
 		}
+		out[a.ID] = deployGatePassed
 	}
-	return nil
+	return out, nil
 }
 
 // gateBuild decides whether a build's image may deploy, and records the decision on the

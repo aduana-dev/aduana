@@ -10,6 +10,7 @@ import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
 import { DeleteAppDialog } from "@/components/delete-app-dialog"
 import { VariablesTab } from "@/components/variables-tab"
 import { BuildScan, SecurityFlag, SecurityTab } from "@/components/security"
+import { DeploySteps, type HeaderTone } from "@/components/deploy-steps"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { InstanceDot } from "@/components/instance-dot"
@@ -29,7 +30,7 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTi
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
 import { Slider } from "@/components/ui/slider"
-import { api, type App, type AppPort, type AppSpec, type Build, type Deployment, type Environment, type HealthSpec, type Instance, type Me, type CICheck, type RepoSource, type Route, routeURL, cpuLabel, cpuSteps, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, defaultResources, defaultScaleDownDelay, defaultSurge, defaultTargetCpu, defaultUnavailable, maxInstances, memoryLabel, memorySteps, previewHost } from "@/lib/api"
+import { api, type App, type AppPort, type AppSpec, type Build, type Deployment, type DeploymentsResponse, type DeployRun, type PendingBuild, type RunStatus, type Environment, type HealthSpec, type Instance, type Me, type CICheck, type RepoSource, type Route, routeURL, cpuLabel, cpuSteps, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, defaultResources, defaultScaleDownDelay, defaultSurge, defaultTargetCpu, defaultUnavailable, maxInstances, memoryLabel, memorySteps, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { cn, timeAgo } from "@/lib/utils"
 
@@ -1164,27 +1165,25 @@ function Row({ status, who, title, meta, actions, highlight, children }: {
   )
 }
 
-function Step({ state, label, detail }: { state: "done" | "running" | "failed" | "waiting"; label: string; detail?: ReactNode }) {
-  return (
-    <li className="flex items-center gap-4 py-2.5">
-      <span className="flex w-8 justify-center">
-        {state === "done" && <Check className="size-4 text-emerald-600 dark:text-emerald-400" />}
-        {state === "running" && <LoaderCircle className="size-4 animate-spin text-amber-500" />}
-        {state === "failed" && <X className="text-destructive size-4" />}
-        {state === "waiting" && <CircleDashed className="text-muted-foreground size-4" />}
-      </span>
-      <span className="text-sm">{label}</span>
-      {detail && <span className="text-muted-foreground ml-auto text-xs tabular-nums">{detail}</span>}
-    </li>
-  )
-}
-
 function deployTone(d: Deployment, active: boolean, incoming = false): [Tone, string] {
   if (active) return ["success", "Active"]
   if (incoming && d.status === "applied") return ["progress", "Incoming"]
   if (d.status === "pending") return ["progress", "Deploying"]
-  if (d.status === "failed") return ["danger", "Failed"]
+  if (d.status === "failed" || d.runStatus === "failed" || d.runStatus === "timed_out") return ["danger", "Failed"]
+  if (d.runStatus === "superseded") return ["muted", "Replaced"]
   return ["muted", "Removed"]
+}
+
+function runTone(status: RunStatus): [Tone, string] {
+  switch (status) {
+    case "building": return ["progress", "Building"]
+    case "awaiting_approval": return ["progress", "Approval"]
+    case "deploying": return ["progress", "Deploying"]
+    case "succeeded": return ["success", "Deployed"]
+    case "superseded": return ["muted", "Replaced"]
+    case "timed_out": return ["danger", "Timed out"]
+    default: return ["danger", "Failed"]
+  }
 }
 
 function DeployMenu({ items }: { items: { label: string; icon: ReactNode; onSelect: () => void; disabled?: boolean }[] }) {
@@ -1337,13 +1336,12 @@ function RolloutPanel({ base, app, canDeploy, onChanged, onViewLogs }: {
 function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes, canLogs }: {
   base: string; app: App; canDeploy: boolean; onChanged: () => void; onViewLogs: (filter?: string) => void; onViewRoutes: () => void; canLogs: boolean
 }) {
-  const [stepsOpen, setStepsOpen] = useState(true)
   const [historyOpen, setHistoryOpen] = useState(true)
   const [confirmRedeploy, setConfirmRedeploy] = useState(false)
   const [rollbackTo, setRollbackTo] = useState<number | null>(null)
   const deployments = useQuery({
     queryKey: ["deployments", base],
-    queryFn: () => api.get<{ deployments: Deployment[] }>(`${base}/deployments`).then((r) => r.deployments),
+    queryFn: () => api.get<DeploymentsResponse>(`${base}/deployments`),
     refetchInterval: 3000,
   })
   const rollback = useMutation({
@@ -1358,7 +1356,11 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
     onError: (e) => toast.error(e.message),
   })
 
-  const all = deployments.data ?? []
+  const all = deployments.data?.deployments ?? []
+  const runs = deployments.data?.runs ?? []
+  const pendingBuilds = deployments.data?.builds ?? []
+  const openRuns = runs.filter((x) => x.status === "building" || x.status === "awaiting_approval")
+  const endedRuns = runs.filter((x) => !openRuns.includes(x))
   // On blue/green, the deployed revision may still be waiting for promotion: what serves
   // is the rollout's live revision, and the newer one is incoming.
   const r = app.rollout
@@ -1369,12 +1371,16 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
     ...all.filter((d) => d.status === "pending" && (!active || d.createdAt > active.createdAt)),
     ...(incoming ? [incoming] : []),
   ]
-  const history = all.filter((d) => d !== active && !inFlight.includes(d))
+  // Past deploys and deploys that never got as far as deploying, newest first.
+  const history = [
+    ...all.filter((d) => d !== active && !inFlight.includes(d)).map((d) => ({ at: d.createdAt, node: card(d, false) })),
+    ...endedRuns.map((x) => ({ at: x.startedAt, node: runCard(x) })),
+  ].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
   const routes = app.spec.routes
   const instances = !app.spec.instances.autoscale ? `${app.spec.instances.min}` : `${app.spec.instances.min}–${app.spec.instances.max}`
   const phase = app.status?.phase
 
-  const card = (d: Deployment, isActive: boolean, body?: ReactNode) => {
+  function card(d: Deployment, isActive: boolean, header?: [HeaderTone, string]) {
     const isIncoming = d === incoming
     const subject = commitSubject(d.commitMessage)
     const [tone, label] = deployTone(d, isActive, isIncoming)
@@ -1404,7 +1410,46 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
         </>}>
         {d.error && <p className="text-destructive border-t px-4 py-3 text-xs break-words">{d.error}</p>}
         {isActive && d.commitSha && <CommitMessage sha={d.commitSha} message={d.commitMessage} />}
-        {body}
+        <DeploySteps base={base} target={{ deployment: d.id }} defaultOpen={isActive || isIncoming || d.status === "pending"}
+          header={header} live={isActive} fallbackStatus={d.runStatus} />
+      </Row>
+    )
+  }
+
+  // runCard is a deploy with no deployment: a build under way or waiting for approval, or
+  // one that ended before it deployed, such as a failed build or one the gate refused.
+  function runCard(x: DeployRun) {
+    const [tone, label] = runTone(x.status)
+    const subject = commitSubject(x.commitMessage)
+    return (
+      <Row key={x.id}
+        status={<StatusBadge tone={tone}>{label}</StatusBadge>}
+        who={<Who email={x.triggeredByEmail} icon={app.fromRepo ? <GitBranch /> : <Package />} />}
+        title={<span title={x.commitMessage}>{subject || (x.commitSha ? `Commit ${x.commitSha.slice(0, 7)}` : "Deploy")}</span>}
+        meta={<>
+          {timeAgo(x.startedAt)}{x.triggeredByEmail ? ` by ${x.triggeredByEmail}` : ""}
+          {x.commitSha && <> · <code className="font-mono" title={x.commitSha}>{x.commitSha.slice(0, 7)}</code></>}
+        </>}>
+        {x.error && <p className="text-destructive border-t px-4 py-3 text-xs break-words">{x.error}</p>}
+        <DeploySteps base={base} target={{ run: x.id }} defaultOpen={x.status === "building" || x.status === "awaiting_approval"} fallbackStatus={x.status} />
+      </Row>
+    )
+  }
+
+  // buildCard is a commit that hasn't started building: its CI is still running, or it's
+  // queued for a cluster.
+  function buildCard(b: PendingBuild) {
+    const subject = commitSubject(b.commitMessage)
+    return (
+      <Row key={b.id}
+        status={<StatusBadge tone={b.status === "waiting" ? "progress" : "muted"}>{b.status === "waiting" ? "Waiting for CI" : "Queued"}</StatusBadge>}
+        who={<Who email={b.triggeredByEmail} icon={<GitBranch />} />}
+        title={<span title={b.commitMessage}>{subject || `Commit ${b.commitSha.slice(0, 7)}`}</span>}
+        meta={<>
+          {timeAgo(b.createdAt)}{b.triggeredByEmail ? ` by ${b.triggeredByEmail}` : ""} · <code className="font-mono" title={b.commitSha}>{b.commitSha.slice(0, 7)}</code>
+        </>}>
+        <DeploySteps base={base} target={{ build: b.id }} defaultOpen fallbackStatus="building"
+          header={b.status === "waiting" ? ["progress", "Waiting for CI"] : ["muted", "Queued for a build"]} />
       </Row>
     )
   }
@@ -1471,39 +1516,21 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
           onViewLogs={canLogs ? onViewLogs : undefined} />
       )}
 
-      {deployments.isSuccess && all.length === 0 && (
+      {deployments.isSuccess && all.length === 0 && runs.length === 0 && pendingBuilds.length === 0 && (
         <div className="text-muted-foreground rounded-lg border border-dashed px-6 py-10 text-center text-sm">
           No deploys yet. Apply this app's changes from the canvas to deploy it.
         </div>
       )}
 
-      {(inFlight.length > 0 || active) && (
+      {(inFlight.length > 0 || active || openRuns.length > 0 || pendingBuilds.length > 0) && (
         <div className="grid gap-3">
+          {pendingBuilds.map(buildCard)}
+          {openRuns.map(runCard)}
           {inFlight.map((d) => card(d, false))}
-          {active && card(active, true, (
-            <div className="border-t border-emerald-500/20">
-              <button type="button" onClick={() => setStepsOpen((v) => !v)}
-                className="flex w-full items-center gap-4 bg-emerald-500/[0.06] px-4 py-3 text-left text-sm">
-                <span className="w-[6.5rem]" />
-                <span className="flex w-8 justify-center">
-                  {phase === "degraded" ? <CircleX className="text-destructive size-4" /> : phase === "progressing" ? <LoaderCircle className="size-4 animate-spin text-amber-500" /> : <CircleCheck className="size-4 text-emerald-600 dark:text-emerald-400" />}
-                </span>
-                <span className={cn(phase === "degraded" ? "text-destructive" : phase === "progressing" ? "text-amber-600 dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400")}>
-                  {phase === "degraded" ? "Deployed, but not healthy" : phase === "progressing" ? "Rolling out" : "Deployment successful"}
-                </span>
-                <ChevronDown className={cn("text-muted-foreground ml-auto size-4 transition-transform", stepsOpen && "rotate-180")} />
-              </button>
-              {stepsOpen && (
-                <ul className="py-1 pr-4 pl-[8.5rem]">
-                  {app.fromRepo && <Step state="done" label="Build" detail={[app.source?.branch, active.commitSha.slice(0, 7)].filter(Boolean).join(" @ ")} />}
-                  <Step state="done" label="Deploy" detail={`revision ${active.appRevision}`} />
-                  <Step state={phase === "degraded" ? "failed" : phase === "progressing" ? "running" : app.status ? "done" : "waiting"}
-                    label="Instances healthy" detail={app.status ? `${app.status.ready}/${app.status.desired}` : undefined} />
-                  <Step state={routes.length ? "done" : "waiting"} label="Network" detail={routes.length ? `${routes.length} ${routes.length === 1 ? "route" : "routes"}` : "No routes"} />
-                </ul>
-              )}
-            </div>
-          ))}
+          {active && card(active, true, phase === "degraded" ? ["danger", "Deployed, but not healthy"]
+            : phase === "progressing" ? ["progress", "Rolling out"]
+            : active.runStatus === "deploying" ? ["progress", "Rolling out"]
+            : ["success", "Deployment successful"])}
         </div>
       )}
 
@@ -1515,7 +1542,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
             </button>
             <span className="text-muted-foreground text-xs">{history.length} {history.length === 1 ? "deploy" : "deploys"}</span>
           </div>
-          {historyOpen && history.map((d) => card(d, false))}
+          {historyOpen && history.map((h) => h.node)}
         </div>
       )}
     </div>

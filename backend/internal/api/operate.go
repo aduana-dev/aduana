@@ -75,10 +75,13 @@ func (s *Server) shipApp(ctx context.Context, q *store.Queries, env store.Enviro
 // shipAppAs is shipApp for a deploy of a given kind, such as a rollback or a build's deploy.
 func (s *Server) shipAppAs(ctx context.Context, q *store.Queries, env store.Environment, app store.App, by *uuid.UUID, message string, opts runOpts) (store.Bundle, error) {
 	// A rollback is the way out of a bad deploy, so the security gate lets it through.
+	gate := ""
 	if opts.kind != kindRollback {
-		if err := s.gateDeploy(ctx, q, env, []store.App{app}); err != nil {
+		checked, err := s.gateDeploy(ctx, q, env, []store.App{app})
+		if err != nil {
 			return store.Bundle{}, err
 		}
+		gate = checked[app.ID]
 	}
 	if err := prepareRollout(ctx, q, app, app.LatestRevision); err != nil {
 		return store.Bundle{}, err
@@ -97,6 +100,11 @@ func (s *Server) shipAppAs(ctx context.Context, q *store.Queries, env store.Envi
 	dep, err := q.CreateDeployment(ctx, store.CreateDeploymentParams{AppID: app.ID, AppRevision: app.LatestRevision, BundleID: bundle.ID, TriggeredBy: by, Message: message})
 	if err != nil {
 		return bundle, err
+	}
+	if gate != "" {
+		if err := q.SetDeploymentGate(ctx, store.SetDeploymentGateParams{ID: dep.ID, Gate: gate}); err != nil {
+			return bundle, err
+		}
 	}
 	return bundle, trackDeployment(ctx, q, dep, opts)
 }
@@ -177,7 +185,8 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 	if len(changed) == 0 && egress == nil {
 		return none, out, nil
 	}
-	if err := s.gateDeploy(ctx, q, env, apps); err != nil {
+	gates, err := s.gateDeploy(ctx, q, env, apps)
+	if err != nil {
 		return none, out, err
 	}
 	names := []string{}
@@ -208,6 +217,9 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 				AppID: a.ID, AppRevision: a.LatestRevision, BundleID: bundle.ID, TriggeredBy: by, Message: message,
 			})
 			if err != nil {
+				return none, out, err
+			}
+			if err := q.SetDeploymentGate(ctx, store.SetDeploymentGateParams{ID: dep.ID, Gate: gates[a.ID]}); err != nil {
 				return none, out, err
 			}
 			if err := trackDeployment(ctx, q, dep, runOpts{kind: kindDeploy}); err != nil {
@@ -313,7 +325,7 @@ func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
 		if locked.RequireApproval {
 			// The security gate is checked now too, so nobody is asked to approve an image
 			// it would refuse.
-			if err := s.gateDeploy(ctx, q, locked, []store.App{app}); err != nil {
+			if _, err := s.gateDeploy(ctx, q, locked, []store.App{app}); err != nil {
 				return err
 			}
 			result.Status = "requested"
@@ -389,7 +401,7 @@ func (s *Server) deployEnvironment(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			if err := s.gateDeploy(ctx, q, locked, apps); err != nil {
+			if _, err := s.gateDeploy(ctx, q, locked, apps); err != nil {
 				return err
 			}
 			result.Status = "requested"

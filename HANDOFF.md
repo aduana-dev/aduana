@@ -150,6 +150,14 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - **Older builds:** builds made before 00029 have no message. When the Deploys tab lists one, `fillCommitMessages` reads it from the Git server (`CommitByID`), at most 5 per request with a 5-second limit, and stores it on the build. When the server can't be reached, the deploy shows only the SHA.
 - **Active deploy:** its card also shows the full SHA and the whole commit message, clamped to 4 lines with "Show more".
 
+**Not committed yet: deploy steps (migration 00037).** Every card on the Deploys tab opens to the steps that deploy went through, and each step opens to its details.
+- **Steps, in order:** approval (when it came before the run), pre-deploy webhooks, wait for CI, build (with its log), security scan (severity counts and the top findings), security gate, approval (for a build's deploy), deploy (applied by the cluster, or the cluster's error), instances healthy (live instances for the running deploy), network (the revision's routes), post-deploy webhooks. A step that doesn't apply is left out; one an earlier failure stopped is "Not reached". Failed webhooks are a warning, since they never hold a deploy.
+- **Nothing new is recorded for it,** except `deployments.gate` (`off`, `unchanged`, `passed`, or empty), which `gateDeploy` now returns per app. Everything else is read from builds, scans, `build_gates`, `deploy_requests` (an approval's `decided_at` equals its deployment's `created_at`, same transaction), `webhook_deliveries` by run, and workload status. Webhook URLs, headers and payloads aren't shown; the step only needs `app:read`.
+- **The tab also lists deploys with no deployment:** runs still building or waiting for approval, runs that ended before deploying (failed build, gate refused, not approved), and builds waiting for CI or queued. `GET …/deployments` now returns `runs` and `builds` beside `deployments`, and each deployment carries `runId`, `kind` and `runStatus`.
+- **API:** `GET …/apps/{id}/deploy-steps?deployment=|run=|build=`.
+- **Status:** backend tests (`deploy_steps_test.go`) and the frontend typecheck pass. Not yet tried in a browser.
+- **Code:** `backend/internal/api/deploy_steps.go`, `backend/queries/deploy_steps.sql`, `frontend/src/components/deploy-steps.tsx`, `DeploysTab` in `app-inspector.tsx`.
+
 ## Known gaps
 
 - Real Bitbucket and GitHub are untested. Only the stand-in at `deploy/dev/fake-bitbucket.py` was used.

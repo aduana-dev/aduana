@@ -132,9 +132,16 @@ RETURNING d.id, d.app_id, d.triggered_by;
 -- A repo app's revision runs the image a build made, pinned by digest, and later revisions
 -- keep that image until the next build. So the build whose digest the revision's image ends
 -- with says which commit it runs.
+-- The deploy run that tracked each deployment says what kind of deploy it was and how it
+-- ended; deployments from before runs, and default egress updates, have none.
 SELECT d.id, d.app_revision, d.status, d.error, d.message, d.created_at, d.finished_at, u.email AS triggered_by_email,
-  COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message
+  COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message,
+  COALESCE(run.id::text, '')::text AS run_id, COALESCE(run.kind, '')::text AS kind, COALESCE(run.status, '')::text AS run_status
 FROM deployments d LEFT JOIN users u ON u.id = d.triggered_by
+LEFT JOIN LATERAL (
+  SELECT x.id, x.kind, x.status FROM deploy_runs x WHERE x.app_id = d.app_id AND x.deployment_id = d.id
+  ORDER BY x.started_at DESC LIMIT 1
+) run ON true
 LEFT JOIN app_revisions r ON r.app_id = d.app_id AND r.number = d.app_revision
 LEFT JOIN LATERAL (
   SELECT x.commit_sha, x.commit_message FROM builds x

@@ -822,7 +822,30 @@ func (s *Server) listDeployments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.fillCommitMessages(r.Context(), app.ID, rows)
-	writeJSON(w, http.StatusOK, map[string]any{"deployments": rows})
+	// Deploys that have no deployment yet, or never got one: a build under way or waiting
+	// for approval, one the gate refused, a build that failed. Only those as recent as the
+	// deployments listed, so the two lists read as one history.
+	runs, err := s.q.UndeployedRuns(r.Context(), app.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if len(rows) == 20 {
+		oldest := rows[len(rows)-1].CreatedAt
+		kept := runs[:0]
+		for _, run := range runs {
+			if run.StartedAt.After(oldest) || run.FinishedAt == nil {
+				kept = append(kept, run)
+			}
+		}
+		runs = kept
+	}
+	builds, err := s.q.UnstartedBuilds(r.Context(), app.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deployments": rows, "runs": runs, "builds": builds})
 }
 
 func (s *Server) appFrom(r *http.Request) (store.App, error) {

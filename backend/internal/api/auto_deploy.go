@@ -379,7 +379,7 @@ func (s *Server) offerTag(ctx context.Context, envID uuid.UUID, d store.AppAutoD
 		// A new tag the security gate holds or refuses waits as a change instead.
 		gated := ""
 		if d.DeployNow && !pending && app.StoppedAt == nil {
-			if err := s.gateDeploy(ctx, q, locked, []store.App{app}); err != nil {
+			if _, err := s.gateDeploy(ctx, q, locked, []store.App{app}); err != nil {
 				var refused *apiError
 				if !errors.As(err, &refused) {
 					return err

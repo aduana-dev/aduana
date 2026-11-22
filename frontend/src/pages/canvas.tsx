@@ -4,7 +4,7 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2 } from "lucide-react"
+import { ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2 } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -1099,6 +1099,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   const [duplicating, setDuplicating] = useState<App | null>(null)
   const [deleting, setDeleting] = useState<App | null>(null)
   const [stopping, setStopping] = useState<App | null>(null)
+  const [redeploying, setRedeploying] = useState<App | null>(null)
   const clearLogsFor = useCallback(() => setLogsFor(null), [])
   const [networkingFocus, setNetworkingFocus] = useState<{ id: string; nonce: number } | undefined>()
   const openApp = (appId: string, tab: string) => {
@@ -1167,6 +1168,9 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
             <DropdownMenuSeparator />
             <DropdownMenuItem disabled={!canWrite} onSelect={() => setDuplicating(menuApp)}><Copy /> Duplicate</DropdownMenuItem>
             <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={!canDeploy || menuApp.deployedRevision === null || !!menuApp.stoppedAt} onSelect={() => setRedeploying(menuApp)}>
+              <RefreshCw /> Redeploy
+            </DropdownMenuItem>
             {menuApp.stoppedAt ? (
               <DropdownMenuItem disabled={!canDeploy} onSelect={() => void start(menuApp)}><Power /> Start</DropdownMenuItem>
             ) : (
@@ -1187,6 +1191,16 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           await api.post(`${base}/apps/${stopping.id}/stop`)
           toast.success(`Shutting down ${stopping.name}`)
           await refresh()
+        }} />
+      <ConfirmDialog open={redeploying !== null} onOpenChange={(v) => !v && setRedeploying(null)}
+        title={`Redeploy ${redeploying?.name ?? "app"}?`}
+        description="The running instances are replaced with fresh ones, one by one, keeping the current revision."
+        confirmLabel="Redeploy"
+        onConfirm={async () => {
+          if (!redeploying) return
+          await api.post(`${base}/apps/${redeploying.id}/restart`)
+          toast.success(`Restarting ${redeploying.name}: new instances replace the old ones one by one`)
+          await Promise.all([refresh(), queryClient.invalidateQueries({ queryKey: ["deployments"] })])
         }} />
       <DeleteAppDialog app={deleting} envBase={base} open={deleting !== null} onOpenChange={(v) => !v && setDeleting(null)}
         onDeleted={() => { if (deleting && selectedId === deleting.id) setSelectedId(null); void refresh(); void deleted.refetch() }}

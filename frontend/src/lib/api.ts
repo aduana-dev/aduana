@@ -643,6 +643,70 @@ export interface Deployment {
   // apps, and the message is empty for builds made before messages were recorded.
   commitSha: string
   commitMessage: string
+  // The deploy run that tracked it, from start until it settled. Empty for deploys from
+  // before runs and for default egress updates.
+  runId: string
+  kind: "" | DeployKind
+  runStatus: "" | RunStatus
+}
+
+export type DeployKind = "deploy" | "rollback" | "restart" | "stop" | "start"
+
+// RunStatus is where a deploy is: a repo app's build and the deploy of what it built are
+// one run, which settles once the app is healthy, or fails, times out or is replaced.
+export type RunStatus = "building" | "awaiting_approval" | "deploying" | "succeeded" | "failed" | "timed_out" | "superseded"
+
+// DeployRun is a deploy that has no deployment: a build under way or waiting for approval,
+// or one that ended before anything deployed.
+export interface DeployRun {
+  id: string
+  kind: DeployKind
+  status: RunStatus
+  error: string
+  startedAt: string
+  finishedAt: string | null
+  buildId: string | null
+  triggeredByEmail: string | null
+  commitSha: string
+  commitMessage: string
+}
+
+// PendingBuild is a commit that hasn't started building: waiting for CI, or queued.
+export interface PendingBuild {
+  id: string
+  status: "waiting" | "queued"
+  message: string
+  createdAt: string
+  triggeredByEmail: string | null
+  commitSha: string
+  commitMessage: string
+}
+
+export interface DeploymentsResponse {
+  deployments: Deployment[]
+  runs: DeployRun[]
+  builds: PendingBuild[]
+}
+
+// DeployStep is one thing a deploy goes through, such as its build, its scan, a webhook or
+// its instances becoming healthy, with what happened in it.
+export interface DeployStep {
+  key: string
+  label: string
+  // warning: it happened, but not cleanly (a webhook failed, the scan found criticals);
+  // the deploy goes on. skipped: it won't happen.
+  state: "done" | "running" | "failed" | "warning" | "waiting" | "skipped"
+  summary?: string
+  startedAt?: string
+  finishedAt?: string
+  lines: { at?: string; level: "info" | "success" | "warn" | "error"; text: string; url?: string }[]
+  log?: string // Raw output, such as a build's
+}
+
+export interface DeploySteps {
+  status: RunStatus | ""
+  open: boolean // Still going
+  steps: DeployStep[]
 }
 
 export type Positions = Record<string, { x: number; y: number }>
