@@ -2,10 +2,12 @@
 package build
 
 import (
-	"strconv"
 	"bufio"
 	"context"
 	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,16 +45,34 @@ fi
 cd /workspace
 git checkout -q "$COMMIT"
 echo "Checked out $COMMIT"
+# What only the commit knows goes to the build step, outside the build context.
+if [ -d /meta ]; then
+  git rev-parse HEAD > /meta/GIT_COMMIT_SHA
+  git log -1 --format=%an > /meta/GIT_AUTHOR
+  git log -1 --format=%B > /meta/GIT_COMMIT_MESSAGE
+fi
 `
 
+// buildScript passes the payload's build args, given as its arguments, and the GIT_*
+// variables as build args, so a Dockerfile reads them with ARG. The clone step's files win
+// over the variables, which only know the payload.
 const buildScript = `set -e
+# The arguments are the --opt build-arg pairs the payload names; the GIT_* ones follow.
+for name in ` + gitArgs + `; do
+  value=$(printenv "$name" || true)
+  if [ -f "/meta/$name" ]; then value=$(cat "/meta/$name"); fi
+  set -- "$@" --opt "build-arg:$name=$value"
+done
 buildctl-daemonless.sh build --frontend dockerfile.v0 \
   --local context=/workspace --local dockerfile="/workspace/$(dirname "$DOCKERFILE")" --opt filename="$(basename "$DOCKERFILE")" \
-  --output "type=image,name=$IMAGE,push=true,registry.insecure=$INSECURE" --metadata-file /tmp/meta.json
+  --output "type=image,name=$IMAGE,push=true,registry.insecure=$INSECURE" --metadata-file /tmp/meta.json "$@"
 grep -o '"containerimage.digest": *"sha256:[0-9a-f]\{64\}"' /tmp/meta.json | grep -o 'sha256:[0-9a-f]\{64\}' > /tmp/digest
 cat /tmp/digest > /dev/termination-log
 if [ -d /out ]; then cp /tmp/digest /out/digest; fi
 `
+
+// gitArgs are the build args every build gets, about the commit it builds.
+const gitArgs = "GIT_COMMIT_SHA GIT_AUTHOR GIT_BRANCH GIT_REPO_NAME GIT_REPO_OWNER GIT_COMMIT_MESSAGE"
 
 // scanScript lists the pushed image's packages as a CycloneDX SBOM and prints it, gzipped
 // and base64-encoded, between markers. With SCAN_SECRETS=true it then looks for secrets
@@ -172,6 +192,7 @@ func job(name string, p *agentv1.BuildPayload, cached bool) *batchv1.Job {
 	noBackoff, deadlineSeconds, ttl := int32(0), deadline, cleanup
 	noToken := false
 	workspace := corev1.VolumeMount{Name: "workspace", MountPath: "/workspace"}
+	meta := corev1.VolumeMount{Name: "meta", MountPath: "/meta"}
 	insecure := "false"
 	if p.InsecureRegistry {
 		insecure = "true"
@@ -187,6 +208,7 @@ func job(name string, p *agentv1.BuildPayload, cached bool) *batchv1.Job {
 					SecurityContext: &corev1.PodSecurityContext{RunAsUser: &user, RunAsGroup: &group, FSGroup: &group},
 					Volumes: []corev1.Volume{
 						{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+						{Name: "meta", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 						{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: name,
 							Items: []corev1.KeyToPath{{Key: "git_token", Path: "git_token"}}}}},
 						{Name: "docker", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: name,
@@ -196,18 +218,20 @@ func job(name string, p *agentv1.BuildPayload, cached bool) *batchv1.Job {
 						Name: "clone", Image: gitImage, Command: []string{"sh", "-c", cloneScript},
 						Env: []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}, {Name: "CLONE_URL", Value: p.CloneUrl}, {Name: "BRANCH", Value: p.Branch},
 							{Name: "COMMIT", Value: p.Commit}, {Name: "GIT_USERNAME", Value: p.GitUsername}, {Name: "GIT_AUTH", Value: p.GitAuth}, {Name: "SKIP_TLS_VERIFY", Value: skipTLS(p)}},
-						VolumeMounts: []corev1.VolumeMount{workspace, {Name: "creds", MountPath: "/creds", ReadOnly: true}},
+						VolumeMounts: []corev1.VolumeMount{workspace, meta, {Name: "creds", MountPath: "/creds", ReadOnly: true}},
 					}},
 					Containers: []corev1.Container{{
-						Name: "build", Image: buildImage, Command: []string{"sh", "-c", buildScript},
+						Name: "build", Image: buildImage, Command: append([]string{"sh", "-c", buildScript, "build"}, buildArgs(p)...),
 						Env: []corev1.EnvVar{{Name: "IMAGE", Value: p.Image}, {Name: "DOCKERFILE", Value: p.Dockerfile}, {Name: "INSECURE", Value: insecure},
-							{Name: "DOCKER_CONFIG", Value: "/docker"}, {Name: "BUILDKITD_FLAGS", Value: "--oci-worker-no-process-sandbox"}},
+							{Name: "DOCKER_CONFIG", Value: "/docker"}, {Name: "BUILDKITD_FLAGS", Value: "--oci-worker-no-process-sandbox"},
+							{Name: "GIT_COMMIT_SHA", Value: p.Commit}, {Name: "GIT_BRANCH", Value: p.Branch},
+							{Name: "GIT_REPO_OWNER", Value: p.RepoOwner}, {Name: "GIT_REPO_NAME", Value: p.RepoName}},
 						SecurityContext: &corev1.SecurityContext{
 							SeccompProfile:  &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
 							AppArmorProfile: &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeUnconfined},
 						},
 						Resources:    corev1.ResourceRequirements{},
-						VolumeMounts: []corev1.VolumeMount{workspace, {Name: "docker", MountPath: "/docker", ReadOnly: true}},
+						VolumeMounts: []corev1.VolumeMount{workspace, {Name: "meta", MountPath: "/meta", ReadOnly: true}, {Name: "docker", MountPath: "/docker", ReadOnly: true}},
 					}},
 				},
 			},
@@ -239,6 +263,25 @@ func job(name string, p *agentv1.BuildPayload, cached bool) *batchv1.Job {
 }
 
 // repository drops the tag from an image reference, keeping a registry port.
+var argName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// buildArgs turns the payload's build args into buildctl options, sorted so the Job is
+// the same for the same payload. They are arguments, never shell text.
+func buildArgs(p *agentv1.BuildPayload) []string {
+	names := make([]string, 0, len(p.BuildArgs))
+	for k := range p.BuildArgs {
+		if argName.MatchString(k) && !strings.HasPrefix(k, "GIT_") {
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	out := make([]string, 0, 2*len(names))
+	for _, k := range names {
+		out = append(out, "--opt", "build-arg:"+k+"="+p.BuildArgs[k])
+	}
+	return out
+}
+
 func repository(image string) string {
 	slash := strings.LastIndex(image, "/")
 	if i := strings.LastIndex(image, ":"); i > slash {

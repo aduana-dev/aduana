@@ -245,6 +245,13 @@ message BuildPayload {
   // Also look for secrets left in the image's files, such as keys and tokens. Agents
   // before 0.6.0 ignore it.
   bool scan_secrets = 15;
+  // The repo the commit comes from, as OWNER/name. The build passes them, with the branch
+  // and what the clone reads from the commit, as GIT_* build args. Agents before 0.8.0
+  // ignore them.
+  string repo_owner = 16;
+  string repo_name = 17;
+  // More build args, such as the app's E_* system variables. Agents before 0.8.0 ignore them.
+  map<string, string> build_args = 18;
 }
 
 message BuildUpdate {

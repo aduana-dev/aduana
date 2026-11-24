@@ -2016,7 +2016,14 @@ type BuildPayload struct {
 	ScanStorageLimit   string `protobuf:"bytes,14,opt,name=scan_storage_limit,json=scanStorageLimit,proto3" json:"scan_storage_limit,omitempty"`
 	// Also look for secrets left in the image's files, such as keys and tokens. Agents
 	// before 0.6.0 ignore it.
-	ScanSecrets   bool `protobuf:"varint,15,opt,name=scan_secrets,json=scanSecrets,proto3" json:"scan_secrets,omitempty"`
+	ScanSecrets bool `protobuf:"varint,15,opt,name=scan_secrets,json=scanSecrets,proto3" json:"scan_secrets,omitempty"`
+	// The repo the commit comes from, as OWNER/name. The build passes them, with the branch
+	// and what the clone reads from the commit, as GIT_* build args. Agents before 0.8.0
+	// ignore them.
+	RepoOwner string `protobuf:"bytes,16,opt,name=repo_owner,json=repoOwner,proto3" json:"repo_owner,omitempty"`
+	RepoName  string `protobuf:"bytes,17,opt,name=repo_name,json=repoName,proto3" json:"repo_name,omitempty"`
+	// More build args, such as the app's E_* system variables. Agents before 0.8.0 ignore them.
+	BuildArgs     map[string]string `protobuf:"bytes,18,rep,name=build_args,json=buildArgs,proto3" json:"build_args,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2154,6 +2161,27 @@ func (x *BuildPayload) GetScanSecrets() bool {
 		return x.ScanSecrets
 	}
 	return false
+}
+
+func (x *BuildPayload) GetRepoOwner() string {
+	if x != nil {
+		return x.RepoOwner
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetRepoName() string {
+	if x != nil {
+		return x.RepoName
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetBuildArgs() map[string]string {
+	if x != nil {
+		return x.BuildArgs
+	}
+	return nil
 }
 
 type BuildUpdate struct {
@@ -2929,7 +2957,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"StartBuild\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x128\n" +
-	"\asecrets\x18\x03 \x01(\v2\x1e.aduana.agent.v1.SealedSecretsR\asecrets\"\x82\x04\n" +
+	"\asecrets\x18\x03 \x01(\v2\x1e.aduana.agent.v1.SealedSecretsR\asecrets\"\xc9\x05\n" +
 	"\fBuildPayload\x12\x19\n" +
 	"\bbuild_id\x18\x01 \x01(\tR\abuildId\x12\x1d\n" +
 	"\n" +
@@ -2950,7 +2978,15 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"trivyImage\x120\n" +
 	"\x14scan_storage_request\x18\r \x01(\tR\x12scanStorageRequest\x12,\n" +
 	"\x12scan_storage_limit\x18\x0e \x01(\tR\x10scanStorageLimit\x12!\n" +
-	"\fscan_secrets\x18\x0f \x01(\bR\vscanSecrets\"\x82\x01\n" +
+	"\fscan_secrets\x18\x0f \x01(\bR\vscanSecrets\x12\x1d\n" +
+	"\n" +
+	"repo_owner\x18\x10 \x01(\tR\trepoOwner\x12\x1b\n" +
+	"\trepo_name\x18\x11 \x01(\tR\brepoName\x12K\n" +
+	"\n" +
+	"build_args\x18\x12 \x03(\v2,.aduana.agent.v1.BuildPayload.BuildArgsEntryR\tbuildArgs\x1a<\n" +
+	"\x0eBuildArgsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x82\x01\n" +
 	"\vBuildUpdate\x12\x19\n" +
 	"\bbuild_id\x18\x01 \x01(\tR\abuildId\x12\x14\n" +
 	"\x05phase\x18\x02 \x01(\tR\x05phase\x12\x16\n" +
@@ -3015,7 +3051,7 @@ func file_agent_v1_agent_proto_rawDescGZIP() []byte {
 	return file_agent_v1_agent_proto_rawDescData
 }
 
-var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
+var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 42)
 var file_agent_v1_agent_proto_goTypes = []any{
 	(*ServerMessage)(nil),         // 0: aduana.agent.v1.ServerMessage
 	(*AgentMessage)(nil),          // 1: aduana.agent.v1.AgentMessage
@@ -3058,6 +3094,7 @@ var file_agent_v1_agent_proto_goTypes = []any{
 	nil,                           // 38: aduana.agent.v1.ApplyResult.ResolvedImagesEntry
 	nil,                           // 39: aduana.agent.v1.NamespaceLabels.LabelsEntry
 	nil,                           // 40: aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
+	nil,                           // 41: aduana.agent.v1.BuildPayload.BuildArgsEntry
 }
 var file_agent_v1_agent_proto_depIdxs = []int32{
 	2,  // 0: aduana.agent.v1.ServerMessage.challenge:type_name -> aduana.agent.v1.Challenge
@@ -3096,13 +3133,14 @@ var file_agent_v1_agent_proto_depIdxs = []int32{
 	39, // 33: aduana.agent.v1.NamespaceLabels.labels:type_name -> aduana.agent.v1.NamespaceLabels.LabelsEntry
 	40, // 34: aduana.agent.v1.ObservedNetworkPolicy.namespace_labels:type_name -> aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
 	13, // 35: aduana.agent.v1.StartBuild.secrets:type_name -> aduana.agent.v1.SealedSecrets
-	13, // 36: aduana.agent.v1.StartScan.secrets:type_name -> aduana.agent.v1.SealedSecrets
-	31, // 37: aduana.agent.v1.ScanResult.secrets:type_name -> aduana.agent.v1.SecretFinding
-	38, // [38:38] is the sub-list for method output_type
-	38, // [38:38] is the sub-list for method input_type
-	38, // [38:38] is the sub-list for extension type_name
-	38, // [38:38] is the sub-list for extension extendee
-	0,  // [0:38] is the sub-list for field type_name
+	41, // 36: aduana.agent.v1.BuildPayload.build_args:type_name -> aduana.agent.v1.BuildPayload.BuildArgsEntry
+	13, // 37: aduana.agent.v1.StartScan.secrets:type_name -> aduana.agent.v1.SealedSecrets
+	31, // 38: aduana.agent.v1.ScanResult.secrets:type_name -> aduana.agent.v1.SecretFinding
+	39, // [39:39] is the sub-list for method output_type
+	39, // [39:39] is the sub-list for method input_type
+	39, // [39:39] is the sub-list for extension type_name
+	39, // [39:39] is the sub-list for extension extendee
+	0,  // [0:39] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }
@@ -3138,7 +3176,7 @@ func file_agent_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_v1_agent_proto_rawDesc), len(file_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   41,
+			NumMessages:   42,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

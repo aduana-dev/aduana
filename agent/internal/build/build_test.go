@@ -84,3 +84,75 @@ func TestSkipTLSAddsSSLVerifyFalse(t *testing.T) {
 		t.Fatalf("calls: %s", calls)
 	}
 }
+
+// Runs the real build script with a stub buildctl that prints one argument per line.
+func TestBuildPassesGitBuildArgs(t *testing.T) {
+	dir := t.TempDir()
+	meta := filepath.Join(dir, "meta")
+	if err := os.MkdirAll(meta, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	message := "Fix the \"cart\"; echo pwned $(id)\n\nLonger body, with = signs\n"
+	for name, v := range map[string]string{"GIT_COMMIT_SHA": "0123abcd\n", "GIT_AUTHOR": "Ada Lovelace\n", "GIT_COMMIT_MESSAGE": message} {
+		if err := os.WriteFile(filepath.Join(meta, name), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stub := filepath.Join(dir, "buildctl-daemonless.sh")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.ReplaceAll(buildScript, "/meta/", meta+"/")
+	extra := buildArgs(&agentv1.BuildPayload{BuildArgs: map[string]string{"E_APP_NAME": "shop", "E_PROJECT_NAME": "My $(project)", "bad name": "x", "GIT_BRANCH": "spoofed"}})
+	cmd := exec.Command("sh", append([]string{"-c", script, "build"}, extra...)...)
+	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "DOCKERFILE=Dockerfile", "IMAGE=r/x:1", "INSECURE=false",
+		"GIT_COMMIT_SHA=from-payload", "GIT_BRANCH=main", "GIT_REPO_OWNER=acme", "GIT_REPO_NAME=shop"}
+	out, _ := cmd.Output() // The stub fails the build on purpose, after printing its arguments.
+	args := map[string]bool{}
+	for _, a := range strings.Split(string(out), "\x00") {
+		args[a] = true
+	}
+	for _, want := range []string{
+		"build-arg:GIT_COMMIT_SHA=0123abcd", "build-arg:GIT_AUTHOR=Ada Lovelace", "build-arg:GIT_BRANCH=main",
+		"build-arg:GIT_REPO_OWNER=acme", "build-arg:GIT_REPO_NAME=shop",
+		"build-arg:GIT_COMMIT_MESSAGE=" + strings.TrimRight(message, "\n"),
+		"build-arg:E_APP_NAME=shop", "build-arg:E_PROJECT_NAME=My $(project)",
+	} {
+		if !args[want] {
+			t.Errorf("missing %q in %q", want, out)
+		}
+	}
+	if strings.Contains(string(out), "spoofed") || strings.Contains(string(out), "bad name") {
+		t.Errorf("payload args override GIT_* or carry invalid names: %q", out)
+	}
+}
+
+func TestCloneRecordsTheCommitForTheBuild(t *testing.T) {
+	j := job("b", &agentv1.BuildPayload{Commit: "abc", Branch: "main", RepoOwner: "acme", RepoName: "shop"}, false)
+	spec := j.Spec.Template.Spec
+	mounted := func(c int, init bool) bool {
+		list := spec.Containers
+		if init {
+			list = spec.InitContainers
+		}
+		for _, m := range list[c].VolumeMounts {
+			if m.MountPath == "/meta" {
+				return true
+			}
+		}
+		return false
+	}
+	if !mounted(0, true) || !mounted(0, false) {
+		t.Fatal("the clone and build steps don't share /meta")
+	}
+	env := map[string]string{}
+	for _, e := range spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	if env["GIT_REPO_OWNER"] != "acme" || env["GIT_REPO_NAME"] != "shop" || env["GIT_BRANCH"] != "main" || env["GIT_COMMIT_SHA"] != "abc" {
+		t.Fatalf("build env: %v", env)
+	}
+	if !strings.Contains(cloneScript, "--format=%an > /meta/GIT_AUTHOR") {
+		t.Fatal("the clone doesn't record the author")
+	}
+}

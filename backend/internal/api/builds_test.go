@@ -176,6 +176,9 @@ func TestNewCommitBuildsAndDeploys(t *testing.T) {
 	if p.Commit != s.git.commit || p.Branch != "main" || !strings.HasSuffix(p.CloneUrl, "/scm/shop/web.git") {
 		t.Fatalf("payload: %+v", p)
 	}
+	if p.RepoOwner != "shop" || p.RepoName != "web" || p.BuildArgs["E_APP_NAME"] == "" || p.BuildArgs["E_ENVIRONMENT_ID"] == "" {
+		t.Fatalf("repo and build args: %s/%s %v", p.RepoOwner, p.RepoName, p.BuildArgs)
+	}
 	if p.Image != "reg.test:5000/shop/web:aaaaaaaaaaaa" {
 		t.Fatalf("image: %s", p.Image)
 	}
