@@ -161,6 +161,55 @@ func sameRevisionContent(ctx context.Context, q *store.Queries, appID uuid.UUID,
 		deref(ra.ResolvedImage) == deref(rb.ResolvedImage), nil
 }
 
+// carryOverIfRoutingOnly tells whether revision next differs from live only in what
+// doesn't reach the pods, such as routes. When it does, next takes live's pinned image,
+// so it renders the very same pod template.
+func carryOverIfRoutingOnly(ctx context.Context, q *store.Queries, appID uuid.UUID, live, next int32) (bool, error) {
+	if live == next {
+		return false, nil
+	}
+	rl, err := q.RevisionToRender(ctx, store.RevisionToRenderParams{AppID: appID, Number: live})
+	if err != nil {
+		return false, err
+	}
+	rn, err := q.RevisionToRender(ctx, store.RevisionToRenderParams{AppID: appID, Number: next})
+	if err != nil {
+		return false, err
+	}
+	same, err := podsUnchanged(rl.Spec, rn.Spec)
+	if err != nil || !same || !bytes.Equal(rl.Secrets, rn.Secrets) {
+		return false, err
+	}
+	if rn.ResolvedImage == nil && rl.ResolvedImage != nil {
+		if err := q.SetRevisionResolvedImage(ctx, store.SetRevisionResolvedImageParams{AppID: appID, Number: next, ResolvedImage: rl.ResolvedImage}); err != nil {
+			return false, err
+		}
+	} else if deref(rn.ResolvedImage) != deref(rl.ResolvedImage) {
+		return false, nil
+	}
+	return true, nil
+}
+
+// podsUnchanged compares two revision specs, leaving out the routes.
+func podsUnchanged(a, b []byte) (bool, error) {
+	var sa, sb render.AppSpec
+	if err := json.Unmarshal(a, &sa); err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(b, &sb); err != nil {
+		return false, err
+	}
+	sa.Normalize()
+	sb.Normalize()
+	sa.Routes, sb.Routes = nil, nil
+	ja, err := json.Marshal(sa)
+	if err != nil {
+		return false, err
+	}
+	jb, err := json.Marshal(sb)
+	return bytes.Equal(ja, jb), err
+}
+
 func valuePtr[T any](v T) *T { return &v }
 
 // prepareRollout updates an app's rollout for a deploy of revision next. It runs before
@@ -177,6 +226,11 @@ func prepareRollout(ctx context.Context, q *store.Queries, app store.App, next i
 	}
 	switch {
 	case !exists && !blueGreen:
+		if app.DeployedRevision != nil {
+			// Keep the running image, so a routes change can't bring in a tag that moved.
+			_, err := carryOverIfRoutingOnly(ctx, q, app.ID, *app.DeployedRevision, next)
+			return err
+		}
 		return nil
 	case !exists && app.DeployedRevision == nil:
 		// A first deploy has nothing to keep serving.
@@ -199,6 +253,18 @@ func prepareRollout(ctx context.Context, q *store.Queries, app store.App, next i
 		}
 		r.Phase, r.ScaleDownAt, r.Message = phaseLeaving, nil, ""
 		return saveRollout(ctx, q, r)
+	}
+	if r.Phase == phaseIdle || r.Phase == phasePromoted {
+		// Only routing changed: the active slot keeps its pods, and the new revision
+		// just updates the Service, routes and network policy in place.
+		same, err := carryOverIfRoutingOnly(ctx, q, app.ID, r.LiveRevision, next)
+		if err != nil {
+			return err
+		}
+		if same {
+			r.LiveRevision = next
+			return saveRollout(ctx, q, r)
+		}
 	}
 	switch r.Phase {
 	case phaseEntering:

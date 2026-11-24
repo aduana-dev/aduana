@@ -52,3 +52,6 @@ SELECT * FROM workload_status WHERE app_id = $1;
 UPDATE workload_status SET desired = @desired, ready = @ready, updated = @updated, restarts = @restarts,
   phase = @phase, reason = @reason, message = @message, instances = @instances::jsonb, revision = @revision, observed_at = now()
 WHERE app_id = @app_id;
+
+-- name: SetRevisionResolvedImage :exec
+UPDATE app_revisions SET resolved_image = $3 WHERE app_id = $1 AND number = $2;

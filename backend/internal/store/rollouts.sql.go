@@ -278,6 +278,21 @@ func (q *Queries) SaveRollout(ctx context.Context, arg SaveRolloutParams) error 
 	return err
 }
 
+const setRevisionResolvedImage = `-- name: SetRevisionResolvedImage :exec
+UPDATE app_revisions SET resolved_image = $3 WHERE app_id = $1 AND number = $2
+`
+
+type SetRevisionResolvedImageParams struct {
+	AppID         uuid.UUID `json:"appId"`
+	Number        int32     `json:"number"`
+	ResolvedImage *string   `json:"resolvedImage"`
+}
+
+func (q *Queries) SetRevisionResolvedImage(ctx context.Context, arg SetRevisionResolvedImageParams) error {
+	_, err := q.db.Exec(ctx, setRevisionResolvedImage, arg.AppID, arg.Number, arg.ResolvedImage)
+	return err
+}
+
 const setRolloutOtherStatus = `-- name: SetRolloutOtherStatus :execrows
 UPDATE app_rollouts r SET other_status = $1::jsonb
 FROM apps a JOIN environments e ON e.id = a.environment_id
