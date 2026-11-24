@@ -572,6 +572,13 @@ export interface NetworkDestination {
   defaultEgress: boolean
 }
 
+// SystemVariable is one variable the platform sets on an app by itself.
+export interface SystemVariable {
+  name: string
+  value: string
+  description: string
+}
+
 export interface App {
   id: string
   name: string
@@ -592,6 +599,8 @@ export interface App {
   rollout: Rollout | null
   // stoppedAt is when someone shut the app down: it runs no instances until started again.
   stoppedAt: string | null
+  // systemVariables are set on the app automatically, from its latest settings.
+  systemVariables?: SystemVariable[]
   fromRepo?: boolean
   source?: RepoSource
   // The latest build of a repo app; none until its first Deploy starts one.

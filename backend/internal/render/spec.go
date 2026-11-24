@@ -193,7 +193,7 @@ func ValidSecretName(name string) error {
 	if len(name) > 128 || !varPattern.MatchString(name) {
 		return errors.New("use letters, numbers, and underscores, not starting with a number")
 	}
-	return nil
+	return reservedName(name)
 }
 
 // Apps get a CPU request and no CPU limit, so they can use idle CPU without throttling.
@@ -316,6 +316,9 @@ func (s *AppSpec) Validate(domains []string) error {
 	for k, v := range s.Variables {
 		if !varPattern.MatchString(k) {
 			return fmt.Errorf("%q isn't a valid variable name", k)
+		}
+		if err := reservedName(k); err != nil {
+			return err
 		}
 		if len(v) > 32*1024 {
 			return fmt.Errorf("the value of %s is too long", k)

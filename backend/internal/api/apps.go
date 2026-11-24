@@ -354,7 +354,7 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 		return store.Bundle{}, err
 	}
 	payload, err := render.EnvironmentBundle(render.Environment{
-		ID: env.ID.String(), Project: project.Slug, Name: env.Name, Namespace: env.Namespace, GatewayFrom: cluster.GatewayNamespace,
+		ID: env.ID.String(), Project: project.Slug, ProjectID: project.ID.String(), ProjectName: project.Name, Name: env.Name, Namespace: env.Namespace, GatewayFrom: cluster.GatewayNamespace,
 		RegistryKey: "registry:" + env.ClusterID.String(), PullSecrets: pulls, Destinations: destinations, Workloads: workloads,
 	}, apps, env.ClusterID.String(), revision)
 	var refErr *render.RefError
@@ -365,6 +365,12 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 		return store.Bundle{}, err
 	}
 	return s.storeBundle(ctx, q, env.ClusterID, payload)
+}
+
+// systemEnvironment is what system variables need to know about an Environment.
+func systemEnvironment(env store.Environment, project store.Project) render.Environment {
+	return render.Environment{ID: env.ID.String(), Name: env.Name, Namespace: env.Namespace,
+		Project: project.Slug, ProjectID: project.ID.String(), ProjectName: project.Name}
 }
 
 type appStatus struct {
@@ -435,6 +441,8 @@ type appView struct {
 	Rollout *rolloutView `json:"rollout"`
 	// StoppedAt is when someone shut the app down; nil while it runs.
 	StoppedAt *time.Time `json:"stoppedAt"`
+	// SystemVariables are what the platform sets on the app, from its latest settings.
+	SystemVariables []render.SystemVariable `json:"systemVariables"`
 }
 
 // plainStatus rewrites Kubernetes reasons, because developers shouldn't need to know them.
@@ -478,10 +486,21 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	for _, ro := range rollouts {
 		rolloutOf[ro.AppID] = ro
 	}
+	project, err := s.q.GetProject(ctx, env.ProjectID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	renv := systemEnvironment(env, project)
 	out := make([]appView, len(rows))
 	for i, a := range rows {
 		v := appView{ID: a.ID, Name: a.Name, LatestRevision: a.LatestRevision, DeployedRevision: a.DeployedRevision,
 			Spec: normalizedSpec(a.Spec), DeployStatus: a.DeployStatus, DeployError: a.DeployError, StoppedAt: a.StoppedAt}
+		var spec render.AppSpec
+		if err := json.Unmarshal(a.Spec, &spec); err == nil {
+			spec.Normalize()
+			v.SystemVariables = render.SystemVariables(renv, render.App{ID: a.ID.String(), Name: a.Name, Spec: spec})
+		}
 		if a.Phase != nil {
 			v.Status = &appStatus{Ready: *a.Ready, Updated: deref(a.Updated), Desired: *a.Desired, Phase: *a.Phase, Message: plainStatus(*a.Reason, *a.Message),
 				Instances: instanceViews(a.Instances)}

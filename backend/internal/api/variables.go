@@ -236,6 +236,7 @@ func checkReferences(ctx context.Context, q *store.Queries, env store.Environmen
 		if target.ID == self.ID {
 			tspec = spec
 		}
+		tspec.Normalize()
 		if v, ok := tspec.Variables[r.Name]; ok {
 			if render.HasRefs(v) {
 				return badRequest(fmt.Sprintf("%s references %s.%s, which itself references another app. Reference the original instead", from[r], r.App, r.Name))
@@ -250,11 +251,28 @@ func checkReferences(ctx context.Context, q *store.Queries, env store.Environmen
 		for _, sec := range secrets {
 			found = found || sec.Name == r.Name
 		}
+		if !found && render.IsSystemVariable(r.Name) {
+			// Only the names matter here; which system variables an app has depends on its settings.
+			for _, v := range render.SystemVariables(render.Environment{}, render.App{Name: target.Name, Spec: tspec}) {
+				found = found || v.Name == r.Name
+			}
+			if !found {
+				return badRequest(fmt.Sprintf("%s references %s.%s, which %s doesn't have: %s", from[r], r.App, r.Name, r.App, systemMissing(r.Name)))
+			}
+			continue
+		}
 		if !found {
 			return badRequest(fmt.Sprintf("%s references %s.%s, but %s has no variable or secret called %s", from[r], r.App, r.Name, r.App, r.Name))
 		}
 	}
 	return nil
+}
+
+func systemMissing(name string) string {
+	if name == render.SysPublicDomain {
+		return "it has no public routes"
+	}
+	return "its networking is off"
 }
 
 // revealSecrets returns the values of an app's secrets that aren't sealed. Each reveal

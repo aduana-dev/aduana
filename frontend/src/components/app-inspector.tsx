@@ -1986,7 +1986,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
             </TabsContent>
             {app.fromRepo && <TabsContent value="builds"><BuildsTab base={base} canBuild={can(me, "app:deploy", projectId, env?.name)} deployed={app.deployedRevision !== null} /></TabsContent>}
             <TabsContent value="security"><SecurityTab base={base} fromRepo={!!app.fromRepo} canScan={can(me, "app:deploy", projectId, env?.name)} /></TabsContent>
-            <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
+            <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} systemVariables={app.systemVariables ?? []} appName={app.name} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
             <TabsContent value="policies">
               <NetworkPolicies base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}
                 canEdit={can(me, "app:network_policies", projectId, env?.name)} focus={policyFocus} />

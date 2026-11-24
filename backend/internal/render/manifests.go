@@ -38,6 +38,8 @@ type obj = map[string]any
 type Environment struct {
 	ID          string
 	Project     string // Project slug
+	ProjectID   string
+	ProjectName string
 	Name        string
 	Namespace   string
 	GatewayFrom string // Namespace the Gateway's proxy pods run in
@@ -195,9 +197,9 @@ func EnvironmentBundle(e Environment, apps []App, clusterID string, revision int
 			Entries: map[string]string{".dockerconfigjson": ps.Key},
 		})
 	}
-	refs := lookup{}
+	refs := lookup{env: e, apps: map[string]App{}}
 	for _, a := range apps {
-		refs[a.Name] = a
+		refs.apps[a.Name] = a
 	}
 	for _, a := range apps {
 		b.app(e, a, refs)
@@ -470,8 +472,10 @@ func (b *builder) workload(e Environment, app App, w Workload, refs lookup, prim
 	if len(s.Command) > 0 {
 		container["command"] = s.Command
 	}
-	if len(refEnv) > 0 {
-		container["env"] = refEnv
+	// System variables come first, so references can't be shadowed by them, and only
+	// literal values: they never read another object.
+	if env := append(systemEnv(e, a), refEnv...); len(env) > 0 {
+		container["env"] = env
 	}
 	// Readiness only: a failing check takes an instance out of rotation without restarting it.
 	if probe := s.Health.readinessProbe(); probe != nil {

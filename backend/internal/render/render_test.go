@@ -224,7 +224,7 @@ func TestReferencesResolveInTheCluster(t *testing.T) {
 	}
 	tmpl := objs["Deployment/checkout"]["spec"].(map[string]any)["template"].(map[string]any)
 	c := tmpl["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
-	raw, _ := json.Marshal(c["env"])
+	raw, _ := json.Marshal(userEnv(c))
 	want := `[{"name":"ADUANA_REF_1","valueFrom":{"configMapKeyRef":{"key":"PGUSER","name":"db"}}},` +
 		`{"name":"ADUANA_REF_2","valueFrom":{"secretKeyRef":{"key":"PGPASSWORD","name":"db"}}},` +
 		`{"name":"DATABASE_URL","value":"postgres://$(ADUANA_REF_1):$(ADUANA_REF_2)@db/$$(literal)"},` +

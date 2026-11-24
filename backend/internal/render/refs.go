@@ -39,17 +39,24 @@ func refErr(format string, args ...any) error {
 }
 
 // lookup knows what every deployed app in an Environment offers to reference.
-type lookup map[string]App
+type lookup struct {
+	env  Environment
+	apps map[string]App
+}
 
 // source says where a referenced value lives, and what identifies its current content.
 type source struct {
 	object  string // ConfigMap or Secret name, which is the app's name
 	secret  bool
 	version string // Changes when the referenced value changes
+	// literal is set for a system variable: its value is known here and isn't secret, so
+	// it is written into the container instead of read from an object.
+	literal bool
+	value   string
 }
 
 func (l lookup) resolve(from string, r Ref) (source, error) {
-	target, ok := l[r.App]
+	target, ok := l.apps[r.App]
 	if !ok {
 		return source{}, refErr("%s references %s.%s, but there's no deployed app called %s in this environment", from, r.App, r.Name, r.App)
 	}
@@ -64,6 +71,9 @@ func (l lookup) resolve(from string, r Ref) (source, error) {
 			return source{}, refErr("%s references %s.%s, which itself references another app. Reference the original instead", from, r.App, r.Name)
 		}
 		return source{object: target.Name, version: v}, nil
+	}
+	if v, ok := systemValue(l.env, target, r.Name); ok {
+		return source{literal: true, value: v, version: v}, nil
 	}
 	return source{}, refErr("%s references %s.%s, but %s has no variable or secret called %s", from, r.App, r.Name, r.App, r.Name)
 }
@@ -103,7 +113,11 @@ func referenceEnv(a App, l lookup, vars map[string]string) ([]obj, string, error
 			if err != nil {
 				return nil, "", err
 			}
-			env = append(env, obj{"name": name, "valueFrom": keyRef(src, r.Name)})
+			if src.literal {
+				env = append(env, obj{"name": name, "value": escapeExpansion(src.value)})
+			} else {
+				env = append(env, obj{"name": name, "valueFrom": keyRef(src, r.Name)})
+			}
 			fmt.Fprintf(&digest, "%s<-%s.%s@%s\x00", name, r.App, r.Name, src.version)
 			continue
 		}
@@ -113,6 +127,14 @@ func referenceEnv(a App, l lookup, vars map[string]string) ([]obj, string, error
 			// $( in literal text would be expanded by Kubernetes, so it is escaped.
 			out.WriteString(strings.ReplaceAll(value[last:m[0]], "$(", "$$("))
 			r := Ref{App: value[m[2]:m[3]], Name: value[m[6]:m[7]]}
+			if IsSystemVariable(r.Name) {
+				if src, err := l.resolve(a.Name+"."+name, r); err == nil && src.literal {
+					// A system variable's value is written in place; it needs no helper.
+					out.WriteString(escapeExpansion(src.value))
+					last = m[1]
+					continue
+				}
+			}
 			helper, ok := helperFor[r]
 			if !ok {
 				src, err := l.resolve(a.Name+"."+name, r)

@@ -735,10 +735,11 @@ const noExternal: External = { nodes: [], links: [] }
 const refPattern = /\$\{\{/
 
 // referencesFor lists what an app can reference: other apps' plain variables (not ones
-// that are references themselves) and secret names.
+// that are references themselves) and secret names, and every app's system variables.
 function referencesFor(apps: App[], secretNames: Record<string, string[]>, self: string): string[] {
   const out: string[] = []
   for (const a of apps) {
+    for (const v of a.systemVariables ?? []) out.push(`${a.name}.${v.name}`)
     if (a.id === self) continue
     for (const [k, v] of Object.entries(a.spec.variables)) if (!refPattern.test(v)) out.push(`${a.name}.${k}`)
     for (const k of secretNames[a.id] ?? []) out.push(`${a.name}.${k}`)

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Braces, Copy, Eye, EyeOff, FileCode, KeyRound, Lock, MoreVertical, Pencil, Plus, Search, Trash2 } from "lucide-react"
+import { Braces, ChevronRight, Copy, Eye, EyeOff, FileCode, KeyRound, Lock, MoreVertical, Pencil, Plus, Search, Trash2 } from "lucide-react"
 import { useMemo, useState, type FormEvent } from "react"
 import { toast } from "@yusufceng1z/ding-react"
 
@@ -12,7 +12,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { RefTextarea } from "@/components/ref-textarea"
-import { api, type AppSpec, type SecretInfo } from "@/lib/api"
+import { api, type AppSpec, type SecretInfo, type SystemVariable } from "@/lib/api"
+import { cn } from "@/lib/utils"
 
 type Kind = "variable" | "secret" | "sealed"
 type Row = { name: string; kind: Kind; value?: string; updatedBy?: string | null }
@@ -93,15 +94,6 @@ function EditDialog({ open, onOpenChange, initial, canSecrets, references, onSav
             <RefTextarea id="var-value" rows={3} required={secret} className="font-mono text-xs" autoFocus={!!initial} references={references}
               placeholder={initial?.kind === "sealed" ? "Sealed. Enter a new value to replace it" : "value, or ${{ app.NAME }}"}
               value={value} onValueChange={setValue} />
-            {references.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="text-muted-foreground text-xs">Reference:</span>
-                {references.slice(0, 30).map((r) => (
-                  <button key={r} type="button" className="bg-muted hover:bg-accent rounded px-1.5 py-0.5 font-mono text-[11px]"
-                    onClick={() => setValue((v) => `${v}\${{ ${r} }}`)}>{r}</button>
-                ))}
-              </div>
-            )}
             <p className="text-muted-foreground text-xs">
               Type <code>{"${{"}</code> for suggestions. <code>{"${{ app.NAME }}"}</code> reads another app's variable or secret in the cluster, so credentials aren't copied.
             </p>
@@ -204,9 +196,60 @@ function RawEditor({ open, onOpenChange, rows, revealed, canSecrets, references,
   )
 }
 
-export function VariablesTab({ base, spec, canWrite, canSecrets, references, onChanged }: {
+async function copyText(label: string, value: string) {
+  try {
+    await navigator.clipboard.writeText(value)
+    toast.success(`Copied ${label}`)
+  } catch {
+    toast.error("Couldn't copy")
+  }
+}
+
+// SystemVariables lists what the platform sets on every instance by itself. They can't
+// be changed, only read in the app or referenced from other apps.
+function SystemVariables({ vars, appName }: { vars: SystemVariable[]; appName: string }) {
+  const [open, setOpen] = useState(false)
+  if (vars.length === 0) return null
+  return (
+    <div className="grid gap-2 border-t pt-3">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+        className="text-muted-foreground hover:text-foreground flex items-center gap-1.5 text-left text-sm">
+        <ChevronRight className={cn("size-4 transition-transform", open && "rotate-90")} />
+        {vars.length} variables added automatically
+      </button>
+      {open && (
+        <>
+          <p className="text-muted-foreground px-2 text-xs">
+            Set on every instance from the app's settings, as of its latest changes. Reference them from other apps with <code>{`\${{ ${appName}.NAME }}`}</code>.
+          </p>
+          <div className="grid">
+            {vars.map((v) => (
+              <div key={v.name} className="group hover:bg-muted/60 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-3 rounded-md px-2 py-2">
+                <span className="grid min-w-0">
+                  <span className="truncate font-mono text-xs" title={v.name}>{v.name}</span>
+                  <span className="text-muted-foreground truncate text-xs" title={v.description}>{v.description}</span>
+                </span>
+                <span className="flex min-w-0 items-center gap-1">
+                  <span className="truncate font-mono text-xs" title={v.value}>{v.value}</span>
+                  <Button variant="ghost" size="icon" className="size-6 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                    aria-label={`Copy ${v.name}`} onClick={() => copyText(v.name, v.value)}><Copy className="size-3.5" /></Button>
+                </span>
+                <Button variant="ghost" size="sm" className="h-7 text-xs" title="Copy a reference other apps can use"
+                  onClick={() => copyText(`a reference to ${v.name}`, `\${{ ${appName}.${v.name} }}`)}>Reference</Button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+export function VariablesTab({ base, spec, systemVariables, appName, canWrite, canSecrets, references, onChanged }: {
   base: string
   spec: AppSpec
+  systemVariables: SystemVariable[]
+  appName: string
   canWrite: boolean
   canSecrets: boolean
   references: string[] // app.NAME pairs from other apps in this environment
@@ -357,6 +400,8 @@ export function VariablesTab({ base, spec, canWrite, canSecrets, references, onC
           )
         })}
       </div>
+
+      <SystemVariables vars={systemVariables} appName={appName} />
 
       {editing !== undefined && (
         <EditDialog key={editing?.name ?? "new"} open onOpenChange={(v) => !v && setEditing(undefined)} initial={editing}
