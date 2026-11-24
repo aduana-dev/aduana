@@ -67,7 +67,7 @@ export function VolumeDialog({ app, base, canWrite, onClose, onSaved }: {
 
 // SizeSlider picks a volume's size in GiB. floor is the size it can't go below: a
 // deployed volume's current size, since claims never shrink.
-function SizeSlider({ value, onChange, floor = minVolumeSize, disabled }: { value: number; onChange: (n: number) => void; floor?: number; disabled?: boolean }) {
+export function SizeSlider({ value, onChange, floor = minVolumeSize, disabled }: { value: number; onChange: (n: number) => void; floor?: number; disabled?: boolean }) {
   return (
     <div className="grid gap-2">
       <div className="flex items-baseline justify-between">

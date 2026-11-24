@@ -32,6 +32,7 @@ const (
 	AuditRead           Permission = "audit:read"
 	UserManage          Permission = "user:manage"
 	RoleManage          Permission = "role:manage"
+	TemplateCreate      Permission = "template:create"
 
 	// Project permissions, granted to team members.
 	ProjectDelete       Permission = "project:delete"
@@ -78,6 +79,7 @@ var Catalog = []Definition{
 	{AuditRead, ScopeGlobal, false, "Read the audit log"},
 	{UserManage, ScopeGlobal, false, "Enable and disable users"},
 	{RoleManage, ScopeGlobal, false, "Define roles and change who holds them (admin only)"},
+	{TemplateCreate, ScopeGlobal, false, "Create templates in the marketplace"},
 
 	{ProjectDelete, ScopeProject, false, "Delete the project"},
 	{ProjectTeams, ScopeProject, false, "Choose which teams work on the project"},

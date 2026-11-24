@@ -389,7 +389,7 @@ function SettingItem({ title, description, htmlFor, children }: { title: string;
 
 // SettingsTab lays the settings out as a timeline of sections, with a filter and a
 // side navigation that follows the section being read.
-function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy, routes, internal, availability, deployment, danger, focus }: {
+export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy, routes, internal, availability, deployment, danger, focus }: {
   spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean; source?: App["source"]
   repoSettings?: ReactNode; autoDeploy?: ReactNode; routes?: ReactNode; internal?: ReactNode; availability?: ReactNode; deployment?: ReactNode; danger?: ReactNode
   focus?: { id: string; nonce: number } // A section to scroll to, such as Networking from "View routes"

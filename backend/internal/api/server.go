@@ -129,7 +129,17 @@ func (s *Server) Routes() []Route {
 
 		{Method: "GET", Path: "/users", Access: accessPerm, Perm: authz.UserManage, Handler: s.listUsers},
 		{Method: "PATCH", Path: "/users/{userID}", Access: accessPerm, Perm: authz.UserManage, Handler: s.updateUser}, // Roles also need role:manage
-		{Method: "GET", Path: "/user-directory", Access: accessSelf, Handler: s.userDirectory},                        // Names only, to add team members
+		{Method: "GET", Path: "/templates", Access: accessSelf, Handler: s.listTemplates},                             // The ones the caller may use
+		{Method: "POST", Path: "/templates", Access: accessPerm, Perm: authz.TemplateCreate, Handler: s.createTemplate},
+		{Method: "GET", Path: "/templates/{templateID}", Access: accessSelf, Handler: s.getTemplate},              // The draft only for managers
+		{Method: "PATCH", Path: "/templates/{templateID}", Access: accessSelf, Handler: s.updateTemplate},         // Managers
+		{Method: "PUT", Path: "/templates/{templateID}/draft", Access: accessSelf, Handler: s.saveTemplateDraft},  // Managers
+		{Method: "POST", Path: "/templates/{templateID}/publish", Access: accessSelf, Handler: s.publishTemplate}, // Managers
+		{Method: "GET", Path: "/templates/{templateID}/access", Access: accessSelf, Handler: s.getTemplateAccess}, // Managers
+		{Method: "PUT", Path: "/templates/{templateID}/access", Access: accessSelf, Handler: s.setTemplateAccess}, // Managers
+		{Method: "POST", Path: "/templates/{templateID}/archive", Access: accessSelf, Handler: s.archiveTemplate},
+		{Method: "POST", Path: "/templates/{templateID}/unarchive", Access: accessSelf, Handler: s.unarchiveTemplate},
+		{Method: "GET", Path: "/user-directory", Access: accessSelf, Handler: s.userDirectory}, // Names only, to add team members
 
 		{Method: "GET", Path: "/teams", Access: accessSelf, Handler: s.listTeams}, // Lists the caller's teams, or all with team:manage
 		{Method: "POST", Path: "/teams", Access: accessPerm, Perm: authz.TeamCreate, Handler: s.createTeam},

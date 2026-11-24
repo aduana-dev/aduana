@@ -85,7 +85,7 @@ func (q *Queries) CountProjectEnvironments(ctx context.Context, projectID uuid.U
 }
 
 const createApp = `-- name: CreateApp :one
-INSERT INTO apps (environment_id, name, created_by) VALUES ($1, $2, $3) RETURNING id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at, stopped_at
+INSERT INTO apps (environment_id, name, created_by) VALUES ($1, $2, $3) RETURNING id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at, stopped_at, template_instance_id, template_service
 `
 
 type CreateAppParams struct {
@@ -108,6 +108,8 @@ func (q *Queries) CreateApp(ctx context.Context, arg CreateAppParams) (App, erro
 		&i.CreatedBy,
 		&i.RestartedAt,
 		&i.StoppedAt,
+		&i.TemplateInstanceID,
+		&i.TemplateService,
 	)
 	return i, err
 }
@@ -460,7 +462,7 @@ func (q *Queries) FinishDeployments(ctx context.Context, arg FinishDeploymentsPa
 }
 
 const getApp = `-- name: GetApp :one
-SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at, stopped_at FROM apps WHERE id = $1 AND environment_id = $2
+SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at, stopped_at, template_instance_id, template_service FROM apps WHERE id = $1 AND environment_id = $2
 `
 
 type GetAppParams struct {
@@ -482,12 +484,14 @@ func (q *Queries) GetApp(ctx context.Context, arg GetAppParams) (App, error) {
 		&i.CreatedBy,
 		&i.RestartedAt,
 		&i.StoppedAt,
+		&i.TemplateInstanceID,
+		&i.TemplateService,
 	)
 	return i, err
 }
 
 const getAppForUpdate = `-- name: GetAppForUpdate :one
-SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at, stopped_at FROM apps WHERE id = $1 AND environment_id = $2 FOR UPDATE
+SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at, stopped_at, template_instance_id, template_service FROM apps WHERE id = $1 AND environment_id = $2 FOR UPDATE
 `
 
 type GetAppForUpdateParams struct {
@@ -509,6 +513,8 @@ func (q *Queries) GetAppForUpdate(ctx context.Context, arg GetAppForUpdateParams
 		&i.CreatedBy,
 		&i.RestartedAt,
 		&i.StoppedAt,
+		&i.TemplateInstanceID,
+		&i.TemplateService,
 	)
 	return i, err
 }
@@ -755,7 +761,7 @@ func (q *Queries) ListAppSecrets(ctx context.Context, appID uuid.UUID) ([]ListAp
 }
 
 const listApps = `-- name: ListApps :many
-SELECT a.id, a.environment_id, a.name, a.latest_revision, a.deployed_revision, a.created_at, a.updated_at, a.created_by, a.restarted_at, a.stopped_at, r.spec,
+SELECT a.id, a.environment_id, a.name, a.latest_revision, a.deployed_revision, a.created_at, a.updated_at, a.created_by, a.restarted_at, a.stopped_at, a.template_instance_id, a.template_service, r.spec,
        s.ready, s.updated, s.desired, s.phase, s.reason, s.message, s.observed_at,
        s.cpu_millicores, s.memory_bytes, s.cpu_request_millicores, s.memory_limit_bytes, s.instances, s.volumes,
        COALESCE(d.status, '')::text AS deploy_status, COALESCE(d.error, '')::text AS deploy_error
@@ -778,6 +784,8 @@ type ListAppsRow struct {
 	CreatedBy            *uuid.UUID `json:"createdBy"`
 	RestartedAt          *time.Time `json:"restartedAt"`
 	StoppedAt            *time.Time `json:"stoppedAt"`
+	TemplateInstanceID   *uuid.UUID `json:"templateInstanceId"`
+	TemplateService      *string    `json:"templateService"`
 	Spec                 []byte     `json:"spec"`
 	Ready                *int32     `json:"ready"`
 	Updated              *int32     `json:"updated"`
@@ -816,6 +824,8 @@ func (q *Queries) ListApps(ctx context.Context, environmentID uuid.UUID) ([]List
 			&i.CreatedBy,
 			&i.RestartedAt,
 			&i.StoppedAt,
+			&i.TemplateInstanceID,
+			&i.TemplateService,
 			&i.Spec,
 			&i.Ready,
 			&i.Updated,

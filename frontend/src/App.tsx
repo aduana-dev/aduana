@@ -1,3 +1,6 @@
+import { TemplatesPage } from "@/pages/templates"
+import { TemplatePage } from "@/pages/template"
+import { TemplateEditorPage } from "@/pages/template-editor"
 import { NetworkPage } from "@/pages/network"
 import { Navigate, Route, Routes } from "react-router-dom"
 
@@ -50,6 +53,9 @@ export default function App() {
         <Route path="/projects" element={<ProjectsPage me={user} />} />
         <Route path="/projects/:projectId" element={<CanvasPage me={user} />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
+        <Route path="/templates" element={<TemplatesPage me={user} />} />
+        <Route path="/templates/:id" element={<TemplatePage />} />
+        <Route path="/templates/:id/edit" element={<TemplateEditorPage />} />
         {can(user, "cluster:read") && <Route path="/clusters" element={<ClustersPage me={user} />} />}
         {can(user, "git:connect") && <Route path="/git" element={<GitPage />} />}
         {can(user, "registry:manage") && <Route path="/registries" element={<RegistriesPage />} />}

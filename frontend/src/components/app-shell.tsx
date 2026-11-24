@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Boxes, ChartLine, ChevronsUpDown, FolderKanban, GitBranch, KeyRound, LogOut, Moon, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
+import { Boxes, ChartLine, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, KeyRound, LogOut, Moon, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 
 import { Brand } from "@/components/brand"
@@ -63,6 +63,7 @@ export function AppShell({ me }: { me: Me }) {
             <SidebarGroupContent>
               <SidebarMenu>
                 <NavItem to="/projects" icon={FolderKanban} label="Projects" />
+                <NavItem to="/templates" icon={LayoutTemplate} label="Templates" />
                 <NavItem to="/analytics" icon={ChartLine} label="Analytics" />
                 <NavItem to="/teams" icon={Users} label="Teams" />
               </SidebarMenu>

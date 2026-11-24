@@ -11,16 +11,18 @@ import (
 )
 
 type App struct {
-	ID               uuid.UUID  `json:"id"`
-	EnvironmentID    uuid.UUID  `json:"environmentId"`
-	Name             string     `json:"name"`
-	LatestRevision   int32      `json:"latestRevision"`
-	DeployedRevision *int32     `json:"deployedRevision"`
-	CreatedAt        time.Time  `json:"createdAt"`
-	UpdatedAt        time.Time  `json:"updatedAt"`
-	CreatedBy        *uuid.UUID `json:"createdBy"`
-	RestartedAt      *time.Time `json:"restartedAt"`
-	StoppedAt        *time.Time `json:"stoppedAt"`
+	ID                 uuid.UUID  `json:"id"`
+	EnvironmentID      uuid.UUID  `json:"environmentId"`
+	Name               string     `json:"name"`
+	LatestRevision     int32      `json:"latestRevision"`
+	DeployedRevision   *int32     `json:"deployedRevision"`
+	CreatedAt          time.Time  `json:"createdAt"`
+	UpdatedAt          time.Time  `json:"updatedAt"`
+	CreatedBy          *uuid.UUID `json:"createdBy"`
+	RestartedAt        *time.Time `json:"restartedAt"`
+	StoppedAt          *time.Time `json:"stoppedAt"`
+	TemplateInstanceID *uuid.UUID `json:"templateInstanceId"`
+	TemplateService    *string    `json:"templateService"`
 }
 
 type AppAutoDeploy struct {
@@ -519,6 +521,46 @@ type TeamMemberPermission struct {
 	UserID       uuid.UUID `json:"userId"`
 	Permission   string    `json:"permission"`
 	Environments []string  `json:"environments"`
+}
+
+type Template struct {
+	ID            uuid.UUID  `json:"id"`
+	Name          string     `json:"name"`
+	Description   string     `json:"description"`
+	Category      string     `json:"category"`
+	IconUrl       string     `json:"iconUrl"`
+	OwnerID       *uuid.UUID `json:"ownerId"`
+	Visibility    string     `json:"visibility"`
+	Draft         []byte     `json:"draft"`
+	LatestVersion int32      `json:"latestVersion"`
+	ArchivedAt    *time.Time `json:"archivedAt"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+}
+
+type TemplateGrant struct {
+	TemplateID  uuid.UUID `json:"templateId"`
+	SubjectKind string    `json:"subjectKind"`
+	SubjectID   uuid.UUID `json:"subjectId"`
+	Level       string    `json:"level"`
+}
+
+type TemplateInstance struct {
+	ID            uuid.UUID  `json:"id"`
+	TemplateID    uuid.UUID  `json:"templateId"`
+	Version       int32      `json:"version"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	CreatedBy     *uuid.UUID `json:"createdBy"`
+	CreatedAt     time.Time  `json:"createdAt"`
+}
+
+type TemplateVersion struct {
+	TemplateID  uuid.UUID  `json:"templateId"`
+	Version     int32      `json:"version"`
+	Doc         []byte     `json:"doc"`
+	Notes       string     `json:"notes"`
+	PublishedBy *uuid.UUID `json:"publishedBy"`
+	PublishedAt time.Time  `json:"publishedAt"`
 }
 
 type User struct {

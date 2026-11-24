@@ -923,3 +923,78 @@ export interface AnalyticsDay {
   total: number
   failed: number
 }
+
+// Templates are groups of apps people deploy together from the marketplace.
+export interface Template {
+  id: string
+  name: string
+  description: string
+  category: string
+  iconUrl: string
+  visibility: "everyone" | "restricted"
+  latestVersion: number // 0 until the first publish
+  archivedAt: string | null
+  ownerEmail: string
+  createdAt: string
+  updatedAt: string
+  canManage: boolean
+  services: string[] // The latest version's services, or the draft's before a publish
+  deploys: number
+  environments: number
+}
+
+// TemplateVariable is one variable of a service. A value can be text, references to other
+// services' variables (${{ service.NAME }}) and generated secrets (${{ secret(32) }}). Empty
+// and not optional is a required input.
+export interface TemplateVariable {
+  name: string
+  value: string
+  description?: string
+  optional?: boolean
+  secret?: boolean
+}
+
+export interface TemplateService {
+  key: string
+  name: string
+  source: "image" | "repo"
+  image?: string
+  tagInput?: boolean // People choose the image's tag when they deploy
+  repo?: { url: string; branch: string; dockerfile: string } // An empty branch is asked for at deploy
+  spec: AppSpec // Its image, variables and routes aren't used
+  variables: TemplateVariable[]
+  position: { x: number; y: number }
+}
+
+export interface TemplateDoc {
+  services: TemplateService[]
+}
+
+// TemplateProblem keeps a template from being published, on one service (by key) or on all.
+export interface TemplateProblem {
+  service?: string
+  message: string
+}
+
+export interface TemplateVersion {
+  version: number
+  notes: string
+  publishedAt: string
+  publishedBy: string
+}
+
+export interface TemplateDetail {
+  template: Template
+  published?: TemplateDoc
+  draft?: TemplateDoc // Managers only
+  problems?: TemplateProblem[]
+  versions: TemplateVersion[]
+}
+
+export interface TemplateGrant {
+  kind: "team" | "user"
+  id: string
+  name: string
+  email?: string
+  level: "use" | "manage"
+}
