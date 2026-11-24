@@ -640,6 +640,41 @@ func TestChangingGatewayNamespaceRerendersEnvironments(t *testing.T) {
 	}
 }
 
+func TestChangingGatewayClassRebuildsTheGateway(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	agent := e.newAgentKeys()
+	agent.enroll(e.client(), c.Token)
+	if err := agent.connect(); err != nil {
+		t.Fatal(err)
+	}
+
+	admin.must(204, "PATCH", "/clusters/"+c.ID.String(), updateClusterRequest{GatewayNamespace: "gw-system", GatewayClass: "cilium"})
+	nudge := agent.mustRead().GetRevisionAvailable()
+	if nudge == nil || nudge.Scope != render.ClusterScope {
+		t.Fatalf("no new cluster bundle: %v", nudge)
+	}
+	// The Environment's bundle is rebuilt too, as for any cluster update.
+	if env := agent.mustRead().GetRevisionAvailable(); env == nil || env.Scope != c.Env.ID.String() {
+		t.Fatalf("no new environment bundle: %v", env)
+	}
+	payload, _ := agent.fetch(nudge.Scope, nudge.Revision)
+	if !strings.Contains(string(joined(payload)), `"gatewayClassName":"cilium"`) {
+		t.Fatal("the Gateway still names the old class")
+	}
+	var out struct {
+		Clusters []clusterView `json:"clusters"`
+	}
+	admin.must(200, "GET", "/clusters", nil).json(t, &out)
+	if len(out.Clusters) != 1 || out.Clusters[0].GatewayClass != "cilium" {
+		t.Fatalf("not saved: %+v", out.Clusters)
+	}
+	if r := admin.do("PATCH", "/clusters/"+c.ID.String(), updateClusterRequest{GatewayNamespace: "gw-system", GatewayClass: "Not Valid"}); r.Status != 400 {
+		t.Fatalf("invalid class: %d", r.Status)
+	}
+}
+
 func TestIngressRulesGoLiveOnDeployAndDrawLinks(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()

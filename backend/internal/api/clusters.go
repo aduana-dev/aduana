@@ -237,12 +237,14 @@ func (s *Server) deleteCluster(w http.ResponseWriter, r *http.Request) {
 
 type updateClusterRequest struct {
 	GatewayNamespace string     `json:"gatewayNamespace"`
+	GatewayClass     string     `json:"gatewayClass,omitempty"`   // Omitted keeps it
 	Role             string     `json:"role,omitempty"`           // apps or builds
 	BuildClusterID   *uuid.UUID `json:"buildClusterId,omitempty"` // Omitted keeps it; the zero UUID builds locally
 }
 
 // updateCluster changes where traffic from the Gateway is allowed to come from. Every
-// Environment's NetworkPolicies depend on this, so each one gets a new bundle.
+// Environment's NetworkPolicies depend on this, so each one gets a new bundle. A new
+// gateway class changes the cluster's Gateway, so the cluster bundle is rebuilt too.
 func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
 	id, err := pathUUID(r, "clusterID")
 	if err != nil {
@@ -258,6 +260,10 @@ func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, badRequest("enter a valid gateway namespace"))
 		return
 	}
+	if req.GatewayClass != "" && render.ValidName(req.GatewayClass, 63) != nil {
+		s.fail(w, r, badRequest("enter the gateway class name from your cluster"))
+		return
+	}
 	ctx := r.Context()
 	ev := audit.Event{Action: "cluster.update", TargetType: "cluster", TargetID: id.String()}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
@@ -265,9 +271,20 @@ func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		ev.Changes = map[string]any{"gatewayNamespace": map[string]string{"before": c.GatewayNamespace, "after": req.GatewayNamespace}}
+		changes := map[string]any{"gatewayNamespace": map[string]string{"before": c.GatewayNamespace, "after": req.GatewayNamespace}}
+		ev.Changes = changes
 		if err := q.SetClusterGatewayNamespace(ctx, store.SetClusterGatewayNamespaceParams{ID: id, GatewayNamespace: req.GatewayNamespace}); err != nil {
 			return err
+		}
+		if req.GatewayClass != "" && req.GatewayClass != c.GatewayClass {
+			changes["gatewayClass"] = map[string]string{"before": c.GatewayClass, "after": req.GatewayClass}
+			if err := q.SetClusterGatewayClass(ctx, store.SetClusterGatewayClassParams{ID: id, GatewayClass: req.GatewayClass}); err != nil {
+				return err
+			}
+			c.GatewayClass = req.GatewayClass
+			if err := s.buildClusterBundle(ctx, q, c); err != nil {
+				return err
+			}
 		}
 		role := req.Role
 		if role == "" {

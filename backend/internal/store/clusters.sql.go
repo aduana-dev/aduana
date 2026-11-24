@@ -438,6 +438,20 @@ func (q *Queries) SetAgentKeys(ctx context.Context, arg SetAgentKeysParams) erro
 	return err
 }
 
+const setClusterGatewayClass = `-- name: SetClusterGatewayClass :exec
+UPDATE clusters SET gateway_class = $2, updated_at = now() WHERE id = $1
+`
+
+type SetClusterGatewayClassParams struct {
+	ID           uuid.UUID `json:"id"`
+	GatewayClass string    `json:"gatewayClass"`
+}
+
+func (q *Queries) SetClusterGatewayClass(ctx context.Context, arg SetClusterGatewayClassParams) error {
+	_, err := q.db.Exec(ctx, setClusterGatewayClass, arg.ID, arg.GatewayClass)
+	return err
+}
+
 const setClusterGatewayNamespace = `-- name: SetClusterGatewayNamespace :exec
 UPDATE clusters SET gateway_namespace = $2, updated_at = now() WHERE id = $1
 `

@@ -52,6 +52,9 @@ UPDATE clusters SET agent_version = $2, kubernetes_version = $3, has_gateway_api
 -- name: TouchCluster :exec
 UPDATE clusters SET last_seen_at = now() WHERE id = $1;
 
+-- name: SetClusterGatewayClass :exec
+UPDATE clusters SET gateway_class = $2, updated_at = now() WHERE id = $1;
+
 -- name: SetClusterGatewayNamespace :exec
 UPDATE clusters SET gateway_namespace = $2, updated_at = now() WHERE id = $1;
 

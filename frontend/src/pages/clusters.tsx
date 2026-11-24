@@ -156,9 +156,9 @@ function Domains({ cluster, manage }: { cluster: Cluster; manage: boolean }) {
 
 function GatewaySetting({ cluster, manage }: { cluster: Cluster; manage: boolean }) {
   const queryClient = useQueryClient()
-  const [value, setValue] = useState(cluster.gatewayNamespace)
+  const [form, setForm] = useState({ gatewayClass: cluster.gatewayClass, gatewayNamespace: cluster.gatewayNamespace })
   const save = useMutation({
-    mutationFn: () => api.patch(`/clusters/${cluster.id}`, { gatewayNamespace: value }),
+    mutationFn: () => api.patch(`/clusters/${cluster.id}`, form),
     onSuccess: () => {
       toast.success("Saved. Public URLs on this cluster are being updated.")
       return queryClient.invalidateQueries({ queryKey: ["clusters"] })
@@ -169,14 +169,20 @@ function GatewaySetting({ cluster, manage }: { cluster: Cluster; manage: boolean
     e.preventDefault()
     save.mutate()
   }
+  const unchanged = form.gatewayClass === cluster.gatewayClass && form.gatewayNamespace === cluster.gatewayNamespace
   return (
-    <form onSubmit={submit} className="grid max-w-sm gap-2">
-      <Label htmlFor={`gw-${cluster.id}`}>Gateway proxy namespace</Label>
-      <div className="flex gap-2">
-        <Input id={`gw-${cluster.id}`} required disabled={!manage} value={value} onChange={(e) => setValue(e.target.value)} />
-        {manage && <Button type="submit" variant="outline" disabled={save.isPending || value === cluster.gatewayNamespace}>Save</Button>}
+    <form onSubmit={submit} className="grid max-w-sm gap-3">
+      <div className="grid gap-2">
+        <Label htmlFor={`gwc-${cluster.id}`}>Gateway class</Label>
+        <Input id={`gwc-${cluster.id}`} required disabled={!manage} value={form.gatewayClass} onChange={(e) => setForm({ ...form, gatewayClass: e.target.value })} />
+        <p className="text-muted-foreground text-xs">The GatewayClass that serves this cluster's Gateway. Changing it moves all public traffic to the new class.</p>
       </div>
-      <p className="text-muted-foreground text-xs">Only traffic from this namespace can reach apps with a Public URL.</p>
+      <div className="grid gap-2">
+        <Label htmlFor={`gw-${cluster.id}`}>Gateway proxy namespace</Label>
+        <Input id={`gw-${cluster.id}`} required disabled={!manage} value={form.gatewayNamespace} onChange={(e) => setForm({ ...form, gatewayNamespace: e.target.value })} />
+        <p className="text-muted-foreground text-xs">Only traffic from this namespace can reach apps with a Public URL.</p>
+      </div>
+      {manage && <div><Button type="submit" variant="outline" disabled={save.isPending || unchanged}>Save</Button></div>}
     </form>
   )
 }
