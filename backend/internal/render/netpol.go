@@ -545,6 +545,18 @@ func (b *builder) networkPolicies(e Environment, a App, labels, selector map[str
 		"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta(a.Name+"-egress", e.Namespace, labels),
 		"spec": obj{"podSelector": obj{"matchLabels": selector}, "policyTypes": []string{"Egress"}, "egress": append([]obj{dns}, rules...)},
 	})
+	if a.Spec.Deploy.IsStateful() {
+		// The instances of a stateful app usually form a cluster, so they reach each
+		// other on any port.
+		peers := []obj{{"podSelector": obj{"matchLabels": selector}}}
+		b.add(obj{
+			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta(a.Name+"-peers", e.Namespace, labels),
+			"spec": obj{
+				"podSelector": obj{"matchLabels": selector}, "policyTypes": []string{"Ingress", "Egress"},
+				"ingress": []obj{{"from": peers}}, "egress": []obj{{"to": peers}},
+			},
+		})
+	}
 }
 
 // --- Links between apps ---

@@ -432,7 +432,7 @@ rules:
     resources: [pods]
     verbs: [get, list]
   - apiGroups: [apps]
-    resources: [deployments]
+    resources: [deployments, statefulsets]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [apps]
     resources: [replicasets]

@@ -42,6 +42,7 @@ var Kinds = []Kind{
 	{gvk("autoscaling", "v2", "HorizontalPodAutoscaler"), "horizontalpodautoscalers", true},
 	{gvk("policy", "v1", "PodDisruptionBudget"), "poddisruptionbudgets", true},
 	{gvk("apps", "v1", "Deployment"), "deployments", true},
+	{gvk("apps", "v1", "StatefulSet"), "statefulsets", true},
 	{gvk("", "v1", "Service"), "services", true},
 	{gvk("", "v1", "Secret"), "secrets", true},
 	{gvk("", "v1", "ConfigMap"), "configmaps", true},
@@ -214,7 +215,7 @@ func checkRules(ctx context.Context, c Cluster, scope string, all []planned, o p
 }
 
 func pinImages(obj *unstructured.Unstructured, resolved map[string]string) error {
-	if obj.GetKind() != "Deployment" {
+	if k := obj.GetKind(); k != "Deployment" && k != "StatefulSet" {
 		return nil
 	}
 	containers, found, err := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "containers")

@@ -31,12 +31,12 @@ func (i Instances) validate() error {
 }
 
 // autoscaler is the HorizontalPodAutoscaler spec, or nil without automatic scaling.
-func (i Instances) autoscaler(name string) obj {
+func (i Instances) autoscaler(kind, name string) obj {
 	if !i.Autoscale {
 		return nil
 	}
 	return obj{
-		"scaleTargetRef": obj{"apiVersion": "apps/v1", "kind": "Deployment", "name": name},
+		"scaleTargetRef": obj{"apiVersion": "apps/v1", "kind": kind, "name": name},
 		"minReplicas":    i.Min, "maxReplicas": i.Max,
 		"metrics":  i.metrics(),
 		"behavior": obj{"scaleDown": obj{"stabilizationWindowSeconds": i.ScaleDownDelaySeconds}},

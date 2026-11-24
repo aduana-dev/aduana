@@ -43,9 +43,10 @@ type usage struct{ cpuMilli, memBytes int64 }
 
 // Watcher batches changes, so that a rollout sends a few updates rather than one per pod.
 type Watcher struct {
-	deployments cache.Indexer
-	replicaSets cache.Indexer
-	pods        cache.Indexer
+	deployments  cache.Indexer
+	statefulSets cache.Indexer // Nil while the agent may not read StatefulSets
+	replicaSets  cache.Indexer
+	pods         cache.Indexer
 
 	mu    sync.Mutex
 	sent  map[string]*agentv1.WorkloadStatus
@@ -61,6 +62,14 @@ func Run(ctx context.Context, cs kubernetes.Interface, w *Watcher, send func([]*
 	replicaSets := factory.Apps().V1().ReplicaSets().Informer()
 	pods := factory.Core().V1().Pods().Informer()
 	w.deployments, w.replicaSets, w.pods = deployments.GetIndexer(), replicaSets.GetIndexer(), pods.GetIndexer()
+	// A cluster installed before stateful apps existed doesn't let the agent read
+	// StatefulSets until its install manifest is applied again. An informer it can't list
+	// would never sync, and hold up every other status with it.
+	if _, err := cs.AppsV1().StatefulSets("").List(ctx, metav1.ListOptions{LabelSelector: labelManaged + "=true", Limit: 1}); err == nil {
+		w.statefulSets = factory.Apps().V1().StatefulSets().Informer().GetIndexer()
+	} else {
+		slog.Warn("stateful apps report no status; apply the agent's install manifest again", "err", err)
+	}
 	factory.Start(ctx.Done())
 	factory.WaitForCacheSync(ctx.Done())
 	go w.pollMetrics(ctx, cs)
@@ -163,18 +172,23 @@ func (w *Watcher) changes() []*agentv1.WorkloadStatus {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	var out []*agentv1.WorkloadStatus
+	// An app switching between stateless and stateful briefly has both a Deployment and a
+	// StatefulSet. The newer one is what it runs from now on.
+	latest := map[string]controller{}
 	for _, item := range w.deployments.List() {
 		d := item.(*appsv1.Deployment)
-		id := d.Labels[labelAppID]
-		if id == "" {
-			continue
+		w.keepNewest(latest, fromDeployment(d, w.currentHash(d)))
+	}
+	if w.statefulSets != nil {
+		for _, item := range w.statefulSets.List() {
+			w.keepNewest(latest, fromStatefulSet(item.(*appsv1.StatefulSet)))
 		}
-		key := workloadKey(id, d.Labels[labelSlot])
+	}
+	var out []*agentv1.WorkloadStatus
+	for key, c := range latest {
 		pods := byWorkload[key]
-		hash := w.currentHash(d)
-		s := Summarize(d, pods, hash)
-		s.Instances = Instances(pods, hash)
+		s := summarize(c, pods)
+		s.Instances = instances(pods, c.hashLabel, c.hash)
 		if w.usage != nil {
 			addUsage(s, pods, w.usage)
 		}
@@ -182,7 +196,65 @@ func (w *Watcher) changes() []*agentv1.WorkloadStatus {
 			out = append(out, s)
 		}
 	}
+	slices.SortFunc(out, func(a, b *agentv1.WorkloadStatus) int {
+		return strings.Compare(workloadKey(a.AppId, a.Slot), workloadKey(b.AppId, b.Slot))
+	})
 	return out
+}
+
+func (w *Watcher) keepNewest(latest map[string]controller, c controller) {
+	id := c.labels[labelAppID]
+	if id == "" {
+		return
+	}
+	key := workloadKey(id, c.labels[labelSlot])
+	if prev, ok := latest[key]; ok && !prev.created.Before(&c.created) {
+		return
+	}
+	latest[key] = c
+}
+
+// controller is what a status needs from a Deployment or a StatefulSet.
+type controller struct {
+	labels   map[string]string
+	created  metav1.Time
+	desired  int32
+	observed bool // The controller has seen the latest spec
+	ready    int32
+	updated  int32
+	settled  bool   // Nothing left of an older revision
+	failure  string // Why the controller can't create pods, if it says so
+	// hashLabel is the pod label naming the template a pod was made from; hash is the
+	// current template's value of it, or empty while unknown.
+	hashLabel, hash string
+}
+
+func fromDeployment(d *appsv1.Deployment, hash string) controller {
+	c := controller{labels: d.Labels, created: d.CreationTimestamp, desired: 1, observed: d.Generation == d.Status.ObservedGeneration,
+		ready: d.Status.ReadyReplicas, updated: d.Status.UpdatedReplicas, settled: d.Status.UnavailableReplicas == 0,
+		hashLabel: appsv1.DefaultDeploymentUniqueLabelKey, hash: hash}
+	if d.Spec.Replicas != nil {
+		c.desired = *d.Spec.Replicas
+	}
+	for _, cond := range d.Status.Conditions {
+		if cond.Type == appsv1.DeploymentReplicaFailure && cond.Status == corev1.ConditionTrue {
+			c.failure = cond.Message
+		}
+	}
+	return c
+}
+
+// fromStatefulSet reads a StatefulSet. Its pods carry the revision they were made from,
+// and its status names the newest one.
+func fromStatefulSet(s *appsv1.StatefulSet) controller {
+	c := controller{labels: s.Labels, created: s.CreationTimestamp, desired: 1, observed: s.Generation == s.Status.ObservedGeneration,
+		ready: s.Status.ReadyReplicas, updated: s.Status.UpdatedReplicas,
+		settled:   s.Status.UpdateRevision == "" || s.Status.CurrentRevision == s.Status.UpdateRevision,
+		hashLabel: appsv1.ControllerRevisionHashLabelKey, hash: s.Status.UpdateRevision}
+	if s.Spec.Replicas != nil {
+		c.desired = *s.Spec.Replicas
+	}
+	return c
 }
 
 // workloadKey identifies one Deployment of an app: the app, and its slot if it has one.
@@ -209,13 +281,17 @@ func (w *Watcher) currentHash(d *appsv1.Deployment) string {
 	return ""
 }
 
-// Instances describes each pod, sorted by name so that unchanged pods don't look like a
-// change. With no hash, no pod is marked outdated.
+// Instances describes each pod of a Deployment, sorted by name so that unchanged pods
+// don't look like a change. With no hash, no pod is marked outdated.
 func Instances(pods []*corev1.Pod, hash string) []*agentv1.Instance {
+	return instances(pods, appsv1.DefaultDeploymentUniqueLabelKey, hash)
+}
+
+func instances(pods []*corev1.Pod, hashLabel, hash string) []*agentv1.Instance {
 	out := make([]*agentv1.Instance, 0, len(pods))
 	for _, p := range pods {
 		in := &agentv1.Instance{Name: p.Name, State: "starting",
-			Outdated: hash != "" && p.Labels[appsv1.DefaultDeploymentUniqueLabelKey] != hash}
+			Outdated: hash != "" && p.Labels[hashLabel] != hash}
 		for _, c := range p.Status.ContainerStatuses {
 			in.Restarts += c.RestartCount
 			if c.State.Waiting != nil && degraded[c.State.Waiting.Reason] {
@@ -297,21 +373,26 @@ var degraded = map[string]bool{
 // are on their way out, and their errors would hide whether the new ones work. hash is the
 // current pod-template-hash; with none, every pod counts.
 func Summarize(d *appsv1.Deployment, pods []*corev1.Pod, hash string) *agentv1.WorkloadStatus {
+	return summarize(fromDeployment(d, hash), pods)
+}
+
+// SummarizeStatefulSet is Summarize for a stateful app.
+func SummarizeStatefulSet(st *appsv1.StatefulSet, pods []*corev1.Pod) *agentv1.WorkloadStatus {
+	return summarize(fromStatefulSet(st), pods)
+}
+
+func summarize(c controller, pods []*corev1.Pod) *agentv1.WorkloadStatus {
 	s := &agentv1.WorkloadStatus{
-		AppId: d.Labels[labelAppID], Slot: d.Labels[labelSlot], Revision: revisionOf(d), Ready: d.Status.ReadyReplicas, Updated: d.Status.UpdatedReplicas, Desired: 1,
+		AppId: c.labels[labelAppID], Slot: c.labels[labelSlot], Revision: revisionOf(c.labels), Ready: c.ready, Updated: c.updated, Desired: c.desired,
 	}
-	if d.Spec.Replicas != nil {
-		s.Desired = *d.Spec.Replicas
+	if c.failure != "" {
+		s.Reason, s.Message = "FailedCreate", c.failure
 	}
-	for _, c := range d.Status.Conditions {
-		if c.Type == appsv1.DeploymentReplicaFailure && c.Status == corev1.ConditionTrue {
-			s.Reason, s.Message = "FailedCreate", c.Message
-		}
-	}
-	// Until the controller sees a new spec, its current ReplicaSet is still the old one.
-	observed := d.Generation == d.Status.ObservedGeneration
+	// Until the controller sees a new spec, its current template is still the old one.
+	observed := c.observed
+	hash := c.hash
 	for _, p := range pods {
-		current := observed && p.DeletionTimestamp == nil && (hash == "" || p.Labels[appsv1.DefaultDeploymentUniqueLabelKey] == hash)
+		current := observed && p.DeletionTimestamp == nil && (hash == "" || p.Labels[c.hashLabel] == hash)
 		for _, c := range p.Status.ContainerStatuses {
 			s.Restarts += c.RestartCount
 		}
@@ -333,7 +414,7 @@ func Summarize(d *appsv1.Deployment, pods []*corev1.Pod, hash string) *agentv1.W
 		}
 	}
 	switch {
-	case observed && s.Ready >= s.Desired && s.Updated >= s.Desired && d.Status.UnavailableReplicas == 0:
+	case observed && s.Ready >= s.Desired && s.Updated >= s.Desired && c.settled:
 		s.Phase, s.Reason, s.Message = "healthy", "", ""
 	case degraded[s.Reason]:
 		s.Phase = "degraded"
@@ -343,8 +424,8 @@ func Summarize(d *appsv1.Deployment, pods []*corev1.Pod, hash string) *agentv1.W
 	return s
 }
 
-func revisionOf(d *appsv1.Deployment) int32 {
-	n, err := strconv.ParseInt(d.Labels[labelRevision], 10, 32)
+func revisionOf(labels map[string]string) int32 {
+	n, err := strconv.ParseInt(labels[labelRevision], 10, 32)
 	if err != nil {
 		return 0
 	}

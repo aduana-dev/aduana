@@ -351,3 +351,96 @@ func TestStoppedAppRunsNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestStatefulNormalizesToOrderedRolling(t *testing.T) {
+	s := AppSpec{Image: "nginx:1", Port: 8080, Deploy: DeploySpec{Workload: WorkloadStateful, Strategy: StrategyBlueGreen,
+		Rolling: RollingSpec{MaxSurge: "1"}, BlueGreen: BlueGreenSpec{AutoPromote: true}}}
+	s.Normalize()
+	if d := s.Deploy; d.Strategy != StrategyRolling || d.Rolling != (RollingSpec{}) || d.BlueGreen != (BlueGreenSpec{}) {
+		t.Fatalf("stateful: %+v", d)
+	}
+	if err := s.Validate(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Deploy.Summary(); got != "Stateful · rolling, one instance at a time" {
+		t.Fatalf("summary: %q", got)
+	}
+
+	// Stateless is kept empty, so specs saved before the setting existed don't change.
+	s = AppSpec{Image: "nginx:1", Deploy: DeploySpec{Workload: WorkloadStateless}}
+	s.Normalize()
+	if s.Deploy.Workload != "" {
+		t.Fatalf("stateless: %q", s.Deploy.Workload)
+	}
+}
+
+func TestStatefulValidation(t *testing.T) {
+	for _, c := range []struct {
+		deploy DeploySpec
+		want   string
+	}{
+		{DeploySpec{Workload: WorkloadStateful, Strategy: StrategyRecreate}, "choose Rolling"},
+		{DeploySpec{Workload: WorkloadStateful, Strategy: StrategyBlueGreen}, "choose Rolling"},
+		{DeploySpec{Workload: "daemon", Strategy: StrategyRolling}, "isn't a workload type"},
+	} {
+		// Not normalized: what an unchecked client could send.
+		if err := c.deploy.validate(&AppSpec{Port: 8080}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%+v: got %v, want %q", c.deploy, err, c.want)
+		}
+	}
+}
+
+func TestStatefulRendersAStatefulSet(t *testing.T) {
+	a := app(func(a *App) {
+		a.Spec.Deploy = DeploySpec{Workload: WorkloadStateful}
+		a.Spec.Instances = Instances{Min: 2, Max: 4, Autoscale: true, TargetCPU: 70}
+		a.Spec.Normalize()
+	})
+	if err := a.Spec.Validate(nil); err != nil {
+		t.Fatal(err)
+	}
+	p, err := EnvironmentBundle(env, []App{a}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := decodeAll(t, p.Manifests)
+	if _, ok := objs["Deployment/checkout"]; ok {
+		t.Fatal("a stateful app still renders a Deployment")
+	}
+	sts, ok := objs["StatefulSet/checkout"]
+	if !ok {
+		t.Fatal("no StatefulSet")
+	}
+	spec := sts["spec"].(map[string]any)
+	if spec["serviceName"] != "checkout-headless" || spec["podManagementPolicy"] != "OrderedReady" {
+		t.Fatalf("statefulset: %s", mustJSON(t, spec))
+	}
+	if got := mustJSON(t, spec["updateStrategy"]); got != `{"type":"RollingUpdate"}` {
+		t.Fatalf("update strategy: %s", got)
+	}
+	if _, ok := spec["strategy"]; ok {
+		t.Fatal("a StatefulSet has no Deployment strategy")
+	}
+	svc := objs["Service/checkout-headless"]["spec"].(map[string]any)
+	if svc["clusterIP"] != "None" || svc["publishNotReadyAddresses"] != true {
+		t.Fatalf("headless service: %s", mustJSON(t, svc))
+	}
+	if _, ok := objs["Service/checkout"]; !ok {
+		t.Fatal("the app's own Service is gone")
+	}
+	if got := mustJSON(t, objs["HorizontalPodAutoscaler/checkout"]["spec"].(map[string]any)["scaleTargetRef"]); got != `{"apiVersion":"apps/v1","kind":"StatefulSet","name":"checkout"}` {
+		t.Fatalf("autoscaler target: %s", got)
+	}
+	if _, ok := objs["NetworkPolicy/checkout-peers"]; !ok {
+		t.Fatal("instances can't reach each other")
+	}
+
+	// Stateless apps render none of it.
+	p, _ = EnvironmentBundle(env, []App{app()}, "c1", 1)
+	objs = decodeAll(t, p.Manifests)
+	for _, k := range []string{"StatefulSet/checkout", "Service/checkout-headless", "NetworkPolicy/checkout-peers"} {
+		if _, ok := objs[k]; ok {
+			t.Errorf("stateless app renders %s", k)
+		}
+	}
+}

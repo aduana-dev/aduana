@@ -1779,6 +1779,8 @@ function scaleKey(i: AppSpec["instances"]) {
 
 // deployKey fills in the strategy's defaults and leaves out the parts of other strategies.
 function deployKey(d: AppSpec["deploy"]) {
+  // A stateful app always updates rolling, one at a time: nothing else of it applies.
+  if (d?.workload === "stateful") return ["stateful"]
   const strategy = d?.strategy || "rolling"
   if (strategy === "rolling") return [strategy, d?.rolling?.maxSurge?.trim() || defaultSurge, d?.rolling?.maxUnavailable?.trim() || defaultUnavailable]
   if (strategy !== "blueGreen") return [strategy]
@@ -1811,7 +1813,7 @@ function specProblem(s: AppSpec): string | null {
   if (autoscale && max === min) return "set a maximum above the minimum, or turn automatic scaling off"
   if (autoscale && !s.instances.targetCpu && !s.instances.targetMemory) return "choose CPU, memory, or both to scale by"
   const d = s.deploy
-  if (!d?.strategy || d.strategy === "rolling") {
+  if (d?.workload !== "stateful" && (!d?.strategy || d.strategy === "rolling")) {
     const amount = /^(\d{1,3}%|\d{1,4})$/
     const surge = d?.rolling?.maxSurge?.trim() || defaultSurge, unavailable = d?.rolling?.maxUnavailable?.trim() || defaultUnavailable
     if (!amount.test(surge) || !amount.test(unavailable)) return "enter a number of instances or a share such as 25% for the rolling update"
@@ -1994,7 +1996,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
                 routes={<RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} />}
                 internal={<InternalEndpoint env={env} app={app} />}
                 availability={<AvailabilitySettings spec={spec} setSpec={setSpec} canWrite={canWrite} status={app.status} deployed={app.deployedRevision !== null} />}
-                deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite={canWrite} base={base} />}
+                deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite={canWrite} base={base} savedWorkload={app.spec.deploy?.workload} />}
                 repoSettings={app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}|${app.source.waitForCi}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
                 autoDeploy={!app.fromRepo && <AutoDeploySettings key={app.id} base={base} status={app.autoDeploy} canWrite={canWrite} canDeploy={can(me, "app:deploy", projectId, env?.name)} onSaved={onChanged} />}
                 danger={can(me, "app:delete", projectId, env?.name) && (

@@ -95,6 +95,10 @@ func (c *Client) List(ctx context.Context, k apply.Kind, labelSelector string) (
 	if apierrors.IsNotFound(err) {
 		return nil, nil // The kind isn't installed on this cluster, so there's nothing to prune.
 	}
+	if apierrors.IsForbidden(err) && k.Resource == "statefulsets" {
+		// The agent's role predates stateful apps, so it can't have created any.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

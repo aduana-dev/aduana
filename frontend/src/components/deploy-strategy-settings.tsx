@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import {
-  api, type AppSpec, type DeploySpec, type DeployStrategy, type PreviewMode,
+  api, type AppSpec, type DeploySpec, type DeployStrategy, type PreviewMode, type WorkloadType,
   defaultBlueGreenDelay, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, defaultSurge, defaultUnavailable,
   previewHost, routeURL,
 } from "@/lib/api"
@@ -19,7 +19,13 @@ interface Props {
   setSpec: (s: AppSpec) => void
   canWrite: boolean
   base: string // The app's API path
+  savedWorkload?: WorkloadType // What the app runs as now, to warn when that changes
 }
+
+const workloads: { value: WorkloadType; title: string; description: string }[] = [
+  { value: "stateless", title: "Stateless", description: "Instances are interchangeable and get new names on each deploy. Suits web apps and APIs that keep their data in a database or another service." },
+  { value: "stateful", title: "Stateful", description: "Each instance keeps a stable name and address (app-0, app-1…) across restarts and deploys, and starts and updates in order. Suits databases, queues and clustered apps." },
+]
 
 const strategies: { value: DeployStrategy; title: string; description: string }[] = [
   { value: "rolling", title: "Rolling update", description: "Replaces instances a few at a time, so the app keeps serving. Old and new run side by side for a moment." },
@@ -29,12 +35,19 @@ const strategies: { value: DeployStrategy; title: string; description: string }[
 
 // DeployStrategySettings is the Deployment section of Settings: how a new revision
 // replaces the running one.
-export function DeployStrategySettings({ spec, setSpec, canWrite, base }: Props) {
+export function DeployStrategySettings({ spec, setSpec, canWrite, base, savedWorkload }: Props) {
   const d = spec.deploy ?? {}
-  const strategy = d.strategy ?? "rolling"
+  const workload = d.workload ?? "stateless"
+  const stateful = workload === "stateful"
+  const strategy = stateful ? "rolling" : d.strategy ?? "rolling"
   const set = (next: DeploySpec) => setSpec({ ...spec, deploy: next })
+  const pickWorkload = (value: WorkloadType) => {
+    if (value === workload) return
+    if (value === "stateful") set({ workload: value, strategy: "rolling" })
+    else set({ workload: value, strategy: "rolling", rolling: { maxSurge: defaultSurge, maxUnavailable: defaultUnavailable } })
+  }
   const pick = (value: DeployStrategy) => {
-    if (value === strategy) return
+    if (value === strategy || stateful) return
     if (value === "rolling") set({ strategy: value, rolling: { maxSurge: defaultSurge, maxUnavailable: defaultUnavailable } })
     else if (value === "recreate") set({ strategy: value })
     else set({ strategy: value, blueGreen: { scaleDownDelaySeconds: defaultBlueGreenDelay, preview: { mode: "none" } } })
@@ -42,10 +55,27 @@ export function DeployStrategySettings({ spec, setSpec, canWrite, base }: Props)
 
   return (
     <fieldset disabled={!canWrite} className="@container grid gap-8">
+      <Group title="Workload type" description="Whether instances are interchangeable or each keeps its own identity. It applies from the next deploy.">
+        <RadioCards label="Workload type" value={workload} onChange={pickWorkload}
+          options={workloads.map((w) => ({ ...w, badge: w.value === "stateless" ? "Default" : undefined }))} />
+        {workload !== (savedWorkload ?? "stateless") && (
+          <p className="text-muted-foreground flex gap-2 text-xs leading-relaxed">
+            <Info className="mt-px size-3.5 shrink-0" />
+            Changing the type replaces the running instances on the next deploy. Stateful apps need the cluster agent installed from a recent install manifest.
+          </p>
+        )}
+      </Group>
       <Group title="Strategy" description="How a deploy replaces what's running. It applies from the next deploy.">
         <RadioCards label="Deployment strategy" value={strategy} onChange={pick}
-          options={strategies.map((s) => ({ ...s, badge: s.value === "rolling" ? "Default" : undefined }))} />
-        {strategy === "rolling" && <RollingFields d={d} set={set} />}
+          options={strategies.map((s) => stateful && s.value !== "rolling"
+            ? { ...s, description: "Not available for stateful apps.", disabled: true }
+            : { ...s, badge: s.value === "rolling" ? "Default" : undefined })} />
+        {strategy === "rolling" && (stateful ? (
+          <p className="text-muted-foreground flex gap-2 text-xs leading-relaxed">
+            <Info className="mt-px size-3.5 shrink-0" />
+            Instances update one at a time, from the highest number down, each waiting for the one before to be ready.
+          </p>
+        ) : <RollingFields d={d} set={set} />)}
         {strategy === "recreate" && (
           <Alert>
             <TriangleAlert />

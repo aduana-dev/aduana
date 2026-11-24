@@ -2,6 +2,7 @@ package status
 
 import (
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -143,5 +144,64 @@ func TestSummarizeIgnoresOutdatedPods(t *testing.T) {
 	d.Generation = 3
 	if s := Summarize(d, pods, "new"); s.Reason != "" {
 		t.Errorf("unobserved spec reported reason %s", s.Reason)
+	}
+}
+
+func TestStatefulSetStatus(t *testing.T) {
+	two := int32(2)
+	st := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Generation: 3, Labels: map[string]string{labelAppID: "app-1"}},
+		Spec:       appsv1.StatefulSetSpec{Replicas: &two},
+		Status: appsv1.StatefulSetStatus{ObservedGeneration: 3, ReadyReplicas: 2, UpdatedReplicas: 1,
+			CurrentRevision: "db-old", UpdateRevision: "db-new"},
+	}
+	revision := func(rev string) func(*corev1.Pod) {
+		return func(p *corev1.Pod) { p.Labels = map[string]string{appsv1.ControllerRevisionHashLabelKey: rev} }
+	}
+	pods := []*corev1.Pod{pod("db-0", "", true, revision("db-old")), pod("db-1", "", true, revision("db-new"))}
+
+	if s := SummarizeStatefulSet(st, pods); s.Phase != "progressing" || s.AppId != "app-1" || s.Desired != 2 {
+		t.Fatalf("mid-update: %+v", s)
+	}
+	got := instances(pods, appsv1.ControllerRevisionHashLabelKey, st.Status.UpdateRevision)
+	if !got[0].Outdated || got[1].Outdated {
+		t.Fatalf("outdated: db-0=%v db-1=%v", got[0].Outdated, got[1].Outdated)
+	}
+
+	st.Status.UpdatedReplicas, st.Status.CurrentRevision = 2, "db-new"
+	revision("db-new")(pods[0])
+	if s := SummarizeStatefulSet(st, pods); s.Phase != "healthy" {
+		t.Fatalf("updated: %+v", s)
+	}
+
+	revision("db-new")(pods[1])
+	pods[1].Status.ContainerStatuses = []corev1.ContainerStatus{{
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}}}
+	st.Status.ReadyReplicas = 1
+	if s := SummarizeStatefulSet(st, pods); s.Phase != "degraded" || s.Reason != "CrashLoopBackOff" {
+		t.Fatalf("crashing: %+v", s)
+	}
+}
+
+func TestSwitchingKindsReportsTheNewer(t *testing.T) {
+	one := int32(1)
+	labels := map[string]string{labelAppID: "app-1"}
+	old := metav1.NewTime(metav1.Now().Add(-time.Hour))
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "ns", Labels: labels, CreationTimestamp: old},
+		Spec: appsv1.DeploymentSpec{Replicas: &one}}
+	st := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "ns", Labels: labels, CreationTimestamp: metav1.Now()},
+		Spec: appsv1.StatefulSetSpec{Replicas: &one}, Status: appsv1.StatefulSetStatus{ReadyReplicas: 1, UpdatedReplicas: 1}}
+	index := func(o any) cache.Indexer {
+		i := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+		if o != nil {
+			_ = i.Add(o)
+		}
+		return i
+	}
+	w := NewWatcher()
+	w.deployments, w.statefulSets, w.replicaSets, w.pods = index(d), index(st), index(nil), index(nil)
+	got := w.changes()
+	if len(got) != 1 || got[0].Phase != "healthy" {
+		t.Fatalf("got %+v", got)
 	}
 }

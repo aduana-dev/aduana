@@ -300,7 +300,7 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 
 	// The autoscaler follows the workload that serves. A stopped app has none, since it
 	// would start instances again.
-	if hpa := s.Instances.autoscaler(workloadName(a.Name, a.ServeSlot)); hpa != nil && !a.Stopped {
+	if hpa := s.Instances.autoscaler(workloadKind(s), workloadName(a.Name, a.ServeSlot)); hpa != nil && !a.Stopped {
 		b.add(obj{
 			"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler", "metadata": meta(a.Name, e.Namespace, labels),
 			"spec": hpa,
@@ -318,6 +318,15 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 			"apiVersion": "v1", "kind": "Service", "metadata": meta(a.Name, e.Namespace, labels),
 			"spec": obj{"selector": selector, "ports": servicePorts(s)},
 		})
+	}
+	if s.Deploy.IsStateful() {
+		// Gives each instance its own DNS name, such as shop-0.shop-headless, whether or
+		// not it is ready, so peers can find each other while they start.
+		spec := obj{"clusterIP": "None", "publishNotReadyAddresses": true, "selector": appSelector}
+		if s.Networking() {
+			spec["ports"] = servicePorts(s)
+		}
+		b.add(obj{"apiVersion": "v1", "kind": "Service", "metadata": meta(headlessName(a.Name), e.Namespace, labels), "spec": spec})
 	}
 	preview, previewing := a.preview()
 	if previewing {
@@ -419,7 +428,18 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 	}
 }
 
-// workload renders one Deployment of the app, and for a slot, its own ConfigMap and Secret.
+// workloadKind is the kind of object an app's instances run under.
+func workloadKind(s AppSpec) string {
+	if s.Deploy.IsStateful() {
+		return "StatefulSet"
+	}
+	return "Deployment"
+}
+
+// headlessName is the headless Service of a stateful app, which names each instance.
+func headlessName(app string) string { return app + "-headless" }
+
+// workload renders one Deployment, or StatefulSet, of the app, and for a slot, its own ConfigMap and Secret.
 func (b *builder) workload(e Environment, app App, w Workload, refs lookup, primaryEnv []obj) {
 	a := app.as(w)
 	s := a.Spec
@@ -468,16 +488,23 @@ func (b *builder) workload(e Environment, app App, w Workload, refs lookup, prim
 			deploymentLabels[k] = v
 		}
 	}
-	deployment := obj{
-		"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta(name, e.Namespace, deploymentLabels),
-		"spec": obj{
-			"selector": obj{"matchLabels": selector},
-			"strategy": strategy,
-			"template": obj{
-				"metadata": obj{"labels": labels, "annotations": podAnnotations(a, refDigest)},
-				"spec":     podSpec(a.Name, s.Security, container),
-			},
+	workloadSpec := obj{
+		"selector": obj{"matchLabels": selector},
+		"template": obj{
+			"metadata": obj{"labels": labels, "annotations": podAnnotations(a, refDigest)},
+			"spec":     podSpec(a.Name, s.Security, container),
 		},
+	}
+	if s.Deploy.IsStateful() {
+		workloadSpec["serviceName"] = headlessName(a.Name)
+		workloadSpec["podManagementPolicy"] = "OrderedReady"
+		workloadSpec["updateStrategy"] = s.Deploy.updateStrategy()
+	} else {
+		workloadSpec["strategy"] = strategy
+	}
+	deployment := obj{
+		"apiVersion": "apps/v1", "kind": workloadKind(s), "metadata": meta(name, e.Namespace, deploymentLabels),
+		"spec": workloadSpec,
 	}
 	var pullWith []obj
 	if a.Built {

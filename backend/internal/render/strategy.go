@@ -20,6 +20,15 @@ const (
 	StrategyBlueGreen = "blueGreen"
 )
 
+// Workload types: what the app runs as.
+const (
+	// WorkloadStateless runs interchangeable instances as a Deployment.
+	WorkloadStateless = "stateless"
+	// WorkloadStateful runs instances with stable names and addresses as a StatefulSet,
+	// started and updated in order.
+	WorkloadStateful = "stateful"
+)
+
 // Preview modes: how the candidate of a blue/green rollout is reached before promotion.
 const (
 	PreviewNone      = "none"
@@ -40,6 +49,9 @@ const (
 // DeploySpec is the app's deployment strategy. Only the part for the chosen strategy is
 // kept: normalize clears the others.
 type DeploySpec struct {
+	// Workload is stateful, or empty for stateless, so specs from before it stay
+	// unchanged. A stateful app always updates rolling, one instance at a time.
+	Workload  string        `json:"workload,omitempty"`
 	Strategy  string        `json:"strategy"`
 	Rolling   RollingSpec   `json:"rolling"`
 	BlueGreen BlueGreenSpec `json:"blueGreen"`
@@ -76,8 +88,14 @@ type PreviewSpec struct {
 // BlueGreen reports whether the app is deployed blue/green.
 func (d DeploySpec) IsBlueGreen() bool { return d.Strategy == StrategyBlueGreen }
 
+// IsStateful reports whether the app runs as a StatefulSet.
+func (d DeploySpec) IsStateful() bool { return d.Workload == WorkloadStateful }
+
 // Summary is how the change list shows the strategy.
 func (d DeploySpec) Summary() string {
+	if d.IsStateful() {
+		return "Stateful · rolling, one instance at a time"
+	}
 	switch d.Strategy {
 	case StrategyRecreate:
 		return "Recreate"
@@ -101,6 +119,14 @@ func (d DeploySpec) Summary() string {
 }
 
 func (d *DeploySpec) normalize() {
+	if d.Workload == WorkloadStateless {
+		d.Workload = "" // The default is kept empty
+	}
+	if d.IsStateful() {
+		// A StatefulSet updates one instance at a time and has no surge or blue/green.
+		d.Strategy, d.Rolling, d.BlueGreen = StrategyRolling, RollingSpec{}, BlueGreenSpec{}
+		return
+	}
 	if d.Strategy == "" {
 		d.Strategy = StrategyRolling
 	}
@@ -170,6 +196,16 @@ func amount(v string) (int, bool, error) {
 }
 
 func (d DeploySpec) validate(s *AppSpec) error {
+	switch d.Workload {
+	case "", WorkloadStateless: // Empty is a spec that wasn't normalized: the default
+	case WorkloadStateful:
+		if d.Strategy != "" && d.Strategy != StrategyRolling {
+			return errors.New("a stateful app updates one instance at a time; choose Rolling")
+		}
+		return nil
+	default:
+		return fmt.Errorf("%q isn't a workload type", d.Workload)
+	}
 	switch d.Strategy {
 	case "", StrategyRecreate: // Empty is a spec that wasn't normalized: the default
 		return nil
@@ -283,6 +319,12 @@ func (d DeploySpec) strategy() obj {
 	return obj{"type": "RollingUpdate", "rollingUpdate": obj{
 		"maxSurge": intOrString(surge), "maxUnavailable": intOrString(unavailable),
 	}}
+}
+
+// updateStrategy is the StatefulSet's: one instance at a time, highest ordinal first,
+// each waiting for the one before to be ready.
+func (d DeploySpec) updateStrategy() obj {
+	return obj{"type": "RollingUpdate"}
 }
 
 // ClaimedRoutes are the host and path pairs the app holds on the cluster: its routes,

@@ -358,8 +358,12 @@ export interface AppSpec {
 
 // DeploySpec is how a new revision replaces the running one.
 export type DeployStrategy = "rolling" | "recreate" | "blueGreen"
+// WorkloadType is what the app runs as: interchangeable instances, or instances with
+// stable names that start and update in order (a StatefulSet).
+export type WorkloadType = "stateless" | "stateful"
 export type PreviewMode = "none" | "header" | "subdomain"
 export interface DeploySpec {
+  workload?: WorkloadType // Unset is stateless. Stateful always updates rolling, one at a time
   strategy?: DeployStrategy // Unset is rolling
   // Rolling: how far an update may go above, and below, the number of instances: "1" or "25%".
   rolling?: { maxSurge?: string; maxUnavailable?: string }
