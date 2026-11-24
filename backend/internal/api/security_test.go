@@ -44,7 +44,7 @@ func TestAppSecurityOverridesAreSettings(t *testing.T) {
 	admin.must(202, "POST", c.envPath()+"/deploy", map[string]string{"message": "first"})
 	dev, _ := e.addUser("dev@test.local", "Developer")
 
-	low, uid := int64(100), int64(1000)
+	low, uid := int64(99), int64(1000)
 	dev.must(400, "PUT", path, updateAppRequest{Spec: render.AppSpec{Image: "nginx:1", AppSecurity: render.AppSecurity{User: &low}}})
 	dev.must(204, "PUT", path, updateAppRequest{Spec: render.AppSpec{Image: "nginx:1", AppSecurity: render.AppSecurity{User: &uid, ReadOnlyRootFilesystem: true}}})
 

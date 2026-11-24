@@ -14,10 +14,29 @@ SELECT * FROM templates WHERE id = $1 FOR UPDATE;
 SELECT t.*, COALESCE(u.email, '')::text AS owner_email,
        (SELECT count(*) FROM template_instances i WHERE i.template_id = t.id)::bigint AS deploys,
        (SELECT count(DISTINCT i.environment_id) FROM template_instances i WHERE i.template_id = t.id)::bigint AS environments,
+       COALESCE(h.succeeded, 0)::bigint AS succeeded, COALESCE(h.failed, 0)::bigint AS failed,
        v.doc AS latest_doc
 FROM templates t
 LEFT JOIN users u ON u.id = t.owner_id
 LEFT JOIN template_versions v ON v.template_id = t.id AND v.version = t.latest_version
+LEFT JOIN (
+  -- A deploy of a template succeeded once every app it made was first deployed and became
+  -- healthy, and failed when one of those first deployments failed. Others are pending.
+  SELECT x.template_id, count(*) FILTER (WHERE x.outcome = 'succeeded') AS succeeded,
+         count(*) FILTER (WHERE x.outcome = 'failed') AS failed
+  FROM (
+    SELECT i.template_id,
+           CASE WHEN bool_or(fd.status = 'failed') THEN 'failed'
+                WHEN bool_and(fd.status = 'applied' AND ws.phase = 'healthy') THEN 'succeeded'
+                ELSE 'pending' END AS outcome
+    FROM template_instances i
+    JOIN apps a ON a.template_instance_id = i.id
+    LEFT JOIN LATERAL (SELECT d.status FROM deployments d WHERE d.app_id = a.id ORDER BY d.created_at LIMIT 1) fd ON true
+    LEFT JOIN workload_status ws ON ws.app_id = a.id
+    GROUP BY i.id, i.template_id
+  ) x
+  GROUP BY x.template_id
+) h ON h.template_id = t.id
 ORDER BY lower(t.name);
 
 -- name: UpdateTemplateInfo :exec
@@ -77,3 +96,21 @@ SELECT EXISTS (SELECT 1 FROM teams WHERE id = $1);
 
 -- name: ActiveUserExists :one
 SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND disabled_at IS NULL);
+
+-- name: CreateTemplateInstance :one
+INSERT INTO template_instances (template_id, version, environment_id, created_by)
+VALUES (@template_id, @version, @environment_id, @created_by)
+RETURNING *;
+
+-- name: SetAppTemplate :exec
+UPDATE apps SET template_instance_id = @instance_id, template_service = @service WHERE id = @id;
+
+-- name: UngroupTemplateInstance :execrows
+UPDATE apps SET template_instance_id = NULL, template_service = NULL
+WHERE template_instance_id = @instance_id AND environment_id = @environment_id;
+
+-- name: EnvironmentTemplateInstances :many
+-- The template deploys an environment's apps came from, to group them on the canvas.
+SELECT i.id, i.version, t.id AS template_id, t.name AS template_name
+FROM template_instances i JOIN templates t ON t.id = i.template_id
+WHERE i.environment_id = $1 AND EXISTS (SELECT 1 FROM apps a WHERE a.template_instance_id = i.id);

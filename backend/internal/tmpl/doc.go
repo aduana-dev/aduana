@@ -246,6 +246,9 @@ func (s Service) validate(services map[string]Service) []string {
 				out = append(out, fmt.Sprintf("%s: a generated secret is 1 to %d characters long", v.Name, MaxSecretLen))
 			}
 		}
+		if v.Secret && render.HasRefs(v.Value) {
+			out = append(out, fmt.Sprintf("%s: a secret can't reference another service; make it a plain variable", v.Name))
+		}
 		for _, r := range render.Refs(v.Value) {
 			if msg := checkRef(r, s, services); msg != "" {
 				out = append(out, fmt.Sprintf("%s: %s", v.Name, msg))

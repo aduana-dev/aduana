@@ -4,12 +4,16 @@ export class ApiError extends Error {
   // A deploy the security gate holds while an app's new image is scanned: reason "scanning" and the app's ID.
   reason?: string
   appId?: string
-  constructor(status: number, code: string, message: string, extra?: { reason?: string; appId?: string }) {
+  // The whole response body, for errors that carry more than a message, such as which
+  // inputs a template deploy is missing.
+  body?: Record<string, unknown>
+  constructor(status: number, code: string, message: string, extra?: { reason?: string; appId?: string; body?: Record<string, unknown> }) {
     super(message)
     this.status = status
     this.code = code
     this.reason = extra?.reason
     this.appId = extra?.appId
+    this.body = extra?.body
   }
 }
 
@@ -35,7 +39,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       res.status,
       data?.error?.code ?? "unknown",
       data?.error?.message ?? "Something went wrong. Try again.",
-      { reason: data?.error?.reason, appId: data?.error?.appId },
+      { reason: data?.error?.reason, appId: data?.error?.appId, body: data ?? undefined },
     )
   }
   return data as T
@@ -473,7 +477,7 @@ export function memoryLabel(q: string) {
   return mi >= 1024 ? `${mi / 1024} GiB` : `${mi} MiB`
 }
 
-// AppSecurity is what an app overrides of the default workload security. IDs must be above 100.
+// AppSecurity is what an app overrides of the default workload security. IDs must be at least 100.
 export interface AppSecurity {
   user?: number
   group?: number
@@ -633,6 +637,18 @@ export interface App {
   autoDeploy?: AutoDeployStatus
   // What the scan of the deployed image found; unset when that image wasn't scanned.
   security?: ScanSummary
+  // The template deploy the app came from, and its service in that template.
+  templateInstance?: string | null
+  templateService?: string
+}
+
+// TemplateInstance is one deploy of a template into an environment; its apps are grouped
+// on the canvas.
+export interface TemplateInstance {
+  id: string
+  version: number
+  templateId: string
+  templateName: string
 }
 
 // RepoSource is where a repo app builds from.
@@ -941,6 +957,9 @@ export interface Template {
   services: string[] // The latest version's services, or the draft's before a publish
   deploys: number
   environments: number
+  // Finished deploys, for the template's health: succeeded / (succeeded + failed).
+  succeeded: number
+  failed: number
 }
 
 // TemplateVariable is one variable of a service. A value can be text, references to other

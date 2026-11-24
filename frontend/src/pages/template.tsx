@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ReactFlowProvider } from "@xyflow/react"
 import { Activity, Archive, ArchiveRestore, CalendarDays, ChevronRight, Download, FolderOpen, History, Pencil, Rocket, UserRound } from "lucide-react"
-import type { ReactNode } from "react"
-import { Link, useParams } from "react-router-dom"
+import { useState, type ReactNode } from "react"
+import { Link, useNavigate, useParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { ErrorNotice } from "@/components/page"
@@ -11,7 +11,10 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type TemplateDetail } from "@/lib/api"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { api, type Me, type Project, type TemplateDetail } from "@/lib/api"
+import { can } from "@/lib/auth"
 import { requiredCount } from "@/lib/templates"
 import { TemplateIcon } from "@/pages/templates"
 
@@ -24,8 +27,60 @@ function Fact({ icon, children }: { icon: ReactNode; children: ReactNode }) {
 }
 
 // TemplatePage shows a template as people pick it: what it runs, and who made it.
-export function TemplatePage() {
+// DeployTargetDialog picks the environment a template goes into, among those the person
+// may add apps to, then opens its canvas with the deploy form.
+function DeployTargetDialog({ me, open, onOpenChange, templateId }: { me: Me; open: boolean; onOpenChange: (v: boolean) => void; templateId: string }) {
+  const navigate = useNavigate()
+  const projects = useQuery({ queryKey: ["projects"], enabled: open, queryFn: () => api.get<{ projects: Project[] }>("/projects").then((r) => r.projects) })
+  const [target, setTarget] = useState("")
+  const targets = (projects.data ?? []).flatMap((p) => p.environments.filter((e) => can(me, "app:write", p.id, e.name)).map((e) => ({ p, e })))
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Where to deploy it</DialogTitle>
+          <DialogDescription>Its apps are added to the environment's canvas, ready to apply.</DialogDescription>
+        </DialogHeader>
+        {projects.data && targets.length === 0 ? (
+          <p className="text-muted-foreground text-sm">You can't add apps to any environment yet.</p>
+        ) : (
+          <Select value={target} onValueChange={setTarget}>
+            <SelectTrigger className="w-full"><SelectValue placeholder="Choose an environment" /></SelectTrigger>
+            <SelectContent>
+              {(projects.data ?? []).map((p) => {
+                const envs = targets.filter((x) => x.p.id === p.id)
+                return envs.length > 0 && (
+                  <SelectGroup key={p.id}>
+                    <SelectLabel>{p.name}</SelectLabel>
+                    {envs.map(({ e }) => <SelectItem key={e.id} value={`${p.id}/${e.id}`}>{e.name}</SelectItem>)}
+                  </SelectGroup>
+                )
+              })}
+            </SelectContent>
+          </Select>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button disabled={!target} onClick={() => {
+            const [p, e] = target.split("/")
+            navigate(`/projects/${p}?env=${e}&deployTemplate=${templateId}`)
+          }}>Continue</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function health(t: { succeeded: number; failed: number; deploys: number }) {
+  const done = t.succeeded + t.failed
+  if (t.deploys === 0) return "No deploys yet"
+  if (done === 0) return "No finished deploys yet"
+  return `${Math.round((t.succeeded / done) * 100)}% healthy deploys (${t.succeeded} of ${done})`
+}
+
+export function TemplatePage({ me }: { me: Me }) {
   const { id = "" } = useParams()
+  const [choosing, setChoosing] = useState(false)
   const detail = useTemplate(id)
   const queryClient = useQueryClient()
   const archive = useMutation({
@@ -84,7 +139,8 @@ export function TemplatePage() {
           </div>
           <aside className="grid content-start gap-6">
             <div className="grid gap-2">
-              <Button size="lg" disabled title="Deploying templates into an environment comes in the next step">
+              <Button size="lg" disabled={t.latestVersion === 0 || !!t.archivedAt} onClick={() => setChoosing(true)}
+                title={t.latestVersion === 0 ? "Publish it first" : t.archivedAt ? "Archived templates can't be deployed" : undefined}>
                 <Rocket /> Deploy
               </Button>
               {t.canManage && (
@@ -96,7 +152,9 @@ export function TemplatePage() {
               <Fact icon={<CalendarDays />}>Created on {new Date(t.createdAt).toLocaleDateString()}</Fact>
               <Fact icon={<Download />}>{t.deploys} {t.deploys === 1 ? "deploy" : "deploys"}</Fact>
               <Fact icon={<FolderOpen />}>{t.environments} {t.environments === 1 ? "environment" : "environments"}</Fact>
-              <Fact icon={<Activity />}>{t.deploys === 0 ? "No deploys yet" : "Health shows once deploys are tracked"}</Fact>
+              <Fact icon={<Activity />}>
+                <span className={t.succeeded + t.failed > 0 && t.succeeded / (t.succeeded + t.failed) < 0.8 ? "text-amber-600 dark:text-amber-400" : ""}>{health(t)}</span>
+              </Fact>
               <Fact icon={<History />}>{t.latestVersion > 0 ? `Version ${t.latestVersion}` : "Not published yet"}</Fact>
               {inputs > 0 && <Fact icon={<Pencil />}>{inputs} {inputs === 1 ? "input" : "inputs"} to fill in when deploying</Fact>}
             </ul>
@@ -130,6 +188,7 @@ export function TemplatePage() {
           </aside>
         </div>
       )}
+      <DeployTargetDialog me={me} open={choosing} onOpenChange={setChoosing} templateId={id} />
     </div>
   )
 }

@@ -84,6 +84,38 @@ func (q *Queries) CreateTemplate(ctx context.Context, arg CreateTemplateParams) 
 	return i, err
 }
 
+const createTemplateInstance = `-- name: CreateTemplateInstance :one
+INSERT INTO template_instances (template_id, version, environment_id, created_by)
+VALUES ($1, $2, $3, $4)
+RETURNING id, template_id, version, environment_id, created_by, created_at
+`
+
+type CreateTemplateInstanceParams struct {
+	TemplateID    uuid.UUID  `json:"templateId"`
+	Version       int32      `json:"version"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	CreatedBy     *uuid.UUID `json:"createdBy"`
+}
+
+func (q *Queries) CreateTemplateInstance(ctx context.Context, arg CreateTemplateInstanceParams) (TemplateInstance, error) {
+	row := q.db.QueryRow(ctx, createTemplateInstance,
+		arg.TemplateID,
+		arg.Version,
+		arg.EnvironmentID,
+		arg.CreatedBy,
+	)
+	var i TemplateInstance
+	err := row.Scan(
+		&i.ID,
+		&i.TemplateID,
+		&i.Version,
+		&i.EnvironmentID,
+		&i.CreatedBy,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const deleteTemplateGrants = `-- name: DeleteTemplateGrants :exec
 DELETE FROM template_grants WHERE template_id = $1
 `
@@ -91,6 +123,45 @@ DELETE FROM template_grants WHERE template_id = $1
 func (q *Queries) DeleteTemplateGrants(ctx context.Context, templateID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteTemplateGrants, templateID)
 	return err
+}
+
+const environmentTemplateInstances = `-- name: EnvironmentTemplateInstances :many
+SELECT i.id, i.version, t.id AS template_id, t.name AS template_name
+FROM template_instances i JOIN templates t ON t.id = i.template_id
+WHERE i.environment_id = $1 AND EXISTS (SELECT 1 FROM apps a WHERE a.template_instance_id = i.id)
+`
+
+type EnvironmentTemplateInstancesRow struct {
+	ID           uuid.UUID `json:"id"`
+	Version      int32     `json:"version"`
+	TemplateID   uuid.UUID `json:"templateId"`
+	TemplateName string    `json:"templateName"`
+}
+
+// The template deploys an environment's apps came from, to group them on the canvas.
+func (q *Queries) EnvironmentTemplateInstances(ctx context.Context, environmentID uuid.UUID) ([]EnvironmentTemplateInstancesRow, error) {
+	rows, err := q.db.Query(ctx, environmentTemplateInstances, environmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EnvironmentTemplateInstancesRow{}
+	for rows.Next() {
+		var i EnvironmentTemplateInstancesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Version,
+			&i.TemplateID,
+			&i.TemplateName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getTemplate = `-- name: GetTemplate :one
@@ -253,10 +324,29 @@ const listTemplates = `-- name: ListTemplates :many
 SELECT t.id, t.name, t.description, t.category, t.icon_url, t.owner_id, t.visibility, t.draft, t.latest_version, t.archived_at, t.created_at, t.updated_at, COALESCE(u.email, '')::text AS owner_email,
        (SELECT count(*) FROM template_instances i WHERE i.template_id = t.id)::bigint AS deploys,
        (SELECT count(DISTINCT i.environment_id) FROM template_instances i WHERE i.template_id = t.id)::bigint AS environments,
+       COALESCE(h.succeeded, 0)::bigint AS succeeded, COALESCE(h.failed, 0)::bigint AS failed,
        v.doc AS latest_doc
 FROM templates t
 LEFT JOIN users u ON u.id = t.owner_id
 LEFT JOIN template_versions v ON v.template_id = t.id AND v.version = t.latest_version
+LEFT JOIN (
+  -- A deploy of a template succeeded once every app it made was first deployed and became
+  -- healthy, and failed when one of those first deployments failed. Others are pending.
+  SELECT x.template_id, count(*) FILTER (WHERE x.outcome = 'succeeded') AS succeeded,
+         count(*) FILTER (WHERE x.outcome = 'failed') AS failed
+  FROM (
+    SELECT i.template_id,
+           CASE WHEN bool_or(fd.status = 'failed') THEN 'failed'
+                WHEN bool_and(fd.status = 'applied' AND ws.phase = 'healthy') THEN 'succeeded'
+                ELSE 'pending' END AS outcome
+    FROM template_instances i
+    JOIN apps a ON a.template_instance_id = i.id
+    LEFT JOIN LATERAL (SELECT d.status FROM deployments d WHERE d.app_id = a.id ORDER BY d.created_at LIMIT 1) fd ON true
+    LEFT JOIN workload_status ws ON ws.app_id = a.id
+    GROUP BY i.id, i.template_id
+  ) x
+  GROUP BY x.template_id
+) h ON h.template_id = t.id
 ORDER BY lower(t.name)
 `
 
@@ -276,6 +366,8 @@ type ListTemplatesRow struct {
 	OwnerEmail    string     `json:"ownerEmail"`
 	Deploys       int64      `json:"deploys"`
 	Environments  int64      `json:"environments"`
+	Succeeded     int64      `json:"succeeded"`
+	Failed        int64      `json:"failed"`
 	LatestDoc     []byte     `json:"latestDoc"`
 }
 
@@ -305,6 +397,8 @@ func (q *Queries) ListTemplates(ctx context.Context) ([]ListTemplatesRow, error)
 			&i.OwnerEmail,
 			&i.Deploys,
 			&i.Environments,
+			&i.Succeeded,
+			&i.Failed,
 			&i.LatestDoc,
 		); err != nil {
 			return nil, err
@@ -352,6 +446,21 @@ type SaveTemplateDraftParams struct {
 
 func (q *Queries) SaveTemplateDraft(ctx context.Context, arg SaveTemplateDraftParams) error {
 	_, err := q.db.Exec(ctx, saveTemplateDraft, arg.Draft, arg.ID)
+	return err
+}
+
+const setAppTemplate = `-- name: SetAppTemplate :exec
+UPDATE apps SET template_instance_id = $1, template_service = $2 WHERE id = $3
+`
+
+type SetAppTemplateParams struct {
+	InstanceID *uuid.UUID `json:"instanceId"`
+	Service    *string    `json:"service"`
+	ID         uuid.UUID  `json:"id"`
+}
+
+func (q *Queries) SetAppTemplate(ctx context.Context, arg SetAppTemplateParams) error {
+	_, err := q.db.Exec(ctx, setAppTemplate, arg.InstanceID, arg.Service, arg.ID)
 	return err
 }
 
@@ -406,6 +515,24 @@ func (q *Queries) TeamExists(ctx context.Context, id uuid.UUID) (bool, error) {
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const ungroupTemplateInstance = `-- name: UngroupTemplateInstance :execrows
+UPDATE apps SET template_instance_id = NULL, template_service = NULL
+WHERE template_instance_id = $1 AND environment_id = $2
+`
+
+type UngroupTemplateInstanceParams struct {
+	InstanceID    *uuid.UUID `json:"instanceId"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+}
+
+func (q *Queries) UngroupTemplateInstance(ctx context.Context, arg UngroupTemplateInstanceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, ungroupTemplateInstance, arg.InstanceID, arg.EnvironmentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateTemplateInfo = `-- name: UpdateTemplateInfo :exec

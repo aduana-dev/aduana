@@ -35,7 +35,8 @@ function SourceCard({ icon: Icon, title, body, soon, onClick }: {
 
 export type CreateStep = "source" | "image" | "repo"
 
-export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated, initialStep = "source", canDeploy = false }: {
+export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated, initialStep = "source", canDeploy = false, onTemplate }: {
+  onTemplate?: () => void // Starts from a template instead
   initialStep?: CreateStep // Set when a source was already picked, such as from the canvas menu
   canDeploy?: boolean // Whether "deploy right away" may be chosen for auto-deploy
   open: boolean
@@ -97,7 +98,8 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
             <div className="grid gap-3 sm:grid-cols-3">
               <SourceCard icon={Package} title="From an image" body="Run a Docker image you already have." onClick={() => setStep("image")} />
               <SourceCard icon={GitBranch} title="From a repo" body="Build and run your code on every push." onClick={() => setStep("repo")} />
-              <SourceCard icon={LayoutTemplate} title="From a template" body="Start from something shared." soon />
+              <SourceCard icon={LayoutTemplate} title="From a template" body="Start from something shared." soon={!onTemplate}
+                onClick={() => { onOpenChange(false); onTemplate?.() }} />
             </div>
           </>
         ) : (

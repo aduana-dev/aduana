@@ -236,11 +236,16 @@ func TestRouteToExtraPort(t *testing.T) {
 }
 
 func TestAppSecurityOverrides(t *testing.T) {
-	low, ok := int64(100), int64(1000)
+	low, ok := int64(99), int64(1000)
 	s := AppSpec{Image: "nginx", AppSecurity: AppSecurity{User: &low}}
 	s.Normalize()
 	if err := s.Validate(nil); err == nil {
-		t.Fatal("user 100 was allowed")
+		t.Fatal("user 99 was allowed")
+	}
+	edge := int64(MinAppID)
+	s.AppSecurity = AppSecurity{User: &edge, Group: &edge, FSGroup: &edge}
+	if err := s.Validate(nil); err != nil {
+		t.Fatalf("ID 100 rejected: %v", err)
 	}
 	s.AppSecurity = AppSecurity{User: &ok, FSGroup: &ok, ReadOnlyRootFilesystem: true}
 	if err := s.Validate(nil); err != nil {

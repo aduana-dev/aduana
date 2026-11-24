@@ -84,12 +84,19 @@ type templateView struct {
 	Services     []string `json:"services"`
 	Deploys      int64    `json:"deploys"`
 	Environments int64    `json:"environments"`
+	// Succeeded and Failed count finished deploys, for the template's health: succeeded
+	// divided by both. Deploys still going count in neither.
+	Succeeded int64 `json:"succeeded"`
+	Failed    int64 `json:"failed"`
 }
 
-func viewTemplate(t store.Template, ownerEmail string, canManage bool, doc []byte, deploys, envs int64) templateView {
+func viewTemplate(t store.Template, ownerEmail string, canManage bool, doc []byte, deploys, envs int64, health ...int64) templateView {
 	v := templateView{ID: t.ID, Name: t.Name, Description: t.Description, Category: t.Category, IconURL: t.IconUrl,
 		Visibility: t.Visibility, LatestVersion: t.LatestVersion, ArchivedAt: t.ArchivedAt, OwnerEmail: ownerEmail,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, CanManage: canManage, Services: []string{}, Deploys: deploys, Environments: envs}
+	if len(health) == 2 {
+		v.Succeeded, v.Failed = health[0], health[1]
+	}
 	if len(doc) == 0 {
 		doc = t.Draft
 	}
@@ -119,7 +126,7 @@ func (s *Server) listTemplates(w http.ResponseWriter, r *http.Request) {
 		if !access.uses(t) {
 			continue
 		}
-		out = append(out, viewTemplate(t, row.OwnerEmail, access.manages(t), row.LatestDoc, row.Deploys, row.Environments))
+		out = append(out, viewTemplate(t, row.OwnerEmail, access.manages(t), row.LatestDoc, row.Deploys, row.Environments, row.Succeeded, row.Failed))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"templates": out})
 }
@@ -263,15 +270,15 @@ func (s *Server) getTemplate(w http.ResponseWriter, r *http.Request) {
 			owner = u.Email
 		}
 	}
-	deploys, envs := int64(0), int64(0)
+	var deploys, envs, succeeded, failed int64
 	if all, err := s.q.ListTemplates(ctx); err == nil {
 		for _, row := range all {
 			if row.ID == t.ID {
-				deploys, envs = row.Deploys, row.Environments
+				deploys, envs, succeeded, failed = row.Deploys, row.Environments, row.Succeeded, row.Failed
 			}
 		}
 	}
-	out["template"] = viewTemplate(t, owner, canManage, latest, deploys, envs)
+	out["template"] = viewTemplate(t, owner, canManage, latest, deploys, envs, succeeded, failed)
 	writeJSON(w, http.StatusOK, out)
 }
 

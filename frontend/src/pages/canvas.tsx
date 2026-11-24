@@ -4,7 +4,7 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, HardDrive, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2 } from "lucide-react"
+import { ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, HardDrive, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -15,6 +15,7 @@ import { AppInspector } from "@/components/app-inspector"
 import type { FocusTarget, PolicyFocus } from "@/components/network-policies"
 import { ChangesBar, ChangesDialog, countChanges, useChanges } from "@/components/changes"
 import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
+import { DeployTemplateDialog, TemplatePicker } from "@/components/deploy-template-dialog"
 import { DeleteAppDialog, restoreApp } from "@/components/delete-app-dialog"
 import { SecurityFlag } from "@/components/security"
 import { InstanceDot } from "@/components/instance-dot"
@@ -37,7 +38,7 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
+import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, type TemplateInstance, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { ProjectAccessDialog } from "@/components/project-access"
 import { ProjectWebhooksDialog } from "@/components/project-webhooks"
@@ -519,7 +520,21 @@ function ExternalNode({ data }: NodeProps<Node<ExternalNodeData>>) {
   )
 }
 
-const nodeTypes = { app: AppNode, world: WorldNode, external: ExternalNode }
+type GroupNodeData = { label: string; instanceId: string; width: number; height: number }
+
+// TemplateGroupNode is the box around the apps one deploy of a template made. Dragging it
+// moves them together.
+function TemplateGroupNode({ data }: NodeProps<Node<GroupNodeData>>) {
+  return (
+    <div className="pointer-events-none rounded-2xl border-2 border-dashed border-violet-500/40 bg-violet-500/[0.03]" style={{ width: data.width, height: data.height }}>
+      <span className="text-muted-foreground pointer-events-auto absolute top-2 left-3 flex cursor-grab items-center gap-1.5 text-xs font-medium">
+        <LayoutTemplate className="size-3.5 text-violet-500" /> {data.label}
+      </span>
+    </div>
+  )
+}
+
+const nodeTypes = { app: AppNode, world: WorldNode, external: ExternalNode, templateGroup: TemplateGroupNode }
 
 // LabelLine is one line of an edge's label: a domain, an address, or the traffic's state.
 type LabelLine = { text: string; color?: string; mono?: boolean; title?: string }
@@ -763,7 +778,7 @@ function useApps(projectId: string, envId: string | undefined) {
   return useQuery({
     queryKey: ["apps", envId],
     enabled: !!envId,
-    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, RepoSource>; builds?: Record<string, LatestBuild>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; autoDeploy?: Record<string, AutoDeployStatus>; security?: Record<string, ScanSummary>; positions: Positions }>(`/projects/${projectId}/environments/${envId}/apps`)
+    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, RepoSource>; builds?: Record<string, LatestBuild>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; autoDeploy?: Record<string, AutoDeployStatus>; security?: Record<string, ScanSummary>; positions: Positions; templateInstances?: TemplateInstance[] }>(`/projects/${projectId}/environments/${envId}/apps`)
       .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id], build: r.builds?.[a.id], autoDeploy: r.autoDeploy?.[a.id], security: r.security?.[a.id] })) })),
     refetchInterval: 15_000, // A safety net; live events do the real work.
   })
@@ -801,7 +816,9 @@ function useRequests(base: string | undefined, appsUpdatedAt: number) {
   })
 }
 
-function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
+function Canvas({ me, projectId, env, onCreate, onTemplate, freeSpot, selectedId, setSelectedId }: {
+  freeSpot: { current: (() => { x: number; y: number }) | null } // Set to where a new group fits, below the apps
+  onTemplate: (at?: { x: number; y: number }) => void // Deploys a template, its group placed at a canvas point
   me: Me; projectId: string; env: Environment; onCreate: (step?: CreateStep) => void
   selectedId: string | null; setSelectedId: (id: string | null) => void
 }) {
@@ -959,7 +976,20 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   // With network policies hidden, only apps and the World node (public traffic) show.
   // Hidden nodes keep their place, so they come back where they were.
   // The flag is set both ways, since nodes read back from React Flow carry it.
-  const shownNodes = useMemo(() => nodes.map((n) => n.type === "external" && !!n.hidden !== !settings.policies ? { ...n, hidden: !settings.policies } : n), [nodes, settings.policies])
+  // A template deployed without a point on the canvas goes below everything already there.
+  useEffect(() => {
+    freeSpot.current = () => {
+      const apps = getNodes().filter((n) => n.type === "app")
+      if (apps.length === 0) return { x: 0, y: 0 }
+      return { x: Math.min(...apps.map((n) => n.position.x)), y: Math.max(...apps.map((n) => n.position.y + (n.measured?.height ?? 130))) + 120 }
+    }
+    return () => { freeSpot.current = null }
+  }, [freeSpot, getNodes])
+  const instances = data.data?.templateInstances
+  const shownNodes = useMemo(() => {
+    const shown = nodes.map((n) => n.type === "external" && !!n.hidden !== !settings.policies ? { ...n, hidden: !settings.policies } : n)
+    return [...groupFrames(shown, instances ?? [], canWrite), ...shown]
+  }, [nodes, settings.policies, instances, canWrite])
   const shownEdges = useMemo(() => edges.map((e) => isPolicyEdge(e) && !!e.hidden !== !settings.policies ? { ...e, hidden: !settings.policies } : e), [edges, settings.policies])
 
   useEffect(() => {
@@ -1059,7 +1089,25 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   }, [travel])
 
   const dragStart = useRef<Snapshot | null>(null)
-  const onNodeDragStart = useCallback(() => { dragStart.current = snapshot() }, [snapshot])
+  // Dragging a template's box moves its apps by as much as the box moved.
+  const groupDrag = useRef<{ from: { x: number; y: number }; members: Map<string, { x: number; y: number }> } | null>(null)
+  const onNodeDragStart = useCallback((_: unknown, node: Node) => {
+    dragStart.current = snapshot()
+    groupDrag.current = null
+    if (node.type !== "templateGroup") return
+    const id = (node.data as GroupNodeData).instanceId
+    const members = new Map(getNodes().filter((n) => n.type === "app" && (n.data as AppNodeData).app.templateInstance === id).map((n) => [n.id, n.position]))
+    groupDrag.current = { from: node.position, members }
+  }, [snapshot, getNodes])
+  const onNodeDrag = useCallback((_: unknown, node: Node) => {
+    const g = groupDrag.current
+    if (!g || node.type !== "templateGroup") return
+    const dx = node.position.x - g.from.x, dy = node.position.y - g.from.y
+    setNodes((ns) => ns.map((n) => {
+      const start = g.members.get(n.id)
+      return start ? { ...n, position: { x: start.x + dx, y: start.y + dy } } : n
+    }))
+  }, [setNodes])
   const onNodeDragStop = useCallback(() => {
     const before = dragStart.current
     dragStart.current = null
@@ -1105,12 +1153,21 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     run: (node: ExternalNodeInfo, links: ExternalLink[]) => allowTraffic.mutate({ node, links }),
   }
 
-  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number; flow?: { x: number; y: number } } | null>(null)
   // The menu a right click on an app opens, and what its items lead to.
   const [appMenu, setAppMenu] = useState<{ x: number; y: number; appId: string } | null>(null)
   const [logsFor, setLogsFor] = useState<string | null>(null) // An app whose logs open once its panel is up
   const [duplicating, setDuplicating] = useState<App | null>(null)
   const [volumeFor, setVolumeFor] = useState<string | null>(null)
+  const [groupMenu, setGroupMenu] = useState<{ x: number; y: number; instance: string; label: string } | null>(null)
+  const ungroup = async (instance: string) => {
+    try {
+      await api.post(`${base}/template-instances/${instance}/ungroup`)
+      await refresh()
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
   // The volume drawer and the app panel take the same place, so one closes the other.
   const openVolume = useCallback((appId: string) => { setSelectedId(null); setVolumeFor(appId) }, [setSelectedId])
   const [deleting, setDeleting] = useState<App | null>(null)
@@ -1152,7 +1209,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">New app</DropdownMenuLabel>
           <DropdownMenuItem onSelect={() => onCreate("repo")}><GitBranch /> From a repo</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => onCreate("image")}><Package /> From an image</DropdownMenuItem>
-          <DropdownMenuItem disabled><LayoutTemplate /> From a template <span className="ml-auto text-[10px]">Soon</span></DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => onTemplate(menuAt?.flow)}><LayoutTemplate /> From a template</DropdownMenuItem>
           {canDelete && (deleted.data?.length ?? 0) > 0 && (
             <>
               <DropdownMenuSeparator />
@@ -1199,6 +1256,17 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           </DropdownMenuContent>
         )}
       </DropdownMenu>
+      <DropdownMenu open={groupMenu !== null} onOpenChange={(v) => !v && setGroupMenu(null)} modal={false}>
+        <DropdownMenuTrigger asChild>
+          <span aria-hidden className="pointer-events-none absolute size-0" style={{ left: groupMenu?.x ?? 0, top: groupMenu?.y ?? 0 }} />
+        </DropdownMenuTrigger>
+        {groupMenu && (
+          <DropdownMenuContent align="start" className="w-56">
+            <DropdownMenuLabel className="text-muted-foreground truncate text-xs font-normal">{groupMenu.label}</DropdownMenuLabel>
+            <DropdownMenuItem onSelect={() => void ungroup(groupMenu.instance)}><Ungroup /> Ungroup</DropdownMenuItem>
+          </DropdownMenuContent>
+        )}
+      </DropdownMenu>
       <DuplicateDialog app={duplicating} base={base} onClose={() => setDuplicating(null)}
         onDone={(created) => { void refresh(); setSelectedId(created.id) }} />
       <ConfirmDialog open={stopping !== null} onOpenChange={(v) => !v && setStopping(null)}
@@ -1232,7 +1300,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
       <HoverContext.Provider value={hoveredNode}>
       <ReactFlow
         nodes={shownNodes} edges={shownEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
-        onNodeDragStart={onNodeDragStart} onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => {
+        onNodeDragStart={onNodeDragStart} onNodeDrag={onNodeDrag} onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => {
           if (n.type === "app") { setVolumeFor(null); setSelectedId(n.id) }
           else if (n.type === "external") {
             // A destination explains itself; the rules live with the apps that call it.
@@ -1254,6 +1322,13 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
         onNodeMouseEnter={(_, n) => setHoveredNode(n.id)}
         onNodeMouseLeave={() => setHoveredNode(null)}
         onNodeContextMenu={(e, n) => {
+          if (n.type === "templateGroup" && canWrite) {
+            e.preventDefault()
+            const box = (e.currentTarget as HTMLElement).closest(".react-flow")?.getBoundingClientRect()
+            setMenuAt(null)
+            setGroupMenu({ x: e.clientX - (box?.left ?? 0), y: e.clientY - (box?.top ?? 0), instance: (n.data as GroupNodeData).instanceId, label: (n.data as GroupNodeData).label })
+            return
+          }
           if (n.type !== "app") return
           e.preventDefault()
           const box = (e.currentTarget as HTMLElement).closest(".react-flow")?.getBoundingClientRect()
@@ -1264,7 +1339,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
           if (!canWrite) return
           e.preventDefault()
           const box = (e.currentTarget as HTMLElement).closest(".react-flow")?.getBoundingClientRect()
-          setMenuAt({ x: e.clientX - (box?.left ?? 0), y: e.clientY - (box?.top ?? 0) })
+          setMenuAt({ x: e.clientX - (box?.left ?? 0), y: e.clientY - (box?.top ?? 0), flow: screenToFlowPosition({ x: e.clientX, y: e.clientY }) })
         }}
         onPaneClick={() => setSelectedId(null)} nodesConnectable={canPolicies} edgesFocusable={false}
         isValidConnection={isValidConnection} onConnect={(c) => setLinking({ from: c.source, to: c.target, open: true })}
@@ -1317,6 +1392,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
         <AppInspector
           key={selected.id}
           me={me} projectId={projectId} env={env} app={selected}
+          template={data.data?.templateInstances?.find((i) => i.id === selected.templateInstance)}
           appNames={apps.map((a) => a.name)}
           references={referencesFor(data.data?.apps ?? [], data.data?.secretNames ?? {}, selected.id)}
           tab={inspectorTab} onTabChange={setInspectorTab} policyFocus={policyFocus}
@@ -1329,7 +1405,27 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   )
 }
 
-const positionsOf = (nodes: Node[]): Positions => Object.fromEntries(nodes.map((n) => [n.id, n.position]))
+const positionsOf = (nodes: Node[]): Positions => Object.fromEntries(nodes.filter((n) => n.type !== "templateGroup").map((n) => [n.id, n.position]))
+
+// groupFrames are the boxes around each template deploy's apps, sized to fit them.
+function groupFrames(nodes: Node[], instances: TemplateInstance[], draggable: boolean): Node<GroupNodeData>[] {
+  const pad = 24, top = 36
+  return instances.flatMap((inst) => {
+    const members = nodes.filter((n) => n.type === "app" && !n.hidden && (n.data as AppNodeData).app.templateInstance === inst.id)
+    if (members.length === 0) return []
+    const minX = Math.min(...members.map((n) => n.position.x)), minY = Math.min(...members.map((n) => n.position.y))
+    const maxX = Math.max(...members.map((n) => n.position.x + (n.measured?.width ?? 240)))
+    const maxY = Math.max(...members.map((n) => n.position.y + (n.measured?.height ?? 130)))
+    const width = maxX - minX + pad * 2, height = maxY - minY + pad + top
+    return [{
+      id: `group:${inst.id}`, type: "templateGroup", position: { x: minX - pad, y: minY - top }, zIndex: -1, selectable: false, draggable,
+      // The box isn't kept in the node state, so it carries its own size: React Flow hides
+      // nodes it hasn't measured.
+      data: { label: `${inst.templateName} v${inst.version}`, instanceId: inst.id, width, height }, style: { width, height },
+      width, height, measured: { width, height },
+    }]
+  })
+}
 
 const modKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+"
 
@@ -1630,7 +1726,7 @@ function savePanel(p: SidePanel) {
 export function CanvasPage({ me }: { me: Me }) {
   const { projectId = "" } = useParams()
   const queryClient = useQueryClient()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const [chosen, setChosen] = useState<string | null>(() => searchParams.get("env")) // Set by the projects page
   const [creating, setCreating] = useState(false)
   const [creatingEnv, setCreatingEnv] = useState(false)
@@ -1664,6 +1760,18 @@ export function CanvasPage({ me }: { me: Me }) {
   const requests = useRequests(envBase, apps.dataUpdatedAt)
   const waiting = requests.data?.requests.length ?? 0
   const startCreate = useCallback((step: CreateStep = "source") => { setCreateStep(step); setCreating(true) }, [])
+  const [picking, setPicking] = useState(false)
+  const freeSpot = useRef<(() => { x: number; y: number }) | null>(null)
+  const [templateAt, setTemplateAt] = useState<{ x: number; y: number } | undefined>()
+  const [deployingTemplate, setDeployingTemplate] = useState<string | null>(null)
+  // The template page sends people here to deploy into an environment they picked.
+  const envReady = !!env
+  useEffect(() => {
+    const t = searchParams.get("deployTemplate")
+    if (!t || !envReady) return
+    setDeployingTemplate(t)
+    setSearchParams((p) => { p.delete("deployTemplate"); return p }, { replace: true })
+  }, [searchParams, envReady, setSearchParams])
 
   useEffect(() => {
     if (!project) return
@@ -1775,7 +1883,8 @@ export function CanvasPage({ me }: { me: Me }) {
       {env && (
         <div className="relative flex min-h-0 flex-1 flex-col">
           <ReactFlowProvider key={env.id}>
-            <Canvas me={me} projectId={projectId} env={env} onCreate={startCreate} selectedId={selectedId} setSelectedId={setSelectedId} />
+            <Canvas me={me} projectId={projectId} env={env} onCreate={startCreate} onTemplate={(at) => { setTemplateAt(at); setPicking(true) }} freeSpot={freeSpot}
+              selectedId={selectedId} setSelectedId={setSelectedId} />
           </ReactFlowProvider>
           <ChangesBar base={`/projects/${projectId}/environments/${env.id}`} changes={changes.data} canDeploy={canDeploy} canWrite={canWrite}
             requireApproval={!!requests.data?.requireApproval} requested={!!requests.data?.requested} onDetails={() => setReviewing(true)}
@@ -1801,10 +1910,17 @@ export function CanvasPage({ me }: { me: Me }) {
       {env && (
         <CreateAppDialog
           open={creating} onOpenChange={setCreating} projectId={projectId} env={env} initialStep={createStep} canDeploy={canDeploy}
+          onTemplate={() => { setTemplateAt(undefined); setPicking(true) }}
           onCreated={async () => {
             await queryClient.invalidateQueries({ queryKey: ["apps", env.id] })
           }}
         />
+      )}
+      <TemplatePicker open={picking} onOpenChange={setPicking} onPick={(t) => { setPicking(false); setDeployingTemplate(t.id) }} />
+      {env && (
+        <DeployTemplateDialog templateId={deployingTemplate} envBase={`/projects/${projectId}/environments/${env.id}`} envLabel={`${project?.name ?? "this project"} (${env.name})`}
+          position={templateAt ?? freeSpot.current?.()} onClose={() => setDeployingTemplate(null)}
+          onDeployed={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })} />
       )}
       {env && (
         <ChangesDialog

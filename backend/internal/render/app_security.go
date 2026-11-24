@@ -7,7 +7,7 @@ import (
 
 // MinAppID is the lowest user or group ID an app may set. Lower IDs belong to the
 // system accounts of most images.
-const MinAppID = 101
+const MinAppID = 100
 
 // AppSecurity is what an app may change about its workload security. Everything else
 // uses the locked-down defaults of SecuritySpec's zero value.
@@ -25,7 +25,7 @@ func (a AppSecurity) validate() error {
 		v    *int64
 	}{{"user", a.User}, {"group", a.Group}, {"filesystem group", a.FSGroup}} {
 		if f.v != nil && (*f.v < MinAppID || *f.v > 2147483647) {
-			return fmt.Errorf("the %s ID must be greater than 100", f.name)
+			return fmt.Errorf("the %s ID must be at least %d", f.name, MinAppID)
 		}
 	}
 	return nil

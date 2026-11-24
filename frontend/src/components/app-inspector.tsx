@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, LoaderCircle, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
+import { LayoutTemplate, ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, LoaderCircle, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
@@ -12,6 +12,7 @@ import { VariablesTab } from "@/components/variables-tab"
 import { BuildScan, SecurityFlag, SecurityTab } from "@/components/security"
 import { clearGateNotice, useGateNotice } from "@/components/changes"
 import { DeploySteps, type HeaderTone } from "@/components/deploy-steps"
+import { Link } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { InstanceDot } from "@/components/instance-dot"
@@ -31,7 +32,7 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTi
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
 import { Slider } from "@/components/ui/slider"
-import { api, type App, type AppPort, type AppSpec, type Build, type Deployment, type DeploymentsResponse, type DeployRun, type PendingBuild, type RunStatus, type Environment, type HealthSpec, type Instance, type Me, type CICheck, type RepoSource, type Route, routeURL, cpuLabel, cpuSteps, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, defaultResources, defaultScaleDownDelay, defaultSurge, defaultTargetCpu, defaultUnavailable, maxInstances, memoryLabel, memorySteps, previewHost } from "@/lib/api"
+import { type TemplateInstance, api, type App, type AppPort, type AppSpec, type Build, type Deployment, type DeploymentsResponse, type DeployRun, type PendingBuild, type RunStatus, type Environment, type HealthSpec, type Instance, type Me, type CICheck, type RepoSource, type Route, routeURL, cpuLabel, cpuSteps, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, defaultResources, defaultScaleDownDelay, defaultSurge, defaultTargetCpu, defaultUnavailable, maxInstances, memoryLabel, memorySteps, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { cn, timeAgo } from "@/lib/utils"
 
@@ -40,6 +41,7 @@ interface Props {
   projectId: string
   env: Environment
   app: App
+  template?: TemplateInstance // The template deploy the app came from
   onClose: () => void
   onChanged: () => void
   references?: string[] // app.NAME pairs this app may reference
@@ -348,9 +350,9 @@ function AppSecurityFields({ spec, setSpec }: { spec: AppSpec; setSpec: (s: AppS
       <div className="grid gap-6 @md:grid-cols-3">
         {fields.map(([key, title, hint]) => {
           const v = sec[key]
-          const invalid = v !== undefined && v <= 100
+          const invalid = v !== undefined && v < 100
           return (
-            <SettingItem key={key} title={title} htmlFor={`sec-${key}`} description={invalid ? <span className="text-destructive">Must be greater than 100.</span> : hint}>
+            <SettingItem key={key} title={title} htmlFor={`sec-${key}`} description={invalid ? <span className="text-destructive">Must be at least 100.</span> : hint}>
               <Input id={`sec-${key}`} className="font-mono text-xs" inputMode="numeric" placeholder="Image default"
                 aria-invalid={invalid} value={v === undefined ? "" : String(v)}
                 onChange={(e) => {
@@ -1903,7 +1905,7 @@ function useAutosave(base: string, app: App, onChanged: () => void) {
   return { spec, setSpec, status }
 }
 
-export function AppInspector({ me, projectId, env, app, onClose, onChanged, references = [], appNames = [], policyFocus, tab, onTabChange, openLogs, onLogsOpened, focusSection }: Props) {
+export function AppInspector({ me, projectId, env, app, template, onClose, onChanged, references = [], appNames = [], policyFocus, tab, onTabChange, openLogs, onLogsOpened, focusSection }: Props) {
   const base = `/projects/${projectId}/environments/${env.id}/apps/${app.id}`
   const canWrite = can(me, "app:write", projectId, env?.name)
   const canSecrets = can(me, "secret:write", projectId, env?.name)
@@ -1950,6 +1952,14 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
                 <SheetTitle className="truncate text-xl font-semibold">{app.name}</SheetTitle>
                 <SheetDescription className="flex items-center gap-2 text-xs">
                   <span className={cn("size-2 rounded-full", state.dot)} />{state.text}
+                  {template && (
+                    <>
+                      <span aria-hidden>·</span>
+                      <Link to={`/templates/${template.templateId}`} className="hover:text-foreground flex items-center gap-1 underline-offset-2 hover:underline">
+                        <LayoutTemplate className="size-3.5" /> From {template.templateName} v{template.version}
+                      </Link>
+                    </>
+                  )}
                 </SheetDescription>
               </div>
               <SheetClose asChild>

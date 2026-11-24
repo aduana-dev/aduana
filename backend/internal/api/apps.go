@@ -474,6 +474,10 @@ type appView struct {
 	StoppedAt *time.Time `json:"stoppedAt"`
 	// SystemVariables are what the platform sets on the app, from its latest settings.
 	SystemVariables []render.SystemVariable `json:"systemVariables"`
+	// TemplateInstance is the template deploy the app came from, if any, and
+	// TemplateService its service in that template.
+	TemplateInstance *uuid.UUID `json:"templateInstance"`
+	TemplateService  string     `json:"templateService,omitempty"`
 }
 
 // plainStatus rewrites Kubernetes reasons, because developers shouldn't need to know them.
@@ -526,7 +530,11 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	out := make([]appView, len(rows))
 	for i, a := range rows {
 		v := appView{ID: a.ID, Name: a.Name, LatestRevision: a.LatestRevision, DeployedRevision: a.DeployedRevision,
-			Spec: normalizedSpec(a.Spec), DeployStatus: a.DeployStatus, DeployError: a.DeployError, StoppedAt: a.StoppedAt}
+			Spec: normalizedSpec(a.Spec), DeployStatus: a.DeployStatus, DeployError: a.DeployError, StoppedAt: a.StoppedAt,
+			TemplateInstance: a.TemplateInstanceID}
+		if a.TemplateService != nil {
+			v.TemplateService = *a.TemplateService
+		}
 		var spec render.AppSpec
 		if err := json.Unmarshal(a.Spec, &spec); err == nil {
 			spec.Normalize()
@@ -617,7 +625,15 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "repoApps": repoApps, "repoSources": sources, "builds": builds, "secretNames": secretNames, "links": links, "external": external, "autoDeploy": autoDeploy, "security": security, "positions": json.RawMessage(positions)})
+	instances, err := s.q.EnvironmentTemplateInstances(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if instances == nil {
+		instances = []store.EnvironmentTemplateInstancesRow{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "templateInstances": instances, "repoApps": repoApps, "repoSources": sources, "builds": builds, "secretNames": secretNames, "links": links, "external": external, "autoDeploy": autoDeploy, "security": security, "positions": json.RawMessage(positions)})
 }
 
 func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {

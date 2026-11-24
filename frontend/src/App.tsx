@@ -54,7 +54,7 @@ export default function App() {
         <Route path="/projects/:projectId" element={<CanvasPage me={user} />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
         <Route path="/templates" element={<TemplatesPage me={user} />} />
-        <Route path="/templates/:id" element={<TemplatePage />} />
+        <Route path="/templates/:id" element={<TemplatePage me={user} />} />
         <Route path="/templates/:id/edit" element={<TemplateEditorPage />} />
         {can(user, "cluster:read") && <Route path="/clusters" element={<ClustersPage me={user} />} />}
         {can(user, "git:connect") && <Route path="/git" element={<GitPage />} />}

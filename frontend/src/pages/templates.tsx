@@ -84,7 +84,10 @@ export function TemplatesPage({ me }: { me: Me }) {
               {t.latestVersion === 0 && <Badge variant="outline">Draft</Badge>}
               {t.archivedAt && <Badge variant="outline"><Archive /> Archived</Badge>}
               {t.visibility === "restricted" && t.canManage && <Badge variant="outline">Restricted</Badge>}
-              <span className="text-muted-foreground ml-auto">{t.deploys} {t.deploys === 1 ? "deploy" : "deploys"}</span>
+              <span className="text-muted-foreground ml-auto">
+                {t.deploys} {t.deploys === 1 ? "deploy" : "deploys"}
+                {t.succeeded + t.failed > 0 && ` · ${Math.round((t.succeeded / (t.succeeded + t.failed)) * 100)}% healthy`}
+              </span>
             </div>
           </Link>
         ))}

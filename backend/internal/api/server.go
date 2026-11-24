@@ -228,6 +228,8 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: appPath + "/discard", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.discardChanges},
 		{Method: "POST", Path: envPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployEnvironment},
 		{Method: "GET", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listApps},
+		{Method: "POST", Path: envPath + "/templates/{templateID}/deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.deployTemplate}, // And the template's use grant
+		{Method: "POST", Path: envPath + "/template-instances/{instanceID}/ungroup", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.ungroupTemplateInstance},
 		{Method: "POST", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.createApp},
 		{Method: "PUT", Path: appPath, Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateApp},
 		{Method: "POST", Path: appPath + "/duplicate", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.duplicateApp},
