@@ -416,7 +416,8 @@ metadata:
   name: aduana-agent
   namespace: aduana-system
 ---
-# Lists only the kinds aduana renders. No nodes, no RBAC, no CRD definitions.
+# Lists only the kinds aduana renders, plus the claims of apps' volumes. Of nodes, only
+# their usage stats, read from each kubelet. No RBAC, no CRD definitions.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -428,6 +429,12 @@ rules:
   - apiGroups: [""]
     resources: [pods, pods/log, events]
     verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, watch, patch, delete]
+  - apiGroups: [""]
+    resources: [nodes/stats]
+    verbs: [get]
   - apiGroups: [metrics.k8s.io]
     resources: [pods]
     verbs: [get, list]

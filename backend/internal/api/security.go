@@ -25,7 +25,7 @@ func latestSpec(ctx context.Context, q *store.Queries, appID uuid.UUID, number i
 	return spec, err
 }
 
-// updateAppNetwork replaces an app's network policy settings. It needs app:network_policies.
+// updateAppNetwork replaces an app's network policy settings. It needs app:write.
 func (s *Server) updateAppNetwork(w http.ResponseWriter, r *http.Request) {
 	var req render.NetworkSpec
 	env, app, ok := s.specPartRequest(w, r, &req)

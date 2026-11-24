@@ -233,7 +233,7 @@ func TestRulesNameEnvironmentsAndApps(t *testing.T) {
 
 	// A user who can only see the Shop project.
 	shop, shopID := e.addUser("shop@test.local")
-	e.addTeam(admin, "Shop team", []uuid.UUID{c.Project.ID}, shopID, "app:read", "app:network_policies")
+	e.addTeam(admin, "Shop team", []uuid.UUID{c.Project.ID}, shopID, "app:read", "app:write")
 
 	type targets struct {
 		Targets []networkTarget `json:"targets"`

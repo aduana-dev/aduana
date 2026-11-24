@@ -96,6 +96,12 @@ message BundlePayload {
   repeated bytes manifests = 4;  // JSON objects, applied in order
   repeated SecretRef secret_refs = 5;
   repeated string images = 6;    // Image references to pin to a digest
+  // prune_claims asks the agent to delete the claims of this scope's volumes that
+  // keep_claims doesn't list. Platforms before volumes leave it off, and nothing is deleted.
+  bool prune_claims = 7;
+  // keep_claims are "<app id>/<volume name>", or "<app id>/*" for every claim of an app
+  // that was deleted but can still be restored.
+  repeated string keep_claims = 8;
 }
 
 // SecretRef names a Secret the agent builds from sealed values. Bundles never hold values.
@@ -159,6 +165,17 @@ message WorkloadStatus {
   string slot = 14;
   // The revision a blue/green workload's Deployment is labelled with; 0 without one.
   int32 revision = 15;
+  // One entry per claim of a stateful app's volume, from the kubelet. Agents before
+  // 0.7.0, and agents that can't reach the kubelet, send none.
+  repeated VolumeUsage volumes = 16;
+}
+
+// VolumeUsage is how full one instance's volume is.
+message VolumeUsage {
+  string instance = 1;  // The pod
+  string claim = 2;
+  int64 used_bytes = 3;
+  int64 capacity_bytes = 4;
 }
 
 // Instance is one pod of an app.

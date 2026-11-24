@@ -58,7 +58,13 @@ WHERE EXISTS (SELECT 1 FROM bundles b WHERE b.id = (r.v).bundle_id);
 INSERT INTO app_rollouts SELECT (r.v).* FROM (SELECT jsonb_populate_recordset(NULL::app_rollouts, @rows::jsonb) AS v) r;
 
 -- name: ExpiredDeletedApps :many
-SELECT app_id, snapshot FROM deleted_apps WHERE deleted_at <= now() - make_interval(days => @retention_days::int);
+SELECT app_id, environment_id, snapshot FROM deleted_apps WHERE deleted_at <= now() - make_interval(days => @retention_days::int);
 
 -- name: PurgeDeletedApp :exec
 DELETE FROM deleted_apps WHERE app_id = $1;
+
+-- name: RestorableAppIDs :many
+-- Apps deleted from an environment that can still be restored, whose volumes are kept.
+SELECT app_id FROM deleted_apps
+WHERE environment_id = $1 AND deleted_at > now() - make_interval(days => @retention_days::int)
+ORDER BY app_id;

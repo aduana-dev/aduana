@@ -395,6 +395,23 @@ func instancesFrom(in []*agentv1.Instance) []instanceRecord {
 	return out
 }
 
+// volumeRecord is one claim as stored in workload_status.volumes.
+type volumeRecord struct {
+	Instance      string `json:"instance"`
+	Claim         string `json:"claim"`
+	UsedBytes     int64  `json:"usedBytes"`
+	CapacityBytes int64  `json:"capacityBytes"`
+}
+
+func volumesFrom(in []*agentv1.VolumeUsage) []volumeRecord {
+	out := make([]volumeRecord, 0, min(len(in), maxInstances))
+	for _, v := range in[:min(len(in), maxInstances)] {
+		out = append(out, volumeRecord{Instance: truncate(v.Instance, 253), Claim: truncate(v.Claim, 253),
+			UsedBytes: max(v.UsedBytes, 0), CapacityBytes: max(v.CapacityBytes, 0)})
+	}
+	return out
+}
+
 func (s *Server) recordStatus(ctx context.Context, cluster store.Cluster, update *agentv1.StatusUpdate) error {
 	changed := map[uuid.UUID]bool{}
 	for _, wl := range update.Workloads {
@@ -405,6 +422,10 @@ func (s *Server) recordStatus(ctx context.Context, cluster store.Cluster, update
 		// The query only matches apps on this agent's own cluster, so one cluster can't
 		// report status for another's apps.
 		instances, err := json.Marshal(instancesFrom(wl.Instances))
+		if err != nil {
+			return err
+		}
+		volumes, err := json.Marshal(volumesFrom(wl.Volumes))
 		if err != nil {
 			return err
 		}
@@ -428,10 +449,15 @@ func (s *Server) recordStatus(ctx context.Context, cluster store.Cluster, update
 			Phase: truncate(wl.Phase, 32), Reason: truncate(wl.Reason, 128), Message: truncate(wl.Message, 1000),
 			CpuMillicores: wl.CpuMillicores, MemoryBytes: wl.MemoryBytes,
 			CpuRequestMillicores: wl.CpuRequestMillicores, MemoryLimitBytes: wl.MemoryLimitBytes,
-			Instances: instances, Revision: wl.Revision,
+			Instances: instances, Volumes: volumes, Revision: wl.Revision,
 		})
 		if err != nil {
 			return err
+		}
+		if len(wl.Volumes) > 0 {
+			if err := s.recordVolumeUsage(ctx, cluster.ID, id, wl.Volumes); err != nil {
+				return err
+			}
 		}
 		if n > 0 {
 			env, err := s.q.EnvironmentOfApp(ctx, id)

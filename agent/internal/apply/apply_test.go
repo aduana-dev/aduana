@@ -15,9 +15,12 @@ import (
 )
 
 type fakeCluster struct {
-	objects map[string]*unstructured.Unstructured
-	writes  int
-	failOn  string
+	objects  map[string]*unstructured.Unstructured
+	writes   int
+	failOn   string
+	orphaned []string
+	replaced []string
+	patches  []string
 }
 
 func newFake() *fakeCluster { return &fakeCluster{objects: map[string]*unstructured.Unstructured{}} }
@@ -58,6 +61,23 @@ func (f *fakeCluster) List(_ context.Context, k Kind, selector string) ([]unstru
 func (f *fakeCluster) Delete(_ context.Context, k Kind, ns, name string) error {
 	f.writes++
 	delete(f.objects, key(k, ns, name))
+	return nil
+}
+
+func (f *fakeCluster) DeleteAndWait(_ context.Context, k Kind, ns, name string, keepOwned bool) error {
+	f.writes++
+	if keepOwned {
+		f.orphaned = append(f.orphaned, key(k, ns, name))
+	} else {
+		f.replaced = append(f.replaced, key(k, ns, name))
+	}
+	delete(f.objects, key(k, ns, name))
+	return nil
+}
+
+func (f *fakeCluster) MergePatch(_ context.Context, k Kind, ns, name string, patch []byte) error {
+	f.writes++
+	f.patches = append(f.patches, key(k, ns, name)+" "+string(patch))
 	return nil
 }
 
@@ -257,5 +277,95 @@ func TestUnresolvableImageDoesNotFailTheBundle(t *testing.T) {
 	v.Payload.Images = []string{"private/app:1"}
 	if res := Run(context.Background(), f, v, noResolve); !res.Ok {
 		t.Fatalf("one bad image failed the bundle: %v", res.Errors)
+	}
+}
+
+func statefulSet(t *testing.T, size string) []byte {
+	t.Helper()
+	sts := map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet",
+		"metadata": map[string]any{"name": "db", "namespace": "ns", "labels": map[string]any{labelAppID: "app-1"}},
+		"spec":     map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "app", "image": "postgres:17"}}}}}}
+	if size != "" {
+		sts["spec"].(map[string]any)["volumeClaimTemplates"] = []any{map[string]any{
+			"metadata": map[string]any{"name": "data-aaaaaa", "labels": map[string]any{labelAppID: "app-1", labelVolume: "data-aaaaaa"}},
+			"spec": map[string]any{"accessModes": []any{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]any{"storage": size}}},
+		}}
+	}
+	b, err := json.Marshal(sts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func claim(name, app, volume, size string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+		"metadata": map[string]any{"name": name, "namespace": "ns", "labels": map[string]any{
+			labelManaged: "true", labelScope: "env", labelAppID: app, labelVolume: volume}},
+		"spec": map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": size}}}}}
+}
+
+func TestGrowingAVolumeGrowsClaimsAndReplacesTheStatefulSet(t *testing.T) {
+	f := newFake()
+	ns := manifest(t, "v1", "Namespace", "", "ns")
+	if res := Run(context.Background(), f, verified(ns, statefulSet(t, "5Gi")), noResolve); !res.Ok {
+		t.Fatalf("first apply: %v", res.Errors)
+	}
+	f.objects[key(claimKind, "ns", "data-aaaaaa-db-0")] = claim("data-aaaaaa-db-0", "app-1", "data-aaaaaa", "5Gi")
+
+	// Unchanged templates leave the StatefulSet in place.
+	if res := Run(context.Background(), f, verified(ns, statefulSet(t, "5Gi")), noResolve); !res.Ok || len(f.orphaned) != 0 {
+		t.Fatalf("same size: %v, orphaned %v", res.Errors, f.orphaned)
+	}
+	if res := Run(context.Background(), f, verified(ns, statefulSet(t, "10Gi")), noResolve); !res.Ok {
+		t.Fatalf("grow: %v", res.Errors)
+	}
+	if len(f.patches) != 1 || !strings.Contains(f.patches[0], "data-aaaaaa-db-0") || !strings.Contains(f.patches[0], `"storage":"10Gi"`) {
+		t.Fatalf("patches: %v", f.patches)
+	}
+	if len(f.orphaned) != 1 || f.objects["statefulsets/ns/db"] == nil {
+		t.Fatalf("the StatefulSet wasn't replaced: orphaned %v", f.orphaned)
+	}
+}
+
+func TestClaimsOfDetachedVolumesAndPurgedAppsArePruned(t *testing.T) {
+	f := newFake()
+	for _, c := range []*unstructured.Unstructured{
+		claim("kept-0", "app-1", "data-aaaaaa", "5Gi"),
+		claim("detached-0", "app-1", "data-bbbbbb", "5Gi"),
+		claim("restorable-0", "app-2", "data-cccccc", "5Gi"),
+		claim("purged-0", "app-3", "data-dddddd", "5Gi"),
+	} {
+		f.objects[key(claimKind, "ns", c.GetName())] = c
+	}
+	b := verified(manifest(t, "v1", "Namespace", "", "ns"))
+	// A platform from before volumes asks for nothing to be deleted.
+	if res := Run(context.Background(), f, b, noResolve); !res.Ok || len(f.objects) != 5 {
+		t.Fatalf("without prune_claims: %v, %d objects", res.Errors, len(f.objects))
+	}
+	b.Payload.PruneClaims = true
+	b.Payload.KeepClaims = []string{"app-1/data-aaaaaa", "app-2/*"}
+	if res := Run(context.Background(), f, b, noResolve); !res.Ok {
+		t.Fatal(res.Errors)
+	}
+	for name, want := range map[string]bool{"kept-0": true, "detached-0": false, "restorable-0": true, "purged-0": false} {
+		if got := f.objects[key(claimKind, "ns", name)] != nil; got != want {
+			t.Errorf("%s kept: %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestAttachingAVolumeRecreatesThePods(t *testing.T) {
+	f := newFake()
+	ns := manifest(t, "v1", "Namespace", "", "ns")
+	if res := Run(context.Background(), f, verified(ns, statefulSet(t, "")), noResolve); !res.Ok {
+		t.Fatal(res.Errors)
+	}
+	if res := Run(context.Background(), f, verified(ns, statefulSet(t, "5Gi")), noResolve); !res.Ok {
+		t.Fatal(res.Errors)
+	}
+	// Adopted pods can't gain a volume, so they go with the StatefulSet.
+	if len(f.replaced) != 1 || len(f.orphaned) != 0 {
+		t.Fatalf("replaced %v, orphaned %v", f.replaced, f.orphaned)
 	}
 }

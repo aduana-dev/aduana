@@ -57,7 +57,9 @@ export function DeployStrategySettings({ spec, setSpec, canWrite, base, savedWor
     <fieldset disabled={!canWrite} className="@container grid gap-8">
       <Group title="Workload type" description="Whether instances are interchangeable or each keeps its own identity. It applies from the next deploy.">
         <RadioCards label="Workload type" value={workload} onChange={pickWorkload}
-          options={workloads.map((w) => ({ ...w, badge: w.value === "stateless" ? "Default" : undefined }))} />
+          options={workloads.map((w) => w.value === "stateless" && spec.volume
+            ? { ...w, description: "Not available while the app has a volume. Detach it first.", disabled: true }
+            : { ...w, badge: w.value === "stateless" ? "Default" : undefined })} />
         {workload !== (savedWorkload ?? "stateless") && (
           <p className="text-muted-foreground flex gap-2 text-xs leading-relaxed">
             <Info className="mt-px size-3.5 shrink-0" />

@@ -85,11 +85,7 @@ func (s *Server) copyApp(ctx context.Context, q *store.Queries, eff *authz.Effec
 	}
 	spec.Routes = nil
 	spec.Security = render.SecuritySpec{} // Filled in at deploy
-	if !eff.CanIn(authz.AppNetworkPolicies, to.ProjectID, to.Name) {
-		if spec.Network, err = defaultNetwork(ctx, q); err != nil {
-			return store.App{}, err
-		}
-	} else if from.ID != to.ID {
+	if from.ID != to.ID {
 		envs, err := q.ClusterEnvironments(ctx, to.ClusterID)
 		if err != nil {
 			return store.App{}, err

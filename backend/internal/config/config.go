@@ -85,7 +85,7 @@ func Load() (Config, error) {
 		PublicURL:          strings.TrimRight(os.Getenv("ADUANA_PUBLIC_URL"), "/"),
 		AgentURL:           strings.TrimRight(os.Getenv("ADUANA_AGENT_URL"), "/"),
 		AgentImage:         env("ADUANA_AGENT_IMAGE", "aduana-agent:dev"),
-		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.6.1"),
+		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.7.0"),
 		SecretStore:        env("ADUANA_SECRET_STORE", "builtin"),
 		Vault: Vault{
 			Addr: os.Getenv("ADUANA_VAULT_ADDR"), Mount: env("ADUANA_VAULT_MOUNT", "secret"), Auth: env("ADUANA_VAULT_AUTH", "kubernetes"),

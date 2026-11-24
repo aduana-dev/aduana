@@ -20,6 +20,8 @@ const (
 	labelApp     = "aduana.io/app"
 	labelAppID   = "aduana.io/app-id"
 	labelSlot    = "aduana.io/slot"
+	// labelVolume is on a stateful app's claims: the volume they were made for.
+	labelVolume = "aduana.io/volume"
 	// labelRevision is on a blue/green workload's Deployment, not its pods, so changing it
 	// restarts nothing. The agent reports it, which says what a status is about.
 	labelRevision = "aduana.io/revision"
@@ -50,6 +52,8 @@ type Environment struct {
 	Destinations map[string]Destination
 	// Workloads maps environment IDs that network rules name to where they live.
 	Workloads map[string]WorkloadEnv
+	// RestorableApps are IDs of apps deleted but still restorable, whose claims are kept.
+	RestorableApps []string
 }
 
 // WorkloadEnv is another environment a network rule can name.
@@ -204,6 +208,8 @@ func EnvironmentBundle(e Environment, apps []App, clusterID string, revision int
 	for _, a := range apps {
 		b.app(e, a, refs)
 	}
+	b.payload.PruneClaims = true
+	b.payload.KeepClaims = keepClaims(e, apps)
 	sort.Strings(b.payload.Images)
 	return b.payload, b.err
 }
@@ -503,6 +509,9 @@ func (b *builder) workload(e Environment, app App, w Workload, refs lookup, prim
 		workloadSpec["serviceName"] = headlessName(a.Name)
 		workloadSpec["podManagementPolicy"] = "OrderedReady"
 		workloadSpec["updateStrategy"] = s.Deploy.updateStrategy()
+		if v := s.Volume; v != nil {
+			addVolume(workloadSpec, e, a, *v, s.Security)
+		}
 	} else {
 		workloadSpec["strategy"] = strategy
 	}
@@ -671,6 +680,52 @@ func podSpec(name string, sec SecuritySpec, container obj) obj {
 		spec["volumes"] = []obj{{"name": "tmp", "emptyDir": obj{}}}
 	}
 	return spec
+}
+
+// keepClaims are the claims the agent must leave alone: each app's volume, and every claim
+// of an app that can still be restored. A claim not listed belongs to a volume that was
+// detached or an app deleted for good, and the agent deletes it.
+func keepClaims(e Environment, apps []App) []string {
+	out := []string{}
+	for _, a := range apps {
+		if v := a.Spec.Volume; v != nil {
+			out = append(out, a.ID+"/"+v.Name)
+		}
+	}
+	for _, id := range e.RestorableApps {
+		out = append(out, id+"/*")
+	}
+	sort.Strings(out)
+	return out
+}
+
+// addVolume gives a StatefulSet a claim template for the volume and mounts it. Claims are
+// kept when the StatefulSet is scaled down or deleted (the default retention), so a
+// restored app finds its data; the agent removes them once the app is gone for good.
+func addVolume(workloadSpec obj, e Environment, a App, v Volume, sec SecuritySpec) {
+	// Only labels that never change: Kubernetes doesn't allow editing a claim template.
+	labels := map[string]string{labelManaged: "true", labelScope: e.ID, labelApp: a.Name, labelAppID: a.ID, labelVolume: v.Name}
+	workloadSpec["volumeClaimTemplates"] = []obj{{
+		"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+		"metadata": obj{"name": v.Name, "labels": labels},
+		"spec": obj{
+			"accessModes": []string{"ReadWriteOnce"},
+			"resources":   obj{"requests": obj{"storage": v.Quantity()}},
+		},
+	}}
+	pod := workloadSpec["template"].(obj)["spec"].(obj)
+	container := pod["containers"].([]obj)[0]
+	mounts, _ := container["volumeMounts"].([]obj)
+	container["volumeMounts"] = append(mounts, obj{"name": v.Name, "mountPath": v.MountPath})
+	// A new volume belongs to root. The filesystem group lets an app that runs as a normal
+	// user write to it, and is only applied when the volume's root doesn't match already.
+	fsGroup := int64(1000)
+	if sec.FSGroup != nil {
+		fsGroup = *sec.FSGroup
+	} else if sec.RunAsGroup != nil {
+		fsGroup = *sec.RunAsGroup
+	}
+	pod["securityContext"] = obj{"fsGroup": fsGroup, "fsGroupChangePolicy": "OnRootMismatch"}
 }
 
 // configHash changes whenever variables or secret versions change, which rolls the

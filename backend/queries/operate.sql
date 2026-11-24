@@ -28,8 +28,9 @@ UPDATE deployments SET approved_by = $2 WHERE bundle_id = $1;
 SELECT * FROM app_revisions WHERE app_id = $1 AND number = $2;
 
 -- name: CopyRevision :exec
+-- volume is '{}' for none or '{"volume": {...}}': a rollback keeps the volume that runs.
 INSERT INTO app_revisions (app_id, number, spec, secrets, resolved_image, created_by)
-SELECT r.app_id, @new_number, r.spec, r.secrets, r.resolved_image, @created_by FROM app_revisions r
+SELECT r.app_id, @new_number, (r.spec - 'volume') || @volume::jsonb, r.secrets, r.resolved_image, @created_by FROM app_revisions r
 WHERE r.app_id = @app_id AND r.number = @from_number;
 
 -- name: CreateCustomDomain :one

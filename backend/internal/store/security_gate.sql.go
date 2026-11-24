@@ -266,7 +266,6 @@ func (q *Queries) ResolveSecretFindings(ctx context.Context, subject string) err
 }
 
 const setBuildGate = `-- name: SetBuildGate :exec
--- updated_at is when the status last changed, so a hold's age survives repeated checks.
 INSERT INTO build_gates (build_id, status, message) VALUES ($1, $2, $3)
 ON CONFLICT (build_id) DO UPDATE SET status = EXCLUDED.status, message = EXCLUDED.message,
   updated_at = CASE WHEN build_gates.status = EXCLUDED.status THEN build_gates.updated_at ELSE now() END

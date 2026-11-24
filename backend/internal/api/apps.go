@@ -1,12 +1,14 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -353,9 +355,18 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 	if err != nil {
 		return store.Bundle{}, err
 	}
+	restorable, err := q.RestorableAppIDs(ctx, store.RestorableAppIDsParams{EnvironmentID: env.ID, RetentionDays: deletedRetentionDays})
+	if err != nil {
+		return store.Bundle{}, err
+	}
+	keep := make([]string, len(restorable))
+	for i, id := range restorable {
+		keep[i] = id.String()
+	}
 	payload, err := render.EnvironmentBundle(render.Environment{
 		ID: env.ID.String(), Project: project.Slug, ProjectID: project.ID.String(), ProjectName: project.Name, Name: env.Name, Namespace: env.Namespace, GatewayFrom: cluster.GatewayNamespace,
 		RegistryKey: "registry:" + env.ClusterID.String(), PullSecrets: pulls, Destinations: destinations, Workloads: workloads,
+		RestorableApps: keep,
 	}, apps, env.ClusterID.String(), revision)
 	var refErr *render.RefError
 	if errors.As(err, &refErr) {
@@ -384,6 +395,26 @@ type appStatus struct {
 	Usage   *appUsage `json:"usage"`
 	// Instances lists each pod. It's empty until an agent that reports pods sends status.
 	Instances []instanceView `json:"instances"`
+	// Volumes is how full each instance's volume is, fullest first. Empty until an agent
+	// that reports volumes sends status.
+	Volumes []volumeRecord `json:"volumes"`
+}
+
+// volumeViews reads stored volume usage, fullest first.
+func volumeViews(raw []byte) []volumeRecord {
+	out := []volumeRecord{}
+	_ = json.Unmarshal(raw, &out)
+	if out == nil {
+		out = []volumeRecord{}
+	}
+	share := func(v volumeRecord) float64 {
+		if v.CapacityBytes == 0 {
+			return 0
+		}
+		return float64(v.UsedBytes) / float64(v.CapacityBytes)
+	}
+	slices.SortStableFunc(out, func(a, b volumeRecord) int { return cmp.Compare(share(b), share(a)) })
+	return out
 }
 
 // instanceRecord is one pod as stored in workload_status.instances.
@@ -503,7 +534,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		}
 		if a.Phase != nil {
 			v.Status = &appStatus{Ready: *a.Ready, Updated: deref(a.Updated), Desired: *a.Desired, Phase: *a.Phase, Message: plainStatus(*a.Reason, *a.Message),
-				Instances: instanceViews(a.Instances)}
+				Instances: instanceViews(a.Instances), Volumes: volumeViews(a.Volumes)}
 			if a.CpuMillicores != nil && a.MemoryBytes != nil {
 				v.Status.Usage = &appUsage{CPUMillicores: *a.CpuMillicores, MemoryBytes: *a.MemoryBytes,
 					CPURequested: deref(a.CpuRequestMillicores), MemoryLimitBytes: deref(a.MemoryLimitBytes)}
@@ -591,6 +622,9 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {
 	spec.Normalize()
+	if err := s.checkVolume(ctx, q, env, appID, spec); err != nil {
+		return err
+	}
 	rows, err := q.ListClusterDomains(ctx, env.ClusterID)
 	if err != nil {
 		return err
@@ -612,6 +646,62 @@ func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Envi
 		}
 	}
 	return checkRouteCollisions(ctx, q, env.ClusterID, appID, spec.ClaimedRoutes())
+}
+
+// minVolumeAgent is the first agent that grows claims, and releases them when a volume
+// is detached or its app is gone for good.
+const minVolumeAgent = "0.7.0"
+
+// checkVolume names a newly attached volume, keeps the name of one already deployed, and
+// refuses what the cluster can't do: shrinking a claim, or volumes on an older agent.
+func (s *Server) checkVolume(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {
+	v := spec.Volume
+	if v == nil {
+		return nil
+	}
+	cluster, err := q.GetCluster(ctx, env.ClusterID)
+	if err != nil {
+		return err
+	}
+	if !agentAtLeast(cluster.AgentVersion, minVolumeAgent) {
+		return badRequest(fmt.Sprintf("volumes need the cluster agent at version %s or later. Ask an admin to upgrade %s", minVolumeAgent, cluster.Name))
+	}
+	var deployed, saved *render.Volume
+	if appID != uuid.Nil {
+		app, err := q.GetApp(ctx, store.GetAppParams{ID: appID, EnvironmentID: env.ID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			latest, err := latestSpec(ctx, q, appID, app.LatestRevision)
+			if err != nil {
+				return err
+			}
+			saved = latest.Volume
+			if app.DeployedRevision != nil {
+				was, err := latestSpec(ctx, q, appID, *app.DeployedRevision)
+				if err != nil {
+					return err
+				}
+				deployed = was.Volume
+			}
+		}
+	}
+	// A volume sent without a name is the one already there, or a new one.
+	if v.Name == "" {
+		switch {
+		case saved != nil:
+			v.Name = saved.Name
+		case deployed != nil:
+			v.Name = deployed.Name
+		default:
+			v.Name = render.NewVolumeName()
+		}
+	}
+	if err := render.CheckVolumeChange(deployed, v); err != nil {
+		return badRequest(err.Error())
+	}
+	return nil
 }
 
 // newRevision stores an immutable spec and pins the app's secret versions alongside it.

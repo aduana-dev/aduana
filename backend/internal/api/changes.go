@@ -55,6 +55,7 @@ var settingFields = []settingField{
 	{"resources", "Resources", func(s render.AppSpec) any { return s.Resources.Summary() }},
 	{"instances", "Instances", func(s render.AppSpec) any { return s.Instances.Summary() }},
 	{"deploy", "Deployment strategy", func(s render.AppSpec) any { return s.Deploy.Summary() }},
+	{"volume", "Volume", func(s render.AppSpec) any { return s.Volume.Summary() }},
 	{"health", "Health check", func(s render.AppSpec) any { return s.Health.Summary() }},
 	{"routes", "Routes", func(s render.AppSpec) any { return routeList(s.Routes) }},
 	{"appSecurity", "Security", func(s render.AppSpec) any { return s.AppSecurity.Summary() }},
@@ -304,15 +305,6 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 
 		// Start from the latest state and put back what was picked.
 		spec := latest.spec
-		if pick("setting:network") {
-			perms, err := authz.Load(ctx, q, by)
-			if err != nil {
-				return err
-			}
-			if pick("setting:network") && !sameSetting(networkList(deployed.spec.Network), networkList(latest.spec.Network)) && !perms.CanIn(authz.AppNetworkPolicies, env.ProjectID, env.Name) {
-				return forbidden("discarding includes network policy changes, which you can't make")
-			}
-		}
 		for _, f := range settingFields {
 			if pick("setting:" + f.key) {
 				restoreSetting(&spec, deployed.spec, f.key)
@@ -425,6 +417,11 @@ func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
 		spec.Instances = from.Instances
 	case "deploy":
 		spec.Deploy = from.Deploy
+		if spec.Volume != nil && !spec.Deploy.IsStateful() {
+			spec.Volume = from.Volume // A volume needs a stateful app
+		}
+	case "volume":
+		spec.Volume = from.Volume
 	case "health":
 		spec.Health = from.Health
 	case "routes":

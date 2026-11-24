@@ -647,8 +647,12 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		if _, err := q.GetRevision(ctx, store.GetRevisionParams{AppID: id, Number: req.Revision}); err != nil {
 			return badRequest("that revision doesn't exist")
 		}
+		volume, err := keptVolume(ctx, q, app, req.Revision)
+		if err != nil {
+			return err
+		}
 		number := app.LatestRevision + 1
-		if err := q.CopyRevision(ctx, store.CopyRevisionParams{NewNumber: number, CreatedBy: &by, AppID: id, FromNumber: req.Revision}); err != nil {
+		if err := q.CopyRevision(ctx, store.CopyRevisionParams{NewNumber: number, CreatedBy: &by, AppID: id, FromNumber: req.Revision, Volume: volume}); err != nil {
 			return err
 		}
 		if err := q.SetLatestRevision(ctx, store.SetLatestRevisionParams{ID: id, LatestRevision: number}); err != nil {
@@ -668,6 +672,30 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, result)
+}
+
+// keptVolume is the volume a rollback to revision keeps, as a spec fragment: the one that
+// runs now, since rolling back must neither drop a volume's data nor shrink its claims.
+func keptVolume(ctx context.Context, q *store.Queries, app store.App, revision int32) ([]byte, error) {
+	from := revision
+	if app.DeployedRevision != nil {
+		from = *app.DeployedRevision
+	}
+	spec, err := latestSpec(ctx, q, app.ID, from)
+	if err != nil {
+		return nil, err
+	}
+	if spec.Volume == nil {
+		return []byte("{}"), nil
+	}
+	target, err := latestSpec(ctx, q, app.ID, revision)
+	if err != nil {
+		return nil, err
+	}
+	if !target.Deploy.IsStateful() {
+		return nil, conflict(fmt.Sprintf("revision %d ran without a volume, as stateless. Rolling back to it would lose the volume's data", revision))
+	}
+	return json.Marshal(map[string]any{"volume": spec.Volume})
 }
 
 type domainView struct {

@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -95,8 +97,8 @@ func (c *Client) List(ctx context.Context, k apply.Kind, labelSelector string) (
 	if apierrors.IsNotFound(err) {
 		return nil, nil // The kind isn't installed on this cluster, so there's nothing to prune.
 	}
-	if apierrors.IsForbidden(err) && k.Resource == "statefulsets" {
-		// The agent's role predates stateful apps, so it can't have created any.
+	if apierrors.IsForbidden(err) && (k.Resource == "statefulsets" || k.Resource == "persistentvolumeclaims") {
+		// The agent's role predates stateful apps or volumes, so it can't have created any.
 		return nil, nil
 	}
 	if err != nil {
@@ -110,6 +112,33 @@ func (c *Client) Delete(ctx context.Context, k apply.Kind, namespace, name strin
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
+	return err
+}
+
+// DeleteAndWait deletes an object and returns once it is gone, so a replacement can be
+// created. With keepOwned, what it owns keeps running for the replacement to adopt;
+// otherwise that is deleted first.
+func (c *Client) DeleteAndWait(ctx context.Context, k apply.Kind, namespace, name string, keepOwned bool) error {
+	policy := metav1.DeletePropagationForeground
+	if keepOwned {
+		policy = metav1.DeletePropagationOrphan
+	}
+	err := c.resource(k, namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &policy})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return wait.PollUntilContextTimeout(ctx, time.Second, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
+		obj, err := c.Get(ctx, k, namespace, name)
+		return obj == nil, err
+	})
+}
+
+// MergePatch changes some fields of an object, such as a claim's size.
+func (c *Client) MergePatch(ctx context.Context, k apply.Kind, namespace, name string, patch []byte) error {
+	_, err := c.resource(k, namespace).Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager})
 	return err
 }
 

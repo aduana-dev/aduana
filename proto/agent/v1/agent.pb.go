@@ -904,13 +904,19 @@ func (x *Bundle) GetSecrets() *SealedSecrets {
 }
 
 type BundlePayload struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Scope         string                 `protobuf:"bytes,1,opt,name=scope,proto3" json:"scope,omitempty"`
-	Revision      int64                  `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
-	ClusterId     string                 `protobuf:"bytes,3,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
-	Manifests     [][]byte               `protobuf:"bytes,4,rep,name=manifests,proto3" json:"manifests,omitempty"` // JSON objects, applied in order
-	SecretRefs    []*SecretRef           `protobuf:"bytes,5,rep,name=secret_refs,json=secretRefs,proto3" json:"secret_refs,omitempty"`
-	Images        []string               `protobuf:"bytes,6,rep,name=images,proto3" json:"images,omitempty"` // Image references to pin to a digest
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Scope      string                 `protobuf:"bytes,1,opt,name=scope,proto3" json:"scope,omitempty"`
+	Revision   int64                  `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	ClusterId  string                 `protobuf:"bytes,3,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	Manifests  [][]byte               `protobuf:"bytes,4,rep,name=manifests,proto3" json:"manifests,omitempty"` // JSON objects, applied in order
+	SecretRefs []*SecretRef           `protobuf:"bytes,5,rep,name=secret_refs,json=secretRefs,proto3" json:"secret_refs,omitempty"`
+	Images     []string               `protobuf:"bytes,6,rep,name=images,proto3" json:"images,omitempty"` // Image references to pin to a digest
+	// prune_claims asks the agent to delete the claims of this scope's volumes that
+	// keep_claims doesn't list. Platforms before volumes leave it off, and nothing is deleted.
+	PruneClaims bool `protobuf:"varint,7,opt,name=prune_claims,json=pruneClaims,proto3" json:"prune_claims,omitempty"`
+	// keep_claims are "<app id>/<volume name>", or "<app id>/*" for every claim of an app
+	// that was deleted but can still be restored.
+	KeepClaims    []string `protobuf:"bytes,8,rep,name=keep_claims,json=keepClaims,proto3" json:"keep_claims,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -983,6 +989,20 @@ func (x *BundlePayload) GetSecretRefs() []*SecretRef {
 func (x *BundlePayload) GetImages() []string {
 	if x != nil {
 		return x.Images
+	}
+	return nil
+}
+
+func (x *BundlePayload) GetPruneClaims() bool {
+	if x != nil {
+		return x.PruneClaims
+	}
+	return false
+}
+
+func (x *BundlePayload) GetKeepClaims() []string {
+	if x != nil {
+		return x.KeepClaims
 	}
 	return nil
 }
@@ -1372,7 +1392,10 @@ type WorkloadStatus struct {
 	// Agents before 0.3.0 leave it empty.
 	Slot string `protobuf:"bytes,14,opt,name=slot,proto3" json:"slot,omitempty"`
 	// The revision a blue/green workload's Deployment is labelled with; 0 without one.
-	Revision      int32 `protobuf:"varint,15,opt,name=revision,proto3" json:"revision,omitempty"`
+	Revision int32 `protobuf:"varint,15,opt,name=revision,proto3" json:"revision,omitempty"`
+	// One entry per claim of a stateful app's volume, from the kubelet. Agents before
+	// 0.7.0, and agents that can't reach the kubelet, send none.
+	Volumes       []*VolumeUsage `protobuf:"bytes,16,rep,name=volumes,proto3" json:"volumes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1512,6 +1535,82 @@ func (x *WorkloadStatus) GetRevision() int32 {
 	return 0
 }
 
+func (x *WorkloadStatus) GetVolumes() []*VolumeUsage {
+	if x != nil {
+		return x.Volumes
+	}
+	return nil
+}
+
+// VolumeUsage is how full one instance's volume is.
+type VolumeUsage struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Instance      string                 `protobuf:"bytes,1,opt,name=instance,proto3" json:"instance,omitempty"` // The pod
+	Claim         string                 `protobuf:"bytes,2,opt,name=claim,proto3" json:"claim,omitempty"`
+	UsedBytes     int64                  `protobuf:"varint,3,opt,name=used_bytes,json=usedBytes,proto3" json:"used_bytes,omitempty"`
+	CapacityBytes int64                  `protobuf:"varint,4,opt,name=capacity_bytes,json=capacityBytes,proto3" json:"capacity_bytes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VolumeUsage) Reset() {
+	*x = VolumeUsage{}
+	mi := &file_agent_v1_agent_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VolumeUsage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VolumeUsage) ProtoMessage() {}
+
+func (x *VolumeUsage) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VolumeUsage.ProtoReflect.Descriptor instead.
+func (*VolumeUsage) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *VolumeUsage) GetInstance() string {
+	if x != nil {
+		return x.Instance
+	}
+	return ""
+}
+
+func (x *VolumeUsage) GetClaim() string {
+	if x != nil {
+		return x.Claim
+	}
+	return ""
+}
+
+func (x *VolumeUsage) GetUsedBytes() int64 {
+	if x != nil {
+		return x.UsedBytes
+	}
+	return 0
+}
+
+func (x *VolumeUsage) GetCapacityBytes() int64 {
+	if x != nil {
+		return x.CapacityBytes
+	}
+	return 0
+}
+
 // Instance is one pod of an app.
 type Instance struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1527,7 +1626,7 @@ type Instance struct {
 
 func (x *Instance) Reset() {
 	*x = Instance{}
-	mi := &file_agent_v1_agent_proto_msgTypes[19]
+	mi := &file_agent_v1_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1539,7 +1638,7 @@ func (x *Instance) String() string {
 func (*Instance) ProtoMessage() {}
 
 func (x *Instance) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[19]
+	mi := &file_agent_v1_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1552,7 +1651,7 @@ func (x *Instance) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Instance.ProtoReflect.Descriptor instead.
 func (*Instance) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{19}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *Instance) GetName() string {
@@ -1612,7 +1711,7 @@ type NetworkPolicyReport struct {
 
 func (x *NetworkPolicyReport) Reset() {
 	*x = NetworkPolicyReport{}
-	mi := &file_agent_v1_agent_proto_msgTypes[20]
+	mi := &file_agent_v1_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1624,7 +1723,7 @@ func (x *NetworkPolicyReport) String() string {
 func (*NetworkPolicyReport) ProtoMessage() {}
 
 func (x *NetworkPolicyReport) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[20]
+	mi := &file_agent_v1_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1637,7 +1736,7 @@ func (x *NetworkPolicyReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkPolicyReport.ProtoReflect.Descriptor instead.
 func (*NetworkPolicyReport) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{20}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *NetworkPolicyReport) GetPolicies() []*ObservedNetworkPolicy {
@@ -1671,7 +1770,7 @@ type NamespaceLabels struct {
 
 func (x *NamespaceLabels) Reset() {
 	*x = NamespaceLabels{}
-	mi := &file_agent_v1_agent_proto_msgTypes[21]
+	mi := &file_agent_v1_agent_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1683,7 +1782,7 @@ func (x *NamespaceLabels) String() string {
 func (*NamespaceLabels) ProtoMessage() {}
 
 func (x *NamespaceLabels) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[21]
+	mi := &file_agent_v1_agent_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1696,7 +1795,7 @@ func (x *NamespaceLabels) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NamespaceLabels.ProtoReflect.Descriptor instead.
 func (*NamespaceLabels) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{21}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *NamespaceLabels) GetName() string {
@@ -1724,7 +1823,7 @@ type LabelValues struct {
 
 func (x *LabelValues) Reset() {
 	*x = LabelValues{}
-	mi := &file_agent_v1_agent_proto_msgTypes[22]
+	mi := &file_agent_v1_agent_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1736,7 +1835,7 @@ func (x *LabelValues) String() string {
 func (*LabelValues) ProtoMessage() {}
 
 func (x *LabelValues) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[22]
+	mi := &file_agent_v1_agent_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1749,7 +1848,7 @@ func (x *LabelValues) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LabelValues.ProtoReflect.Descriptor instead.
 func (*LabelValues) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{22}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *LabelValues) GetKey() string {
@@ -1779,7 +1878,7 @@ type ObservedNetworkPolicy struct {
 
 func (x *ObservedNetworkPolicy) Reset() {
 	*x = ObservedNetworkPolicy{}
-	mi := &file_agent_v1_agent_proto_msgTypes[23]
+	mi := &file_agent_v1_agent_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1791,7 +1890,7 @@ func (x *ObservedNetworkPolicy) String() string {
 func (*ObservedNetworkPolicy) ProtoMessage() {}
 
 func (x *ObservedNetworkPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[23]
+	mi := &file_agent_v1_agent_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1804,7 +1903,7 @@ func (x *ObservedNetworkPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ObservedNetworkPolicy.ProtoReflect.Descriptor instead.
 func (*ObservedNetworkPolicy) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{23}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ObservedNetworkPolicy) GetNamespace() string {
@@ -1847,7 +1946,7 @@ type StartBuild struct {
 
 func (x *StartBuild) Reset() {
 	*x = StartBuild{}
-	mi := &file_agent_v1_agent_proto_msgTypes[24]
+	mi := &file_agent_v1_agent_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1859,7 +1958,7 @@ func (x *StartBuild) String() string {
 func (*StartBuild) ProtoMessage() {}
 
 func (x *StartBuild) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[24]
+	mi := &file_agent_v1_agent_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1872,7 +1971,7 @@ func (x *StartBuild) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartBuild.ProtoReflect.Descriptor instead.
 func (*StartBuild) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{24}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *StartBuild) GetPayload() []byte {
@@ -1924,7 +2023,7 @@ type BuildPayload struct {
 
 func (x *BuildPayload) Reset() {
 	*x = BuildPayload{}
-	mi := &file_agent_v1_agent_proto_msgTypes[25]
+	mi := &file_agent_v1_agent_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1936,7 +2035,7 @@ func (x *BuildPayload) String() string {
 func (*BuildPayload) ProtoMessage() {}
 
 func (x *BuildPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[25]
+	mi := &file_agent_v1_agent_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1949,7 +2048,7 @@ func (x *BuildPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildPayload.ProtoReflect.Descriptor instead.
 func (*BuildPayload) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{25}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *BuildPayload) GetBuildId() string {
@@ -2070,7 +2169,7 @@ type BuildUpdate struct {
 
 func (x *BuildUpdate) Reset() {
 	*x = BuildUpdate{}
-	mi := &file_agent_v1_agent_proto_msgTypes[26]
+	mi := &file_agent_v1_agent_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2082,7 +2181,7 @@ func (x *BuildUpdate) String() string {
 func (*BuildUpdate) ProtoMessage() {}
 
 func (x *BuildUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[26]
+	mi := &file_agent_v1_agent_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2095,7 +2194,7 @@ func (x *BuildUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildUpdate.ProtoReflect.Descriptor instead.
 func (*BuildUpdate) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{26}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *BuildUpdate) GetBuildId() string {
@@ -2146,7 +2245,7 @@ type StartScan struct {
 
 func (x *StartScan) Reset() {
 	*x = StartScan{}
-	mi := &file_agent_v1_agent_proto_msgTypes[27]
+	mi := &file_agent_v1_agent_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2158,7 +2257,7 @@ func (x *StartScan) String() string {
 func (*StartScan) ProtoMessage() {}
 
 func (x *StartScan) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[27]
+	mi := &file_agent_v1_agent_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2171,7 +2270,7 @@ func (x *StartScan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartScan.ProtoReflect.Descriptor instead.
 func (*StartScan) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{27}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *StartScan) GetPayload() []byte {
@@ -2211,7 +2310,7 @@ type ScanPayload struct {
 
 func (x *ScanPayload) Reset() {
 	*x = ScanPayload{}
-	mi := &file_agent_v1_agent_proto_msgTypes[28]
+	mi := &file_agent_v1_agent_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2223,7 +2322,7 @@ func (x *ScanPayload) String() string {
 func (*ScanPayload) ProtoMessage() {}
 
 func (x *ScanPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[28]
+	mi := &file_agent_v1_agent_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2236,7 +2335,7 @@ func (x *ScanPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScanPayload.ProtoReflect.Descriptor instead.
 func (*ScanPayload) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{28}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ScanPayload) GetScanId() string {
@@ -2315,7 +2414,7 @@ type ScanResult struct {
 
 func (x *ScanResult) Reset() {
 	*x = ScanResult{}
-	mi := &file_agent_v1_agent_proto_msgTypes[29]
+	mi := &file_agent_v1_agent_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2327,7 +2426,7 @@ func (x *ScanResult) String() string {
 func (*ScanResult) ProtoMessage() {}
 
 func (x *ScanResult) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[29]
+	mi := &file_agent_v1_agent_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2340,7 +2439,7 @@ func (x *ScanResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScanResult.ProtoReflect.Descriptor instead.
 func (*ScanResult) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{29}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ScanResult) GetScanId() string {
@@ -2414,7 +2513,7 @@ type SecretFinding struct {
 
 func (x *SecretFinding) Reset() {
 	*x = SecretFinding{}
-	mi := &file_agent_v1_agent_proto_msgTypes[30]
+	mi := &file_agent_v1_agent_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2426,7 +2525,7 @@ func (x *SecretFinding) String() string {
 func (*SecretFinding) ProtoMessage() {}
 
 func (x *SecretFinding) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[30]
+	mi := &file_agent_v1_agent_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2439,7 +2538,7 @@ func (x *SecretFinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecretFinding.ProtoReflect.Descriptor instead.
 func (*SecretFinding) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{30}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *SecretFinding) GetRuleId() string {
@@ -2496,7 +2595,7 @@ type StreamLogs struct {
 
 func (x *StreamLogs) Reset() {
 	*x = StreamLogs{}
-	mi := &file_agent_v1_agent_proto_msgTypes[31]
+	mi := &file_agent_v1_agent_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2508,7 +2607,7 @@ func (x *StreamLogs) String() string {
 func (*StreamLogs) ProtoMessage() {}
 
 func (x *StreamLogs) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[31]
+	mi := &file_agent_v1_agent_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2521,7 +2620,7 @@ func (x *StreamLogs) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamLogs.ProtoReflect.Descriptor instead.
 func (*StreamLogs) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{31}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *StreamLogs) GetStreamId() string {
@@ -2554,7 +2653,7 @@ type StopLogs struct {
 
 func (x *StopLogs) Reset() {
 	*x = StopLogs{}
-	mi := &file_agent_v1_agent_proto_msgTypes[32]
+	mi := &file_agent_v1_agent_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2566,7 +2665,7 @@ func (x *StopLogs) String() string {
 func (*StopLogs) ProtoMessage() {}
 
 func (x *StopLogs) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[32]
+	mi := &file_agent_v1_agent_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2579,7 +2678,7 @@ func (x *StopLogs) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopLogs.ProtoReflect.Descriptor instead.
 func (*StopLogs) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{32}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *StopLogs) GetStreamId() string {
@@ -2602,7 +2701,7 @@ type LogChunk struct {
 
 func (x *LogChunk) Reset() {
 	*x = LogChunk{}
-	mi := &file_agent_v1_agent_proto_msgTypes[33]
+	mi := &file_agent_v1_agent_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2614,7 +2713,7 @@ func (x *LogChunk) String() string {
 func (*LogChunk) ProtoMessage() {}
 
 func (x *LogChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[33]
+	mi := &file_agent_v1_agent_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2627,7 +2726,7 @@ func (x *LogChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogChunk.ProtoReflect.Descriptor instead.
 func (*LogChunk) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{33}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *LogChunk) GetStreamId() string {
@@ -2720,7 +2819,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x06Bundle\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x128\n" +
-	"\asecrets\x18\x03 \x01(\v2\x1e.aduana.agent.v1.SealedSecretsR\asecrets\"\xd3\x01\n" +
+	"\asecrets\x18\x03 \x01(\v2\x1e.aduana.agent.v1.SealedSecretsR\asecrets\"\x97\x02\n" +
 	"\rBundlePayload\x12\x14\n" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x03R\brevision\x12\x1d\n" +
@@ -2729,7 +2828,10 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\tmanifests\x18\x04 \x03(\fR\tmanifests\x12;\n" +
 	"\vsecret_refs\x18\x05 \x03(\v2\x1a.aduana.agent.v1.SecretRefR\n" +
 	"secretRefs\x12\x16\n" +
-	"\x06images\x18\x06 \x03(\tR\x06images\"\xcb\x02\n" +
+	"\x06images\x18\x06 \x03(\tR\x06images\x12!\n" +
+	"\fprune_claims\x18\a \x01(\bR\vpruneClaims\x12\x1f\n" +
+	"\vkeep_claims\x18\b \x03(\tR\n" +
+	"keepClaims\"\xcb\x02\n" +
 	"\tSecretRef\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12>\n" +
@@ -2765,7 +2867,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x18\n" +
 	"\amessage\x18\x04 \x01(\tR\amessage\"M\n" +
 	"\fStatusUpdate\x12=\n" +
-	"\tworkloads\x18\x01 \x03(\v2\x1f.aduana.agent.v1.WorkloadStatusR\tworkloads\"\x9a\x04\n" +
+	"\tworkloads\x18\x01 \x03(\v2\x1f.aduana.agent.v1.WorkloadStatusR\tworkloads\"\xd2\x04\n" +
 	"\x0eWorkloadStatus\x12\x15\n" +
 	"\x06app_id\x18\x01 \x01(\tR\x05appId\x12\x18\n" +
 	"\adesired\x18\x02 \x01(\x05R\adesired\x12\x14\n" +
@@ -2782,9 +2884,16 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x12memory_limit_bytes\x18\f \x01(\x03R\x10memoryLimitBytes\x127\n" +
 	"\tinstances\x18\r \x03(\v2\x19.aduana.agent.v1.InstanceR\tinstances\x12\x12\n" +
 	"\x04slot\x18\x0e \x01(\tR\x04slot\x12\x1a\n" +
-	"\brevision\x18\x0f \x01(\x05R\brevisionB\x11\n" +
+	"\brevision\x18\x0f \x01(\x05R\brevision\x126\n" +
+	"\avolumes\x18\x10 \x03(\v2\x1c.aduana.agent.v1.VolumeUsageR\avolumesB\x11\n" +
 	"\x0f_cpu_millicoresB\x0f\n" +
-	"\r_memory_bytes\"\x9e\x01\n" +
+	"\r_memory_bytes\"\x85\x01\n" +
+	"\vVolumeUsage\x12\x1a\n" +
+	"\binstance\x18\x01 \x01(\tR\binstance\x12\x14\n" +
+	"\x05claim\x18\x02 \x01(\tR\x05claim\x12\x1d\n" +
+	"\n" +
+	"used_bytes\x18\x03 \x01(\x03R\tusedBytes\x12%\n" +
+	"\x0ecapacity_bytes\x18\x04 \x01(\x03R\rcapacityBytes\"\x9e\x01\n" +
 	"\bInstance\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x12\x1a\n" +
@@ -2906,7 +3015,7 @@ func file_agent_v1_agent_proto_rawDescGZIP() []byte {
 	return file_agent_v1_agent_proto_rawDescData
 }
 
-var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 40)
+var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
 var file_agent_v1_agent_proto_goTypes = []any{
 	(*ServerMessage)(nil),         // 0: aduana.agent.v1.ServerMessage
 	(*AgentMessage)(nil),          // 1: aduana.agent.v1.AgentMessage
@@ -2927,27 +3036,28 @@ var file_agent_v1_agent_proto_goTypes = []any{
 	(*ResourceError)(nil),         // 16: aduana.agent.v1.ResourceError
 	(*StatusUpdate)(nil),          // 17: aduana.agent.v1.StatusUpdate
 	(*WorkloadStatus)(nil),        // 18: aduana.agent.v1.WorkloadStatus
-	(*Instance)(nil),              // 19: aduana.agent.v1.Instance
-	(*NetworkPolicyReport)(nil),   // 20: aduana.agent.v1.NetworkPolicyReport
-	(*NamespaceLabels)(nil),       // 21: aduana.agent.v1.NamespaceLabels
-	(*LabelValues)(nil),           // 22: aduana.agent.v1.LabelValues
-	(*ObservedNetworkPolicy)(nil), // 23: aduana.agent.v1.ObservedNetworkPolicy
-	(*StartBuild)(nil),            // 24: aduana.agent.v1.StartBuild
-	(*BuildPayload)(nil),          // 25: aduana.agent.v1.BuildPayload
-	(*BuildUpdate)(nil),           // 26: aduana.agent.v1.BuildUpdate
-	(*StartScan)(nil),             // 27: aduana.agent.v1.StartScan
-	(*ScanPayload)(nil),           // 28: aduana.agent.v1.ScanPayload
-	(*ScanResult)(nil),            // 29: aduana.agent.v1.ScanResult
-	(*SecretFinding)(nil),         // 30: aduana.agent.v1.SecretFinding
-	(*StreamLogs)(nil),            // 31: aduana.agent.v1.StreamLogs
-	(*StopLogs)(nil),              // 32: aduana.agent.v1.StopLogs
-	(*LogChunk)(nil),              // 33: aduana.agent.v1.LogChunk
-	nil,                           // 34: aduana.agent.v1.SecretRef.LabelsEntry
-	nil,                           // 35: aduana.agent.v1.SecretRef.EntriesEntry
-	nil,                           // 36: aduana.agent.v1.SecretValues.ValuesEntry
-	nil,                           // 37: aduana.agent.v1.ApplyResult.ResolvedImagesEntry
-	nil,                           // 38: aduana.agent.v1.NamespaceLabels.LabelsEntry
-	nil,                           // 39: aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
+	(*VolumeUsage)(nil),           // 19: aduana.agent.v1.VolumeUsage
+	(*Instance)(nil),              // 20: aduana.agent.v1.Instance
+	(*NetworkPolicyReport)(nil),   // 21: aduana.agent.v1.NetworkPolicyReport
+	(*NamespaceLabels)(nil),       // 22: aduana.agent.v1.NamespaceLabels
+	(*LabelValues)(nil),           // 23: aduana.agent.v1.LabelValues
+	(*ObservedNetworkPolicy)(nil), // 24: aduana.agent.v1.ObservedNetworkPolicy
+	(*StartBuild)(nil),            // 25: aduana.agent.v1.StartBuild
+	(*BuildPayload)(nil),          // 26: aduana.agent.v1.BuildPayload
+	(*BuildUpdate)(nil),           // 27: aduana.agent.v1.BuildUpdate
+	(*StartScan)(nil),             // 28: aduana.agent.v1.StartScan
+	(*ScanPayload)(nil),           // 29: aduana.agent.v1.ScanPayload
+	(*ScanResult)(nil),            // 30: aduana.agent.v1.ScanResult
+	(*SecretFinding)(nil),         // 31: aduana.agent.v1.SecretFinding
+	(*StreamLogs)(nil),            // 32: aduana.agent.v1.StreamLogs
+	(*StopLogs)(nil),              // 33: aduana.agent.v1.StopLogs
+	(*LogChunk)(nil),              // 34: aduana.agent.v1.LogChunk
+	nil,                           // 35: aduana.agent.v1.SecretRef.LabelsEntry
+	nil,                           // 36: aduana.agent.v1.SecretRef.EntriesEntry
+	nil,                           // 37: aduana.agent.v1.SecretValues.ValuesEntry
+	nil,                           // 38: aduana.agent.v1.ApplyResult.ResolvedImagesEntry
+	nil,                           // 39: aduana.agent.v1.NamespaceLabels.LabelsEntry
+	nil,                           // 40: aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
 }
 var file_agent_v1_agent_proto_depIdxs = []int32{
 	2,  // 0: aduana.agent.v1.ServerMessage.challenge:type_name -> aduana.agent.v1.Challenge
@@ -2955,43 +3065,44 @@ var file_agent_v1_agent_proto_depIdxs = []int32{
 	7,  // 2: aduana.agent.v1.ServerMessage.revision_available:type_name -> aduana.agent.v1.RevisionAvailable
 	10, // 3: aduana.agent.v1.ServerMessage.bundle:type_name -> aduana.agent.v1.Bundle
 	9,  // 4: aduana.agent.v1.ServerMessage.fetch_failed:type_name -> aduana.agent.v1.FetchFailed
-	24, // 5: aduana.agent.v1.ServerMessage.start_build:type_name -> aduana.agent.v1.StartBuild
-	31, // 6: aduana.agent.v1.ServerMessage.stream_logs:type_name -> aduana.agent.v1.StreamLogs
-	32, // 7: aduana.agent.v1.ServerMessage.stop_logs:type_name -> aduana.agent.v1.StopLogs
-	27, // 8: aduana.agent.v1.ServerMessage.start_scan:type_name -> aduana.agent.v1.StartScan
+	25, // 5: aduana.agent.v1.ServerMessage.start_build:type_name -> aduana.agent.v1.StartBuild
+	32, // 6: aduana.agent.v1.ServerMessage.stream_logs:type_name -> aduana.agent.v1.StreamLogs
+	33, // 7: aduana.agent.v1.ServerMessage.stop_logs:type_name -> aduana.agent.v1.StopLogs
+	28, // 8: aduana.agent.v1.ServerMessage.start_scan:type_name -> aduana.agent.v1.StartScan
 	3,  // 9: aduana.agent.v1.AgentMessage.hello:type_name -> aduana.agent.v1.Hello
 	8,  // 10: aduana.agent.v1.AgentMessage.fetch_bundle:type_name -> aduana.agent.v1.FetchBundle
 	15, // 11: aduana.agent.v1.AgentMessage.apply_result:type_name -> aduana.agent.v1.ApplyResult
 	17, // 12: aduana.agent.v1.AgentMessage.status_update:type_name -> aduana.agent.v1.StatusUpdate
-	26, // 13: aduana.agent.v1.AgentMessage.build_update:type_name -> aduana.agent.v1.BuildUpdate
-	33, // 14: aduana.agent.v1.AgentMessage.log_chunk:type_name -> aduana.agent.v1.LogChunk
-	20, // 15: aduana.agent.v1.AgentMessage.network_policies:type_name -> aduana.agent.v1.NetworkPolicyReport
-	29, // 16: aduana.agent.v1.AgentMessage.scan_result:type_name -> aduana.agent.v1.ScanResult
+	27, // 13: aduana.agent.v1.AgentMessage.build_update:type_name -> aduana.agent.v1.BuildUpdate
+	34, // 14: aduana.agent.v1.AgentMessage.log_chunk:type_name -> aduana.agent.v1.LogChunk
+	21, // 15: aduana.agent.v1.AgentMessage.network_policies:type_name -> aduana.agent.v1.NetworkPolicyReport
+	30, // 16: aduana.agent.v1.AgentMessage.scan_result:type_name -> aduana.agent.v1.ScanResult
 	5,  // 17: aduana.agent.v1.Hello.applied:type_name -> aduana.agent.v1.AppliedRevision
 	4,  // 18: aduana.agent.v1.Hello.capabilities:type_name -> aduana.agent.v1.Capabilities
 	5,  // 19: aduana.agent.v1.Welcome.desired:type_name -> aduana.agent.v1.AppliedRevision
 	13, // 20: aduana.agent.v1.Bundle.secrets:type_name -> aduana.agent.v1.SealedSecrets
 	12, // 21: aduana.agent.v1.BundlePayload.secret_refs:type_name -> aduana.agent.v1.SecretRef
-	34, // 22: aduana.agent.v1.SecretRef.labels:type_name -> aduana.agent.v1.SecretRef.LabelsEntry
-	35, // 23: aduana.agent.v1.SecretRef.entries:type_name -> aduana.agent.v1.SecretRef.EntriesEntry
-	36, // 24: aduana.agent.v1.SecretValues.values:type_name -> aduana.agent.v1.SecretValues.ValuesEntry
+	35, // 22: aduana.agent.v1.SecretRef.labels:type_name -> aduana.agent.v1.SecretRef.LabelsEntry
+	36, // 23: aduana.agent.v1.SecretRef.entries:type_name -> aduana.agent.v1.SecretRef.EntriesEntry
+	37, // 24: aduana.agent.v1.SecretValues.values:type_name -> aduana.agent.v1.SecretValues.ValuesEntry
 	16, // 25: aduana.agent.v1.ApplyResult.errors:type_name -> aduana.agent.v1.ResourceError
-	37, // 26: aduana.agent.v1.ApplyResult.resolved_images:type_name -> aduana.agent.v1.ApplyResult.ResolvedImagesEntry
+	38, // 26: aduana.agent.v1.ApplyResult.resolved_images:type_name -> aduana.agent.v1.ApplyResult.ResolvedImagesEntry
 	18, // 27: aduana.agent.v1.StatusUpdate.workloads:type_name -> aduana.agent.v1.WorkloadStatus
-	19, // 28: aduana.agent.v1.WorkloadStatus.instances:type_name -> aduana.agent.v1.Instance
-	23, // 29: aduana.agent.v1.NetworkPolicyReport.policies:type_name -> aduana.agent.v1.ObservedNetworkPolicy
-	21, // 30: aduana.agent.v1.NetworkPolicyReport.namespaces:type_name -> aduana.agent.v1.NamespaceLabels
-	22, // 31: aduana.agent.v1.NetworkPolicyReport.pod_labels:type_name -> aduana.agent.v1.LabelValues
-	38, // 32: aduana.agent.v1.NamespaceLabels.labels:type_name -> aduana.agent.v1.NamespaceLabels.LabelsEntry
-	39, // 33: aduana.agent.v1.ObservedNetworkPolicy.namespace_labels:type_name -> aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
-	13, // 34: aduana.agent.v1.StartBuild.secrets:type_name -> aduana.agent.v1.SealedSecrets
-	13, // 35: aduana.agent.v1.StartScan.secrets:type_name -> aduana.agent.v1.SealedSecrets
-	30, // 36: aduana.agent.v1.ScanResult.secrets:type_name -> aduana.agent.v1.SecretFinding
-	37, // [37:37] is the sub-list for method output_type
-	37, // [37:37] is the sub-list for method input_type
-	37, // [37:37] is the sub-list for extension type_name
-	37, // [37:37] is the sub-list for extension extendee
-	0,  // [0:37] is the sub-list for field type_name
+	20, // 28: aduana.agent.v1.WorkloadStatus.instances:type_name -> aduana.agent.v1.Instance
+	19, // 29: aduana.agent.v1.WorkloadStatus.volumes:type_name -> aduana.agent.v1.VolumeUsage
+	24, // 30: aduana.agent.v1.NetworkPolicyReport.policies:type_name -> aduana.agent.v1.ObservedNetworkPolicy
+	22, // 31: aduana.agent.v1.NetworkPolicyReport.namespaces:type_name -> aduana.agent.v1.NamespaceLabels
+	23, // 32: aduana.agent.v1.NetworkPolicyReport.pod_labels:type_name -> aduana.agent.v1.LabelValues
+	39, // 33: aduana.agent.v1.NamespaceLabels.labels:type_name -> aduana.agent.v1.NamespaceLabels.LabelsEntry
+	40, // 34: aduana.agent.v1.ObservedNetworkPolicy.namespace_labels:type_name -> aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
+	13, // 35: aduana.agent.v1.StartBuild.secrets:type_name -> aduana.agent.v1.SealedSecrets
+	13, // 36: aduana.agent.v1.StartScan.secrets:type_name -> aduana.agent.v1.SealedSecrets
+	31, // 37: aduana.agent.v1.ScanResult.secrets:type_name -> aduana.agent.v1.SecretFinding
+	38, // [38:38] is the sub-list for method output_type
+	38, // [38:38] is the sub-list for method input_type
+	38, // [38:38] is the sub-list for extension type_name
+	38, // [38:38] is the sub-list for extension extendee
+	0,  // [0:38] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }
@@ -3027,7 +3138,7 @@ func file_agent_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_v1_agent_proto_rawDesc), len(file_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   40,
+			NumMessages:   41,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -51,6 +51,8 @@ type Watcher struct {
 	mu    sync.Mutex
 	sent  map[string]*agentv1.WorkloadStatus
 	usage map[string]usage // by namespace/pod; nil until metrics-server answers
+	// claims is how full each claim is, by namespace/claim; nil until the kubelets answer.
+	claims map[string]claimUsage
 }
 
 // Run watches until ctx ends. send delivers a batch; it fails while disconnected.
@@ -73,6 +75,7 @@ func Run(ctx context.Context, cs kubernetes.Interface, w *Watcher, send func([]*
 	factory.Start(ctx.Done())
 	factory.WaitForCacheSync(ctx.Done())
 	go w.pollMetrics(ctx, cs)
+	go w.pollVolumes(ctx, cs)
 
 	t := time.NewTicker(flushEvery)
 	defer t.Stop()
@@ -191,6 +194,9 @@ func (w *Watcher) changes() []*agentv1.WorkloadStatus {
 		s.Instances = instances(pods, c.hashLabel, c.hash)
 		if w.usage != nil {
 			addUsage(s, pods, w.usage)
+		}
+		if w.claims != nil {
+			s.Volumes = volumesOf(pods, w.claims)
 		}
 		if last, ok := w.sent[key]; !ok || !proto.Equal(last, s) {
 			out = append(out, s)

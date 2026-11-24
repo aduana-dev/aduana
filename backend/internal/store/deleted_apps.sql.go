@@ -13,12 +13,13 @@ import (
 )
 
 const expiredDeletedApps = `-- name: ExpiredDeletedApps :many
-SELECT app_id, snapshot FROM deleted_apps WHERE deleted_at <= now() - make_interval(days => $1::int)
+SELECT app_id, environment_id, snapshot FROM deleted_apps WHERE deleted_at <= now() - make_interval(days => $1::int)
 `
 
 type ExpiredDeletedAppsRow struct {
-	AppID    uuid.UUID `json:"appId"`
-	Snapshot []byte    `json:"snapshot"`
+	AppID         uuid.UUID `json:"appId"`
+	EnvironmentID uuid.UUID `json:"environmentId"`
+	Snapshot      []byte    `json:"snapshot"`
 }
 
 func (q *Queries) ExpiredDeletedApps(ctx context.Context, retentionDays int32) ([]ExpiredDeletedAppsRow, error) {
@@ -30,7 +31,7 @@ func (q *Queries) ExpiredDeletedApps(ctx context.Context, retentionDays int32) (
 	items := []ExpiredDeletedAppsRow{}
 	for rows.Next() {
 		var i ExpiredDeletedAppsRow
-		if err := rows.Scan(&i.AppID, &i.Snapshot); err != nil {
+		if err := rows.Scan(&i.AppID, &i.EnvironmentID, &i.Snapshot); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -92,6 +93,38 @@ DELETE FROM deleted_apps WHERE app_id = $1
 func (q *Queries) PurgeDeletedApp(ctx context.Context, appID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeDeletedApp, appID)
 	return err
+}
+
+const restorableAppIDs = `-- name: RestorableAppIDs :many
+SELECT app_id FROM deleted_apps
+WHERE environment_id = $1 AND deleted_at > now() - make_interval(days => $2::int)
+ORDER BY app_id
+`
+
+type RestorableAppIDsParams struct {
+	EnvironmentID uuid.UUID `json:"environmentId"`
+	RetentionDays int32     `json:"retentionDays"`
+}
+
+// Apps deleted from an environment that can still be restored, whose volumes are kept.
+func (q *Queries) RestorableAppIDs(ctx context.Context, arg RestorableAppIDsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, restorableAppIDs, arg.EnvironmentID, arg.RetentionDays)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var app_id uuid.UUID
+		if err := rows.Scan(&app_id); err != nil {
+			return nil, err
+		}
+		items = append(items, app_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const restoreAppRow = `-- name: RestoreAppRow :exec

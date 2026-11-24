@@ -38,20 +38,23 @@ func (q *Queries) ClusterVerifiedDomains(ctx context.Context, clusterID uuid.UUI
 
 const copyRevision = `-- name: CopyRevision :exec
 INSERT INTO app_revisions (app_id, number, spec, secrets, resolved_image, created_by)
-SELECT r.app_id, $1, r.spec, r.secrets, r.resolved_image, $2 FROM app_revisions r
-WHERE r.app_id = $3 AND r.number = $4
+SELECT r.app_id, $1, (r.spec - 'volume') || $2::jsonb, r.secrets, r.resolved_image, $3 FROM app_revisions r
+WHERE r.app_id = $4 AND r.number = $5
 `
 
 type CopyRevisionParams struct {
 	NewNumber  int32      `json:"newNumber"`
+	Volume     []byte     `json:"volume"`
 	CreatedBy  *uuid.UUID `json:"createdBy"`
 	AppID      uuid.UUID  `json:"appId"`
 	FromNumber int32      `json:"fromNumber"`
 }
 
+// volume is '{}' for none or '{"volume": {...}}': a rollback keeps the volume that runs.
 func (q *Queries) CopyRevision(ctx context.Context, arg CopyRevisionParams) error {
 	_, err := q.db.Exec(ctx, copyRevision,
 		arg.NewNumber,
+		arg.Volume,
 		arg.CreatedBy,
 		arg.AppID,
 		arg.FromNumber,

@@ -99,10 +99,12 @@ func TestSeededPermissionsAreInCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Permissions a later migration took away from everyone who held them.
+	retired := map[string]bool{"app:network_policies": true} // 00038
 	seen := 0
 	for _, m := range regexp.MustCompile(`'([a-z]+:[a-z_]+)'`).FindAllStringSubmatch(string(sql), -1) {
 		seen++
-		if !authz.ProjectPermission(m[1]) {
+		if !authz.ProjectPermission(m[1]) && !retired[m[1]] {
 			t.Errorf("migration seeds unknown permission %q", m[1])
 		}
 	}

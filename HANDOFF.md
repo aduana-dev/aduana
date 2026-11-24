@@ -16,7 +16,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - **Networking:** Gateway API, not Ingress. aduana owns one shared Gateway per cluster. cert-manager is assumed, and a DNS-01 issuer is available.
 - **Approval** is a per-environment setting, off by default. Whether people may approve their own deploys is configurable.
 - **Polling when there are no webhooks.** Expected scale is about 10 clusters and 3,000 workloads. aduana doesn't correct drift.
-- **"From a template"** is shown disabled as "Coming soon". Helm-based templates are planned.
+- **"From a template"** is shown disabled as "Coming soon". Templates are groups of aduana apps (Railway-style), not Helm. Spec: the Claude Doc at https://claude.ai/artifact/SqgUGLcA5aq4sYiUHigX3e; its comments hold the user's decisions. Phase 1 (volumes) is built; phases 2 and 3 (template store and editor, deploying a template) are not.
 
 **How the user works:**
 - Design comes before code. The design doc is a Claude Doc; the user comments on it, then says "check comments".
@@ -64,7 +64,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
   ```
 - **ESLint** fails to load its configuration, which is an existing problem. Rely on `tsc -b` for checks.
 - **Verifying in a browser:** use a throwaway minikube profile called `aduana-verify`. `aduana-dev` is the user's.
-- **Agent version:** bump it when agent behaviour changes, in two places: `agent/cmd/aduana-agent/main.go` and the `ADUANA_AGENT_VERSION` default in `backend/internal/config/config.go`. It's currently 0.6.1 (0.4.0 added the scan-image step to build Jobs; 0.5.0 runs scans the platform sends; 0.6.0 added the secret search; 0.6.1 fixed its output template). The user then runs `make agent-image` and clicks Update agent.
+- **Agent version:** bump it when agent behaviour changes, in two places: `agent/cmd/aduana-agent/main.go` and the `ADUANA_AGENT_VERSION` default in `backend/internal/config/config.go`. It's currently 0.7.0 (0.4.0 added the scan-image step to build Jobs; 0.5.0 runs scans the platform sends; 0.6.0 added the secret search; 0.6.1 fixed its output template; 0.7.0 grows, replaces and prunes volume claims and reports volume usage). 0.7.0 also needs the install manifest applied again, for its new permissions on claims and `nodes/stats`. The user then runs `make agent-image` and clicks Update agent.
 - **Git:** commit only when asked. `master` was created at `bb1f66f` (phases 0 to 4). The phase branches are `foundation-phases-0-2`, `phase-3-repo-builds` and `phase-4-operate`.
 
 ## What's built
@@ -157,6 +157,17 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - **API:** `GET …/apps/{id}/deploy-steps?deployment=|run=|build=`.
 - **Status:** backend tests (`deploy_steps_test.go`) and the frontend typecheck pass. Not yet tried in a browser.
 - **Code:** `backend/internal/api/deploy_steps.go`, `backend/queries/deploy_steps.sql`, `frontend/src/components/deploy-steps.tsx`, `DeploysTab` in `app-inspector.tsx`.
+
+**Not committed yet: volumes and one fewer permission (templates phase 1, migration 00038).**
+- **Permission:** `app:network_policies` is gone; `app:write` covers network policies. Migration 00038 removes it from roles, team defaults and team members. Duplicating or copying an app always keeps its network rules, retargeted.
+- **Spec:** `AppSpec.Volume` (`render/volume.go`): one per app, `{name, mountPath, sizeGi}`. Size is a whole number from 1 to 100 Gi, set with a slider. A volume requires a stateful app. `name` (`data-xxxxxx`) is made by `checkVolume` (`api/apps.go`) when a volume is attached, and kept when a save sends none. Shrinking a deployed volume is refused; growing is allowed. Volumes need agent 0.7.0.
+- **Render:** the StatefulSet gets a `volumeClaimTemplates` entry (ReadWriteOnce, default storage class, labels `aduana.io/app-id` and `aduana.io/volume`), the mount, and `fsGroup` (the app's, else its group, else 1000) with `OnRootMismatch`. Retention is the default (Retain).
+- **Bundles:** `prune_claims` and `keep_claims` (`<app id>/<volume>` for each deployed volume, `<app id>/*` for deleted apps still restorable). Purging a deleted app re-issues its environment's bundle (`releaseVolumes`, audited as `environment.volumes_release`), so the agent deletes the claims.
+- **Agent 0.7.0** (`agent/internal/apply/claims.go`): before applying a StatefulSet whose claim templates changed, it grows existing claims by merge patch, then deletes the StatefulSet and waits before applying. When only sizes changed it deletes with orphan propagation, so the new one adopts the running pods. When a volume was attached or detached it deletes in the foreground, pods included: an adopted pod without the new claim can't be changed (pod volumes are immutable), and the controller stays stuck retrying with `FailedUpdate`. After a full apply it deletes this scope's claims not kept. Volume usage (`internal/status/volumes.go`): every minute it calls each kubelet directly (`https://<hostIP>:10250/stats/summary`, its own token, self-signed certs accepted), which needs only `nodes/stats`; capacity comes from the claim. Sent as `WorkloadStatus.volumes`, stored in `workload_status.volumes`, shown as `status.volumes` (fullest first).
+- **Rollback** keeps the volume that runs now (`keptVolume`), and refuses a rollback to a stateless revision of an app with a volume.
+- **History (migration 00039):** `volume_usage` keeps a sample per instance whenever its usage changes (`RecordVolumeUsage`, on status updates), pruned after 7 days in the hourly purge. `GET …/apps/{id}/volume/usage?range=1h|3h|24h|7d` returns a series per instance, starting with the value in force when the window opens, at most 240 points (the fullest per bucket).
+- **UI:** right-click an app → Attach volume (a small dialog) / View volume; a strip under the card shows the mount path. The volume opens in a drawer like the app panel (`components/volume-dialog.tsx`; the two close each other): Metrics has a time range (1 hr to 7 days), a pause for the 30-second refresh, a step-area chart with a line per instance and the capacity as a reference line, and each instance's usage now; Settings has mount path, size that can only grow, and Detach. Edits are pending changes ("Volume" in the changes list). Stateless is disabled in Settings → Deployment while a volume is attached.
+- **Status:** backend and agent tests and the frontend typecheck pass. Not yet tried in a browser or on a cluster. minikube's default storage provisioner uses hostPath, which reports no usage and can't grow; verify with the `csi-hostpath-driver` addon.
 
 ## Known gaps
 

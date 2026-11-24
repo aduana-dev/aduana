@@ -543,6 +543,14 @@ type User struct {
 	RoleSource         string     `json:"roleSource"`
 }
 
+type VolumeUsage struct {
+	AppID         uuid.UUID `json:"appId"`
+	Instance      string    `json:"instance"`
+	At            time.Time `json:"at"`
+	UsedBytes     int64     `json:"usedBytes"`
+	CapacityBytes int64     `json:"capacityBytes"`
+}
+
 type WebhookDelivery struct {
 	ID            uuid.UUID  `json:"id"`
 	WebhookID     uuid.UUID  `json:"webhookId"`
@@ -574,4 +582,5 @@ type WorkloadStatus struct {
 	MemoryLimitBytes     int64     `json:"memoryLimitBytes"`
 	Instances            []byte    `json:"instances"`
 	Revision             int32     `json:"revision"`
+	Volumes              []byte    `json:"volumes"`
 }

@@ -15,7 +15,7 @@ import (
 
 // developerPermissions are what the old Developer group held in every project.
 var developerPermissions = []string{"app:read", "app:write", "app:delete", "app:deploy", "app:logs",
-	"app:network_policies", "secret:write", "domain:custom"}
+	"secret:write", "domain:custom"}
 
 // addUser creates an OIDC-style user with a live full session. "Admin" and "Platform"
 // set the role. "Developer" keeps the user role and joins a Developers team that works

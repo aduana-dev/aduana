@@ -223,12 +223,13 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: appPath + "/duplicate", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.duplicateApp},
 		{Method: "GET", Path: envPath + "/network-targets", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.networkTargets},
 		{Method: "GET", Path: envPath + "/label-suggestions", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.labelSuggestions},
-		{Method: "PUT", Path: appPath + "/network", Access: accessPerm, Perm: authz.AppNetworkPolicies, Project: "projectID", Handler: s.updateAppNetwork},
+		{Method: "PUT", Path: appPath + "/network", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateAppNetwork},
 		{Method: "DELETE", Path: appPath, Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.deleteApp},
 		{Method: "GET", Path: envPath + "/deleted-apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeletedApps},
 		{Method: "POST", Path: envPath + "/deleted-apps/{appID}/restore", Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.restoreApp},
 		{Method: "POST", Path: appPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployApp},
 		{Method: "GET", Path: appPath + "/deployments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeployments},
+		{Method: "GET", Path: appPath + "/volume/usage", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.volumeUsage}, // ?range=1h|3h|24h|7d
 		{Method: "GET", Path: appPath + "/deploy-steps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.deploySteps}, // ?deployment=, ?run= or ?build=
 		{Method: "GET", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listBuilds},
 		{Method: "PUT", Path: appPath + "/repo", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateRepo},

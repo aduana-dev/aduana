@@ -354,6 +354,28 @@ export interface AppSpec {
   appSecurity?: AppSecurity
   network?: NetworkSpec
   deploy?: DeploySpec
+  // volume is persistent storage, one claim per instance. It makes the app stateful.
+  volume?: Volume
+}
+
+// Volume is an app's persistent storage. name is made by the server when it's attached
+// and kept after; leave it empty for a new volume.
+export interface Volume {
+  name?: string
+  mountPath: string
+  sizeGi: number
+}
+
+// A volume's size is a whole number of GiB in this range. It can grow but not shrink.
+export const minVolumeSize = 1
+export const maxVolumeSize = 100
+
+// VolumeUsage is how full one instance's volume is.
+export interface VolumeUsage {
+  instance: string
+  claim: string
+  usedBytes: number
+  capacityBytes: number
 }
 
 // DeploySpec is how a new revision replaces the running one.
@@ -544,7 +566,7 @@ export interface PolicyRule {
   peers: Peer[]
 }
 
-// NetworkSpec mirrors Kubernetes NetworkPolicy. Changing it needs app:network_policies.
+// NetworkSpec mirrors Kubernetes NetworkPolicy. Changing it needs app:write.
 export interface NetworkSpec {
   ingress: PolicyRule[]
   egressRestricted: boolean
@@ -592,6 +614,8 @@ export interface App {
     usage: { cpuMillicores: number; cpuRequestedMillicores: number; memoryBytes: number; memoryLimitBytes: number } | null
     // One per pod. Empty until the cluster's agent reports pods.
     instances: Instance[]
+    // How full each instance's volume is, fullest first. Empty until the agent reports it.
+    volumes?: VolumeUsage[]
   } | null
   deployStatus: "" | "pending" | "applied" | "failed"
   deployError: string

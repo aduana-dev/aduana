@@ -36,7 +36,7 @@ SELECT * FROM apps WHERE id = $1 AND environment_id = $2 FOR UPDATE;
 -- name: ListApps :many
 SELECT a.*, r.spec,
        s.ready, s.updated, s.desired, s.phase, s.reason, s.message, s.observed_at,
-       s.cpu_millicores, s.memory_bytes, s.cpu_request_millicores, s.memory_limit_bytes, s.instances,
+       s.cpu_millicores, s.memory_bytes, s.cpu_request_millicores, s.memory_limit_bytes, s.instances, s.volumes,
        COALESCE(d.status, '')::text AS deploy_status, COALESCE(d.error, '')::text AS deploy_error
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.latest_revision
@@ -153,17 +153,17 @@ WHERE d.app_id = $1 ORDER BY d.created_at DESC LIMIT 20;
 
 -- name: UpsertWorkloadStatus :execrows
 INSERT INTO workload_status (app_id, desired, ready, updated, restarts, phase, reason, message,
-  cpu_millicores, memory_bytes, cpu_request_millicores, memory_limit_bytes, instances, revision, observed_at)
+  cpu_millicores, memory_bytes, cpu_request_millicores, memory_limit_bytes, instances, volumes, revision, observed_at)
 SELECT a.id, @desired, @ready, @updated, @restarts, @phase, @reason, @message,
   sqlc.narg(cpu_millicores)::bigint, sqlc.narg(memory_bytes)::bigint, @cpu_request_millicores, @memory_limit_bytes,
-  @instances::jsonb, @revision, now()
+  @instances::jsonb, @volumes::jsonb, @revision, now()
 FROM apps a JOIN environments e ON e.id = a.environment_id
 WHERE a.id = @app_id AND e.cluster_id = @cluster_id
 ON CONFLICT (app_id) DO UPDATE SET desired = EXCLUDED.desired, ready = EXCLUDED.ready, updated = EXCLUDED.updated,
   restarts = EXCLUDED.restarts, phase = EXCLUDED.phase, reason = EXCLUDED.reason, message = EXCLUDED.message,
   cpu_millicores = EXCLUDED.cpu_millicores, memory_bytes = EXCLUDED.memory_bytes,
   cpu_request_millicores = EXCLUDED.cpu_request_millicores, memory_limit_bytes = EXCLUDED.memory_limit_bytes,
-  instances = EXCLUDED.instances, revision = EXCLUDED.revision, observed_at = now();
+  instances = EXCLUDED.instances, volumes = EXCLUDED.volumes, revision = EXCLUDED.revision, observed_at = now();
 
 -- name: GetCanvasLayout :one
 SELECT positions FROM canvas_layouts WHERE environment_id = $1;

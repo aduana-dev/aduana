@@ -67,6 +67,10 @@ type Cluster interface {
 	Apply(ctx context.Context, k Kind, obj *unstructured.Unstructured) error
 	List(ctx context.Context, k Kind, labelSelector string) ([]unstructured.Unstructured, error)
 	Delete(ctx context.Context, k Kind, namespace, name string) error
+	// DeleteAndWait deletes an object and returns once it is gone. With keepOwned, what it
+	// owns is left running; otherwise that goes first.
+	DeleteAndWait(ctx context.Context, k Kind, namespace, name string, keepOwned bool) error
+	MergePatch(ctx context.Context, k Kind, namespace, name string, patch []byte) error
 }
 
 // ImageResolver pins an image reference to a digest.
@@ -114,6 +118,10 @@ func Run(ctx context.Context, c Cluster, v *bundle.Verified, resolve ImageResolv
 		}
 	}
 
+	if errs := replaceStatefulSets(ctx, c, p.Scope, objects); len(errs) > 0 {
+		res.Errors = append(res.Errors, errs...)
+		return res
+	}
 	for _, o := range objects {
 		if err := c.Apply(ctx, o.kind, o.obj); err != nil {
 			res.Errors = append(res.Errors, problem(o.obj, err))
@@ -123,6 +131,7 @@ func Run(ctx context.Context, c Cluster, v *bundle.Verified, resolve ImageResolv
 		return res // Prune only after a full apply, so a failure removes nothing.
 	}
 	prune(ctx, c, p.Scope, objects, res)
+	pruneClaims(ctx, c, p, res)
 	res.Ok = len(res.Errors) == 0
 	return res
 }

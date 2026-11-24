@@ -4,7 +4,7 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2 } from "lucide-react"
+import { ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, HardDrive, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2 } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -19,6 +19,7 @@ import { DeleteAppDialog, restoreApp } from "@/components/delete-app-dialog"
 import { SecurityFlag } from "@/components/security"
 import { InstanceDot } from "@/components/instance-dot"
 import { LinkAppsDialog } from "@/components/link-apps-dialog"
+import { VolumeDialog } from "@/components/volume-dialog"
 import { dotOrder, dotState, slotDot, slotName, type DotState } from "@/lib/instances"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { ConfirmDialog } from "@/components/name-dialog"
@@ -378,10 +379,13 @@ function UsageMeter({ label, used, of, format, warnAt }: { label: string; used: 
 
 // ConnectContext is set when people may drag from one app to another to let it call it.
 const ConnectContext = createContext(false)
+// VolumeContext opens the volume window of an app.
+const VolumeContext = createContext<(appId: string) => void>(() => {})
 
 function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
   const { app, changeCount = 0 } = data
   const connectable = useContext(ConnectContext)
+  const openVolume = useContext(VolumeContext)
   // While a link is dragged: whether this app is where it started, or the app it would land on.
   const linking = useConnection((c) => !c.inProgress ? null : c.fromNode.id === id ? "from" : c.toNode?.id === id && c.isValid ? "over" : "idle")
   const desired = app.status?.desired ?? app.spec.instances.min
@@ -459,6 +463,14 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
         )}
         {app.security && <SecurityFlag scan={app.security} compact className="ml-auto" />}
       </div>
+      {app.spec.volume && (
+        <button type="button" onClick={(e) => { e.stopPropagation(); openVolume(app.id) }}
+          title={`${app.spec.volume.sizeGi} Gi per instance. Open the volume`}
+          className="nodrag text-muted-foreground hover:bg-muted/60 hover:text-foreground relative z-20 -mx-3 -mb-3 mt-3 flex w-[calc(100%+1.5rem)] items-center gap-2 rounded-b-[10px] border-t px-3 py-2 text-left font-mono text-xs transition-colors">
+          <HardDrive className="size-3.5 shrink-0" />
+          <span className="truncate">{app.spec.volume.mountPath}</span>
+        </button>
+      )}
     </div>
   )
 }
@@ -1080,7 +1092,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
     onSuccess: (_, { node }) => { toast.success(`Allowed ${node.label}. Apply to deploy it.`); return queryClient.invalidateQueries({ queryKey: ["apps", env.id] }) },
     onError: (e) => toast.error(e.message),
   })
-  const canPolicies = can(me, "app:network_policies", projectId, env?.name)
+  const canPolicies = can(me, "app:write", projectId, env?.name)
   // Dropping a link from one app onto another asks how to let the first call the second.
   // The pair stays after closing, so the dialog keeps its text while it fades out.
   const [linking, setLinking] = useState<{ from: string; to: string; open: boolean } | null>(null)
@@ -1098,6 +1110,9 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
   const [appMenu, setAppMenu] = useState<{ x: number; y: number; appId: string } | null>(null)
   const [logsFor, setLogsFor] = useState<string | null>(null) // An app whose logs open once its panel is up
   const [duplicating, setDuplicating] = useState<App | null>(null)
+  const [volumeFor, setVolumeFor] = useState<string | null>(null)
+  // The volume drawer and the app panel take the same place, so one closes the other.
+  const openVolume = useCallback((appId: string) => { setSelectedId(null); setVolumeFor(appId) }, [setSelectedId])
   const [deleting, setDeleting] = useState<App | null>(null)
   const [stopping, setStopping] = useState<App | null>(null)
   const [redeploying, setRedeploying] = useState<App | null>(null)
@@ -1166,6 +1181,9 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
             <DropdownMenuItem onSelect={() => openApp(menuApp.id, "settings")}><Settings2 /> View settings</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => openApp(menuApp.id, "variables")}><Braces /> View variables</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => openApp(menuApp.id, "policies")}><Network /> View network policies</DropdownMenuItem>
+            {menuApp.spec.volume
+              ? <DropdownMenuItem onSelect={() => openVolume(menuApp.id)}><HardDrive /> View volume</DropdownMenuItem>
+              : <DropdownMenuItem disabled={!canWrite} onSelect={() => setVolumeFor(menuApp.id)}><HardDrive /> Attach volume</DropdownMenuItem>}
             <DropdownMenuSeparator />
             <DropdownMenuItem disabled={!canWrite} onSelect={() => setDuplicating(menuApp)}><Copy /> Duplicate</DropdownMenuItem>
             <DropdownMenuSeparator />
@@ -1206,13 +1224,16 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
       <DeleteAppDialog app={deleting} envBase={base} open={deleting !== null} onOpenChange={(v) => !v && setDeleting(null)}
         onDeleted={() => { if (deleting && selectedId === deleting.id) setSelectedId(null); void refresh(); void deleted.refetch() }}
         onRestored={() => { void refresh(); void deleted.refetch() }} />
+      <VolumeDialog app={apps.find((a) => a.id === volumeFor) ?? null} base={base} canWrite={canWrite}
+        onClose={() => setVolumeFor(null)} onSaved={() => void refresh()} />
+      <VolumeContext.Provider value={openVolume}>
       <AllowContext.Provider value={allowCtx}>
       <ConnectContext.Provider value={canPolicies}>
       <HoverContext.Provider value={hoveredNode}>
       <ReactFlow
         nodes={shownNodes} edges={shownEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
         onNodeDragStart={onNodeDragStart} onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => {
-          if (n.type === "app") setSelectedId(n.id)
+          if (n.type === "app") { setVolumeFor(null); setSelectedId(n.id) }
           else if (n.type === "external") {
             // A destination explains itself; the rules live with the apps that call it.
             const info = (n.data as ExternalNodeData).node
@@ -1273,6 +1294,7 @@ function Canvas({ me, projectId, env, onCreate, selectedId, setSelectedId }: {
       </HoverContext.Provider>
       </ConnectContext.Provider>
       </AllowContext.Provider>
+      </VolumeContext.Provider>
       <LinkAppsDialog open={!!linking?.open} from={apps.find((a) => a.id === linking?.from) ?? null} to={apps.find((a) => a.id === linking?.to) ?? null}
         link={data.data?.links.find((l) => l.from === linking?.from && l.to === linking?.to)} base={base} envId={env.id}
         onClose={() => setLinking((l) => l && { ...l, open: false })} onDone={() => void refresh()} />

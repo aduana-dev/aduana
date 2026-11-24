@@ -107,7 +107,7 @@ func (q *Queries) GetRolloutForUpdate(ctx context.Context, appID uuid.UUID) (App
 }
 
 const getWorkloadStatus = `-- name: GetWorkloadStatus :one
-SELECT app_id, desired, ready, updated, restarts, phase, reason, message, observed_at, cpu_millicores, memory_bytes, cpu_request_millicores, memory_limit_bytes, instances, revision FROM workload_status WHERE app_id = $1
+SELECT app_id, desired, ready, updated, restarts, phase, reason, message, observed_at, cpu_millicores, memory_bytes, cpu_request_millicores, memory_limit_bytes, instances, revision, volumes FROM workload_status WHERE app_id = $1
 `
 
 func (q *Queries) GetWorkloadStatus(ctx context.Context, appID uuid.UUID) (WorkloadStatus, error) {
@@ -129,6 +129,7 @@ func (q *Queries) GetWorkloadStatus(ctx context.Context, appID uuid.UUID) (Workl
 		&i.MemoryLimitBytes,
 		&i.Instances,
 		&i.Revision,
+		&i.Volumes,
 	)
 	return i, err
 }

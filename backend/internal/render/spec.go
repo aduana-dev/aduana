@@ -78,10 +78,12 @@ type AppSpec struct {
 	Security SecuritySpec `json:"security"`
 	// AppSecurity is what the app overrides of the default workload security.
 	AppSecurity AppSecurity `json:"appSecurity"`
-	// Network is the network policy settings, changed only with app:network_policies.
+	// Network is the network policy settings, changed through their own endpoint.
 	Network NetworkSpec `json:"network"`
 	// Deploy is how a new revision replaces the running one.
 	Deploy DeploySpec `json:"deploy"`
+	// Volume is the app's persistent storage, if it has any.
+	Volume *Volume `json:"volume,omitempty"`
 }
 
 // Resources is what each instance gets. CPU is a request with no limit; memory is both
@@ -268,6 +270,9 @@ func (s *AppSpec) Normalize() {
 	s.Security.normalize()
 	s.Network.normalize()
 	s.Deploy.normalize()
+	if s.Volume != nil {
+		s.Volume.normalize()
+	}
 }
 
 // Validate checks a normalized spec. domains are the base domains of the app's cluster.
@@ -351,6 +356,11 @@ func (s *AppSpec) Validate(domains []string) error {
 	}
 	if err := s.AppSecurity.validate(); err != nil {
 		return err
+	}
+	if s.Volume != nil {
+		if err := s.Volume.validate(s); err != nil {
+			return err
+		}
 	}
 	return s.Network.validate()
 }

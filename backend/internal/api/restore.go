@@ -167,6 +167,9 @@ func (s *Server) PurgeDeletedApps(ctx context.Context) {
 	defer t.Stop()
 	for {
 		s.purgeDeletedApps(ctx)
+		if err := s.q.PruneVolumeUsage(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("volume usage: pruning", "error", err)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -183,6 +186,7 @@ func (s *Server) purgeDeletedApps(ctx context.Context) {
 		}
 		return
 	}
+	purged := map[uuid.UUID][]string{}
 	for _, row := range rows {
 		var snap appSnapshot
 		var secrets []struct {
@@ -198,8 +202,42 @@ func (s *Server) purgeDeletedApps(ctx context.Context) {
 		}
 		if err := s.q.PurgeDeletedApp(ctx, row.AppID); err != nil {
 			slog.Error("deleted apps: purging", "app", row.AppID, "error", err)
+			continue
+		}
+		purged[row.EnvironmentID] = append(purged[row.EnvironmentID], row.AppID.String())
+	}
+	// The environment's next bundle no longer keeps the purged apps' volumes, so the agent
+	// deletes their claims.
+	for envID, apps := range purged {
+		if err := s.releaseVolumes(ctx, envID, apps); err != nil {
+			slog.Error("deleted apps: releasing volumes", "environment", envID, "error", err)
 		}
 	}
+}
+
+// releaseVolumes re-issues an environment's bundle after apps in it were purged.
+func (s *Server) releaseVolumes(ctx context.Context, envID uuid.UUID, apps []string) error {
+	env, err := s.q.GetEnvironmentByID(ctx, envID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // The environment went with them
+	}
+	if err != nil {
+		return err
+	}
+	ev := audit.Event{Action: "environment.volumes_release", TargetType: "environment", TargetID: envID.String(), ProjectID: &env.ProjectID,
+		Changes: map[string]any{"apps": apps}}
+	return s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		locked, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: env.ID, ProjectID: env.ProjectID})
+		if err != nil {
+			return err
+		}
+		project, err := q.GetProject(ctx, locked.ProjectID)
+		if err != nil {
+			return err
+		}
+		_, err = s.buildEnvironmentBundle(ctx, q, locked, project)
+		return err
+	})
 }
 
 // orEmpty stands in an empty list for rows a snapshot doesn't have.

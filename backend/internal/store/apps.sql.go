@@ -757,7 +757,7 @@ func (q *Queries) ListAppSecrets(ctx context.Context, appID uuid.UUID) ([]ListAp
 const listApps = `-- name: ListApps :many
 SELECT a.id, a.environment_id, a.name, a.latest_revision, a.deployed_revision, a.created_at, a.updated_at, a.created_by, a.restarted_at, a.stopped_at, r.spec,
        s.ready, s.updated, s.desired, s.phase, s.reason, s.message, s.observed_at,
-       s.cpu_millicores, s.memory_bytes, s.cpu_request_millicores, s.memory_limit_bytes, s.instances,
+       s.cpu_millicores, s.memory_bytes, s.cpu_request_millicores, s.memory_limit_bytes, s.instances, s.volumes,
        COALESCE(d.status, '')::text AS deploy_status, COALESCE(d.error, '')::text AS deploy_error
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.latest_revision
@@ -791,6 +791,7 @@ type ListAppsRow struct {
 	CpuRequestMillicores *int64     `json:"cpuRequestMillicores"`
 	MemoryLimitBytes     *int64     `json:"memoryLimitBytes"`
 	Instances            []byte     `json:"instances"`
+	Volumes              []byte     `json:"volumes"`
 	DeployStatus         string     `json:"deployStatus"`
 	DeployError          string     `json:"deployError"`
 }
@@ -828,6 +829,7 @@ func (q *Queries) ListApps(ctx context.Context, environmentID uuid.UUID) ([]List
 			&i.CpuRequestMillicores,
 			&i.MemoryLimitBytes,
 			&i.Instances,
+			&i.Volumes,
 			&i.DeployStatus,
 			&i.DeployError,
 		); err != nil {
@@ -1170,17 +1172,17 @@ func (q *Queries) UpsertSecret(ctx context.Context, arg UpsertSecretParams) (Sec
 
 const upsertWorkloadStatus = `-- name: UpsertWorkloadStatus :execrows
 INSERT INTO workload_status (app_id, desired, ready, updated, restarts, phase, reason, message,
-  cpu_millicores, memory_bytes, cpu_request_millicores, memory_limit_bytes, instances, revision, observed_at)
+  cpu_millicores, memory_bytes, cpu_request_millicores, memory_limit_bytes, instances, volumes, revision, observed_at)
 SELECT a.id, $1, $2, $3, $4, $5, $6, $7,
   $8::bigint, $9::bigint, $10, $11,
-  $12::jsonb, $13, now()
+  $12::jsonb, $13::jsonb, $14, now()
 FROM apps a JOIN environments e ON e.id = a.environment_id
-WHERE a.id = $14 AND e.cluster_id = $15
+WHERE a.id = $15 AND e.cluster_id = $16
 ON CONFLICT (app_id) DO UPDATE SET desired = EXCLUDED.desired, ready = EXCLUDED.ready, updated = EXCLUDED.updated,
   restarts = EXCLUDED.restarts, phase = EXCLUDED.phase, reason = EXCLUDED.reason, message = EXCLUDED.message,
   cpu_millicores = EXCLUDED.cpu_millicores, memory_bytes = EXCLUDED.memory_bytes,
   cpu_request_millicores = EXCLUDED.cpu_request_millicores, memory_limit_bytes = EXCLUDED.memory_limit_bytes,
-  instances = EXCLUDED.instances, revision = EXCLUDED.revision, observed_at = now()
+  instances = EXCLUDED.instances, volumes = EXCLUDED.volumes, revision = EXCLUDED.revision, observed_at = now()
 `
 
 type UpsertWorkloadStatusParams struct {
@@ -1196,6 +1198,7 @@ type UpsertWorkloadStatusParams struct {
 	CpuRequestMillicores int64     `json:"cpuRequestMillicores"`
 	MemoryLimitBytes     int64     `json:"memoryLimitBytes"`
 	Instances            []byte    `json:"instances"`
+	Volumes              []byte    `json:"volumes"`
 	Revision             int32     `json:"revision"`
 	AppID                uuid.UUID `json:"appId"`
 	ClusterID            uuid.UUID `json:"clusterId"`
@@ -1215,6 +1218,7 @@ func (q *Queries) UpsertWorkloadStatus(ctx context.Context, arg UpsertWorkloadSt
 		arg.CpuRequestMillicores,
 		arg.MemoryLimitBytes,
 		arg.Instances,
+		arg.Volumes,
 		arg.Revision,
 		arg.AppID,
 		arg.ClusterID,
