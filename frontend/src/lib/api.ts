@@ -1,10 +1,15 @@
 export class ApiError extends Error {
   status: number
   code: string
-  constructor(status: number, code: string, message: string) {
+  // A deploy the security gate holds while an app's new image is scanned: reason "scanning" and the app's ID.
+  reason?: string
+  appId?: string
+  constructor(status: number, code: string, message: string, extra?: { reason?: string; appId?: string }) {
     super(message)
     this.status = status
     this.code = code
+    this.reason = extra?.reason
+    this.appId = extra?.appId
   }
 }
 
@@ -30,6 +35,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       res.status,
       data?.error?.code ?? "unknown",
       data?.error?.message ?? "Something went wrong. Try again.",
+      { reason: data?.error?.reason, appId: data?.error?.appId },
     )
   }
   return data as T

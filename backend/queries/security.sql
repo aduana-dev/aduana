@@ -98,6 +98,20 @@ LEFT JOIN LATERAL (
 ) c ON s.subject IS NOT NULL
 WHERE a.environment_id = $1;
 
+-- name: ImageScanSummary :one
+-- The latest scan of one image digest, with its open findings counted.
+SELECT s.status, s.message, s.finished_at,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical')::bigint AS critical,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high')::bigint AS high,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium')::bigint AS medium,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low')::bigint AS low,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown')::bigint AS unknown,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '')::bigint AS fixable,
+  count(f.*) FILTER (WHERE f.kind = 'secret')::bigint AS secrets
+FROM (SELECT n.subject, n.status, n.message, n.finished_at FROM scans n WHERE n.subject = $1 ORDER BY n.created_at DESC LIMIT 1) s
+LEFT JOIN findings f ON f.subject = s.subject AND f.resolved_at IS NULL
+GROUP BY s.status, s.message, s.finished_at;
+
 -- name: SubjectFindings :many
 -- The open findings of one image, most severe first.
 SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
@@ -138,7 +152,7 @@ UPDATE scans SET status = 'pending' WHERE id = $1;
 
 -- name: ExpireScans :exec
 UPDATE scans SET status = 'failed', message = 'The scan stopped reporting and timed out.', finished_at = now()
-WHERE status = 'scanning' AND dispatched_at < now() - interval '20 minutes';
+WHERE status = 'scanning' AND dispatched_at < now() - interval '50 minutes';
 
 -- name: RematchDeployedScans :exec
 -- Matches the SBOMs of deployed images again once their last match is 6 hours old, so new

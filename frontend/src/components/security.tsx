@@ -200,8 +200,11 @@ function FindingList({ findings, className }: { findings: Finding[]; className?:
   )
 }
 
+type ImageSecurity = { scan: ScanSummary | null; findings: Finding[]; next?: { image: string; scan: ScanSummary; findings: Finding[] } }
+
 // SecurityTab lists the known vulnerabilities in the image an app has deployed, and any
-// secrets found in its files.
+// secrets found in its files. When the next deploy would ship a different image that has been
+// scanned, that image comes first: it's the one the security gate checks.
 export function SecurityTab({ base, fromRepo, canScan }: { base: string; fromRepo: boolean; canScan: boolean }) {
   const queryClient = useQueryClient()
   const scanNow = useMutation({
@@ -214,17 +217,16 @@ export function SecurityTab({ base, fromRepo, canScan }: { base: string; fromRep
   })
   const security = useQuery({
     queryKey: ["security", base],
-    queryFn: () => api.get<{ scan: ScanSummary | null; findings: Finding[] }>(`${base}/security`),
-    refetchInterval: (q) => (q.state.data?.scan && checking(q.state.data.scan) ? 3000 : 30000),
+    queryFn: () => api.get<ImageSecurity>(`${base}/security`),
+    refetchInterval: (q) => {
+      const d = q.state.data
+      return (d?.scan && checking(d.scan)) || (d?.next && checking(d.next.scan)) ? 3000 : 30000
+    },
   })
-  const [shown, setShown] = useState<Set<Severity>>(new Set(severities))
-  const [fixableOnly, setFixableOnly] = useState(false)
-  const findings = security.data?.findings
-  const visible = useMemo(() => (findings ?? []).filter((f) => f.kind === "secret" || (shown.has(f.severity) && (!fixableOnly || f.fixed))), [findings, shown, fixableOnly])
 
   if (security.isPending) return <p className="text-muted-foreground text-sm">Loading…</p>
   if (security.isError) return <p className="text-destructive text-sm">{security.error.message}</p>
-  const scan = security.data.scan
+  const { scan, findings, next } = security.data
   const busy = scanNow.isPending || (!!scan && checking(scan))
   const scanButton = canScan && (
     <Button variant="outline" size="sm" disabled={busy} onClick={() => scanNow.mutate()}
@@ -232,20 +234,45 @@ export function SecurityTab({ base, fromRepo, canScan }: { base: string; fromRep
       <RefreshCw className={cn(busy && "animate-spin")} />Scan now
     </Button>
   )
+  const nextSection = next && (
+    <ImageSection scan={next.scan} findings={next.findings}
+      label={<>Next deploy's image {next.scan.digest?.slice(0, 19)}{next.scan.finishedAt && <> · checked {timeAgo(next.scan.finishedAt)}</>}</>}
+      title="Not deployed yet. The security gate checks this image before it ships." />
+  )
   if (!scan) {
     return (
-      <div className="text-muted-foreground flex flex-col items-center gap-2 rounded-lg border border-dashed px-6 py-10 text-center text-sm">
-        <ShieldQuestion className="size-5" />
-        <p>The image this app runs hasn't been scanned yet.</p>
-        <p className="max-w-sm text-xs">
-          {fromRepo
-            ? "Images built from a repo are scanned after each successful build. Older ones are scanned on the app's cluster within a minute of being deployed, once its agent is at 0.5.0 or later."
-            : "Deployed images are scanned on the app's cluster within a minute, once its agent is at 0.5.0 or later. An image shows here after its first deploy, when it's pinned to a digest."}
-        </p>
-        {scanButton && <div className="mt-2">{scanButton}</div>}
+      <div className="grid min-w-0 grid-cols-1 gap-6">
+        {nextSection}
+        <div className="text-muted-foreground flex flex-col items-center gap-2 rounded-lg border border-dashed px-6 py-10 text-center text-sm">
+          <ShieldQuestion className="size-5" />
+          <p>{next ? "No deployed image has been scanned yet." : "The image this app runs hasn't been scanned yet."}</p>
+          {!next && (
+            <p className="max-w-sm text-xs">
+              {fromRepo
+                ? "Images built from a repo are scanned after each successful build. Older ones are scanned on the app's cluster within a minute of being deployed, once its agent is at 0.5.0 or later."
+                : "Deployed images are scanned on the app's cluster within a minute, once its agent is at 0.5.0 or later. An image shows here after its first deploy, when it's pinned to a digest."}
+            </p>
+          )}
+          {scanButton && <div className="mt-2">{scanButton}</div>}
+        </div>
       </div>
     )
   }
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-6">
+      {nextSection}
+      <ImageSection scan={scan} findings={findings} action={scanButton}
+        label={<>Deployed image {scan.digest?.slice(0, 19)}{scan.finishedAt && <> · checked {timeAgo(scan.finishedAt)}</>}</>}
+        title={next ? "Running now" : undefined} />
+    </div>
+  )
+}
+
+// ImageSection sums up one image's scan and lists its findings, with filters.
+function ImageSection({ scan, findings, label, title, action }: { scan: ScanSummary; findings: Finding[]; label: ReactNode; title?: string; action?: ReactNode }) {
+  const [shown, setShown] = useState<Set<Severity>>(new Set(severities))
+  const [fixableOnly, setFixableOnly] = useState(false)
+  const visible = useMemo(() => findings.filter((f) => f.kind === "secret" || (shown.has(f.severity) && (!fixableOnly || f.fixed))), [findings, shown, fixableOnly])
   const toggle = (s: Severity) => setShown((prev) => {
     const next = new Set(prev)
     if (next.has(s)) next.delete(s)
@@ -253,17 +280,16 @@ export function SecurityTab({ base, fromRepo, canScan }: { base: string; fromRep
     return next
   })
   return (
-    <div className="grid min-w-0 grid-cols-1 gap-4">
+    <section className="grid min-w-0 grid-cols-1 gap-4">
+      {title && <p className="text-muted-foreground text-xs">{title}</p>}
       <div className="bg-card flex items-start gap-4 rounded-lg border px-4 py-3">
         <div className="grid min-w-0 flex-1 gap-2">
           <ScanLine scan={scan} />
-          <p className="text-muted-foreground truncate font-mono text-[11px]" title={scan.digest}>
-            Deployed image {scan.digest?.slice(0, 19)}{scan.finishedAt && <> · checked {timeAgo(scan.finishedAt)}</>}
-          </p>
+          <p className="text-muted-foreground truncate font-mono text-[11px]" title={scan.digest}>{label}</p>
         </div>
-        {scanButton}
+        {action}
       </div>
-      {!!findings?.length && (
+      {!!findings.length && (
         <>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             {severities.filter((s) => scan.counts[s] > 0).map((s) => (
@@ -283,6 +309,6 @@ export function SecurityTab({ base, fromRepo, canScan }: { base: string; fromRep
           </div>
         </>
       )}
-    </div>
+    </section>
   )
 }

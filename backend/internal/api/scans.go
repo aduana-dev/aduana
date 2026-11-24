@@ -513,7 +513,48 @@ func (s *Server) appSecurity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"scan": sc, "findings": findings})
+	out := map[string]any{"scan": sc, "findings": findings}
+	if next, err := s.nextImageSecurity(r.Context(), app); err != nil {
+		s.internal(w, r, err)
+		return
+	} else if next != nil {
+		out["next"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// nextImageSecurity is what the scans found in the image an app's next deploy would ship,
+// when that differs from the one it runs and it has been scanned. That's the image the
+// security gate checks, so its findings explain a held or refused deploy.
+func (s *Server) nextImageSecurity(ctx context.Context, app store.App) (map[string]any, error) {
+	if !s.cfg.Scan.Enabled {
+		return nil, nil
+	}
+	image, changed, err := shippedImage(ctx, s.q, app)
+	if err != nil || !changed {
+		return nil, err
+	}
+	env, err := s.q.GetEnvironmentByID(ctx, app.EnvironmentID)
+	if err != nil {
+		return nil, err
+	}
+	_, digest, err := s.resolveImage(ctx, s.q, env.ClusterID, image)
+	if err != nil {
+		return nil, nil // The registry can't be reached: nothing to show
+	}
+	row, err := s.q.ImageScanSummary(ctx, digest)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	findings, err := s.q.SubjectFindings(ctx, digest)
+	if err != nil {
+		return nil, err
+	}
+	sc := &scanSummary{Status: row.Status, Message: row.Message, FinishedAt: row.FinishedAt, Fixable: row.Fixable, Secrets: row.Secrets, Digest: digest,
+		Counts: map[string]int64{"critical": row.Critical, "high": row.High, "medium": row.Medium, "low": row.Low, "unknown": row.Unknown}}
+	return map[string]any{"image": image, "scan": sc, "findings": findings}, nil
 }
 
 func (s *Server) buildScans(ctx context.Context, appID uuid.UUID) (map[uuid.UUID]*scanSummary, error) {

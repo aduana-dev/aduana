@@ -388,3 +388,70 @@ func TestARepoAppsFirstDeployCanBeRequested(t *testing.T) {
 		t.Fatalf("status: %s", res.Status)
 	}
 }
+
+// A deploy held for a scan names the app, and the app's gate check follows the scan, so the
+// app's drawer can show it instead of a failed deploy.
+func TestAHeldDeployNamesItsAppAndTheGateCheckFollowsTheScan(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("9", 64))
+	e.trivyReports(cleanReport)
+
+	r := admin.do("POST", appPath+"/deploy", map[string]any{})
+	var body struct {
+		Error struct{ Code, Reason, AppID string } `json:"error"`
+	}
+	r.json(t, &body)
+	if r.Status != 409 || body.Error.Code != "security_gate" || body.Error.Reason != "scanning" || !strings.HasSuffix(appPath, "/"+body.Error.AppID) {
+		t.Fatalf("held deploy: %d %s", r.Status, r.Body)
+	}
+	var check struct{ State, Message, Scan string }
+	admin.must(200, "GET", appPath+"/security/gate", nil).json(t, &check)
+	if check.State != "waiting" || check.Scan != "queued" || !strings.Contains(check.Message, "being scanned") {
+		t.Fatalf("while scanning: %+v", check)
+	}
+	e.scanAs(agent, nil)
+	admin.must(200, "GET", appPath+"/security/gate", nil).json(t, &check)
+	if check.State != "passed" {
+		t.Fatalf("after the scan: %+v", check)
+	}
+	admin.must(202, "POST", appPath+"/deploy", map[string]any{})
+	admin.must(200, "GET", appPath+"/security/gate", nil).json(t, &check)
+	if check.State != "unchanged" {
+		t.Fatalf("once deployed: %+v", check)
+	}
+}
+
+func TestARefusedDeployNamesItsApp(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("8", 64))
+	e.trivyReports(testReport)
+	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
+	e.scanAs(agent, nil)
+	r := admin.do("POST", appPath+"/deploy", map[string]any{})
+	var body struct {
+		Error struct{ Code, Reason, AppID, Message string } `json:"error"`
+	}
+	r.json(t, &body)
+	if r.Status != 409 || body.Error.Reason != "blocked" || !strings.HasSuffix(appPath, "/"+body.Error.AppID) {
+		t.Fatalf("refused deploy: %d %s", r.Status, r.Body)
+	}
+	var check struct{ State, Message string }
+	admin.must(200, "GET", appPath+"/security/gate", nil).json(t, &check)
+	if check.State != "blocked" || check.Message != body.Error.Message {
+		t.Fatalf("gate check: %+v", check)
+	}
+	// The Security tab lists what the gate found in the image that would ship.
+	var sec struct {
+		Scan *scanSummary
+		Next *struct {
+			Scan     scanSummary
+			Findings []struct{ RuleID string }
+		}
+	}
+	admin.must(200, "GET", appPath+"/security", nil).json(t, &sec)
+	if sec.Scan != nil || sec.Next == nil || sec.Next.Scan.Counts["critical"] != 1 || len(sec.Next.Findings) == 0 {
+		t.Fatalf("security: %+v", sec)
+	}
+}

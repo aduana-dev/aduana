@@ -10,6 +10,7 @@ import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
 import { DeleteAppDialog } from "@/components/delete-app-dialog"
 import { VariablesTab } from "@/components/variables-tab"
 import { BuildScan, SecurityFlag, SecurityTab } from "@/components/security"
+import { clearGateNotice, useGateNotice } from "@/components/changes"
 import { DeploySteps, type HeaderTone } from "@/components/deploy-steps"
 import { toast } from "@yusufceng1z/ding-react"
 
@@ -1970,6 +1971,7 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
             </TabsList>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto border-t px-6 py-6 sm:px-8">
+            <GateNotice base={base} app={app} onViewFindings={() => setTab("security")} />
             {app.deployError && (
               <Alert variant="destructive" className="mb-6"><AlertDescription className="break-words">{app.deployError}</AlertDescription></Alert>
             )}
@@ -2021,6 +2023,72 @@ export function AppInspector({ me, projectId, env, app, onClose, onChanged, refe
         {canLogs && <LogsDrawer open={logsOpen} onOpenChange={setLogsOpen} base={base} app={app} filter={logsFilter} />}
       </SheetContent>
     </Sheet>
+  )
+}
+
+type GateCheck = { state: "off" | "unchanged" | "passed" | "waiting" | "blocked"; message?: string; scan?: "queued" | "scanning" | "pending" | "matching" }
+
+const holdStep: Record<NonNullable<GateCheck["scan"]>, string> = {
+  queued: "Waiting for the cluster to scan the image",
+  scanning: "The cluster is listing the image's packages",
+  pending: "Checking the packages against the vulnerability database",
+  matching: "Checking the packages against the vulnerability database",
+}
+
+// GateNotice shows what the security gate said about this app's last deploy: it checks a new
+// image before it ships, holding the deploy while the image is scanned and refusing one with
+// findings it blocks. It follows the image until the gate lets it through or the app ships.
+function GateNotice({ base, app, onViewFindings }: { base: string; app: App; onViewFindings: () => void }) {
+  const notice = useGateNotice(app.id)
+  const shipped = app.deployedRevision === app.latestRevision
+  const check = useQuery({
+    queryKey: ["gate-check", base, app.latestRevision],
+    enabled: !!notice && !shipped,
+    queryFn: () => api.get<GateCheck>(`${base}/security/gate`),
+    refetchInterval: (q) => (q.state.data?.state === "waiting" || !q.state.data ? 4000 : false),
+  })
+  const held = !!notice
+  // Until the first check is back, the deploy's own answer stands in for it.
+  const state = check.data?.state ?? (notice?.reason === "scanning" ? "waiting" : "blocked")
+  const message = check.data?.message ?? notice?.message
+  // Deployed since, or nothing left for the gate to check: the notice has done its job.
+  useEffect(() => {
+    if (held && (shipped || state === "off" || state === "unchanged")) clearGateNotice(app.id)
+  }, [held, shipped, state, app.id])
+  if (!held || shipped || state === "off" || state === "unchanged") return null
+  const dismiss = (
+    <Button variant="ghost" size="icon" className="-my-1 -mr-2 ml-auto size-6 shrink-0" aria-label="Dismiss" onClick={() => clearGateNotice(app.id)}><X /></Button>
+  )
+  if (state === "blocked") {
+    return (
+      <Alert variant="destructive" className="mb-6">
+        <AlertDescription className="flex items-start gap-2 break-words"><ShieldX className="mt-0.5 size-4 shrink-0" /><span className="grid gap-1"><span className="font-medium">The security gate blocks this image</span><span>{message}</span><button type="button" className="justify-self-start font-medium underline underline-offset-2" onClick={onViewFindings}>View the findings</button></span>{dismiss}</AlertDescription>
+      </Alert>
+    )
+  }
+  if (state === "passed") {
+    return (
+      <Alert className="mb-6 border-emerald-500/40" role="status">
+        <AlertDescription className="text-foreground flex items-start gap-2">
+          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <span>The new image passed the security scan. Deploy again to ship these changes.</span>{dismiss}
+        </AlertDescription>
+      </Alert>
+    )
+  }
+  return (
+    <Alert className="mb-6 border-violet-500/40" role="status" aria-live="polite">
+      <AlertDescription className="text-foreground flex items-start gap-2">
+        <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-violet-600 dark:text-violet-400" />
+        <span className="grid gap-1">
+          <span className="font-medium">Scanning the new image before it can deploy</span>
+          <span className="text-muted-foreground text-xs">
+            {holdStep[check.data?.scan ?? "queued"]}… This environment's security gate checks new images before they ship.
+            Deploy again once the scan finishes, usually within a few minutes.
+          </span>
+        </span>
+      </AlertDescription>
+    </Alert>
   )
 }
 

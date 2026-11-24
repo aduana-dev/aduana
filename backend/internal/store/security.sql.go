@@ -400,7 +400,7 @@ func (q *Queries) EnvironmentsRunningDigest(ctx context.Context, digest string) 
 
 const expireScans = `-- name: ExpireScans :exec
 UPDATE scans SET status = 'failed', message = 'The scan stopped reporting and timed out.', finished_at = now()
-WHERE status = 'scanning' AND dispatched_at < now() - interval '20 minutes'
+WHERE status = 'scanning' AND dispatched_at < now() - interval '50 minutes'
 `
 
 func (q *Queries) ExpireScans(ctx context.Context) error {
@@ -479,6 +479,52 @@ func (q *Queries) HasSBOM(ctx context.Context, digest string) (bool, error) {
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const imageScanSummary = `-- name: ImageScanSummary :one
+SELECT s.status, s.message, s.finished_at,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical')::bigint AS critical,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high')::bigint AS high,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium')::bigint AS medium,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low')::bigint AS low,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown')::bigint AS unknown,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '')::bigint AS fixable,
+  count(f.*) FILTER (WHERE f.kind = 'secret')::bigint AS secrets
+FROM (SELECT n.subject, n.status, n.message, n.finished_at FROM scans n WHERE n.subject = $1 ORDER BY n.created_at DESC LIMIT 1) s
+LEFT JOIN findings f ON f.subject = s.subject AND f.resolved_at IS NULL
+GROUP BY s.status, s.message, s.finished_at
+`
+
+type ImageScanSummaryRow struct {
+	Status     string     `json:"status"`
+	Message    string     `json:"message"`
+	FinishedAt *time.Time `json:"finishedAt"`
+	Critical   int64      `json:"critical"`
+	High       int64      `json:"high"`
+	Medium     int64      `json:"medium"`
+	Low        int64      `json:"low"`
+	Unknown    int64      `json:"unknown"`
+	Fixable    int64      `json:"fixable"`
+	Secrets    int64      `json:"secrets"`
+}
+
+// The latest scan of one image digest, with its open findings counted.
+func (q *Queries) ImageScanSummary(ctx context.Context, subject string) (ImageScanSummaryRow, error) {
+	row := q.db.QueryRow(ctx, imageScanSummary, subject)
+	var i ImageScanSummaryRow
+	err := row.Scan(
+		&i.Status,
+		&i.Message,
+		&i.FinishedAt,
+		&i.Critical,
+		&i.High,
+		&i.Medium,
+		&i.Low,
+		&i.Unknown,
+		&i.Fixable,
+		&i.Secrets,
+	)
+	return i, err
 }
 
 const queueImageScan = `-- name: QueueImageScan :exec

@@ -1756,7 +1756,7 @@ export function CanvasPage({ me }: { me: Me }) {
           </ReactFlowProvider>
           <ChangesBar base={`/projects/${projectId}/environments/${env.id}`} changes={changes.data} canDeploy={canDeploy} canWrite={canWrite}
             requireApproval={!!requests.data?.requireApproval} requested={!!requests.data?.requested} onDetails={() => setReviewing(true)}
-            hidden={reviewing || creating || palette} onAction={() => setSelectedId(null)}
+            hidden={reviewing || creating || palette} onAction={() => setSelectedId(null)} onGated={setSelectedId}
             onChanged={() => Promise.all([
               queryClient.invalidateQueries({ queryKey: ["apps", env.id] }),
               queryClient.invalidateQueries({ queryKey: ["requests", envBase] }),
@@ -1788,7 +1788,7 @@ export function CanvasPage({ me }: { me: Me }) {
           open={reviewing} onOpenChange={setReviewing} changes={changes.data} base={`/projects/${projectId}/environments/${env.id}`}
           me={me} canDeploy={canDeploy} canWrite={canWrite} canApprove={can(me, "app:approve", projectId, env?.name)} requests={requests.data}
           onChanged={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })}
-          onAction={() => setSelectedId(null)}
+          onAction={() => setSelectedId(null)} onGated={setSelectedId}
         />
       )}
       <Spotlight open={palette} onOpenChange={setPalette} placeholder="Find an app, project or action…" currentProjectId={projectId} showApps={false} onOpenProject={leaveProject}>

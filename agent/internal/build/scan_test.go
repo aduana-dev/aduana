@@ -17,7 +17,7 @@ import (
 )
 
 func TestBuildWithoutAScannerKeepsItsShape(t *testing.T) {
-	spec := job("b", &agentv1.BuildPayload{Image: "reg:5000/a/b:t"}).Spec.Template.Spec
+	spec := job("b", &agentv1.BuildPayload{Image: "reg:5000/a/b:t"}, false).Spec.Template.Spec
 	if len(spec.InitContainers) != 1 || len(spec.Containers) != 1 || spec.Containers[0].Name != "build" {
 		t.Fatalf("init %d, containers %v", len(spec.InitContainers), spec.Containers)
 	}
@@ -26,7 +26,7 @@ func TestBuildWithoutAScannerKeepsItsShape(t *testing.T) {
 func TestScanRunsAfterTheBuild(t *testing.T) {
 	p := &agentv1.BuildPayload{Image: "reg:5000/a/b:abc", TrivyImage: "aquasec/trivy:test", InsecureRegistry: true,
 		ScanStorageRequest: "2Gi", ScanStorageLimit: "10Gi"}
-	spec := job("b", p).Spec.Template.Spec
+	spec := job("b", p, false).Spec.Template.Spec
 	if len(spec.InitContainers) != 2 || spec.InitContainers[1].Name != "build" {
 		t.Fatalf("init containers: %v", spec.InitContainers)
 	}
@@ -175,7 +175,7 @@ func TestParseScanReadsARealScanLog(t *testing.T) {
 
 func TestScanJobsScanThePinnedImageOnly(t *testing.T) {
 	p := &agentv1.ScanPayload{ScanId: "0123456789abcdef0123456789", Image: "ghcr.io/a/b@sha256:abc", TrivyImage: "aquasec/trivy:test", StorageLimit: "10Gi"}
-	j := scanJob("scan-x", p)
+	j := scanJob("scan-x", p, false)
 	spec := j.Spec.Template.Spec
 	if len(spec.InitContainers) != 0 || len(spec.Containers) != 1 || spec.Containers[0].Image != "aquasec/trivy:test" {
 		t.Fatalf("containers: %+v", spec.Containers)
@@ -324,11 +324,11 @@ func TestJobsPassTheSecretsSwitch(t *testing.T) {
 		}
 		return m
 	}
-	b := job("b", &agentv1.BuildPayload{Image: "reg:5000/a/b:t", TrivyImage: "aquasec/trivy:test", ScanSecrets: true}).Spec.Template.Spec
+	b := job("b", &agentv1.BuildPayload{Image: "reg:5000/a/b:t", TrivyImage: "aquasec/trivy:test", ScanSecrets: true}, false).Spec.Template.Spec
 	if envOf(b.Containers[0])["SCAN_SECRETS"] != "true" {
 		t.Fatal("the build's scan step doesn't look for secrets")
 	}
-	sc := scanJob("scan-x", &agentv1.ScanPayload{ScanId: "0123456789abcdef0123456789", Image: "a@sha256:b", TrivyImage: "t"}).Spec.Template.Spec
+	sc := scanJob("scan-x", &agentv1.ScanPayload{ScanId: "0123456789abcdef0123456789", Image: "a@sha256:b", TrivyImage: "t"}, false).Spec.Template.Spec
 	if envOf(sc.Containers[0])["SCAN_SECRETS"] != "false" {
 		t.Fatal("a scan looks for secrets it wasn't asked to")
 	}

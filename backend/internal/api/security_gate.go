@@ -89,9 +89,27 @@ func allow() gateVerdict            { return gateVerdict{state: gatePass} }
 func hold(msg string) gateVerdict   { return gateVerdict{gateWait, msg} }
 func refuse(msg string) gateVerdict { return gateVerdict{gateBlock, msg} }
 func (v gateVerdict) passed() bool  { return v.state == gatePass }
-func (v gateVerdict) err() *apiError {
-	return &apiError{http.StatusConflict, "security_gate", v.message}
+// err is the error a deploy gets from the gate. It names the app, so the UI can show the
+// verdict in that app's drawer rather than as a failed deploy.
+func (v gateVerdict) err(appID uuid.UUID) error {
+	reason := "blocked"
+	if v.state == gateWait {
+		reason = "scanning"
+	}
+	return &gateAppError{appID: appID, reason: reason, apiError: &apiError{http.StatusConflict, "security_gate", v.message}}
 }
+
+// gateAppError is a deploy the gate held (reason scanning) or refused (blocked) because of
+// one app's image. It unwraps to the gate's apiError, so callers that only tell refusals
+// apart see one.
+type gateAppError struct {
+	appID    uuid.UUID
+	reason   string
+	apiError *apiError
+}
+
+func (e *gateAppError) Error() string { return e.apiError.Message }
+func (e *gateAppError) Unwrap() error { return e.apiError }
 func busyScan(status string) bool {
 	return status == "queued" || status == "scanning" || status == "pending" || status == "matching"
 }
@@ -317,7 +335,7 @@ func (s *Server) gateDeploy(ctx context.Context, q *store.Queries, env store.Env
 			continue
 		}
 		if v := s.checkImage(ctx, q, env, g, a.Name, image, true); !v.passed() {
-			return nil, v.err()
+			return nil, v.err(a.ID)
 		}
 		out[a.ID] = deployGatePassed
 	}
@@ -474,6 +492,54 @@ func (s *Server) getSecurityGate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, securityGateView{g, s.cfg.Scan.Enabled})
+}
+
+// appGateCheck says where the security gate stands on the image an app's next deploy would
+// ship, so its drawer can follow a scan that holds the deploy. It queues nothing.
+func (s *Server) appGateCheck(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := map[string]any{"state": deployGateOff}
+	g, err := s.activeGate(ctx, s.q, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if !g.on() {
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	image, changed, err := shippedImage(ctx, s.q, app)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if !changed {
+		out["state"] = deployGateUnchanged
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	v := s.checkImage(ctx, s.q, env, g, app.Name, image, false)
+	out["state"] = map[gateState]string{gatePass: "passed", gateWait: "waiting", gateBlock: "blocked"}[v.state]
+	out["message"] = v.message
+	if v.state == gateWait {
+		out["scan"] = "queued"
+		if _, digest, err := s.resolveImage(ctx, s.q, env.ClusterID, image); err == nil {
+			if sc, err := s.q.LatestImageScan(ctx, digest); err == nil && busyScan(sc.Status) {
+				out["scan"] = sc.Status
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) setSecurityGate(w http.ResponseWriter, r *http.Request) {

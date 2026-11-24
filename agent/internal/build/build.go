@@ -59,12 +59,28 @@ if [ -d /out ]; then cp /tmp/digest /out/digest; fi
 // left in the image's files and prints one line per finding: rule, category, severity,
 // file, line and title, never the secret itself. It always exits 0: what it found is
 // reported, and whether that matters is the platform's call.
+//
+// With the shared cache mounted at /cache, it refreshes Trivy's Java index there first, one
+// pod at a time, and scans with that copy. Scans hold the lock shared, so the index isn't
+// replaced under them.
 const scanScript = `set -u
 REF="${IMAGE_REF:-$IMAGE_REPO@$(cat /out/digest 2>/dev/null)}"
-set -- --quiet --cache-dir /tmp/trivy --image-src remote --format cyclonedx --output /tmp/sbom.json
+TRIVY="trivy"
+JAVA_DB=""
+if [ -d ` + scanCacheMount + ` ] && [ -w ` + scanCacheMount + ` ]; then
+  echo "Updating the shared Java index"
+  if flock ` + scanCacheMount + `/.lock trivy image --quiet --cache-dir ` + scanCacheMount + ` --download-java-db-only 2>/tmp/javadb.err; then
+    mkdir -p /tmp/trivy && ln -sfn ` + scanCacheMount + `/java-db /tmp/trivy/java-db
+    TRIVY="flock -s ` + scanCacheMount + `/.lock trivy"
+    JAVA_DB="--skip-java-db-update"
+  else
+    echo "The shared Java index couldn't be updated: $(tail -c 300 /tmp/javadb.err | tr '\n' ' ')"
+  fi
+fi
+set -- --quiet --cache-dir /tmp/trivy --image-src remote --format cyclonedx --output /tmp/sbom.json $JAVA_DB
 if [ "$INSECURE" = "true" ]; then set -- "$@" --insecure; fi
 echo "Scanning $REF"
-if trivy image "$@" "$REF" 2>/tmp/scan.err; then
+if $TRIVY image "$@" "$REF" 2>/tmp/scan.err; then
   echo "` + sbomBegin + `"
   gzip -c /tmp/sbom.json | base64 | fold -w 76
   echo "` + sbomEnd + `"
@@ -76,10 +92,10 @@ if [ "${SCAN_SECRETS:-false}" = "true" ]; then
   cat > /tmp/secrets.tpl <<'TEMPLATE'
 ` + secretsTemplate + `
 TEMPLATE
-  set -- --quiet --cache-dir /tmp/trivy --image-src remote --scanners secret --format template --template @/tmp/secrets.tpl --output /tmp/secrets.txt
+  set -- --quiet --cache-dir /tmp/trivy --image-src remote --scanners secret --format template --template @/tmp/secrets.tpl --output /tmp/secrets.txt $JAVA_DB
   if [ "$INSECURE" = "true" ]; then set -- "$@" --insecure; fi
   echo "Looking for secrets in $REF"
-  if trivy image "$@" "$REF" 2>/tmp/secrets.err; then
+  if $TRIVY image "$@" "$REF" 2>/tmp/secrets.err; then
     echo "` + secretsBegin + `"
     head -n ` + maxSecretsStr + ` /tmp/secrets.txt
     echo "` + secretsEnd + `"
@@ -133,7 +149,7 @@ func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, 
 			report(&agentv1.BuildUpdate{BuildId: p.BuildId, Phase: "running", Log: "warning: build credentials were not removed\n"})
 		}
 	}()
-	if _, err := cs.BatchV1().Jobs(namespace).Create(ctx, job(name, p), metav1.CreateOptions{}); err != nil {
+	if _, err := cs.BatchV1().Jobs(namespace).Create(ctx, job(name, p, p.TrivyImage != "" && scanCache(ctx, cs)), metav1.CreateOptions{}); err != nil {
 		fail("The build couldn't start: " + err.Error())
 		return
 	}
@@ -151,7 +167,7 @@ func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, 
 	}
 }
 
-func job(name string, p *agentv1.BuildPayload) *batchv1.Job {
+func job(name string, p *agentv1.BuildPayload, cached bool) *batchv1.Job {
 	user, group := int64(1000), int64(1000)
 	noBackoff, deadlineSeconds, ttl := int32(0), deadline, cleanup
 	noToken := false
@@ -216,6 +232,9 @@ func job(name string, p *agentv1.BuildPayload) *batchv1.Job {
 		Resources:    scanResources(p),
 		VolumeMounts: []corev1.VolumeMount{out, {Name: "docker", MountPath: "/docker", ReadOnly: true}},
 	}}
+	if cached {
+		useScanCache(spec, &spec.Containers[0])
+	}
 	return j
 }
 

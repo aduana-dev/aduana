@@ -22,8 +22,9 @@ import (
 	agentv1 "aduana/proto/agent/v1"
 )
 
-// scanDeadline bounds a scan Job; Trivy only downloads the image's layers.
-const scanDeadline = int64(900)
+// scanDeadline bounds a scan Job. Trivy downloads the image's layers and, on a cluster's
+// first scan, its Java index of about 1 GB, which can take a while on a slow link.
+const scanDeadline = int64(2700)
 
 // RunScan scans one image with a Job of its own and returns what it found. It uses the
 // build namespace, which already keeps work that pulls images apart from apps.
@@ -48,7 +49,7 @@ func RunScan(ctx context.Context, cs kubernetes.Interface, p *agentv1.ScanPayloa
 			slog.Warn("scan credentials were not removed", "scan", p.ScanId, "error", err)
 		}
 	}()
-	if _, err := cs.BatchV1().Jobs(namespace).Create(ctx, scanJob(name, p), metav1.CreateOptions{}); err != nil {
+	if _, err := cs.BatchV1().Jobs(namespace).Create(ctx, scanJob(name, p, scanCache(ctx, cs)), metav1.CreateOptions{}); err != nil {
 		return failed("The scan couldn't start: " + err.Error())
 	}
 	pod, err := waitForPod(ctx, cs, name)
@@ -58,7 +59,7 @@ func RunScan(ctx context.Context, cs kubernetes.Interface, p *agentv1.ScanPayloa
 	return scan(ctx, cs, pod, p.ScanId)
 }
 
-func scanJob(name string, p *agentv1.ScanPayload) *batchv1.Job {
+func scanJob(name string, p *agentv1.ScanPayload, cached bool) *batchv1.Job {
 	user, group := int64(1000), int64(1000)
 	noBackoff, deadlineSeconds, ttl := int32(0), scanDeadline, cleanup
 	noToken, noEscalation := false, false
@@ -73,7 +74,7 @@ func scanJob(name string, p *agentv1.ScanPayload) *batchv1.Job {
 	if q, err := resource.ParseQuantity(p.StorageLimit); err == nil {
 		res.Limits = corev1.ResourceList{corev1.ResourceEphemeralStorage: q}
 	}
-	return &batchv1.Job{
+	j := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: &noBackoff, ActiveDeadlineSeconds: &deadlineSeconds, TTLSecondsAfterFinished: &ttl,
@@ -96,6 +97,11 @@ func scanJob(name string, p *agentv1.ScanPayload) *batchv1.Job {
 			},
 		},
 	}
+	if cached {
+		spec := &j.Spec.Template.Spec
+		useScanCache(spec, &spec.Containers[0])
+	}
+	return j
 }
 
 // scan waits for the scan-image step and reads its report from the step's log.

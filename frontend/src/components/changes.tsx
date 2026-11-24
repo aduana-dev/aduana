@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
-import { api, type DeployRequest, type Me } from "@/lib/api"
+import { api, ApiError, type DeployRequest, type Me } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 // A platform change comes from an admin, such as the default egress destinations. It can't be discarded.
@@ -96,17 +96,57 @@ function appliedText(r: DeployResult) {
 // useDeploy stays pending until onDone's refresh finishes, so the button can't be pressed
 // again before the bar knows the changes wait for approval. Success means the API accepted the
 // changes, not that apps are live, so the wording says so; each app's card shows its own rollout.
-function useDeploy(base: string, onDone: () => unknown, onStart?: () => void) {
+// A deploy the security gate holds while an app's new image is scanned, or refuses because of
+// what the scan found, isn't a failure of the deploy: the bar steps aside and the app's drawer
+// shows the gate's verdict (GateNotice in app-inspector).
+function useDeploy(base: string, onDone: () => unknown, onStart?: () => void, onGated?: (appId: string) => void) {
   return useMutation({
     mutationFn: (message: string) => api.post<DeployResult>(`${base}/deploy`, message ? { message } : {}),
     onMutate: () => { onStart?.(); setStatus(base, { tone: "busy", text: "Applying…" }) },
     onSuccess: (r) => { setStatus(base, { tone: "ok", text: r.status === "requested" ? "Sent for approval" : appliedText(r) }); return onDone() },
-    onError: (e) => setStatus(base, { tone: "error", text: e.message }),
+    onError: (e) => {
+      const gated = gateVerdict(e)
+      if (gated) {
+        setStatus(base, null)
+        setGateNotice(gated.appId, gated.notice)
+        onGated?.(gated.appId)
+        return
+      }
+      setStatus(base, { tone: "error", text: e.message })
+    },
   })
 }
 
+export type GateNoticeValue = { reason: "scanning" | "blocked"; message: string }
+
+function gateVerdict(e: unknown): { appId: string; notice: GateNoticeValue } | null {
+  if (!(e instanceof ApiError) || e.code !== "security_gate" || !e.appId) return null
+  return { appId: e.appId, notice: { reason: e.reason === "scanning" ? "scanning" : "blocked", message: e.message } }
+}
+
+// What the gate said about each app's last deploy, so its drawer shows it.
+const gateNotices = new Map<string, GateNoticeValue>()
+const noticeListeners = new Set<() => void>()
+
+function setGateNotice(appId: string, notice: GateNoticeValue | null) {
+  if (notice) gateNotices.set(appId, notice)
+  else if (!gateNotices.delete(appId)) return
+  noticeListeners.forEach((l) => l())
+}
+
+export function clearGateNotice(appId: string) {
+  setGateNotice(appId, null)
+}
+
+export function useGateNotice(appId: string) {
+  return useSyncExternalStore(
+    (l) => { noticeListeners.add(l); return () => { noticeListeners.delete(l) } },
+    () => gateNotices.get(appId),
+  )
+}
+
 // ChangesBar floats over the canvas while there are changes that aren't live.
-export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval, requested, onDetails, onChanged, onAction, hidden }: {
+export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval, requested, onDetails, onChanged, onAction, onGated, hidden }: {
   hidden?: boolean // While a dialog is open, so the bar doesn't float over it
   base: string
   changes: Changes | undefined
@@ -117,9 +157,10 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
   onDetails: () => void
   onChanged: () => unknown
   onAction?: () => void // Apply or Discard was pressed: clear the way so the canvas shows each app's progress
+  onGated?: (appId: string) => void // The security gate held or refused this app's image: open its drawer
 }) {
   const { total } = countChanges(changes)
-  const deploy = useDeploy(base, onChanged, onAction)
+  const deploy = useDeploy(base, onChanged, onAction, onGated)
   const status = useStatus(base)
   const discardAll = useMutation({
     mutationFn: async () => {
@@ -292,7 +333,7 @@ function AppSection({ base, app, canWrite, onChanged }: { base: string; app: App
 }
 
 // ChangesDialog lists every change that isn't live, by app, for one deploy.
-export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy, canWrite, canApprove, requests, onChanged, onAction }: {
+export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy, canWrite, canApprove, requests, onChanged, onAction, onGated }: {
   open: boolean
   onOpenChange: (v: boolean) => void
   base: string
@@ -304,6 +345,7 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
   requests?: Requests
   onChanged: () => void
   onAction?: () => void // Deploy was pressed
+  onGated?: (appId: string) => void // The security gate held or refused this app's image
 }) {
   const queryClient = useQueryClient()
   const [message, setMessage] = useState("")
@@ -312,7 +354,8 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
     onChanged()
     return queryClient.invalidateQueries({ queryKey: ["requests", base] })
   }
-  const deploy = useDeploy(base, () => { setMessage(""); onOpenChange(false); void refresh() }, onAction)
+  const deploy = useDeploy(base, () => { setMessage(""); onOpenChange(false); void refresh() }, onAction,
+    (appId) => { onOpenChange(false); onGated?.(appId) })
   const decide = useMutation({
     mutationFn: ({ id, verb }: { id: string; verb: "approve" | "reject" }) => api.post(`${base}/requests/${id}/${verb}`),
     onSuccess: refresh,
@@ -338,7 +381,7 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
           </div>
         )}
         <div className="grid min-h-40 flex-1 content-start gap-3 overflow-y-auto px-6 py-4">
-          {deploy.error && <Alert variant="destructive"><AlertDescription>{deploy.error.message}</AlertDescription></Alert>}
+          {deploy.error && !gateVerdict(deploy.error) && <Alert variant="destructive"><AlertDescription>{deploy.error.message}</AlertDescription></Alert>}
           {total === 0 && <p className="text-muted-foreground text-sm">Everything is live.</p>}
           {changes?.apps.map((a) => <AppSection key={a.appId} base={base} app={a} canWrite={canWrite} onChanged={onChanged} />)}
           {!!requests?.requests.length && (

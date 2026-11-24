@@ -12,7 +12,7 @@ import (
 
 func cloneEnv(p *agentv1.BuildPayload) map[string]string {
 	out := map[string]string{}
-	for _, e := range job("b", p).Spec.Template.Spec.InitContainers[0].Env {
+	for _, e := range job("b", p, false).Spec.Template.Spec.InitContainers[0].Env {
 		out[e.Name] = e.Value
 	}
 	return out

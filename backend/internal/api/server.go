@@ -236,6 +236,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: appPath + "/auto-deploy/check", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.checkAutoDeployNow},
 		{Method: "POST", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.startBuild},
 		{Method: "GET", Path: appPath + "/security", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.appSecurity},
+		{Method: "GET", Path: appPath + "/security/gate", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.appGateCheck},
 		{Method: "POST", Path: appPath + "/security/scan", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.scanAppNow},
 		{Method: "GET", Path: appPath + "/builds/{buildID}/findings", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listBuildFindings},
 		{Method: "POST", Path: appPath + "/builds/{buildID}/stop", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.stopBuild},
@@ -493,8 +494,12 @@ var errNotFound = &apiError{http.StatusNotFound, "not_found", "not found"}
 // fail writes err as a response, mapping known database errors.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ae *apiError
+	var he *gateAppError
 	var pe *pgconn.PgError
 	switch {
+	case errors.As(err, &he):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]string{
+			"code": "security_gate", "reason": he.reason, "appId": he.appID.String(), "message": he.apiError.Message}})
 	case errors.As(err, &ae):
 		writeError(w, ae.Status, ae.Code, ae.Message)
 	case errors.Is(err, pgx.ErrNoRows):
