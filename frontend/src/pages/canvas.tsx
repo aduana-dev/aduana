@@ -41,7 +41,7 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
+import { api, type App, type Route, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { ProjectAccessDialog } from "@/components/project-access"
 import { ProjectWebhooksDialog } from "@/components/project-webhooks"
@@ -515,7 +515,7 @@ function WorldNode() {
     <div className="bg-card text-card-foreground flex items-center gap-2 rounded-full border px-3 py-2 text-xs font-medium shadow-sm" title="Public traffic from the internet">
       <Handle type="source" position={Position.Right} className="!opacity-0" isConnectable={false} />
       <Globe className="text-muted-foreground size-4 shrink-0" />
-      World
+      Gateway
     </div>
   )
 }
@@ -624,9 +624,12 @@ function endAt(st: ReactFlowState, edgeId: string, node: string, other: string) 
 const sameEnds = (a: Ends | null, b: Ends | null) =>
   a === b || (!!a && !!b && a.sx === b.sx && a.sy === b.sy && a.ss === b.ss && a.tx === b.tx && a.ty === b.ty && a.ts === b.ts)
 
-// HoverContext holds the node under the pointer. Its ingress and egress edges stand out
-// and the rest fade, so you can see at a glance what talks to it and what it calls.
-const HoverContext = createContext<string | null>(null)
+// HoverContext holds what is under the pointer: a node or an edge, plus everything
+// connected to it. Those stand out and the rest blur, so you can see at a glance what
+// talks to a node and what it calls, or which two things an edge joins.
+type Hover = { kind: "node" | "edge"; id: string; nodes: Set<string>; edges: Set<string> }
+const HoverContext = createContext<Hover | null>(null)
+const dimmed = { opacity: 0.25, filter: "blur(1.5px)" }
 
 // LabeledEdge draws a curve with a label of several lines, so an edge can carry the
 // domains or addresses that reach an app along with whether traffic gets through.
@@ -641,12 +644,15 @@ function LabeledEdge({ id, source, target, sourceX, sourceY, targetX, targetY, s
   const [path, x, y] = getBezierPath({ ...ends, curvature: 0.15 })
   const hovered = useContext(HoverContext)
   // Relative to the hovered node: traffic into it is ingress, traffic out of it egress.
-  const role = !hovered ? null : hovered === target ? "ingress" : hovered === source ? "egress" : "other"
-  const lit = role === "ingress" || role === "egress"
+  const role = !hovered ? null
+    : !hovered.edges.has(id) ? "other"
+    : hovered.kind === "edge" ? "self"
+    : hovered.id === target ? "ingress" : "egress"
+  const lit = role === "ingress" || role === "egress" || role === "self"
   const width = Number(style?.strokeWidth ?? 1.5)
   const edgeStyle = {
     ...style, transition: "opacity 150ms, stroke-width 150ms",
-    ...(lit ? { strokeWidth: width + 1.5, filter: "drop-shadow(0 0 3px currentColor)" } : role === "other" ? { opacity: 0.15 } : {}),
+    ...(lit ? { strokeWidth: width + 1.5, filter: "drop-shadow(0 0 3px currentColor)" } : role === "other" ? dimmed : {}),
   }
   const lines = data?.lines ?? []
   return (
@@ -655,9 +661,9 @@ function LabeledEdge({ id, source, target, sourceX, sourceY, targetX, targetY, s
       {(lines.length > 0 || lit) && (
         <EdgeLabelRenderer>
           <div data-edge-label={id} className={cn("bg-card pointer-events-none absolute grid max-w-72 rounded border px-1.5 py-0.5 text-[10px] leading-snug shadow-sm transition-opacity",
-            lit && "ring-foreground/40 z-10 ring-1", role === "other" && "opacity-20")}
-            style={{ transform: `translate(-50%, -50%) translate(${x}px, ${y}px)` }}>
-            {lit && (
+            lit && "ring-foreground/40 z-10 ring-1")}
+            style={{ transform: `translate(-50%, -50%) translate(${x}px, ${y}px)`, ...(role === "other" ? dimmed : {}) }}>
+            {(role === "ingress" || role === "egress") && (
               <span className="text-muted-foreground flex items-center gap-1 text-[9px] font-medium uppercase tracking-wide">
                 {role === "ingress" ? <ArrowDownToLine className="size-2.5" /> : <ArrowUpFromLine className="size-2.5" />}{role}
               </span>
@@ -712,6 +718,25 @@ function slotTraffic(app: App): { live: { slot?: string; label: string }; previe
   return { live, preview: Object.assign(list, { slot: other, label: `${slotName(other).toLowerCase()} · preview` }) }
 }
 
+// The gateway terminates HTTPS on 443 and forwards each path to a port on the app.
+function routeTargetPort(app: App, route: Route) {
+  return route.port ? app.spec.ports?.find((p) => p.name === route.port)?.port ?? route.port : app.spec.port
+}
+
+// gatewayRouteLabel shows how the gateway handles a route: protocol, host, path, and the
+// app port it forwards to when that isn't 80 or 443.
+function gatewayRouteLabel(app: App, route: Route) {
+  const port = routeTargetPort(app, route)
+  const target = port === 80 || port === 443 ? "" : ` → :${port}`
+  const strip = route.stripPrefix && route.path !== "/" ? " (strip)" : ""
+  return `https://${route.host}${route.path}${strip}${target}`
+}
+
+function gatewayRouteTitle(app: App, route: Route) {
+  const port = routeTargetPort(app, route)
+  return `HTTPS ${route.host} path ${route.path}${route.stripPrefix && route.path !== "/" ? " (prefix stripped)" : ""} → ${app.name} port ${port}${route.port ? ` (${route.port})` : ""}`
+}
+
 function layoutFor(apps: App[], links: PolicyLink[], external: External, positions: Positions, changeCounts: Record<string, number> = {}) {
   const nodes: Node[] = []
   const edges: Edge[] = []
@@ -724,7 +749,7 @@ function layoutFor(apps: App[], links: PolicyLink[], external: External, positio
     const traffic = slotTraffic(app)
     if (!app.spec.routes.length) return
     const liveColor = traffic?.live.slot ? slotStroke[traffic.live.slot] : undefined
-    const lines: LabelLine[] = app.spec.routes.map((route) => ({ text: routeURL(route), mono: true, color: liveColor }))
+    const lines: LabelLine[] = app.spec.routes.map((route) => ({ text: gatewayRouteLabel(app, route), mono: true, color: liveColor, title: gatewayRouteTitle(app, route) }))
     if (traffic) lines.push({ text: traffic.live.label, color: liveColor })
     traffic?.preview?.forEach((p) => lines.push({
       text: p.header ? `${p.url} + ${p.header}` : p.url, mono: true, color: slotStroke[traffic.preview!.slot],
@@ -896,7 +921,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
   const queryClient = useQueryClient()
   const base = `/projects/${projectId}/environments/${env.id}`
   const { fitView, getNodes, getViewport, screenToFlowPosition } = useReactFlow()
-  const [hoveredNode, setHoveredNode] = useState<string | null>(null)
+  const [hoverTarget, setHoverTarget] = useState<{ kind: "node" | "edge"; id: string } | null>(null)
   const data = useApps(projectId, env.id)
   // Apps deleted in the last days, which can still be restored.
   const deleted = useQuery({
@@ -1062,11 +1087,28 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
     staleTime: 60_000,
   })
   const destinationMap = useMemo(() => new Map((destinationList.data ?? []).map((d) => [d.id, d])), [destinationList.data])
-  const shownNodes = useMemo(() => {
+  const visibleNodes = useMemo(() => {
     const shown = nodes.map((n) => n.type === "external" && !!n.hidden !== !settings.policies ? { ...n, hidden: !settings.policies } : n)
     return [...groupFrames(shown, instances ?? [], canWrite), ...shown]
   }, [nodes, settings.policies, instances, canWrite])
   const shownEdges = useMemo(() => edges.map((e) => isPolicyEdge(e) && !!e.hidden !== !settings.policies ? { ...e, hidden: !settings.policies } : e), [edges, settings.policies])
+  // What the pointer is on, and everything one edge away from it.
+  const hover = useMemo((): Hover | null => {
+    if (!hoverTarget) return null
+    const lit = { nodes: new Set<string>(), edges: new Set<string>() }
+    for (const e of shownEdges) {
+      if (e.hidden) continue
+      const on = hoverTarget.kind === "edge" ? e.id === hoverTarget.id : e.source === hoverTarget.id || e.target === hoverTarget.id
+      if (on) { lit.edges.add(e.id); lit.nodes.add(e.source); lit.nodes.add(e.target) }
+    }
+    if (hoverTarget.kind === "node") lit.nodes.add(hoverTarget.id)
+    return { ...hoverTarget, ...lit }
+  }, [hoverTarget, shownEdges])
+  // Nodes not connected to what is hovered blur; group frames stay as they are.
+  const shownNodes = useMemo(() => visibleNodes.map((n) => {
+    const fade = !!hover && n.type !== "templateGroup" && !hover.nodes.has(n.id)
+    return { ...n, style: { ...n.style, transition: "opacity 150ms, filter 150ms", ...(fade ? dimmed : {}) } }
+  }), [visibleNodes, hover])
 
   useEffect(() => {
     if (!fitted.current && layout.nodes.length > 0) {
@@ -1374,7 +1416,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
       <VolumeContext.Provider value={openVolume}>
       <ConfigFileContext.Provider value={openConfigFile}>
       <ConnectContext.Provider value={canPolicies}>
-      <HoverContext.Provider value={hoveredNode}>
+      <HoverContext.Provider value={hover}>
       <ReactFlow
         nodes={shownNodes} edges={shownEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
         onNodeDragStart={onNodeDragStart} onNodeDrag={onNodeDrag} onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => {
@@ -1396,8 +1438,10 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
           }
           else if (d?.ext) openExternal(d.ext.node, d.ext)
         }}
-        onNodeMouseEnter={(_, n) => setHoveredNode(n.id)}
-        onNodeMouseLeave={() => setHoveredNode(null)}
+        onNodeMouseEnter={(_, n) => setHoverTarget(n.type === "templateGroup" ? null : { kind: "node", id: n.id })}
+        onNodeMouseLeave={() => setHoverTarget(null)}
+        onEdgeMouseEnter={(_, e) => setHoverTarget({ kind: "edge", id: e.id })}
+        onEdgeMouseLeave={() => setHoverTarget(null)}
         onNodeContextMenu={(e, n) => {
           if (n.type === "templateGroup" && canWrite) {
             e.preventDefault()
