@@ -152,7 +152,7 @@ UPDATE scans SET status = 'pending' WHERE id = $1;
 
 -- name: ExpireScans :exec
 UPDATE scans SET status = 'failed', message = 'The scan stopped reporting and timed out.', finished_at = now()
-WHERE status = 'scanning' AND dispatched_at < now() - interval '50 minutes';
+WHERE status = 'scanning' AND dispatched_at < now() - interval '10 minutes';
 
 -- name: RematchDeployedScans :exec
 -- Matches the SBOMs of deployed images again once their last match is 6 hours old, so new

@@ -128,12 +128,12 @@ func TestDefaultEgressAppliesOnDeploy(t *testing.T) {
 		got = append(got, a.Name)
 	}
 	sort.Strings(got)
-	if strings.Join(got, ",") != "fresh,locked" {
+	if strings.Join(got, ",") != "fresh,locked,open" {
 		t.Fatalf("apps with the default egress change: %v", got)
 	}
 	out = deploy(c.envPath() + "/deploy")
-	if n := strings.Count(out, "10.40.0.5/32"); n != 2 {
-		t.Fatalf("new default reached %d apps, want 2 (locked and fresh): %s", n, out)
+	if n := strings.Count(out, "10.40.0.5/32"); n != 3 {
+		t.Fatalf("new default reached %d apps, want 3 (fresh, locked and open): %s", n, out)
 	}
 	admin.must(200, "GET", c.envPath()+"/changes", nil).json(t, &changes)
 	if len(changes.Apps) != 0 {

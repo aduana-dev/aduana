@@ -159,7 +159,7 @@ WITH cleared AS (
     phase = CASE WHEN phase = 'degraded' THEN 'progressing' ELSE phase END
   WHERE app_id = $1 AND (reason <> '' OR message <> '' OR phase = 'degraded')
 )
-INSERT INTO deployments (app_id, app_revision, bundle_id, triggered_by, message) VALUES ($1, $2, $3, $4, $5) RETURNING id, app_id, app_revision, bundle_id, status, error, triggered_by, created_at, finished_at, approved_by, message, gate
+INSERT INTO deployments (app_id, app_revision, bundle_id, triggered_by, message) VALUES ($1, $2, $3, $4, $5) RETURNING id, app_id, app_revision, bundle_id, status, error, triggered_by, created_at, finished_at, approved_by, message, gate, in_place
 `
 
 type CreateDeploymentParams struct {
@@ -195,6 +195,7 @@ func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentPara
 		&i.ApprovedBy,
 		&i.Message,
 		&i.Gate,
+		&i.InPlace,
 	)
 	return i, err
 }
@@ -689,6 +690,22 @@ func (q *Queries) InsertSecretVersion(ctx context.Context, arg InsertSecretVersi
 	return err
 }
 
+const latestBundlePayload = `-- name: LatestBundlePayload :one
+SELECT payload FROM bundles WHERE cluster_id = $1 AND scope = $2 ORDER BY revision DESC LIMIT 1
+`
+
+type LatestBundlePayloadParams struct {
+	ClusterID uuid.UUID `json:"clusterId"`
+	Scope     string    `json:"scope"`
+}
+
+func (q *Queries) LatestBundlePayload(ctx context.Context, arg LatestBundlePayloadParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, latestBundlePayload, arg.ClusterID, arg.Scope)
+	var payload []byte
+	err := row.Scan(&payload)
+	return payload, err
+}
+
 const latestBundles = `-- name: LatestBundles :many
 SELECT DISTINCT ON (scope) scope, revision FROM bundles WHERE cluster_id = $1 ORDER BY scope, revision DESC
 `
@@ -764,11 +781,13 @@ const listApps = `-- name: ListApps :many
 SELECT a.id, a.environment_id, a.name, a.latest_revision, a.deployed_revision, a.created_at, a.updated_at, a.created_by, a.restarted_at, a.stopped_at, a.template_instance_id, a.template_service, r.spec,
        s.ready, s.updated, s.desired, s.phase, s.reason, s.message, s.observed_at,
        s.cpu_millicores, s.memory_bytes, s.cpu_request_millicores, s.memory_limit_bytes, s.instances, s.volumes,
-       COALESCE(d.status, '')::text AS deploy_status, COALESCE(d.error, '')::text AS deploy_error
+       -- A deploy applied in place doesn't touch the app's pods, so it never shows as deploying.
+       COALESCE(CASE WHEN d.in_place AND d.status = 'pending' THEN 'applied' ELSE d.status END, '')::text AS deploy_status,
+       COALESCE(d.error, '')::text AS deploy_error
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.latest_revision
 LEFT JOIN workload_status s ON s.app_id = a.id
-LEFT JOIN LATERAL (SELECT status, error FROM deployments WHERE app_id = a.id ORDER BY created_at DESC LIMIT 1) d ON true
+LEFT JOIN LATERAL (SELECT status, error, in_place FROM deployments WHERE app_id = a.id ORDER BY created_at DESC LIMIT 1) d ON true
 WHERE a.environment_id = $1
 ORDER BY a.created_at
 `
@@ -854,7 +873,7 @@ func (q *Queries) ListApps(ctx context.Context, environmentID uuid.UUID) ([]List
 }
 
 const listDeployments = `-- name: ListDeployments :many
-SELECT d.id, d.app_revision, d.status, d.error, d.message, d.created_at, d.finished_at, u.email AS triggered_by_email,
+SELECT d.id, d.app_revision, d.status, d.error, d.message, d.created_at, d.finished_at, d.in_place, u.email AS triggered_by_email,
   COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message,
   COALESCE(run.id::text, '')::text AS run_id, COALESCE(run.kind, '')::text AS kind, COALESCE(run.status, '')::text AS run_status
 FROM deployments d LEFT JOIN users u ON u.id = d.triggered_by
@@ -880,6 +899,7 @@ type ListDeploymentsRow struct {
 	Message          string     `json:"message"`
 	CreatedAt        time.Time  `json:"createdAt"`
 	FinishedAt       *time.Time `json:"finishedAt"`
+	InPlace          bool       `json:"inPlace"`
 	TriggeredByEmail *string    `json:"triggeredByEmail"`
 	CommitSha        string     `json:"commitSha"`
 	CommitMessage    string     `json:"commitMessage"`
@@ -910,6 +930,7 @@ func (q *Queries) ListDeployments(ctx context.Context, appID uuid.UUID) ([]ListD
 			&i.Message,
 			&i.CreatedAt,
 			&i.FinishedAt,
+			&i.InPlace,
 			&i.TriggeredByEmail,
 			&i.CommitSha,
 			&i.CommitMessage,
@@ -1112,6 +1133,15 @@ type SetDeployedRevisionParams struct {
 
 func (q *Queries) SetDeployedRevision(ctx context.Context, arg SetDeployedRevisionParams) error {
 	_, err := q.db.Exec(ctx, setDeployedRevision, arg.ID, arg.DeployedRevision)
+	return err
+}
+
+const setDeploymentInPlace = `-- name: SetDeploymentInPlace :exec
+UPDATE deployments SET in_place = true WHERE id = $1
+`
+
+func (q *Queries) SetDeploymentInPlace(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, setDeploymentInPlace, id)
 	return err
 }
 

@@ -56,6 +56,7 @@ var settingFields = []settingField{
 	{"instances", "Instances", func(s render.AppSpec) any { return s.Instances.Summary() }},
 	{"deploy", "Deployment strategy", func(s render.AppSpec) any { return s.Deploy.Summary() }},
 	{"volume", "Volume", func(s render.AppSpec) any { return s.Volume.Summary() }},
+	{"configFiles", "Config files", func(s render.AppSpec) any { return render.ConfigFileList(s.ConfigFiles) }},
 	{"health", "Health check", func(s render.AppSpec) any { return s.Health.Summary() }},
 	{"routes", "Routes", func(s render.AppSpec) any { return routeList(s.Routes) }},
 	{"appSecurity", "Security", func(s render.AppSpec) any { return s.AppSecurity.Summary() }},
@@ -422,6 +423,8 @@ func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
 		}
 	case "volume":
 		spec.Volume = from.Volume
+	case "configFiles":
+		spec.ConfigFiles = from.ConfigFiles
 	case "health":
 		spec.Health = from.Health
 	case "routes":

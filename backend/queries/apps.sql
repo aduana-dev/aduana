@@ -37,11 +37,13 @@ SELECT * FROM apps WHERE id = $1 AND environment_id = $2 FOR UPDATE;
 SELECT a.*, r.spec,
        s.ready, s.updated, s.desired, s.phase, s.reason, s.message, s.observed_at,
        s.cpu_millicores, s.memory_bytes, s.cpu_request_millicores, s.memory_limit_bytes, s.instances, s.volumes,
-       COALESCE(d.status, '')::text AS deploy_status, COALESCE(d.error, '')::text AS deploy_error
+       -- A deploy applied in place doesn't touch the app's pods, so it never shows as deploying.
+       COALESCE(CASE WHEN d.in_place AND d.status = 'pending' THEN 'applied' ELSE d.status END, '')::text AS deploy_status,
+       COALESCE(d.error, '')::text AS deploy_error
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.latest_revision
 LEFT JOIN workload_status s ON s.app_id = a.id
-LEFT JOIN LATERAL (SELECT status, error FROM deployments WHERE app_id = a.id ORDER BY created_at DESC LIMIT 1) d ON true
+LEFT JOIN LATERAL (SELECT status, error, in_place FROM deployments WHERE app_id = a.id ORDER BY created_at DESC LIMIT 1) d ON true
 WHERE a.environment_id = $1
 ORDER BY a.created_at;
 
@@ -134,7 +136,7 @@ RETURNING d.id, d.app_id, d.triggered_by;
 -- with says which commit it runs.
 -- The deploy run that tracked each deployment says what kind of deploy it was and how it
 -- ended; deployments from before runs, and default egress updates, have none.
-SELECT d.id, d.app_revision, d.status, d.error, d.message, d.created_at, d.finished_at, u.email AS triggered_by_email,
+SELECT d.id, d.app_revision, d.status, d.error, d.message, d.created_at, d.finished_at, d.in_place, u.email AS triggered_by_email,
   COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message,
   COALESCE(run.id::text, '')::text AS run_id, COALESCE(run.kind, '')::text AS kind, COALESCE(run.status, '')::text AS run_status
 FROM deployments d LEFT JOIN users u ON u.id = d.triggered_by
@@ -207,3 +209,9 @@ UPDATE apps SET restarted_at = clock_timestamp(), updated_at = now() WHERE id = 
 
 -- name: SetAppStopped :exec
 UPDATE apps SET stopped_at = CASE WHEN @stopped::boolean THEN now() END, updated_at = now() WHERE id = @id;
+
+-- name: LatestBundlePayload :one
+SELECT payload FROM bundles WHERE cluster_id = $1 AND scope = $2 ORDER BY revision DESC LIMIT 1;
+
+-- name: SetDeploymentInPlace :exec
+UPDATE deployments SET in_place = true WHERE id = $1;

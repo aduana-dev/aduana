@@ -4,7 +4,7 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { Hammer, LoaderCircle, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, HardDrive, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert } from "lucide-react"
+import { Hammer, LoaderCircle, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -23,6 +23,7 @@ import { InstanceDot } from "@/components/instance-dot"
 import { AddDestinationDialog } from "@/components/destination-dialog"
 import { LinkAppsDialog } from "@/components/link-apps-dialog"
 import { VolumeDialog } from "@/components/volume-dialog"
+import { AppConfigFileDialog, ConfigFileRows, type ConfigFileAt } from "@/components/config-file-dialog"
 import { dotOrder, dotState, slotDot, slotName, type DotState } from "@/lib/instances"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { ConfirmDialog } from "@/components/name-dialog"
@@ -405,11 +406,15 @@ function UsageMeter({ label, used, of, format, warnAt }: { label: string; used: 
 const ConnectContext = createContext(false)
 // VolumeContext opens the volume window of an app.
 const VolumeContext = createContext<(appId: string) => void>(() => {})
+// ConfigFileContext opens one of an app's config files.
+const ConfigFileContext = createContext<(appId: string, at: ConfigFileAt) => void>(() => {})
 
 function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
   const { app, changeCount = 0 } = data
   const connectable = useContext(ConnectContext)
   const openVolume = useContext(VolumeContext)
+  const openConfigFile = useContext(ConfigFileContext)
+  const configFiles = app.spec.configFiles ?? []
   // While a link is dragged: whether this app is where it started, or the app it would land on.
   const linking = useConnection((c) => !c.inProgress ? null : c.fromNode.id === id ? "from" : c.toNode?.id === id && c.isValid ? "over" : "idle")
   const desired = app.status?.desired ?? app.spec.instances.min
@@ -487,13 +492,18 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
         )}
         {app.security && <SecurityFlag scan={app.security} compact className="ml-auto" />}
       </div>
-      {app.spec.volume && (
-        <button type="button" onClick={(e) => { e.stopPropagation(); openVolume(app.id) }}
-          title={`${app.spec.volume.sizeGi} Gi per instance. Open the volume`}
-          className="nodrag text-muted-foreground hover:bg-muted/60 hover:text-foreground relative z-20 -mx-3 -mb-3 mt-3 flex w-[calc(100%+1.5rem)] items-center gap-2 rounded-b-[10px] border-t px-3 py-2 text-left font-mono text-xs transition-colors">
-          <HardDrive className="size-3.5 shrink-0" />
-          <span className="truncate">{app.spec.volume.mountPath}</span>
-        </button>
+      {(app.spec.volume || configFiles.length > 0) && (
+        <div className="relative z-20 -mx-3 -mb-3 mt-3 divide-y overflow-hidden rounded-b-[10px] border-t">
+          {app.spec.volume && (
+            <button type="button" onClick={(e) => { e.stopPropagation(); openVolume(app.id) }}
+              title={`${app.spec.volume.sizeGi} Gi per instance. Open the volume`}
+              className="nodrag text-muted-foreground hover:bg-muted/60 hover:text-foreground flex w-full items-center gap-2 px-3 py-2 text-left font-mono text-xs transition-colors">
+              <HardDrive className="size-3.5 shrink-0" />
+              <span className="truncate">{app.spec.volume.mountPath}</span>
+            </button>
+          )}
+          <ConfigFileRows files={configFiles} onOpen={(at) => openConfigFile(app.id, at)} />
+        </div>
       )}
     </div>
   )
@@ -1199,6 +1209,8 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
   const [logsFor, setLogsFor] = useState<string | null>(null) // An app whose logs open once its panel is up
   const [duplicating, setDuplicating] = useState<App | null>(null)
   const [volumeFor, setVolumeFor] = useState<string | null>(null)
+  const [configFileFor, setConfigFileFor] = useState<{ appId: string; at: ConfigFileAt } | null>(null)
+  const openConfigFile = useCallback((appId: string, at: ConfigFileAt) => setConfigFileFor({ appId, at }), [])
   const [groupMenu, setGroupMenu] = useState<{ x: number; y: number; instance: string; label: string } | null>(null)
   const dismiss = async (instance: string, version: number) => {
     try {
@@ -1290,6 +1302,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
             {menuApp.spec.volume
               ? <DropdownMenuItem onSelect={() => openVolume(menuApp.id)}><HardDrive /> View volume</DropdownMenuItem>
               : <DropdownMenuItem disabled={!canWrite} onSelect={() => setVolumeFor(menuApp.id)}><HardDrive /> Attach volume</DropdownMenuItem>}
+            <DropdownMenuItem disabled={!canWrite} onSelect={() => openConfigFile(menuApp.id, "new")}><FileText /> Add config file</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem disabled={!canWrite} onSelect={() => setDuplicating(menuApp)}><Copy /> Duplicate</DropdownMenuItem>
             <DropdownMenuSeparator />
@@ -1354,9 +1367,12 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
         onRestored={() => { void refresh(); void deleted.refetch() }} />
       <VolumeDialog app={apps.find((a) => a.id === volumeFor) ?? null} base={base} canWrite={canWrite}
         onClose={() => setVolumeFor(null)} onSaved={() => void refresh()} />
+      <AppConfigFileDialog app={apps.find((a) => a.id === configFileFor?.appId) ?? null} at={configFileFor?.at ?? null} base={base} canWrite={canWrite}
+        onSwitch={(at) => setConfigFileFor((c) => c && { ...c, at })} onClose={() => setConfigFileFor(null)} onSaved={() => void refresh()} />
       <DestinationsContext.Provider value={destinationMap}>
       <UpgradeContext.Provider value={onUpgrade}>
       <VolumeContext.Provider value={openVolume}>
+      <ConfigFileContext.Provider value={openConfigFile}>
       <ConnectContext.Provider value={canPolicies}>
       <HoverContext.Provider value={hoveredNode}>
       <ReactFlow
@@ -1434,6 +1450,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
       </ReactFlow>
       </HoverContext.Provider>
       </ConnectContext.Provider>
+      </ConfigFileContext.Provider>
       </VolumeContext.Provider>
       </UpgradeContext.Provider>
       </DestinationsContext.Provider>

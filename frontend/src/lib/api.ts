@@ -308,14 +308,14 @@ export interface Route {
   host: string
   path: string
   stripPrefix?: boolean
-  port?: string // Name of an extra TCP port. Empty is the HTTP port
+  port?: string // Name of an extra TCP port. Empty is the application port
 }
 
 export function routeURL(r: Route) {
   return r.path === "/" ? r.host : `${r.host}${r.path}`
 }
 
-// AppPort is an extra port beside the main HTTP port. Other apps reach it on the same number.
+// AppPort is an extra port beside the main application port. Other apps reach it on the same number.
 export interface AppPort {
   name: string
   port: number
@@ -360,7 +360,20 @@ export interface AppSpec {
   deploy?: DeploySpec
   // volume is persistent storage, one claim per instance. It makes the app stateful.
   volume?: Volume
+  // configFiles are text files mounted read-only into every instance.
+  configFiles?: ConfigFile[]
 }
+
+// ConfigFile is a text file mounted read-only at path in every instance. Saving a change
+// to one restarts the app when the changes are applied.
+export interface ConfigFile {
+  path: string
+  content: string
+}
+
+// Limits on an app's config files: how many, and their size together.
+export const maxConfigFiles = 20
+export const maxConfigFileBytes = 256 * 1024
 
 // Volume is an app's persistent storage. name is made by the server when it's attached
 // and kept after; leave it empty for a new volume.
@@ -758,6 +771,9 @@ export interface Deployment {
   runId: string
   kind: "" | DeployKind
   runStatus: "" | RunStatus
+  // inPlace deploys leave the app's instances as they were, such as a route, network or
+  // config file content change, so nothing rolls out.
+  inPlace: boolean
 }
 
 export type DeployKind = "deploy" | "rollback" | "restart" | "stop" | "start"

@@ -269,7 +269,7 @@ func TestCustomDomainGoesLiveOnlyAfterVerification(t *testing.T) {
 	if err := agent.connect(); err != nil {
 		t.Fatal(err)
 	}
-	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}})
+	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", Port: 80, Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}})
 	path := c.envPath() + "/apps/" + app.ID.String()
 	admin.must(202, "POST", path+"/deploy", map[string]any{})
 	agent.mustRead()
@@ -310,9 +310,12 @@ func TestCustomDomainGoesLiveOnlyAfterVerification(t *testing.T) {
 		t.Fatalf("listener and route not both rendered: %s", seen)
 	}
 
-	dev, _ := e.addUser("other@test.local")
-	if r := dev.do("POST", path+"/domains", customDomainRequest{"a.example.com"}); r.Status != 403 {
-		t.Fatalf("no permission: %d", r.Status)
+	// A project member without domain:custom is told which permission is missing.
+	dev, devID := e.addUser("other@test.local")
+	e.addTeam(admin, "Readers", []uuid.UUID{c.Project.ID}, devID, "app:read")
+	r := dev.do("POST", path+"/domains", customDomainRequest{"a.example.com"})
+	if r.Status != 403 || !strings.Contains(string(r.Body), "domain:custom") {
+		t.Fatalf("no permission: %d %s", r.Status, r.Body)
 	}
 }
 

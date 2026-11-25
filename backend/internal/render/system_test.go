@@ -48,7 +48,7 @@ func TestSystemVariablesAreSet(t *testing.T) {
 	}
 	got := envValues(containerOf(t, decodeAll(t, p.Manifests), "Deployment/checkout"))
 	want := map[string]string{
-		"E_PUBLIC_DOMAIN": "shop.apps.example.com", "E_PRIVATE_DOMAIN": "checkout.shop-staging.svc.cluster.local",
+		"E_PRIVATE_DOMAIN": "checkout.shop-staging.svc.cluster.local",
 		"E_PROJECT_NAME": "Shop $$(x)", "E_PROJECT_ID": "proj-1", "E_ENVIRONMENT_NAME": "staging",
 		"E_ENVIRONMENT_ID": "env-1", "E_APP_NAME": "checkout", "E_APP_ID": "app-1", "E_APP_NAMESPACE": "shop-staging",
 	}
@@ -56,6 +56,22 @@ func TestSystemVariablesAreSet(t *testing.T) {
 		if got[k] != v {
 			t.Errorf("%s = %q, want %q", k, got[k], v)
 		}
+	}
+	if _, ok := got["E_PUBLIC_DOMAIN"]; ok {
+		t.Error("there is no public domain variable: endpoints must never restart the app")
+	}
+}
+
+func TestExternalEndpointsDontRestartTheApp(t *testing.T) {
+	template := func(routes []Route) string {
+		p, err := EnvironmentBundle(sysEnv, []App{app(func(a *App) { a.Spec.Routes = routes })}, "c1", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mustJSON(t, decodeAll(t, p.Manifests)["Deployment/checkout"]["spec"].(map[string]any)["template"])
+	}
+	if template(nil) != template([]Route{{Host: "shop.apps.example.com", Path: "/"}}) {
+		t.Fatal("adding an endpoint changed the pod template")
 	}
 }
 
@@ -65,7 +81,7 @@ func TestSystemVariablesFollowSettings(t *testing.T) {
 	for _, v := range SystemVariables(sysEnv, worker) {
 		names[v.Name] = true
 	}
-	if names[SysPublicDomain] || names[SysPrivateDomain] || !names[SysAppName] {
+	if names[SysPrivateDomain] || !names[SysAppName] {
 		t.Fatalf("worker without networking or routes: %v", names)
 	}
 }
@@ -102,7 +118,6 @@ func TestReferencingSystemVariables(t *testing.T) {
 	web := app(func(a *App) {
 		a.Spec.Variables = map[string]string{
 			"API_HOST":     "${{ api.E_PRIVATE_DOMAIN }}",
-			"API_URL":      "https://${{ api.E_PUBLIC_DOMAIN }}/v1",
 			"API_INTERNAL": "http://${{ api.E_PRIVATE_DOMAIN }}:8080",
 		}
 	})
@@ -112,8 +127,7 @@ func TestReferencingSystemVariables(t *testing.T) {
 	}
 	raw, _ := json.Marshal(userEnv(containerOf(t, decodeAll(t, p.Manifests), "Deployment/checkout")))
 	want := `[{"name":"API_HOST","value":"api.shop-staging.svc.cluster.local"},` +
-		`{"name":"API_INTERNAL","value":"http://api.shop-staging.svc.cluster.local:8080"},` +
-		`{"name":"API_URL","value":"https://api.apps.example.com/v1"}]`
+		`{"name":"API_INTERNAL","value":"http://api.shop-staging.svc.cluster.local:8080"}]`
 	if string(raw) != want {
 		t.Fatalf("env:\n%s\nwant\n%s", raw, want)
 	}

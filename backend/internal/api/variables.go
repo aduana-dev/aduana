@@ -277,12 +277,7 @@ func checkReferences(ctx context.Context, q *store.Queries, env store.Environmen
 	return nil
 }
 
-func systemMissing(name string) string {
-	if name == render.SysPublicDomain {
-		return "it has no public routes"
-	}
-	return "its networking is off"
-}
+func systemMissing(string) string { return "its networking is off" }
 
 // revealSecrets returns the values of an app's secrets that aren't sealed. Each reveal
 // is audited with the names it showed.

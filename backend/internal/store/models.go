@@ -240,6 +240,7 @@ type Deployment struct {
 	ApprovedBy  *uuid.UUID `json:"approvedBy"`
 	Message     string     `json:"message"`
 	Gate        string     `json:"gate"`
+	InPlace     bool       `json:"inPlace"`
 }
 
 type EnrollmentToken struct {

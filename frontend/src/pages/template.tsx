@@ -158,6 +158,7 @@ export function TemplatePage({ me }: { me: Me }) {
                       <span className="font-medium">{s.name}</span>
                       <span className="text-muted-foreground truncate font-mono text-xs">{s.source === "repo" ? s.repo?.url : s.image}</span>
                       {s.spec.volume && <Badge variant="outline">{s.spec.volume.sizeGi} Gi volume</Badge>}
+                      {(s.spec.configFiles?.length ?? 0) > 0 && <Badge variant="outline">{s.spec.configFiles!.length} config {s.spec.configFiles!.length === 1 ? "file" : "files"}</Badge>}
                       {requiredCount(s) > 0 && <span className="text-muted-foreground ml-auto text-xs">{requiredCount(s)} to fill in</span>}
                     </li>
                   ))}

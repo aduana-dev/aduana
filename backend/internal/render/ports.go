@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// AppPort is an extra port an app listens on, besides its main HTTP port. Other apps reach
+// AppPort is an extra port an app listens on, besides its main application port. Other apps reach
 // it on the same number through the app's Service. Public routes and the health check
 // always use the main port.
 type AppPort struct {

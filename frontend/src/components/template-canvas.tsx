@@ -3,9 +3,10 @@ import {
   type Connection, type Edge, type Node, type NodeProps,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { Box, GitBranch, HardDrive, Package, Pencil, Trash2, TriangleAlert } from "lucide-react"
+import { Box, FileText, GitBranch, HardDrive, Package, Pencil, Trash2, TriangleAlert } from "lucide-react"
 import { createContext, useContext, useEffect, useMemo, useState } from "react"
 
+import { ConfigFileRows, type ConfigFileAt } from "@/components/config-file-dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { NetworkSpec, TemplateDoc, TemplateService } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -15,6 +16,8 @@ type ServiceNodeData = { service: TemplateService; problems: number }
 // VolumeOpener lets a service card open its volume; Editable shows the connect handle.
 const VolumeOpener = createContext<((key: string) => void) | null>(null)
 const Editable = createContext(false)
+// FileOpener lets a service card open one of its config files.
+const FileOpener = createContext<((key: string, at: ConfigFileAt) => void) | null>(null)
 
 function sourceLine(s: TemplateService) {
   if (s.source === "repo") return s.repo?.url ? `${s.repo.url.replace(/^https?:\/\//, "")}${s.repo.branch ? ` @ ${s.repo.branch}` : ""}` : "No repository yet"
@@ -24,6 +27,8 @@ function sourceLine(s: TemplateService) {
 function ServiceNode({ data, selected }: NodeProps<Node<ServiceNodeData>>) {
   const { service: s, problems } = data
   const openVolume = useContext(VolumeOpener)
+  const openFile = useContext(FileOpener)
+  const files = s.spec.configFiles ?? []
   const editable = useContext(Editable)
   const required = s.variables.filter((v) => !v.value.trim() && !v.optional).length + (s.tagInput ? 1 : 0) + (s.source === "repo" && !s.repo?.branch ? 1 : 0)
   return (
@@ -46,13 +51,18 @@ function ServiceNode({ data, selected }: NodeProps<Node<ServiceNodeData>>) {
         {s.variables.length} {s.variables.length === 1 ? "variable" : "variables"}
         {required > 0 && <> · <span className="text-violet-600 dark:text-violet-400">{required} asked at deploy</span></>}
       </p>
-      {s.spec.volume && (
-        <button type="button" disabled={!openVolume} onClick={(e) => { e.stopPropagation(); openVolume?.(s.key) }}
-          className="nodrag text-muted-foreground enabled:hover:bg-muted/60 enabled:hover:text-foreground relative z-20 -mx-3 -mb-3 mt-3 flex w-[calc(100%+1.5rem)] items-center gap-2 rounded-b-[10px] border-t px-3 py-2 text-left font-mono text-xs transition-colors">
-          <HardDrive className="size-3.5 shrink-0" />
-          <span className="truncate">{s.spec.volume.mountPath}</span>
-          <span className="ml-auto shrink-0">{s.spec.volume.sizeGi} Gi</span>
-        </button>
+      {(s.spec.volume || files.length > 0) && (
+        <div className="relative z-20 -mx-3 -mb-3 mt-3 divide-y overflow-hidden rounded-b-[10px] border-t">
+          {s.spec.volume && (
+            <button type="button" disabled={!openVolume} onClick={(e) => { e.stopPropagation(); openVolume?.(s.key) }}
+              className="nodrag text-muted-foreground enabled:hover:bg-muted/60 enabled:hover:text-foreground flex w-full items-center gap-2 px-3 py-2 text-left font-mono text-xs transition-colors">
+              <HardDrive className="size-3.5 shrink-0" />
+              <span className="truncate">{s.spec.volume.mountPath}</span>
+              <span className="ml-auto shrink-0">{s.spec.volume.sizeGi} Gi</span>
+            </button>
+          )}
+          <ConfigFileRows files={files} disabled={!openFile} onOpen={(at) => openFile?.(s.key, at)} />
+        </div>
       )}
     </div>
   )
@@ -126,7 +136,7 @@ export type NewServiceKind = "image" | "repo"
 // onChange it's read-only.
 const noProblems: { service?: string }[] = []
 
-export function TemplateCanvas({ doc, problems = noProblems, selected, onSelect, onChange, onAdd, onDelete, onOpenVolume, className }: {
+export function TemplateCanvas({ doc, problems = noProblems, selected, onSelect, onChange, onAdd, onDelete, onOpenVolume, onOpenConfigFile, className }: {
   doc: TemplateDoc
   problems?: { service?: string }[]
   selected?: string | null
@@ -135,6 +145,7 @@ export function TemplateCanvas({ doc, problems = noProblems, selected, onSelect,
   onAdd?: (kind: NewServiceKind, at: { x: number; y: number }) => void
   onDelete?: (key: string) => void
   onOpenVolume?: (key: string) => void
+  onOpenConfigFile?: (key: string, at: ConfigFileAt) => void
   className?: string
 }) {
   const editable = !!onChange
@@ -167,6 +178,7 @@ export function TemplateCanvas({ doc, problems = noProblems, selected, onSelect,
       onContextMenu={(e) => e.preventDefault()}>
       <Editable.Provider value={editable}>
       <VolumeOpener.Provider value={onOpenVolume ?? null}>
+      <FileOpener.Provider value={onOpenConfigFile ?? null}>
         <ReactFlow
           nodes={nodes} edges={edges} nodeTypes={nodeTypes}
           onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
@@ -204,6 +216,7 @@ export function TemplateCanvas({ doc, problems = noProblems, selected, onSelect,
           <Background gap={24} />
           {editable && <Controls showInteractive={false} />}
         </ReactFlow>
+      </FileOpener.Provider>
       </VolumeOpener.Provider>
       </Editable.Provider>
       <DropdownMenu open={paneMenu !== null} onOpenChange={(v) => !v && setPaneMenu(null)} modal={false}>
@@ -227,6 +240,7 @@ export function TemplateCanvas({ doc, problems = noProblems, selected, onSelect,
             <DropdownMenuItem onSelect={() => onOpenVolume?.(menuService.key)}>
               <HardDrive /> {menuService.spec.volume ? "Edit volume" : "Attach volume"}
             </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onOpenConfigFile?.(menuService.key, "new")}><FileText /> Add config file</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem variant="destructive" onSelect={() => onDelete?.(menuService.key)}><Trash2 /> Delete service</DropdownMenuItem>
           </DropdownMenuContent>

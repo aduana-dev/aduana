@@ -253,6 +253,9 @@ func deployOutcome(ctx context.Context, q *store.Queries, run store.DeployRun, n
 		return "", "", nil
 	}
 	applied := *dep.FinishedAt
+	if dep.InPlace {
+		return runSucceeded, "", nil // Nothing rolls out, so applying it is the whole deploy
+	}
 	r, exists, err := getRollout(ctx, q, run.AppID, false)
 	if err != nil {
 		return "", "", err

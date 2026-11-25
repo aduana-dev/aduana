@@ -201,10 +201,6 @@ func podsUnchanged(a, b []byte) (bool, error) {
 	}
 	sa.Normalize()
 	sb.Normalize()
-	// The first route's host reaches the pods as the public domain variable.
-	if render.PublicDomain(sa) != render.PublicDomain(sb) {
-		return false, nil
-	}
 	sa.Routes, sb.Routes = nil, nil
 	ja, err := json.Marshal(sa)
 	if err != nil {

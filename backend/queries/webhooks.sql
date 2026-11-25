@@ -118,7 +118,7 @@ LEFT JOIN app_revisions rev ON rev.app_id = r.app_id AND rev.number = r.revision
 WHERE r.id = $1;
 
 -- name: RunDeployment :one
-SELECT status, error, finished_at FROM deployments WHERE id = $1;
+SELECT status, error, finished_at, in_place FROM deployments WHERE id = $1;
 
 -- name: RunBuild :one
 SELECT status, message FROM builds WHERE id = $1;

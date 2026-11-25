@@ -9,6 +9,7 @@ import { ErrorNotice } from "@/components/page"
 import { RadioCards } from "@/components/deploy-strategy-settings"
 import { TemplateCanvas, type NewServiceKind } from "@/components/template-canvas"
 import { TemplateServicePanel, TemplateVolumeDialog } from "@/components/template-service-panel"
+import { ConfigFileDialog, type ConfigFileAt } from "@/components/config-file-dialog"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
@@ -73,6 +74,8 @@ function Editor({ template, draft, problems: initialProblems }: { template: Temp
   const { doc, setDoc, problems, state, flush } = useDraftAutosave(template.id, draft, initialProblems)
   const [selected, setSelected] = useState<string | null>(null)
   const [volumeFor, setVolumeFor] = useState<string | null>(null)
+  const [fileFor, setFileFor] = useState<{ key: string; at: ConfigFileAt } | null>(null)
+  const fileService = doc.services.find((s) => s.key === fileFor?.key) ?? null
   const [adding, setAdding] = useState<{ kind: NewServiceKind; at: { x: number; y: number } } | null>(null)
   const [info, setInfo] = useState(false)
   const [access, setAccess] = useState(false)
@@ -138,7 +141,8 @@ function Editor({ template, draft, problems: initialProblems }: { template: Temp
         <main className="bg-background relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border">
           <ReactFlowProvider>
             <TemplateCanvas doc={doc} problems={problems} selected={selected} onSelect={(k) => { setSelected(k); setVolumeFor(null) }}
-              onChange={setDoc} onAdd={(kind, at) => setAdding({ kind, at })} onDelete={remove} onOpenVolume={setVolumeFor} />
+              onChange={setDoc} onAdd={(kind, at) => setAdding({ kind, at })} onDelete={remove} onOpenVolume={setVolumeFor}
+              onOpenConfigFile={(key, at) => setFileFor({ key, at })} />
           </ReactFlowProvider>
           {doc.services.length === 0 && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
@@ -158,6 +162,10 @@ function Editor({ template, draft, problems: initialProblems }: { template: Temp
         onChange={update} onRename={(name) => service && setDoc((d) => renameService(d, service.key, name))}
         onDelete={() => service && remove(service.key)} onClose={() => setSelected(null)} onOpenVolume={() => service && setVolumeFor(service.key)} />
       <TemplateVolumeDialog service={doc.services.find((s) => s.key === volumeFor) ?? null} onChange={update} onClose={() => setVolumeFor(null)} />
+      <ConfigFileDialog owner={fileService?.name ?? ""} files={fileService?.spec.configFiles ?? []} at={fileService ? fileFor!.at : null}
+        volumePath={fileService?.spec.volume?.mountPath} canWrite
+        onSave={(configFiles) => { if (fileService) update({ ...fileService, spec: { ...fileService.spec, configFiles } }) }}
+        onSwitch={(at) => setFileFor((f) => f && { ...f, at })} onClose={() => setFileFor(null)} />
       <AddServiceDialog adding={adding} onClose={() => setAdding(null)}
         onAdd={(s) => { setDoc((d) => ({ services: [...d.services, { ...s, name: uniqueName(d, s.name) }] })); setSelected(s.key) }} />
       <TemplateInfoDialog open={info} onOpenChange={setInfo} template={template}

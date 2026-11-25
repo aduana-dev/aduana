@@ -289,7 +289,7 @@ func TestDeployReachesAgentAndSecretsStaySealed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}})
+	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", Port: 80, Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}})
 	appPath := c.envPath() + "/apps/" + app.ID.String()
 	const secretValue = "s3cret-value-for-test"
 	admin.must(204, "PUT", appPath+"/secrets/API_KEY", secretRequest{secretValue})
@@ -522,20 +522,20 @@ func TestPublicURLsAreUniquePerCluster(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	c := e.setupCluster(admin)
-	e.createApp(admin, c, "a", render.AppSpec{Image: "nginx:1", Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}})
-	r := admin.do("POST", c.envPath()+"/apps", createAppRequest{Name: "b", Spec: render.AppSpec{Image: "nginx:1", Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}}})
+	e.createApp(admin, c, "a", render.AppSpec{Image: "nginx:1", Port: 80, Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}})
+	r := admin.do("POST", c.envPath()+"/apps", createAppRequest{Name: "b", Spec: render.AppSpec{Image: "nginx:1", Port: 80, Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}}})
 	if r.Status != 409 || !strings.Contains(string(r.Body), "already used by a") {
 		t.Fatalf("duplicate URL: %d %s", r.Status, r.Body)
 	}
 	// Another path on the same host is fine, even from another project.
 	other := e.createProjectEnv(admin, c, "Other")
-	b := admin.do("POST", other+"/apps", createAppRequest{Name: "b", Spec: render.AppSpec{Image: "nginx:1",
+	b := admin.do("POST", other+"/apps", createAppRequest{Name: "b", Spec: render.AppSpec{Image: "nginx:1", Port: 80,
 		Routes: []render.Route{{Host: "web.apps.test", Path: "other/", StripPrefix: true}}}})
 	if b.Status != 201 {
 		t.Fatalf("path route: %d %s", b.Status, b.Body)
 	}
 	// "/other" and "other/" are the same path.
-	d := admin.do("POST", other+"/apps", createAppRequest{Name: "d", Spec: render.AppSpec{Image: "nginx:1",
+	d := admin.do("POST", other+"/apps", createAppRequest{Name: "d", Spec: render.AppSpec{Image: "nginx:1", Port: 80,
 		Routes: []render.Route{{Host: "web.apps.test", Path: "/other"}}}})
 	if d.Status != 409 {
 		t.Fatalf("same path: %d %s", d.Status, d.Body)
@@ -619,7 +619,7 @@ func TestChangingGatewayNamespaceRerendersEnvironments(t *testing.T) {
 	if err := agent.connect(); err != nil {
 		t.Fatal(err)
 	}
-	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}})
+	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", Port: 80, Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}})
 	admin.must(202, "POST", c.envPath()+"/apps/"+app.ID.String()+"/deploy", map[string]any{})
 	agent.mustRead()
 
@@ -698,6 +698,12 @@ func TestIngressRulesGoLiveOnDeployAndDrawLinks(t *testing.T) {
 		admin.must(200, "GET", c.envPath()+"/apps", nil).json(t, &v)
 		return v.Links
 	}
+	if l := links(); len(l) != 1 || l[0].From != web.ID || l[0].To != pay.ID || l[0].State != "ingress-only" || l[0].LiveState != "" {
+		t.Fatalf("one-sided link: %+v", l)
+	}
+	// Egress is restricted by default, so web also needs to allow traffic to pay.
+	toPay := render.NetworkSpec{EgressRestricted: true, Egress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerApp, App: "pay"}}}}}
+	admin.must(204, "PUT", c.envPath()+"/apps/"+web.ID.String()+"/network", toPay)
 	if l := links(); len(l) != 1 || l[0].From != web.ID || l[0].To != pay.ID || l[0].State != "open" || l[0].LiveState != "" {
 		t.Fatalf("pending link: %+v", l)
 	}

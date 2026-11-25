@@ -24,7 +24,7 @@ import (
 
 // upgradeFieldKeys are the settings an upgrade compares, in the order they're shown.
 // Routes aren't in templates; security is filled in at deploy.
-var upgradeFieldKeys = []string{"image", "command", "port", "ports", "resources", "instances", "deploy", "health", "volume", "network", "appSecurity"}
+var upgradeFieldKeys = []string{"image", "command", "port", "ports", "resources", "instances", "deploy", "health", "volume", "configFiles", "network", "appSecurity"}
 
 type upgradeChange struct {
 	Key   string `json:"key"`   // A setting's key, or a variable's name

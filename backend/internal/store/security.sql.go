@@ -400,7 +400,7 @@ func (q *Queries) EnvironmentsRunningDigest(ctx context.Context, digest string) 
 
 const expireScans = `-- name: ExpireScans :exec
 UPDATE scans SET status = 'failed', message = 'The scan stopped reporting and timed out.', finished_at = now()
-WHERE status = 'scanning' AND dispatched_at < now() - interval '50 minutes'
+WHERE status = 'scanning' AND dispatched_at < now() - interval '10 minutes'
 `
 
 func (q *Queries) ExpireScans(ctx context.Context) error {

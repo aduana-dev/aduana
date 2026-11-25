@@ -487,7 +487,7 @@ func (s *Server) permitted(w http.ResponseWriter, r *http.Request, rt Route, ses
 	if hidden {
 		writeError(w, http.StatusNotFound, "not_found", "not found")
 	} else {
-		writeError(w, http.StatusForbidden, "forbidden", "you don't have permission to do this")
+		writeError(w, http.StatusForbidden, "forbidden", authz.Denied(rt.Perm))
 	}
 	return false
 }

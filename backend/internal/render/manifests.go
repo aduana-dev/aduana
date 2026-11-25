@@ -498,6 +498,7 @@ func (b *builder) workload(e Environment, app App, w Workload, refs lookup, prim
 			"spec":     podSpec(a.Name, s.Security, container),
 		},
 	}
+	b.addConfigFiles(e, name, labels, workloadSpec["template"].(obj)["spec"].(obj), s.ConfigFiles)
 	if s.Deploy.IsStateful() {
 		workloadSpec["serviceName"] = headlessName(a.Name)
 		workloadSpec["podManagementPolicy"] = s.Deploy.podManagementPolicy()
@@ -721,8 +722,8 @@ func addVolume(workloadSpec obj, e Environment, a App, v Volume, sec SecuritySpe
 	pod["securityContext"] = obj{"fsGroup": fsGroup, "fsGroupChangePolicy": "OnRootMismatch"}
 }
 
-// configHash changes whenever variables or secret versions change, which rolls the
-// Deployment. It covers versions, not values, so it reveals nothing.
+// configHash changes whenever variables, secret versions or config files change, which
+// rolls the Deployment. It covers secret versions, not values, so it reveals nothing.
 func configHash(a App, refDigest string) string {
 	vars := a.variables()
 	keys := make([]string, 0, len(vars))
@@ -740,6 +741,12 @@ func configHash(a App, refDigest string) string {
 		fmt.Fprintf(h, "%s@%s\x00", s.Name, strconv.Itoa(int(s.Version)))
 	}
 	h.Write([]byte(refDigest))
+	// subPath mounts never see ConfigMap updates, so a file's content is in the hash and
+	// an edit rolls the app.
+	for _, f := range a.Spec.ConfigFiles {
+		sum := sha256.Sum256([]byte(f.Content))
+		fmt.Fprintf(h, "\x00file:%s=%x", f.Path, sum)
+	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 

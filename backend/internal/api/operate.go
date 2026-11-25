@@ -93,6 +93,10 @@ func (s *Server) shipAppAs(ctx context.Context, q *store.Queries, env store.Envi
 	if err != nil {
 		return store.Bundle{}, err
 	}
+	prev, err := previousPayload(ctx, q, env)
+	if err != nil {
+		return store.Bundle{}, err
+	}
 	bundle, err := s.buildEnvironmentBundle(ctx, q, env, project)
 	if err != nil {
 		return bundle, err
@@ -105,6 +109,9 @@ func (s *Server) shipAppAs(ctx context.Context, q *store.Queries, env store.Envi
 		if err := q.SetDeploymentGate(ctx, store.SetDeploymentGateParams{ID: dep.ID, Gate: gate}); err != nil {
 			return bundle, err
 		}
+	}
+	if err := markInPlace(ctx, q, dep, prev, bundle.Payload); err != nil {
+		return bundle, err
 	}
 	return bundle, trackDeployment(ctx, q, dep, opts)
 }
@@ -207,6 +214,10 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 	if err != nil {
 		return none, out, err
 	}
+	prev, err := previousPayload(ctx, q, env)
+	if err != nil {
+		return none, out, err
+	}
 	bundle, err := s.buildEnvironmentBundle(ctx, q, env, project)
 	if err != nil {
 		return none, out, err
@@ -220,6 +231,9 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 				return none, out, err
 			}
 			if err := q.SetDeploymentGate(ctx, store.SetDeploymentGateParams{ID: dep.ID, Gate: gates[a.ID]}); err != nil {
+				return none, out, err
+			}
+			if err := markInPlace(ctx, q, dep, prev, bundle.Payload); err != nil {
 				return none, out, err
 			}
 			if err := trackDeployment(ctx, q, dep, runOpts{kind: kindDeploy}); err != nil {
@@ -236,9 +250,13 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 			if msg == "" {
 				msg = "Default egress update"
 			}
-			if _, err := q.CreateDeployment(ctx, store.CreateDeploymentParams{
+			dep, err := q.CreateDeployment(ctx, store.CreateDeploymentParams{
 				AppID: a.ID, AppRevision: *a.DeployedRevision, BundleID: bundle.ID, TriggeredBy: by, Message: msg,
-			}); err != nil {
+			})
+			if err != nil {
+				return none, out, err
+			}
+			if err := markInPlace(ctx, q, dep, prev, bundle.Payload); err != nil {
 				return none, out, err
 			}
 			names = append(names, a.Name)

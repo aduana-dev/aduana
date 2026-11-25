@@ -10,6 +10,7 @@ package authz
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	"github.com/google/uuid"
@@ -143,6 +144,14 @@ func define(p Permission) (Definition, bool) {
 		}
 	}
 	return Definition{}, false
+}
+
+// Denied is the message shown when a user lacks p.
+func Denied(p Permission) string {
+	if d, ok := define(p); ok {
+		return fmt.Sprintf("you don't have permission to do this: it needs %q (%s)", d.Description, p)
+	}
+	return "you don't have permission to do this"
 }
 
 // Known reports whether name is in the catalog.

@@ -103,7 +103,7 @@ function StartCommand({ spec, setSpec }: { spec: AppSpec; setSpec: (s: AppSpec) 
   )
 }
 
-// ExtraPorts edits the ports beside the main HTTP port, such as gRPC or metrics.
+// ExtraPorts edits the ports beside the main application port, such as gRPC or metrics.
 function ExtraPorts({ spec, setSpec, canWrite }: { spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean }) {
   const ports = spec.ports ?? []
   const update = (i: number, p: AppPort) => setSpec({ ...spec, ports: ports.map((x, j) => (j === i ? p : x)) })
@@ -111,7 +111,7 @@ function ExtraPorts({ spec, setSpec, canWrite }: { spec: AppSpec; setSpec: (s: A
     <div className="grid gap-2">
       <Label>Extra ports</Label>
       <p className="text-muted-foreground text-xs">
-        Other apps reach these on the same number. An external endpoint can send to any TCP port here; the health check uses the HTTP port unless you choose another.
+        Other apps reach these on the same number. An external endpoint can send to any TCP port here; the health check uses the application port unless you choose another.
       </p>
       {ports.map((p, i) => (
         <div key={i} className="flex items-center gap-2">
@@ -440,11 +440,11 @@ export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, aut
     },
     {
       id: "networking", title: "Networking", icon: Network,
-      action: <NetworkingSwitch spec={spec} setSpec={setSpec} disabled={!canWrite} />, keywords: "http port ports grpc tcp udp metrics routes url urls host path public external endpoints private internal endpoint dns service",
+      action: <NetworkingSwitch spec={spec} setSpec={setSpec} disabled={!canWrite} />, keywords: "application port http port ports grpc tcp udp metrics routes url urls host path public external endpoints private internal endpoint dns service",
       content: spec.port ? (
         <>
           <fieldset disabled={!canWrite} className="grid gap-6">
-            <SettingItem title="HTTP port" htmlFor="port" description="The port the app listens on. Routes and the health check use it by default.">
+            <SettingItem title="Application port" htmlFor="port" description="The main port the app listens on (HTTP, gRPC, a database protocol, anything TCP). Routes and the health check use it by default.">
               <PortInput spec={spec} setSpec={setSpec} />
             </SettingItem>
             <ExtraPorts spec={spec} setSpec={setSpec} canWrite={canWrite} />
@@ -573,7 +573,7 @@ function normalizePath(p: string) {
   return "/" + p.split("/").filter(Boolean).join("/")
 }
 
-// PortSelect chooses which port serves a route: the HTTP port or one of the extra TCP ports.
+// PortSelect chooses which port serves a route: the application port or one of the extra ports.
 function PortSelect({ spec, ports, value, onChange, disabled, className }: {
   spec: AppSpec; ports: AppPort[]; value: string; onChange: (v: string) => void; disabled?: boolean; className?: string
 }) {
@@ -582,7 +582,7 @@ function PortSelect({ spec, ports, value, onChange, disabled, className }: {
     <Select value={value || "http"} onValueChange={(v) => onChange(v === "http" ? "" : v)} disabled={disabled}>
       <SelectTrigger aria-label="Port" className={cn("font-mono text-xs", missing && "border-destructive text-destructive", className)}><SelectValue /></SelectTrigger>
       <SelectContent>
-        <SelectItem value="http">{spec.port} · http</SelectItem>
+        <SelectItem value="http">{spec.port} · application</SelectItem>
         {ports.map((p) => <SelectItem key={p.name} value={p.name}>{p.port} · {p.name}</SelectItem>)}
         {missing && <SelectItem value={value}>{value} (removed)</SelectItem>}
       </SelectContent>
@@ -1172,7 +1172,7 @@ function Row({ status, who, title, meta, actions, highlight, children }: {
 function deployTone(d: Deployment, active: boolean, incoming = false): [Tone, string] {
   if (active) return ["success", "Active"]
   if (incoming && d.status === "applied") return ["progress", "Incoming"]
-  if (d.status === "pending") return ["progress", "Deploying"]
+  if (d.status === "pending") return ["progress", d.inPlace ? "Applying" : "Deploying"]
   if (d.status === "failed" || d.runStatus === "failed" || d.runStatus === "timed_out") return ["danger", "Failed"]
   if (d.runStatus === "superseded") return ["muted", "Replaced"]
   return ["muted", "Removed"]
@@ -1538,8 +1538,8 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
           {inFlight.map((d) => card(d, false))}
           {active && card(active, true, phase === "degraded" ? ["danger", "Deployed, but not healthy"]
             : phase === "progressing" ? ["progress", "Rolling out"]
-            : active.runStatus === "deploying" ? ["progress", "Rolling out"]
-            : ["success", "Deployment successful"])}
+            : active.runStatus === "deploying" && !active.inPlace ? ["progress", "Rolling out"]
+            : ["success", active.inPlace ? "Applied, no restart needed" : "Deployment successful"])}
         </div>
       )}
 
@@ -1871,7 +1871,8 @@ function useAutosave(base: string, app: App, onChanged: () => void) {
     inFlight.current = true
     setSaving(true)
     try {
-      await api.put(b, { spec: { ...s, image: s.image.trim(), variables: a.spec.variables } })
+      // Variables and config files are edited elsewhere, so the server's copies are kept.
+      await api.put(b, { spec: { ...s, image: s.image.trim(), variables: a.spec.variables, configFiles: a.spec.configFiles } })
       saved.current = k
       setFailure(null)
       changed()

@@ -680,19 +680,25 @@ func (q *Queries) RunBuild(ctx context.Context, id uuid.UUID) (RunBuildRow, erro
 }
 
 const runDeployment = `-- name: RunDeployment :one
-SELECT status, error, finished_at FROM deployments WHERE id = $1
+SELECT status, error, finished_at, in_place FROM deployments WHERE id = $1
 `
 
 type RunDeploymentRow struct {
 	Status     string     `json:"status"`
 	Error      string     `json:"error"`
 	FinishedAt *time.Time `json:"finishedAt"`
+	InPlace    bool       `json:"inPlace"`
 }
 
 func (q *Queries) RunDeployment(ctx context.Context, id uuid.UUID) (RunDeploymentRow, error) {
 	row := q.db.QueryRow(ctx, runDeployment, id)
 	var i RunDeploymentRow
-	err := row.Scan(&i.Status, &i.Error, &i.FinishedAt)
+	err := row.Scan(
+		&i.Status,
+		&i.Error,
+		&i.FinishedAt,
+		&i.InPlace,
+	)
 	return i, err
 }
 

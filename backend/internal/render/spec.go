@@ -59,10 +59,10 @@ func waitLabel(seconds int32) string {
 // AppSpec is what the canvas edits and what each revision stores.
 type AppSpec struct {
 	Image string `json:"image"`
-	// Port is the main HTTP port. Zero turns networking off: the app gets no Service, no
+	// Port is the main application port. Zero turns networking off: the app gets no Service, no
 	// ports, and no routes, which suits workers that only make outbound connections.
 	Port int32 `json:"port"`
-	// Ports are extra ports beside Port, the main HTTP port.
+	// Ports are extra ports beside Port, the main application port.
 	Ports     []AppPort         `json:"ports,omitempty"`
 	Instances Instances         `json:"instances"`
 	Resources Resources         `json:"resources"`
@@ -84,6 +84,8 @@ type AppSpec struct {
 	Deploy DeploySpec `json:"deploy"`
 	// Volume is the app's persistent storage, if it has any.
 	Volume *Volume `json:"volume,omitempty"`
+	// ConfigFiles are text files mounted read-only into every instance.
+	ConfigFiles []ConfigFile `json:"configFiles,omitempty"`
 }
 
 // Resources is what each instance gets. CPU is a request with no limit; memory is both
@@ -104,7 +106,7 @@ type Route struct {
 	// StripPrefix removes Path before the request reaches the app, so /api/users
 	// arrives as /users. The original prefix is sent in X-Forwarded-Prefix.
 	StripPrefix bool `json:"stripPrefix,omitempty"`
-	// Port is the name of the extra TCP port that serves the route. Empty is the HTTP port.
+	// Port is the name of the extra TCP port that serves the route. Empty is the application port.
 	Port string `json:"port,omitempty"`
 }
 
@@ -273,6 +275,7 @@ func (s *AppSpec) Normalize() {
 	if s.Volume != nil {
 		s.Volume.normalize()
 	}
+	s.ConfigFiles = normalizeConfigFiles(s.ConfigFiles)
 }
 
 // Validate checks a normalized spec. domains are the base domains of the app's cluster.
@@ -361,6 +364,9 @@ func (s *AppSpec) Validate(domains []string) error {
 		if err := s.Volume.validate(s); err != nil {
 			return err
 		}
+	}
+	if err := validateConfigFiles(s); err != nil {
+		return err
 	}
 	return s.Network.validate()
 }

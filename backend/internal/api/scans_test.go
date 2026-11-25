@@ -481,7 +481,7 @@ func TestScansThatStopReportingTimeOut(t *testing.T) {
 	_, agent, _ := imageAppSetup(t, e, admin, "nginx@sha256:"+strings.Repeat("a", 64))
 	e.srv.scanTick(context.Background())
 	agent.readScan()
-	if _, err := e.owner.Exec(context.Background(), "UPDATE scans SET dispatched_at = now() - interval '21 minutes'"); err != nil {
+	if _, err := e.owner.Exec(context.Background(), "UPDATE scans SET dispatched_at = now() - interval '11 minutes'"); err != nil {
 		t.Fatal(err)
 	}
 	e.srv.scanTick(context.Background())
