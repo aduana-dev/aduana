@@ -141,6 +141,9 @@ func (d *Doc) Normalize() {
 		for j := range s.Variables {
 			s.Variables[j].Name = strings.TrimSpace(s.Variables[j].Name)
 			s.Variables[j].Description = strings.TrimSpace(s.Variables[j].Description)
+			if s.Name != "" {
+				s.Variables[j].Value = render.Qualify(s.Variables[j].Value, s.Name)
+			}
 		}
 		spec := &s.Spec
 		spec.Image = s.imageForSpec()
@@ -264,7 +267,7 @@ func checkRef(r render.Ref, from Service, services map[string]Service) string {
 	if !ok {
 		return fmt.Sprintf("references %s.%s, but the template has no service called %s", r.App, r.Name, r.App)
 	}
-	if target.Name == from.Name {
+	if target.Name == from.Name && !render.IsSystemVariable(r.Name) {
 		return fmt.Sprintf("references its own service; use the variable %s directly", r.Name)
 	}
 	for _, v := range target.Variables {

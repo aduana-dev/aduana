@@ -63,6 +63,8 @@ func claimTemplates(obj *unstructured.Unstructured) []claimTemplate {
 // pods keep running, and the new one adopts them. Their volumes are the same claims, so
 // nothing restarts.
 //
+// A changed start order (podManagementPolicy) is replaced the same way, keeping the pods.
+//
 // A volume attached or detached: the pods must be recreated, since a pod's volumes can't
 // change, and a StatefulSet that adopts a pod without its claim tries to add it to the pod
 // and stays stuck. So the StatefulSet goes with its pods, and the new one starts them again.
@@ -81,7 +83,7 @@ func replaceStatefulSets(ctx context.Context, c Cluster, scope string, objects [
 			continue
 		}
 		want, have := claimTemplates(o.obj), claimTemplates(existing)
-		if reflect.DeepEqual(want, have) {
+		if reflect.DeepEqual(want, have) && podManagement(o.obj) == podManagement(existing) {
 			continue
 		}
 		if err := growClaims(ctx, c, scope, o.obj, want); err != nil {
@@ -93,6 +95,16 @@ func replaceStatefulSets(ctx context.Context, c Cluster, scope string, objects [
 		}
 	}
 	return errs
+}
+
+// podManagement is how a StatefulSet starts its pods, which can't change in place either.
+// Changing it alone keeps the pods: the new StatefulSet adopts them as they are.
+func podManagement(obj *unstructured.Unstructured) string {
+	p, _, _ := unstructured.NestedString(obj.Object, "spec", "podManagementPolicy")
+	if p == "" {
+		return "OrderedReady"
+	}
+	return p
 }
 
 // sameClaims tells whether two sets of claim templates name the same claims, so pods made

@@ -32,7 +32,7 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTi
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
 import { Slider } from "@/components/ui/slider"
-import { type TemplateInstance, api, type App, type AppPort, type AppSpec, type Build, type Deployment, type DeploymentsResponse, type DeployRun, type PendingBuild, type RunStatus, type Environment, type HealthSpec, type Instance, type Me, type CICheck, type RepoSource, type Route, routeURL, cpuLabel, cpuSteps, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, defaultResources, defaultScaleDownDelay, defaultSurge, defaultTargetCpu, defaultUnavailable, maxInstances, memoryLabel, memorySteps, previewHost } from "@/lib/api"
+import { newerVersion, type TemplateInstance, api, type App, type AppPort, type AppSpec, type Build, type Deployment, type DeploymentsResponse, type DeployRun, type PendingBuild, type RunStatus, type Environment, type HealthSpec, type Instance, type Me, type CICheck, type RepoSource, type Route, routeURL, cpuLabel, cpuSteps, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, defaultResources, defaultScaleDownDelay, defaultSurge, defaultTargetCpu, defaultUnavailable, maxInstances, memoryLabel, memorySteps, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { cn, timeAgo } from "@/lib/utils"
 
@@ -42,6 +42,7 @@ interface Props {
   env: Environment
   app: App
   template?: TemplateInstance // The template deploy the app came from
+  onUpgrade?: (instanceId: string) => void
   onClose: () => void
   onChanged: () => void
   references?: string[] // app.NAME pairs this app may reference
@@ -1905,7 +1906,7 @@ function useAutosave(base: string, app: App, onChanged: () => void) {
   return { spec, setSpec, status }
 }
 
-export function AppInspector({ me, projectId, env, app, template, onClose, onChanged, references = [], appNames = [], policyFocus, tab, onTabChange, openLogs, onLogsOpened, focusSection }: Props) {
+export function AppInspector({ me, projectId, env, app, template, onUpgrade, onClose, onChanged, references = [], appNames = [], policyFocus, tab, onTabChange, openLogs, onLogsOpened, focusSection }: Props) {
   const base = `/projects/${projectId}/environments/${env.id}/apps/${app.id}`
   const canWrite = can(me, "app:write", projectId, env?.name)
   const canSecrets = can(me, "secret:write", projectId, env?.name)
@@ -1958,6 +1959,12 @@ export function AppInspector({ me, projectId, env, app, template, onClose, onCha
                       <Link to={`/templates/${template.templateId}`} className="hover:text-foreground flex items-center gap-1 underline-offset-2 hover:underline">
                         <LayoutTemplate className="size-3.5" /> From {template.templateName} v{template.version}
                       </Link>
+                      {newerVersion(template) > 0 && onUpgrade && (
+                        <button type="button" onClick={() => onUpgrade(template.id)}
+                          className={cn("rounded border px-1.5 py-px text-[10px] font-medium", template.latestImportance === "urgent" ? "border-destructive/50 text-destructive" : "border-violet-500/50 text-violet-600 dark:text-violet-400")}>
+                          v{newerVersion(template)} available
+                        </button>
+                      )}
                     </>
                   )}
                 </SheetDescription>
@@ -2006,7 +2013,7 @@ export function AppInspector({ me, projectId, env, app, template, onClose, onCha
                 routes={<RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} />}
                 internal={<InternalEndpoint env={env} app={app} />}
                 availability={<AvailabilitySettings spec={spec} setSpec={setSpec} canWrite={canWrite} status={app.status} deployed={app.deployedRevision !== null} />}
-                deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite={canWrite} base={base} savedWorkload={app.spec.deploy?.workload} />}
+                deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite={canWrite} base={base} savedWorkload={app.spec.deploy?.workload} savedStartOrder={app.spec.deploy?.startOrder} />}
                 repoSettings={app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}|${app.source.waitForCi}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
                 autoDeploy={!app.fromRepo && <AutoDeploySettings key={app.id} base={base} status={app.autoDeploy} canWrite={canWrite} canDeploy={can(me, "app:deploy", projectId, env?.name)} onSaved={onChanged} />}
                 danger={can(me, "app:delete", projectId, env?.name) && (

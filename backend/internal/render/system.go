@@ -29,11 +29,12 @@ const (
 	SysEnvironmentID   = SystemPrefix + "ENVIRONMENT_ID"
 	SysAppName         = SystemPrefix + "APP_NAME"
 	SysAppID           = SystemPrefix + "APP_ID"
+	SysAppNamespace    = SystemPrefix + "APP_NAMESPACE"
 )
 
 var systemNames = map[string]bool{
 	SysPublicDomain: true, SysPrivateDomain: true, SysProjectName: true, SysProjectID: true,
-	SysEnvironmentName: true, SysEnvironmentID: true, SysAppName: true, SysAppID: true,
+	SysEnvironmentName: true, SysEnvironmentID: true, SysAppName: true, SysAppID: true, SysAppNamespace: true,
 }
 
 // IsSystemVariable reports whether the platform sets a variable of this name.
@@ -77,6 +78,7 @@ func SystemVariables(e Environment, a App) []SystemVariable {
 		SystemVariable{SysEnvironmentID, e.ID, "The ID of the app's environment."},
 		SystemVariable{SysAppName, a.Name, "The app's name."},
 		SystemVariable{SysAppID, a.ID, "The app's ID."},
+		SystemVariable{SysAppNamespace, e.Namespace, "The Kubernetes namespace the app runs in, for building cluster DNS names such as an instance's: <app>-0.<app>-headless.<namespace>.svc.cluster.local."},
 	)
 }
 

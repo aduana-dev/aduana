@@ -17,6 +17,7 @@ import (
 	"aduana/backend/internal/render"
 	"aduana/backend/internal/secretstore"
 	"aduana/backend/internal/store"
+	"aduana/backend/internal/tmpl"
 )
 
 // Variables and secrets are one list to people. Plain variables live in the app's spec;
@@ -63,7 +64,15 @@ func (s *Server) changeVariables(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	by := sessionFrom(ctx).UserID
 	seen := map[string]bool{}
-	for _, c := range req.Set {
+	for i, c := range req.Set {
+		// ${{ secret(32) }} is made into a random value once, now, so every instance and
+		// every deploy gets the same one.
+		generated, err := tmpl.Generate(c.Value)
+		if err != nil {
+			s.fail(w, r, badRequest(c.Name+": "+err.Error()))
+			return
+		}
+		req.Set[i].Value, c.Value = generated, generated
 		if err := render.ValidSecretName(c.Name); err != nil {
 			s.fail(w, r, badRequest(fmt.Sprintf("%q: %s", c.Name, err.Error())))
 			return

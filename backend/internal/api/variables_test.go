@@ -1,6 +1,7 @@
 package api
 
 import (
+	"strings"
 	"testing"
 
 	"aduana/backend/internal/render"
@@ -50,4 +51,34 @@ func TestVariablesSecretsReferencesAndSealing(t *testing.T) {
 	admin.must(204, "PATCH", pathDB+"/variables", variablesRequest{Delete: []string{"ROOT_KEY", "PGUSER"}})
 	// web still references db.PGUSER, which is gone; saving web again says so.
 	admin.must(400, "PATCH", pathWeb+"/variables", variablesRequest{Set: []variableChange{{Name: "OTHER", Value: "1"}}})
+}
+
+func TestGeneratedValuesAreMadeOnceWhenSaved(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	app := e.createApp(admin, c, "queue", render.AppSpec{Image: "rabbitmq:4", Variables: map[string]string{"NODE_ID": "${{ secret(8, \"abc\") }}"}})
+	path := c.envPath() + "/apps/" + app.ID.String()
+	admin.must(204, "PATCH", path+"/variables", variablesRequest{Set: []variableChange{
+		{Name: "RABBITMQ_ERLANG_COOKIE", Value: "${{ secret(32) }}", Secret: true},
+		{Name: "TOKEN", Value: "tk-${{ secret(4, \"x\") }}"},
+	}})
+	admin.must(400, "PATCH", path+"/variables", variablesRequest{Set: []variableChange{{Name: "BIG", Value: "${{ secret(999) }}"}}})
+	var revealed struct {
+		Values map[string]string `json:"values"`
+	}
+	admin.must(200, "GET", path+"/secrets/values", nil).json(t, &revealed)
+	if v := revealed.Values["RABBITMQ_ERLANG_COOKIE"]; len(v) != 32 || strings.Contains(v, "secret") {
+		t.Fatalf("cookie: %q", v)
+	}
+	var list struct {
+		Apps []struct {
+			Spec render.AppSpec `json:"spec"`
+		} `json:"apps"`
+	}
+	admin.must(200, "GET", c.envPath()+"/apps", nil).json(t, &list)
+	vars := list.Apps[0].Spec.Variables
+	if vars["TOKEN"] != "tk-xxxx" || len(vars["NODE_ID"]) != 8 || strings.Trim(vars["NODE_ID"], "abc") != "" {
+		t.Fatalf("variables: %v", vars)
+	}
 }

@@ -11,6 +11,22 @@ import (
 // refPattern matches a reference to another app's variable or secret: ${{ app.NAME }}.
 var refPattern = regexp.MustCompile(`\$\{\{\s*([a-z]([a-z0-9-]*[a-z0-9])?)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`)
 
+// ownPattern matches the short form of a reference to the app's own system variable:
+// ${{ E_APP_NAMESPACE }}.
+var ownPattern = regexp.MustCompile(`\$\{\{\s*(` + SystemPrefix + `[A-Z0-9_]+)\s*\}\}`)
+
+// Qualify writes references to the app's own system variables in full, ${{ app.E_NAME }},
+// so they resolve like any other. Other text is left alone.
+func Qualify(value, app string) string {
+	return ownPattern.ReplaceAllStringFunc(value, func(m string) string {
+		name := ownPattern.FindStringSubmatch(m)[1]
+		if !IsSystemVariable(name) {
+			return m
+		}
+		return "${{ " + app + "." + name + " }}"
+	})
+}
+
 // Ref is one ${{ app.NAME }} inside a variable's value.
 type Ref struct {
 	App  string

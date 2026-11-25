@@ -28,6 +28,18 @@ export function rank(options: string[], typed: string, limit = 8): string[] {
   return scored.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1])).slice(0, limit).map(([, o]) => o)
 }
 
+// defaultCharset is what a generated value is made of unless people say otherwise: every
+// letter, upper and lower case, and every digit. The backend uses the same.
+export const defaultCharset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+// functions are what ${{ … }} can call besides references. Each is inserted whole, with
+// its first argument selected so it can be typed over.
+const functions = [
+  { name: "secret", insert: `secret(32, "${defaultCharset}")`, args: "length, characters", detail: "random value, made once when saved" },
+]
+
+type Suggestion = { kind: "ref"; ref: string } | { kind: "fn"; fn: (typeof functions)[number] }
+
 type Props = Omit<ComponentProps<typeof Textarea>, "value" | "onChange"> & {
   value: string
   onValueChange: (v: string) => void
@@ -42,23 +54,30 @@ export function RefTextarea({ value, onValueChange, references, className, onKey
   const [active, setActive] = useState(0)
   const [dismissed, setDismissed] = useState<number | null>(null)
   const open = openRef(value, caret)
-  const matches = open && dismissed !== open.start ? rank(references, open.typed) : []
+  const matches: Suggestion[] = open && dismissed !== open.start ? [
+    ...functions.filter((f) => f.name.startsWith(open.typed.toLowerCase())).map((fn) => ({ kind: "fn" as const, fn })),
+    ...rank(references, open.typed).map((ref) => ({ kind: "ref" as const, ref })),
+  ] : []
   const showing = matches.length > 0
 
-  function pick(ref: string) {
+  function pick(s: Suggestion) {
     if (!open) return
     // Replace what was typed, and a closing }} right after the caret if there is one.
     const after = value.slice(caret)
     const rest = after.replace(/^[^\s}]*\s*\}\}/, "")
-    const inserted = `\${{ ${ref} }}`
+    const body = s.kind === "ref" ? s.ref : s.fn.insert
+    const inserted = `\${{ ${body} }}`
     const next = value.slice(0, open.start) + inserted + rest
     onValueChange(next)
-    const pos = open.start + inserted.length
-    setCaret(pos)
+    const end = open.start + inserted.length
+    // A function's first argument is selected, ready to be typed over.
+    const argAt = s.kind === "fn" ? open.start + 4 + body.indexOf("(") + 1 : end
+    const argEnd = s.kind === "fn" ? argAt + body.slice(body.indexOf("(") + 1).search(/[,)]/) : end
+    setCaret(argEnd)
     setActive(0)
     requestAnimationFrame(() => {
       box.current?.focus()
-      box.current?.setSelectionRange(pos, pos)
+      box.current?.setSelectionRange(argAt, argEnd)
     })
   }
 
@@ -113,12 +132,13 @@ export function RefTextarea({ value, onValueChange, references, className, onKey
       {showing && (
         <ul id="ref-suggestions" role="listbox"
           className="bg-popover text-popover-foreground absolute inset-x-0 top-full z-50 mt-1 max-h-56 overflow-y-auto rounded-md border p-1 shadow-md">
-          {matches.map((m, i) => {
-            const [app, name] = [m.slice(0, m.indexOf(".")), m.slice(m.indexOf(".") + 1)]
+          {matches.map((s, i) => {
+            const m = s.kind === "ref" ? s.ref : `${s.fn.name}(${s.fn.args})`
+            const [app, name] = s.kind === "ref" ? [m.slice(0, m.indexOf(".")), m.slice(m.indexOf(".") + 1)] : [s.fn.detail, m]
             return (
               <li key={m} role="option" aria-selected={i === active}
                 className={cn("flex cursor-pointer items-center justify-between gap-3 rounded-sm px-2 py-1 font-mono text-xs", i === active && "bg-accent text-accent-foreground")}
-                onMouseDown={(e) => { e.preventDefault(); pick(m) }}
+                onMouseDown={(e) => { e.preventDefault(); pick(s) }}
                 onMouseEnter={() => setActive(i)}>
                 <span className="truncate">{name}</span>
                 <span className="text-muted-foreground shrink-0">{app}</span>

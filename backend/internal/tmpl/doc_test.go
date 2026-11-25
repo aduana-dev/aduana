@@ -86,3 +86,25 @@ func TestTemplateProblems(t *testing.T) {
 		}
 	}
 }
+
+func TestAServiceReferencesItsOwnSystemVariables(t *testing.T) {
+	d := rabbit()
+	d.Services[0].Variables = append(d.Services[0].Variables, Variable{Name: "RABBITMQ_NODENAME",
+		Value: "rabbit@rabbitmq-0.rabbitmq-headless.${{ rabbitmq.E_APP_NAMESPACE }}.svc.cluster.local"})
+	if p := d.Validate(); len(p) != 0 {
+		t.Fatalf("problems: %+v", p)
+	}
+}
+
+func TestShortFormFollowsTheServiceName(t *testing.T) {
+	d := rabbit()
+	d.Services[0].Variables = append(d.Services[0].Variables, Variable{Name: "NODES", Value: "rabbit@${{ E_APP_NAME }}-0.${{ E_APP_NAMESPACE }}"})
+	d.Normalize()
+	if p := d.Validate(); len(p) != 0 {
+		t.Fatalf("problems: %+v", p)
+	}
+	d = Rename(d, map[string]string{"s1": "queue"})
+	if got := d.Services[0].Variables[3].Value; got != "rabbit@${{ queue.E_APP_NAME }}-0.${{ queue.E_APP_NAMESPACE }}" {
+		t.Fatalf("renamed: %s", got)
+	}
+}

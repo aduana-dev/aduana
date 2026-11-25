@@ -12,12 +12,12 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { ApiError, api, type Template, type TemplateDetail, type TemplateService } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
-type ServiceInputs = { name: string; tag: string; branch: string; variables: Record<string, string> }
+export type ServiceInputs = { name: string; tag: string; branch: string; variables: Record<string, string> }
 type InputProblems = { missing?: { service: string; name: string }[]; taken?: string[]; invalid?: { service: string; name: string }[] }
 
 const namePattern = /^[a-z]([a-z0-9-]*[a-z0-9])?$/
 
-function imageTag(image = "") {
+export function imageTag(image = "") {
   if (image.includes("@")) return ""
   const last = image.slice(image.lastIndexOf("/") + 1)
   const i = last.lastIndexOf(":")
@@ -163,7 +163,7 @@ function DeployForm({ templateId, envBase, envLabel, position, onClose, onDeploy
   )
 }
 
-function ServiceForm({ service: s, inputs, onChange, flagged, taken }: {
+export function ServiceForm({ service: s, inputs, onChange, flagged, taken }: {
   service: TemplateService; inputs: ServiceInputs; onChange: (c: Partial<ServiceInputs>) => void; flagged: (name: string) => boolean; taken: boolean
 }) {
   const [showAll, setShowAll] = useState(false)

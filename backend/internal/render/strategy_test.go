@@ -444,3 +444,35 @@ func TestStatefulRendersAStatefulSet(t *testing.T) {
 		}
 	}
 }
+
+func TestStatefulInstancesCanStartTogether(t *testing.T) {
+	a := app(func(a *App) {
+		a.Spec.Deploy = DeploySpec{Workload: WorkloadStateful, StartOrder: StartParallel}
+		a.Spec.Normalize()
+	})
+	if err := a.Spec.Validate(nil); err != nil {
+		t.Fatal(err)
+	}
+	p, err := EnvironmentBundle(env, []App{a}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := decodeAll(t, p.Manifests)["StatefulSet/checkout"]["spec"].(map[string]any)
+	if spec["podManagementPolicy"] != "Parallel" || spec["updateStrategy"].(map[string]any)["type"] != "RollingUpdate" {
+		t.Fatalf("spec: %v", spec)
+	}
+	if got := a.Spec.Deploy.Summary(); got != "Stateful · instances start together, update one at a time" {
+		t.Fatalf("summary: %q", got)
+	}
+	// It means nothing for a stateless app, and ordered is the default kept empty.
+	for _, d := range []DeploySpec{{StartOrder: StartParallel}, {Workload: WorkloadStateful, StartOrder: StartOrdered}} {
+		d.normalize()
+		if d.StartOrder != "" {
+			t.Errorf("%+v kept a start order", d)
+		}
+	}
+	bad := DeploySpec{Workload: WorkloadStateful, StartOrder: "random"}
+	if err := bad.validate(&AppSpec{}); err == nil {
+		t.Error("an unknown start order was accepted")
+	}
+}

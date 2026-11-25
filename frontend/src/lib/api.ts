@@ -390,6 +390,9 @@ export type WorkloadType = "stateless" | "stateful"
 export type PreviewMode = "none" | "header" | "subdomain"
 export interface DeploySpec {
   workload?: WorkloadType // Unset is stateless. Stateful always updates rolling, one at a time
+  // startOrder is how a stateful app's instances start and stop: unset (one at a time,
+  // each waiting for the one before) or "parallel" (all at once, as clusters such as RabbitMQ need).
+  startOrder?: "ordered" | "parallel"
   strategy?: DeployStrategy // Unset is rolling
   // Rolling: how far an update may go above, and below, the number of instances: "1" or "25%".
   rolling?: { maxSurge?: string; maxUnavailable?: string }
@@ -649,6 +652,64 @@ export interface TemplateInstance {
   version: number
   templateId: string
   templateName: string
+  // The template's newest version, for the notice that one is available, unless people
+  // dismissed it (dismissedVersion is the newest version they dismissed).
+  latestVersion: number
+  latestImportance: VersionImportance
+  latestNotes: string
+  dismissedVersion: number
+}
+
+export type VersionImportance = "normal" | "recommended" | "urgent"
+
+// newerVersion is the version a deploy is told about, or 0 when it's up to date or dismissed.
+export function newerVersion(i: TemplateInstance | undefined): number {
+  if (!i || i.latestVersion <= i.version || i.dismissedVersion >= i.latestVersion) return 0
+  return i.latestVersion
+}
+
+// UpgradeChange is one setting or variable an upgrade would change on an app.
+export interface UpgradeChange {
+  key: string
+  label: string
+  kind: "setting" | "add" | "update" | "remove"
+  from: string
+  to: string
+  conflict: boolean // The app changed it too: people choose
+  proposed: boolean // Taken unless people untick it
+  secret?: boolean
+  required?: boolean
+  generated?: boolean
+  description?: string
+}
+
+export interface UpgradePlan {
+  instance: string
+  template: string
+  templateId: string
+  from: number
+  to: number
+  importance: VersionImportance
+  notes: string
+  services: {
+    key: string
+    name: string
+    appId?: string
+    status: "existing" | "new" | "removed" | "missing"
+    changes: UpgradeChange[]
+    service?: TemplateService
+  }[]
+}
+
+export interface TemplateDeploy {
+  id: string
+  version: number
+  createdAt: string
+  projectId: string
+  projectName: string
+  environmentId: string
+  environmentName: string
+  apps: number
 }
 
 // RepoSource is where a repo app builds from.
@@ -998,6 +1059,7 @@ export interface TemplateProblem {
 export interface TemplateVersion {
   version: number
   notes: string
+  importance: VersionImportance
   publishedAt: string
   publishedBy: string
 }

@@ -53,14 +53,17 @@ UPDATE templates SET visibility = @visibility, updated_at = now() WHERE id = @id
 UPDATE templates SET archived_at = CASE WHEN @archived::bool THEN now() END, updated_at = now() WHERE id = @id;
 
 -- name: PublishTemplateVersion :exec
-INSERT INTO template_versions (template_id, version, doc, notes, published_by)
-VALUES (@template_id, @version, @doc, @notes, @published_by);
+INSERT INTO template_versions (template_id, version, doc, notes, published_by, importance)
+VALUES (@template_id, @version, @doc, @notes, @published_by, @importance);
+
+-- name: SetTemplateVersionImportance :execrows
+UPDATE template_versions SET importance = @importance WHERE template_id = @template_id AND version = @version;
 
 -- name: SetTemplateLatestVersion :exec
 UPDATE templates SET latest_version = @version, updated_at = now() WHERE id = @id;
 
 -- name: ListTemplateVersions :many
-SELECT v.version, v.notes, v.published_at, COALESCE(u.email, '')::text AS published_by_email
+SELECT v.version, v.notes, v.importance, v.published_at, COALESCE(u.email, '')::text AS published_by_email
 FROM template_versions v LEFT JOIN users u ON u.id = v.published_by
 WHERE v.template_id = $1
 ORDER BY v.version DESC;
@@ -110,7 +113,35 @@ UPDATE apps SET template_instance_id = NULL, template_service = NULL
 WHERE template_instance_id = @instance_id AND environment_id = @environment_id;
 
 -- name: EnvironmentTemplateInstances :many
--- The template deploys an environment's apps came from, to group them on the canvas.
-SELECT i.id, i.version, t.id AS template_id, t.name AS template_name
+-- The template deploys an environment's apps came from, to group them on the canvas, with
+-- the template's newest version, for the notice that one is available.
+SELECT i.id, i.version, i.dismissed_version, t.id AS template_id, t.name AS template_name, t.latest_version,
+       COALESCE(v.importance, 'normal')::text AS latest_importance, COALESCE(v.notes, '')::text AS latest_notes
 FROM template_instances i JOIN templates t ON t.id = i.template_id
+LEFT JOIN template_versions v ON v.template_id = t.id AND v.version = t.latest_version
 WHERE i.environment_id = $1 AND EXISTS (SELECT 1 FROM apps a WHERE a.template_instance_id = i.id);
+
+-- name: GetTemplateInstance :one
+SELECT * FROM template_instances WHERE id = $1 AND environment_id = $2;
+
+-- name: GetTemplateInstanceForUpdate :one
+SELECT * FROM template_instances WHERE id = $1 AND environment_id = $2 FOR UPDATE;
+
+-- name: TemplateInstanceApps :many
+SELECT * FROM apps WHERE template_instance_id = $1 ORDER BY created_at;
+
+-- name: SetTemplateInstanceVersion :exec
+UPDATE template_instances SET version = @version, dismissed_version = 0 WHERE id = @id;
+
+-- name: DismissTemplateInstance :exec
+UPDATE template_instances SET dismissed_version = @version WHERE id = @id;
+
+-- name: TemplateDeploys :many
+-- Where a template runs, for its managers: each deploy that still has apps.
+SELECT i.id, i.version, i.created_at, e.id AS environment_id, e.name AS environment_name, p.id AS project_id, p.name AS project_name,
+       (SELECT count(*) FROM apps a WHERE a.template_instance_id = i.id)::bigint AS apps
+FROM template_instances i
+JOIN environments e ON e.id = i.environment_id
+JOIN projects p ON p.id = e.project_id
+WHERE i.template_id = $1 AND EXISTS (SELECT 1 FROM apps a WHERE a.template_instance_id = i.id)
+ORDER BY i.version, p.name, e.name;

@@ -21,6 +21,7 @@ import (
 	"aduana/backend/internal/gitprovider"
 	"aduana/backend/internal/render"
 	"aduana/backend/internal/store"
+	"aduana/backend/internal/tmpl"
 )
 
 const maxSecretBytes = 64 * 1024
@@ -652,6 +653,15 @@ func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Envi
 	if err := spec.Validate(domains); err != nil {
 		return badRequest(err.Error())
 	}
+	if spec.Deploy.StartOrder == render.StartParallel {
+		cluster, err := q.GetCluster(ctx, env.ClusterID)
+		if err != nil {
+			return err
+		}
+		if !agentAtLeast(cluster.AgentVersion, minStartOrderAgent) {
+			return badRequest(fmt.Sprintf("starting all instances together needs the cluster agent at version %s or later. Ask an admin to upgrade %s", minStartOrderAgent, cluster.Name))
+		}
+	}
 	if spec.Deploy.IsBlueGreen() {
 		cluster, err := q.GetCluster(ctx, env.ClusterID)
 		if err != nil {
@@ -667,6 +677,10 @@ func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Envi
 // minVolumeAgent is the first agent that grows claims, and releases them when a volume
 // is detached or its app is gone for good.
 const minVolumeAgent = "0.7.0"
+
+// minStartOrderAgent is the first agent that replaces a StatefulSet whose start order
+// changed, which Kubernetes doesn't allow in place.
+const minStartOrderAgent = "0.8.1"
 
 // checkVolume names a newly attached volume, keeps the name of one already deployed, and
 // refuses what the cluster can't do: shrinking a claim, or volumes on an older agent.
@@ -766,6 +780,14 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 	if err := render.ValidName(req.Name, 40); err != nil {
 		s.fail(w, r, badRequest(err.Error()))
 		return
+	}
+	for k, v := range req.Spec.Variables {
+		generated, err := tmpl.Generate(v)
+		if err != nil {
+			s.fail(w, r, badRequest(k+": "+err.Error()))
+			return
+		}
+		req.Spec.Variables[k] = generated
 	}
 	ctx := r.Context()
 	creator := sessionFrom(ctx).UserID

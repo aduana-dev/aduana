@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"aduana/backend/internal/audit"
@@ -184,9 +186,12 @@ func (s *Server) createTemplate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, viewTemplate(created, "", true, nil, 0, 0))
 }
 
+func validImportance(s string) bool { return s == "normal" || s == "recommended" || s == "urgent" }
+
 type templateVersionView struct {
 	Version     int32     `json:"version"`
 	Notes       string    `json:"notes"`
+	Importance  string    `json:"importance"`
 	PublishedAt time.Time `json:"publishedAt"`
 	PublishedBy string    `json:"publishedBy"`
 }
@@ -261,7 +266,7 @@ func (s *Server) getTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	versions := make([]templateVersionView, len(rows))
 	for i, v := range rows {
-		versions[i] = templateVersionView{v.Version, v.Notes, v.PublishedAt, v.PublishedByEmail}
+		versions[i] = templateVersionView{v.Version, v.Notes, v.Importance, v.PublishedAt, v.PublishedByEmail}
 	}
 	out["versions"] = versions
 	owner := ""
@@ -372,10 +377,18 @@ func (s *Server) publishTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Notes string `json:"notes"`
+		Notes      string `json:"notes"`
+		Importance string `json:"importance"` // normal (the default), recommended or urgent
 	}
 	if err := decode(r, &req); err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if req.Importance == "" {
+		req.Importance = "normal"
+	}
+	if !validImportance(req.Importance) {
+		s.fail(w, r, badRequest("importance is normal, recommended or urgent"))
 		return
 	}
 	req.Notes = strings.TrimSpace(req.Notes)
@@ -407,10 +420,10 @@ func (s *Server) publishTemplate(w http.ResponseWriter, r *http.Request) {
 		}
 		version = locked.LatestVersion + 1
 		if err := q.PublishTemplateVersion(ctx, store.PublishTemplateVersionParams{TemplateID: t.ID, Version: version, Doc: raw,
-			Notes: req.Notes, PublishedBy: &by}); err != nil {
+			Notes: req.Notes, PublishedBy: &by, Importance: req.Importance}); err != nil {
 			return err
 		}
-		ev.Changes = map[string]any{"name": locked.Name, "version": version, "services": d.ServiceNames()}
+		ev.Changes = map[string]any{"name": locked.Name, "version": version, "services": d.ServiceNames(), "importance": req.Importance}
 		return q.SetTemplateLatestVersion(ctx, store.SetTemplateLatestVersionParams{ID: t.ID, Version: version})
 	})
 	if len(problems) > 0 {
@@ -564,4 +577,78 @@ func (s *Server) unarchiveTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// setVersionImportance marks a published version normal, recommended or urgent, which
+// decides how loudly deploys on older versions are told about it.
+func (s *Server) setVersionImportance(w http.ResponseWriter, r *http.Request) {
+	t, err := s.managedTemplate(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	version, err := strconv.Atoi(chi.URLParam(r, "version"))
+	if err != nil {
+		s.fail(w, r, errNotFound)
+		return
+	}
+	var req struct {
+		Importance string `json:"importance"`
+	}
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !validImportance(req.Importance) {
+		s.fail(w, r, badRequest("importance is normal, recommended or urgent"))
+		return
+	}
+	ctx := r.Context()
+	ev := audit.Event{Action: "template.version_update", TargetType: "template", TargetID: t.ID.String(),
+		Changes: map[string]any{"name": t.Name, "version": version, "importance": req.Importance}}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		n, err := q.SetTemplateVersionImportance(ctx, store.SetTemplateVersionImportanceParams{TemplateID: t.ID, Version: int32(version), Importance: req.Importance})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type templateDeployView struct {
+	ID              uuid.UUID `json:"id"`
+	Version         int32     `json:"version"`
+	CreatedAt       time.Time `json:"createdAt"`
+	ProjectID       uuid.UUID `json:"projectId"`
+	ProjectName     string    `json:"projectName"`
+	EnvironmentID   uuid.UUID `json:"environmentId"`
+	EnvironmentName string    `json:"environmentName"`
+	Apps            int64     `json:"apps"`
+}
+
+// templateDeploys lists where a template runs, for its managers to see who is on an old version.
+func (s *Server) templateDeploys(w http.ResponseWriter, r *http.Request) {
+	t, err := s.managedTemplate(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	rows, err := s.q.TemplateDeploys(r.Context(), t.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out := make([]templateDeployView, len(rows))
+	for i, d := range rows {
+		out[i] = templateDeployView{d.ID, d.Version, d.CreatedAt, d.ProjectID, d.ProjectName, d.EnvironmentID, d.EnvironmentName, d.Apps}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deploys": out})
 }

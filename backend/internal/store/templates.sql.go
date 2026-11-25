@@ -87,7 +87,7 @@ func (q *Queries) CreateTemplate(ctx context.Context, arg CreateTemplateParams) 
 const createTemplateInstance = `-- name: CreateTemplateInstance :one
 INSERT INTO template_instances (template_id, version, environment_id, created_by)
 VALUES ($1, $2, $3, $4)
-RETURNING id, template_id, version, environment_id, created_by, created_at
+RETURNING id, template_id, version, environment_id, created_by, created_at, dismissed_version
 `
 
 type CreateTemplateInstanceParams struct {
@@ -112,6 +112,7 @@ func (q *Queries) CreateTemplateInstance(ctx context.Context, arg CreateTemplate
 		&i.EnvironmentID,
 		&i.CreatedBy,
 		&i.CreatedAt,
+		&i.DismissedVersion,
 	)
 	return i, err
 }
@@ -125,20 +126,41 @@ func (q *Queries) DeleteTemplateGrants(ctx context.Context, templateID uuid.UUID
 	return err
 }
 
+const dismissTemplateInstance = `-- name: DismissTemplateInstance :exec
+UPDATE template_instances SET dismissed_version = $1 WHERE id = $2
+`
+
+type DismissTemplateInstanceParams struct {
+	Version int32     `json:"version"`
+	ID      uuid.UUID `json:"id"`
+}
+
+func (q *Queries) DismissTemplateInstance(ctx context.Context, arg DismissTemplateInstanceParams) error {
+	_, err := q.db.Exec(ctx, dismissTemplateInstance, arg.Version, arg.ID)
+	return err
+}
+
 const environmentTemplateInstances = `-- name: EnvironmentTemplateInstances :many
-SELECT i.id, i.version, t.id AS template_id, t.name AS template_name
+SELECT i.id, i.version, i.dismissed_version, t.id AS template_id, t.name AS template_name, t.latest_version,
+       COALESCE(v.importance, 'normal')::text AS latest_importance, COALESCE(v.notes, '')::text AS latest_notes
 FROM template_instances i JOIN templates t ON t.id = i.template_id
+LEFT JOIN template_versions v ON v.template_id = t.id AND v.version = t.latest_version
 WHERE i.environment_id = $1 AND EXISTS (SELECT 1 FROM apps a WHERE a.template_instance_id = i.id)
 `
 
 type EnvironmentTemplateInstancesRow struct {
-	ID           uuid.UUID `json:"id"`
-	Version      int32     `json:"version"`
-	TemplateID   uuid.UUID `json:"templateId"`
-	TemplateName string    `json:"templateName"`
+	ID               uuid.UUID `json:"id"`
+	Version          int32     `json:"version"`
+	DismissedVersion int32     `json:"dismissedVersion"`
+	TemplateID       uuid.UUID `json:"templateId"`
+	TemplateName     string    `json:"templateName"`
+	LatestVersion    int32     `json:"latestVersion"`
+	LatestImportance string    `json:"latestImportance"`
+	LatestNotes      string    `json:"latestNotes"`
 }
 
-// The template deploys an environment's apps came from, to group them on the canvas.
+// The template deploys an environment's apps came from, to group them on the canvas, with
+// the template's newest version, for the notice that one is available.
 func (q *Queries) EnvironmentTemplateInstances(ctx context.Context, environmentID uuid.UUID) ([]EnvironmentTemplateInstancesRow, error) {
 	rows, err := q.db.Query(ctx, environmentTemplateInstances, environmentID)
 	if err != nil {
@@ -151,8 +173,12 @@ func (q *Queries) EnvironmentTemplateInstances(ctx context.Context, environmentI
 		if err := rows.Scan(
 			&i.ID,
 			&i.Version,
+			&i.DismissedVersion,
 			&i.TemplateID,
 			&i.TemplateName,
+			&i.LatestVersion,
+			&i.LatestImportance,
+			&i.LatestNotes,
 		); err != nil {
 			return nil, err
 		}
@@ -212,8 +238,56 @@ func (q *Queries) GetTemplateForUpdate(ctx context.Context, id uuid.UUID) (Templ
 	return i, err
 }
 
+const getTemplateInstance = `-- name: GetTemplateInstance :one
+SELECT id, template_id, version, environment_id, created_by, created_at, dismissed_version FROM template_instances WHERE id = $1 AND environment_id = $2
+`
+
+type GetTemplateInstanceParams struct {
+	ID            uuid.UUID `json:"id"`
+	EnvironmentID uuid.UUID `json:"environmentId"`
+}
+
+func (q *Queries) GetTemplateInstance(ctx context.Context, arg GetTemplateInstanceParams) (TemplateInstance, error) {
+	row := q.db.QueryRow(ctx, getTemplateInstance, arg.ID, arg.EnvironmentID)
+	var i TemplateInstance
+	err := row.Scan(
+		&i.ID,
+		&i.TemplateID,
+		&i.Version,
+		&i.EnvironmentID,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.DismissedVersion,
+	)
+	return i, err
+}
+
+const getTemplateInstanceForUpdate = `-- name: GetTemplateInstanceForUpdate :one
+SELECT id, template_id, version, environment_id, created_by, created_at, dismissed_version FROM template_instances WHERE id = $1 AND environment_id = $2 FOR UPDATE
+`
+
+type GetTemplateInstanceForUpdateParams struct {
+	ID            uuid.UUID `json:"id"`
+	EnvironmentID uuid.UUID `json:"environmentId"`
+}
+
+func (q *Queries) GetTemplateInstanceForUpdate(ctx context.Context, arg GetTemplateInstanceForUpdateParams) (TemplateInstance, error) {
+	row := q.db.QueryRow(ctx, getTemplateInstanceForUpdate, arg.ID, arg.EnvironmentID)
+	var i TemplateInstance
+	err := row.Scan(
+		&i.ID,
+		&i.TemplateID,
+		&i.Version,
+		&i.EnvironmentID,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.DismissedVersion,
+	)
+	return i, err
+}
+
 const getTemplateVersion = `-- name: GetTemplateVersion :one
-SELECT template_id, version, doc, notes, published_by, published_at FROM template_versions WHERE template_id = $1 AND version = $2
+SELECT template_id, version, doc, notes, published_by, published_at, importance FROM template_versions WHERE template_id = $1 AND version = $2
 `
 
 type GetTemplateVersionParams struct {
@@ -231,6 +305,7 @@ func (q *Queries) GetTemplateVersion(ctx context.Context, arg GetTemplateVersion
 		&i.Notes,
 		&i.PublishedBy,
 		&i.PublishedAt,
+		&i.Importance,
 	)
 	return i, err
 }
@@ -282,7 +357,7 @@ func (q *Queries) ListTemplateGrants(ctx context.Context, templateID uuid.UUID) 
 }
 
 const listTemplateVersions = `-- name: ListTemplateVersions :many
-SELECT v.version, v.notes, v.published_at, COALESCE(u.email, '')::text AS published_by_email
+SELECT v.version, v.notes, v.importance, v.published_at, COALESCE(u.email, '')::text AS published_by_email
 FROM template_versions v LEFT JOIN users u ON u.id = v.published_by
 WHERE v.template_id = $1
 ORDER BY v.version DESC
@@ -291,6 +366,7 @@ ORDER BY v.version DESC
 type ListTemplateVersionsRow struct {
 	Version          int32     `json:"version"`
 	Notes            string    `json:"notes"`
+	Importance       string    `json:"importance"`
 	PublishedAt      time.Time `json:"publishedAt"`
 	PublishedByEmail string    `json:"publishedByEmail"`
 }
@@ -307,6 +383,7 @@ func (q *Queries) ListTemplateVersions(ctx context.Context, templateID uuid.UUID
 		if err := rows.Scan(
 			&i.Version,
 			&i.Notes,
+			&i.Importance,
 			&i.PublishedAt,
 			&i.PublishedByEmail,
 		); err != nil {
@@ -412,8 +489,8 @@ func (q *Queries) ListTemplates(ctx context.Context) ([]ListTemplatesRow, error)
 }
 
 const publishTemplateVersion = `-- name: PublishTemplateVersion :exec
-INSERT INTO template_versions (template_id, version, doc, notes, published_by)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO template_versions (template_id, version, doc, notes, published_by, importance)
+VALUES ($1, $2, $3, $4, $5, $6)
 `
 
 type PublishTemplateVersionParams struct {
@@ -422,6 +499,7 @@ type PublishTemplateVersionParams struct {
 	Doc         []byte     `json:"doc"`
 	Notes       string     `json:"notes"`
 	PublishedBy *uuid.UUID `json:"publishedBy"`
+	Importance  string     `json:"importance"`
 }
 
 func (q *Queries) PublishTemplateVersion(ctx context.Context, arg PublishTemplateVersionParams) error {
@@ -431,6 +509,7 @@ func (q *Queries) PublishTemplateVersion(ctx context.Context, arg PublishTemplat
 		arg.Doc,
 		arg.Notes,
 		arg.PublishedBy,
+		arg.Importance,
 	)
 	return err
 }
@@ -478,6 +557,20 @@ func (q *Queries) SetTemplateArchived(ctx context.Context, arg SetTemplateArchiv
 	return err
 }
 
+const setTemplateInstanceVersion = `-- name: SetTemplateInstanceVersion :exec
+UPDATE template_instances SET version = $1, dismissed_version = 0 WHERE id = $2
+`
+
+type SetTemplateInstanceVersionParams struct {
+	Version int32     `json:"version"`
+	ID      uuid.UUID `json:"id"`
+}
+
+func (q *Queries) SetTemplateInstanceVersion(ctx context.Context, arg SetTemplateInstanceVersionParams) error {
+	_, err := q.db.Exec(ctx, setTemplateInstanceVersion, arg.Version, arg.ID)
+	return err
+}
+
 const setTemplateLatestVersion = `-- name: SetTemplateLatestVersion :exec
 UPDATE templates SET latest_version = $1, updated_at = now() WHERE id = $2
 `
@@ -490,6 +583,24 @@ type SetTemplateLatestVersionParams struct {
 func (q *Queries) SetTemplateLatestVersion(ctx context.Context, arg SetTemplateLatestVersionParams) error {
 	_, err := q.db.Exec(ctx, setTemplateLatestVersion, arg.Version, arg.ID)
 	return err
+}
+
+const setTemplateVersionImportance = `-- name: SetTemplateVersionImportance :execrows
+UPDATE template_versions SET importance = $1 WHERE template_id = $2 AND version = $3
+`
+
+type SetTemplateVersionImportanceParams struct {
+	Importance string    `json:"importance"`
+	TemplateID uuid.UUID `json:"templateId"`
+	Version    int32     `json:"version"`
+}
+
+func (q *Queries) SetTemplateVersionImportance(ctx context.Context, arg SetTemplateVersionImportanceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setTemplateVersionImportance, arg.Importance, arg.TemplateID, arg.Version)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setTemplateVisibility = `-- name: SetTemplateVisibility :exec
@@ -515,6 +626,94 @@ func (q *Queries) TeamExists(ctx context.Context, id uuid.UUID) (bool, error) {
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const templateDeploys = `-- name: TemplateDeploys :many
+SELECT i.id, i.version, i.created_at, e.id AS environment_id, e.name AS environment_name, p.id AS project_id, p.name AS project_name,
+       (SELECT count(*) FROM apps a WHERE a.template_instance_id = i.id)::bigint AS apps
+FROM template_instances i
+JOIN environments e ON e.id = i.environment_id
+JOIN projects p ON p.id = e.project_id
+WHERE i.template_id = $1 AND EXISTS (SELECT 1 FROM apps a WHERE a.template_instance_id = i.id)
+ORDER BY i.version, p.name, e.name
+`
+
+type TemplateDeploysRow struct {
+	ID              uuid.UUID `json:"id"`
+	Version         int32     `json:"version"`
+	CreatedAt       time.Time `json:"createdAt"`
+	EnvironmentID   uuid.UUID `json:"environmentId"`
+	EnvironmentName string    `json:"environmentName"`
+	ProjectID       uuid.UUID `json:"projectId"`
+	ProjectName     string    `json:"projectName"`
+	Apps            int64     `json:"apps"`
+}
+
+// Where a template runs, for its managers: each deploy that still has apps.
+func (q *Queries) TemplateDeploys(ctx context.Context, templateID uuid.UUID) ([]TemplateDeploysRow, error) {
+	rows, err := q.db.Query(ctx, templateDeploys, templateID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TemplateDeploysRow{}
+	for rows.Next() {
+		var i TemplateDeploysRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Version,
+			&i.CreatedAt,
+			&i.EnvironmentID,
+			&i.EnvironmentName,
+			&i.ProjectID,
+			&i.ProjectName,
+			&i.Apps,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const templateInstanceApps = `-- name: TemplateInstanceApps :many
+SELECT id, environment_id, name, latest_revision, deployed_revision, created_at, updated_at, created_by, restarted_at, stopped_at, template_instance_id, template_service FROM apps WHERE template_instance_id = $1 ORDER BY created_at
+`
+
+func (q *Queries) TemplateInstanceApps(ctx context.Context, templateInstanceID *uuid.UUID) ([]App, error) {
+	rows, err := q.db.Query(ctx, templateInstanceApps, templateInstanceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []App{}
+	for rows.Next() {
+		var i App
+		if err := rows.Scan(
+			&i.ID,
+			&i.EnvironmentID,
+			&i.Name,
+			&i.LatestRevision,
+			&i.DeployedRevision,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CreatedBy,
+			&i.RestartedAt,
+			&i.StoppedAt,
+			&i.TemplateInstanceID,
+			&i.TemplateService,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const ungroupTemplateInstance = `-- name: UngroupTemplateInstance :execrows

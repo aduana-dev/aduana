@@ -369,3 +369,21 @@ func TestAttachingAVolumeRecreatesThePods(t *testing.T) {
 		t.Fatalf("replaced %v, orphaned %v", f.replaced, f.orphaned)
 	}
 }
+
+func TestChangingTheStartOrderKeepsThePods(t *testing.T) {
+	f := newFake()
+	ns := manifest(t, "v1", "Namespace", "", "ns")
+	if res := Run(context.Background(), f, verified(ns, statefulSet(t, "5Gi")), noResolve); !res.Ok {
+		t.Fatal(res.Errors)
+	}
+	var sts map[string]any
+	_ = json.Unmarshal(statefulSet(t, "5Gi"), &sts)
+	sts["spec"].(map[string]any)["podManagementPolicy"] = "Parallel"
+	raw, _ := json.Marshal(sts)
+	if res := Run(context.Background(), f, verified(ns, raw), noResolve); !res.Ok {
+		t.Fatal(res.Errors)
+	}
+	if len(f.orphaned) != 1 || len(f.replaced) != 0 {
+		t.Fatalf("orphaned %v, replaced %v", f.orphaned, f.replaced)
+	}
+}

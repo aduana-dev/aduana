@@ -29,6 +29,16 @@ const (
 	WorkloadStateful = "stateful"
 )
 
+// Start orders: how a stateful app's instances start, stop and scale.
+const (
+	// StartOrdered starts each instance once the one before it is ready, and stops them
+	// in reverse. It's the default.
+	StartOrdered = "ordered"
+	// StartParallel starts and stops every instance at once, as clustered apps such as
+	// RabbitMQ need after a full restart. Updates still replace one instance at a time.
+	StartParallel = "parallel"
+)
+
 // Preview modes: how the candidate of a blue/green rollout is reached before promotion.
 const (
 	PreviewNone      = "none"
@@ -51,10 +61,12 @@ const (
 type DeploySpec struct {
 	// Workload is stateful, or empty for stateless, so specs from before it stay
 	// unchanged. A stateful app always updates rolling, one instance at a time.
-	Workload  string        `json:"workload,omitempty"`
-	Strategy  string        `json:"strategy"`
-	Rolling   RollingSpec   `json:"rolling"`
-	BlueGreen BlueGreenSpec `json:"blueGreen"`
+	Workload string `json:"workload,omitempty"`
+	// StartOrder is how a stateful app's instances start: empty (ordered) or parallel.
+	StartOrder string        `json:"startOrder,omitempty"`
+	Strategy   string        `json:"strategy"`
+	Rolling    RollingSpec   `json:"rolling"`
+	BlueGreen  BlueGreenSpec `json:"blueGreen"`
 }
 
 // RollingSpec limits how far a rolling update may go above, and below, the number of
@@ -94,6 +106,9 @@ func (d DeploySpec) IsStateful() bool { return d.Workload == WorkloadStateful }
 // Summary is how the change list shows the strategy.
 func (d DeploySpec) Summary() string {
 	if d.IsStateful() {
+		if d.StartOrder == StartParallel {
+			return "Stateful · instances start together, update one at a time"
+		}
 		return "Stateful · rolling, one instance at a time"
 	}
 	switch d.Strategy {
@@ -121,6 +136,9 @@ func (d DeploySpec) Summary() string {
 func (d *DeploySpec) normalize() {
 	if d.Workload == WorkloadStateless {
 		d.Workload = "" // The default is kept empty
+	}
+	if d.StartOrder == StartOrdered || !d.IsStateful() {
+		d.StartOrder = "" // The default is kept empty
 	}
 	if d.IsStateful() {
 		// A StatefulSet updates one instance at a time and has no surge or blue/green.
@@ -201,6 +219,9 @@ func (d DeploySpec) validate(s *AppSpec) error {
 	case WorkloadStateful:
 		if d.Strategy != "" && d.Strategy != StrategyRolling {
 			return errors.New("a stateful app updates one instance at a time; choose Rolling")
+		}
+		if d.StartOrder != "" && d.StartOrder != StartOrdered && d.StartOrder != StartParallel {
+			return fmt.Errorf("%q isn't a start order", d.StartOrder)
 		}
 		return nil
 	default:
@@ -323,6 +344,14 @@ func (d DeploySpec) strategy() obj {
 
 // updateStrategy is the StatefulSet's: one instance at a time, highest ordinal first,
 // each waiting for the one before to be ready.
+// podManagementPolicy is how the StatefulSet starts and stops instances.
+func (d DeploySpec) podManagementPolicy() string {
+	if d.StartOrder == StartParallel {
+		return "Parallel"
+	}
+	return "OrderedReady"
+}
+
 func (d DeploySpec) updateStrategy() obj {
 	return obj{"type": "RollingUpdate"}
 }

@@ -546,12 +546,13 @@ type TemplateGrant struct {
 }
 
 type TemplateInstance struct {
-	ID            uuid.UUID  `json:"id"`
-	TemplateID    uuid.UUID  `json:"templateId"`
-	Version       int32      `json:"version"`
-	EnvironmentID uuid.UUID  `json:"environmentId"`
-	CreatedBy     *uuid.UUID `json:"createdBy"`
-	CreatedAt     time.Time  `json:"createdAt"`
+	ID               uuid.UUID  `json:"id"`
+	TemplateID       uuid.UUID  `json:"templateId"`
+	Version          int32      `json:"version"`
+	EnvironmentID    uuid.UUID  `json:"environmentId"`
+	CreatedBy        *uuid.UUID `json:"createdBy"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	DismissedVersion int32      `json:"dismissedVersion"`
 }
 
 type TemplateVersion struct {
@@ -561,6 +562,7 @@ type TemplateVersion struct {
 	Notes       string     `json:"notes"`
 	PublishedBy *uuid.UUID `json:"publishedBy"`
 	PublishedAt time.Time  `json:"publishedAt"`
+	Importance  string     `json:"importance"`
 }
 
 type User struct {

@@ -138,6 +138,17 @@ func Resolve(s Service, in Inputs) (Resolved, []Missing) {
 	return r, missing
 }
 
+// Generate replaces each ${{ secret(...) }} in a value with a new random value, as an
+// app's variable does when it's saved. It refuses lengths outside 1 to MaxSecretLen.
+func Generate(value string) (string, error) {
+	for _, g := range Generators(value) {
+		if g.Length < 1 || g.Length > MaxSecretLen {
+			return "", fmt.Errorf("a generated secret is 1 to %d characters long", MaxSecretLen)
+		}
+	}
+	return generate(value), nil
+}
+
 // generate replaces each ${{ secret(...) }} with a new random value.
 func generate(value string) string {
 	return secretPattern.ReplaceAllStringFunc(value, func(m string) string {

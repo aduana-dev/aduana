@@ -20,6 +20,7 @@ interface Props {
   canWrite: boolean
   base: string // The app's API path
   savedWorkload?: WorkloadType // What the app runs as now, to warn when that changes
+  savedStartOrder?: DeploySpec["startOrder"] // What the app has saved, to say when it changes
 }
 
 const workloads: { value: WorkloadType; title: string; description: string }[] = [
@@ -35,7 +36,7 @@ const strategies: { value: DeployStrategy; title: string; description: string }[
 
 // DeployStrategySettings is the Deployment section of Settings: how a new revision
 // replaces the running one.
-export function DeployStrategySettings({ spec, setSpec, canWrite, base, savedWorkload }: Props) {
+export function DeployStrategySettings({ spec, setSpec, canWrite, base, savedWorkload, savedStartOrder }: Props) {
   const d = spec.deploy ?? {}
   const workload = d.workload ?? "stateless"
   const stateful = workload === "stateful"
@@ -67,6 +68,24 @@ export function DeployStrategySettings({ spec, setSpec, canWrite, base, savedWor
           </p>
         )}
       </Group>
+      {stateful && (
+        <Group title="Start order" description="How instances start, stop and scale. Updates still replace one instance at a time.">
+          <RadioCards label="Start order" value={d.startOrder === "parallel" ? "parallel" : "ordered"}
+            onChange={(v) => set({ ...d, startOrder: v === "parallel" ? "parallel" : undefined })}
+            options={[
+              { value: "ordered", title: "One at a time", badge: "Default",
+                description: "Each instance starts once the one before it is ready, and they stop in reverse. Suits databases with a primary that starts first." },
+              { value: "parallel", title: "All at once",
+                description: "Every instance starts and stops together. Clusters such as RabbitMQ need it to come back after a full restart." },
+            ]} />
+          {(d.startOrder ?? "ordered") !== (savedStartOrder ?? "ordered") && savedWorkload === "stateful" && (
+            <p className="text-muted-foreground flex gap-2 text-xs leading-relaxed">
+              <Info className="mt-px size-3.5 shrink-0" />
+              Changing it replaces the app's StatefulSet on the next deploy; the running instances keep running. It needs a recent cluster agent.
+            </p>
+          )}
+        </Group>
+      )}
       <Group title="Strategy" description="How a deploy replaces what's running. It applies from the next deploy.">
         <RadioCards label="Deployment strategy" value={strategy} onChange={pick}
           options={strategies.map((s) => stateful && s.value !== "rolling"

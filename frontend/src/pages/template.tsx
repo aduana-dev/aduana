@@ -13,7 +13,9 @@ import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { api, type Me, type Project, type TemplateDetail } from "@/lib/api"
+import { api, type Me, type Project, type TemplateDeploy, type TemplateDetail } from "@/lib/api"
+import { importanceStyle } from "@/components/template-upgrade-dialog"
+import { cn } from "@/lib/utils"
 import { can } from "@/lib/auth"
 import { requiredCount } from "@/lib/templates"
 import { TemplateIcon } from "@/pages/templates"
@@ -71,6 +73,27 @@ function DeployTargetDialog({ me, open, onOpenChange, templateId }: { me: Me; op
   )
 }
 
+// WhereItRuns lists, for a template's managers, each deploy and the version it runs.
+function WhereItRuns({ templateId, latest }: { templateId: string; latest: number }) {
+  const deploys = useQuery({ queryKey: ["template-deploys", templateId], queryFn: () => api.get<{ deploys: TemplateDeploy[] }>(`/templates/${templateId}/deploys`).then((r) => r.deploys) })
+  if (!deploys.data || deploys.data.length === 0) return null
+  const old = deploys.data.filter((d) => d.version < latest).length
+  return (
+    <div className="grid gap-3 border-t pt-6">
+      <h2 className="text-sm font-medium">Where it runs</h2>
+      <p className="text-muted-foreground text-xs">{old === 0 ? "Every deploy runs the latest version." : `${old} of ${deploys.data.length} on an older version.`}</p>
+      <ul className="grid gap-2">
+        {deploys.data.map((d) => (
+          <li key={d.id} className="flex items-center gap-2 text-sm">
+            <Link to={`/projects/${d.projectId}?env=${d.environmentId}`} className="min-w-0 flex-1 truncate hover:underline">{d.projectName} <span className="text-muted-foreground">({d.environmentName})</span></Link>
+            <Badge variant="outline" className={d.version < latest ? "border-amber-500/50 text-amber-600 dark:text-amber-400" : ""}>v{d.version}</Badge>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 function health(t: { succeeded: number; failed: number; deploys: number }) {
   const done = t.succeeded + t.failed
   if (t.deploys === 0) return "No deploys yet"
@@ -83,6 +106,11 @@ export function TemplatePage({ me }: { me: Me }) {
   const [choosing, setChoosing] = useState(false)
   const detail = useTemplate(id)
   const queryClient = useQueryClient()
+  const setImportance = useMutation({
+    mutationFn: ({ version, importance }: { version: number; importance: string }) => api.put(`/templates/${id}/versions/${version}`, { importance }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["template", id] }),
+    onError: (e) => toast.error(e.message),
+  })
   const archive = useMutation({
     mutationFn: (archived: boolean) => api.post(`/templates/${id}/${archived ? "archive" : "unarchive"}`),
     onSuccess: () => Promise.all([queryClient.invalidateQueries({ queryKey: ["template", id] }), queryClient.invalidateQueries({ queryKey: ["templates"] })]),
@@ -161,12 +189,23 @@ export function TemplatePage({ me }: { me: Me }) {
             {d.versions.length > 0 && (
               <div className="grid gap-3 border-t pt-6">
                 <h2 className="text-sm font-medium">Versions</h2>
+                {t.canManage && <p className="text-muted-foreground text-xs">How strongly each version is suggested to apps on older ones.</p>}
                 <ol className="grid gap-3">
                   {d.versions.map((v) => (
                     <li key={v.version} className="grid gap-0.5 text-sm">
-                      <span className="flex items-baseline justify-between gap-2">
+                      <span className="flex items-center justify-between gap-2">
                         <span className="font-medium">v{v.version}</span>
-                        <span className="text-muted-foreground text-xs">{new Date(v.publishedAt).toLocaleDateString()}</span>
+                        {t.canManage ? (
+                          <Select value={v.importance} onValueChange={(importance) => setImportance.mutate({ version: v.version, importance })}>
+                            <SelectTrigger size="sm" className={cn("h-6 w-auto gap-1 px-2 text-xs capitalize", importanceStyle[v.importance])}><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="normal">Normal</SelectItem>
+                              <SelectItem value="recommended">Recommended</SelectItem>
+                              <SelectItem value="urgent">Urgent</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        ) : v.importance !== "normal" && <Badge variant="outline" className={cn("capitalize", importanceStyle[v.importance])}>{v.importance}</Badge>}
+                        <span className="text-muted-foreground ml-auto text-xs">{new Date(v.publishedAt).toLocaleDateString()}</span>
                       </span>
                       {v.notes && <span className="text-muted-foreground line-clamp-3">{v.notes}</span>}
                       {v.publishedBy && <span className="text-muted-foreground text-xs">{v.publishedBy}</span>}
@@ -175,6 +214,7 @@ export function TemplatePage({ me }: { me: Me }) {
                 </ol>
               </div>
             )}
+            {t.canManage && <WhereItRuns templateId={t.id} latest={t.latestVersion} />}
             {t.canManage && (
               <div className="border-t pt-6">
                 {t.archivedAt ? (

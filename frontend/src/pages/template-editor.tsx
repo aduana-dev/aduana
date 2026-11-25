@@ -18,7 +18,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
-import { api, type DirectoryUser, type Team, type Template, type TemplateDoc, type TemplateGrant, type TemplateProblem, type TemplateService } from "@/lib/api"
+import { api, type VersionImportance, type DirectoryUser, type Team, type Template, type TemplateDoc, type TemplateGrant, type TemplateProblem, type TemplateService } from "@/lib/api"
 import { deleteService, nameFromSource, newService, renameService, uniqueName } from "@/lib/templates"
 import { useTemplate } from "@/pages/template"
 
@@ -252,9 +252,10 @@ function TemplateInfoDialog({ open, onOpenChange, template, onSaved }: { open: b
 
 function PublishDialog({ open, onOpenChange, template, onPublished }: { open: boolean; onOpenChange: (v: boolean) => void; template: Template; onPublished: () => void }) {
   const [notes, setNotes] = useState("")
-  useEffect(() => { if (open) setNotes("") }, [open])
+  const [importance, setImportance] = useState<VersionImportance>("normal")
+  useEffect(() => { if (open) { setNotes(""); setImportance("normal") } }, [open])
   const publish = useMutation({
-    mutationFn: () => api.post<{ version: number }>(`/templates/${template.id}/publish`, { notes }),
+    mutationFn: () => api.post<{ version: number }>(`/templates/${template.id}/publish`, { notes, importance }),
     onSuccess: (r) => { toast.success(`Published version ${r.version} of ${template.name}`); onPublished(); onOpenChange(false) },
     onError: (e) => toast.error(e.message),
   })
@@ -274,7 +275,15 @@ function PublishDialog({ open, onOpenChange, template, onPublished }: { open: bo
           <div className="grid gap-2">
             <Label htmlFor="pub-notes">What changed</Label>
             <Textarea id="pub-notes" autoFocus value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={template.latestVersion === 0 ? "First version" : "Upgraded RabbitMQ to 4.1"} />
+            {template.latestVersion > 0 && <p className="text-muted-foreground text-xs">Apps on older versions see these notes with the notice.</p>}
           </div>
+          {template.latestVersion > 0 && (
+            <RadioCards label="How strongly to suggest it" value={importance} onChange={setImportance} options={[
+              { value: "normal", title: "Normal", description: "A quiet notice on older deploys." },
+              { value: "recommended", title: "Recommended", description: "The notice stands out." },
+              { value: "urgent", title: "Urgent", description: "Also on each environment's top bar until taken or dismissed." },
+            ]} />
+          )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
             <Button type="submit" disabled={publish.isPending}><Upload /> Publish</Button>

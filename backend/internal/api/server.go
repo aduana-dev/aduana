@@ -131,12 +131,14 @@ func (s *Server) Routes() []Route {
 		{Method: "PATCH", Path: "/users/{userID}", Access: accessPerm, Perm: authz.UserManage, Handler: s.updateUser}, // Roles also need role:manage
 		{Method: "GET", Path: "/templates", Access: accessSelf, Handler: s.listTemplates},                             // The ones the caller may use
 		{Method: "POST", Path: "/templates", Access: accessPerm, Perm: authz.TemplateCreate, Handler: s.createTemplate},
-		{Method: "GET", Path: "/templates/{templateID}", Access: accessSelf, Handler: s.getTemplate},              // The draft only for managers
-		{Method: "PATCH", Path: "/templates/{templateID}", Access: accessSelf, Handler: s.updateTemplate},         // Managers
-		{Method: "PUT", Path: "/templates/{templateID}/draft", Access: accessSelf, Handler: s.saveTemplateDraft},  // Managers
-		{Method: "POST", Path: "/templates/{templateID}/publish", Access: accessSelf, Handler: s.publishTemplate}, // Managers
-		{Method: "GET", Path: "/templates/{templateID}/access", Access: accessSelf, Handler: s.getTemplateAccess}, // Managers
-		{Method: "PUT", Path: "/templates/{templateID}/access", Access: accessSelf, Handler: s.setTemplateAccess}, // Managers
+		{Method: "GET", Path: "/templates/{templateID}", Access: accessSelf, Handler: s.getTemplate},                             // The draft only for managers
+		{Method: "PATCH", Path: "/templates/{templateID}", Access: accessSelf, Handler: s.updateTemplate},                        // Managers
+		{Method: "PUT", Path: "/templates/{templateID}/draft", Access: accessSelf, Handler: s.saveTemplateDraft},                 // Managers
+		{Method: "POST", Path: "/templates/{templateID}/publish", Access: accessSelf, Handler: s.publishTemplate},                // Managers
+		{Method: "GET", Path: "/templates/{templateID}/access", Access: accessSelf, Handler: s.getTemplateAccess},                // Managers
+		{Method: "PUT", Path: "/templates/{templateID}/access", Access: accessSelf, Handler: s.setTemplateAccess},                // Managers
+		{Method: "PUT", Path: "/templates/{templateID}/versions/{version}", Access: accessSelf, Handler: s.setVersionImportance}, // Managers
+		{Method: "GET", Path: "/templates/{templateID}/deploys", Access: accessSelf, Handler: s.templateDeploys},                 // Managers
 		{Method: "POST", Path: "/templates/{templateID}/archive", Access: accessSelf, Handler: s.archiveTemplate},
 		{Method: "POST", Path: "/templates/{templateID}/unarchive", Access: accessSelf, Handler: s.unarchiveTemplate},
 		{Method: "GET", Path: "/user-directory", Access: accessSelf, Handler: s.userDirectory}, // Names only, to add team members
@@ -229,6 +231,9 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: envPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployEnvironment},
 		{Method: "GET", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listApps},
 		{Method: "POST", Path: envPath + "/templates/{templateID}/deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.deployTemplate}, // And the template's use grant
+		{Method: "GET", Path: envPath + "/template-instances/{instanceID}/upgrade", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.templateUpgrade},
+		{Method: "POST", Path: envPath + "/template-instances/{instanceID}/upgrade", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.upgradeTemplate},
+		{Method: "POST", Path: envPath + "/template-instances/{instanceID}/dismiss", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.dismissTemplateNotice},
 		{Method: "POST", Path: envPath + "/template-instances/{instanceID}/ungroup", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.ungroupTemplateInstance},
 		{Method: "POST", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.createApp},
 		{Method: "PUT", Path: appPath, Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateApp},

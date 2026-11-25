@@ -132,11 +132,12 @@ type Workload struct {
 	Revision int32
 }
 
-// variables is a copy of the app's variables.
+// variables is a copy of the app's variables, with its own system variables written as
+// ${{ E_NAME }} turned into references to itself.
 func (a App) variables() map[string]string {
 	out := map[string]string{}
 	for k, v := range a.Spec.Variables {
-		out[k] = v
+		out[k] = Qualify(v, a.Name)
 	}
 	return out
 }
@@ -507,7 +508,7 @@ func (b *builder) workload(e Environment, app App, w Workload, refs lookup, prim
 	}
 	if s.Deploy.IsStateful() {
 		workloadSpec["serviceName"] = headlessName(a.Name)
-		workloadSpec["podManagementPolicy"] = "OrderedReady"
+		workloadSpec["podManagementPolicy"] = s.Deploy.podManagementPolicy()
 		workloadSpec["updateStrategy"] = s.Deploy.updateStrategy()
 		if v := s.Volume; v != nil {
 			addVolume(workloadSpec, e, a, *v, s.Security)

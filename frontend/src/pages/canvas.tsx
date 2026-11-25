@@ -4,7 +4,7 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, HardDrive, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup } from "lucide-react"
+import { ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, HardDrive, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -16,6 +16,7 @@ import type { FocusTarget, PolicyFocus } from "@/components/network-policies"
 import { ChangesBar, ChangesDialog, countChanges, useChanges } from "@/components/changes"
 import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
 import { DeployTemplateDialog, TemplatePicker } from "@/components/deploy-template-dialog"
+import { TemplateUpgradeDialog, importanceStyle } from "@/components/template-upgrade-dialog"
 import { DeleteAppDialog, restoreApp } from "@/components/delete-app-dialog"
 import { SecurityFlag } from "@/components/security"
 import { InstanceDot } from "@/components/instance-dot"
@@ -38,7 +39,7 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, type TemplateInstance, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
+import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { ProjectAccessDialog } from "@/components/project-access"
 import { ProjectWebhooksDialog } from "@/components/project-webhooks"
@@ -520,15 +521,25 @@ function ExternalNode({ data }: NodeProps<Node<ExternalNodeData>>) {
   )
 }
 
-type GroupNodeData = { label: string; instanceId: string; width: number; height: number }
+type GroupNodeData = { label: string; instanceId: string; width: number; height: number; newer: number; importance: VersionImportance }
+
+// UpgradeContext opens the upgrade of a template deploy.
+const UpgradeContext = createContext<(instanceId: string) => void>(() => {})
 
 // TemplateGroupNode is the box around the apps one deploy of a template made. Dragging it
 // moves them together.
 function TemplateGroupNode({ data }: NodeProps<Node<GroupNodeData>>) {
+  const upgrade = useContext(UpgradeContext)
   return (
     <div className="pointer-events-none rounded-2xl border-2 border-dashed border-violet-500/40 bg-violet-500/[0.03]" style={{ width: data.width, height: data.height }}>
       <span className="text-muted-foreground pointer-events-auto absolute top-2 left-3 flex cursor-grab items-center gap-1.5 text-xs font-medium">
         <LayoutTemplate className="size-3.5 text-violet-500" /> {data.label}
+        {data.newer > 0 && (
+          <button type="button" onClick={(e) => { e.stopPropagation(); upgrade(data.instanceId) }}
+            className={cn("nodrag cursor-pointer rounded border px-1.5 py-px text-[10px] font-medium", importanceStyle[data.importance])}>
+            v{data.newer} available{data.importance === "urgent" ? " · urgent" : ""}
+          </button>
+        )}
       </span>
     </div>
   )
@@ -816,7 +827,8 @@ function useRequests(base: string | undefined, appsUpdatedAt: number) {
   })
 }
 
-function Canvas({ me, projectId, env, onCreate, onTemplate, freeSpot, selectedId, setSelectedId }: {
+function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot, selectedId, setSelectedId }: {
+  onUpgrade: (instanceId: string) => void // Reviews a newer version of a template deploy
   freeSpot: { current: (() => { x: number; y: number }) | null } // Set to where a new group fits, below the apps
   onTemplate: (at?: { x: number; y: number }) => void // Deploys a template, its group placed at a canvas point
   me: Me; projectId: string; env: Environment; onCreate: (step?: CreateStep) => void
@@ -1160,6 +1172,14 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, freeSpot, selectedId
   const [duplicating, setDuplicating] = useState<App | null>(null)
   const [volumeFor, setVolumeFor] = useState<string | null>(null)
   const [groupMenu, setGroupMenu] = useState<{ x: number; y: number; instance: string; label: string } | null>(null)
+  const dismiss = async (instance: string, version: number) => {
+    try {
+      await api.post(`${base}/template-instances/${instance}/dismiss`, { version })
+      await refresh()
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
   const ungroup = async (instance: string) => {
     try {
       await api.post(`${base}/template-instances/${instance}/ungroup`)
@@ -1263,6 +1283,17 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, freeSpot, selectedId
         {groupMenu && (
           <DropdownMenuContent align="start" className="w-56">
             <DropdownMenuLabel className="text-muted-foreground truncate text-xs font-normal">{groupMenu.label}</DropdownMenuLabel>
+            {(() => {
+              const inst = data.data?.templateInstances?.find((i) => i.id === groupMenu.instance)
+              const newer = newerVersion(inst)
+              return newer > 0 && (
+                <>
+                  <DropdownMenuItem onSelect={() => onUpgrade(groupMenu.instance)}><ArrowUpFromLine /> Upgrade to v{newer}</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void dismiss(groupMenu.instance, newer)}><BellOff /> Dismiss v{newer}</DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                </>
+              )
+            })()}
             <DropdownMenuItem onSelect={() => void ungroup(groupMenu.instance)}><Ungroup /> Ungroup</DropdownMenuItem>
           </DropdownMenuContent>
         )}
@@ -1294,6 +1325,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, freeSpot, selectedId
         onRestored={() => { void refresh(); void deleted.refetch() }} />
       <VolumeDialog app={apps.find((a) => a.id === volumeFor) ?? null} base={base} canWrite={canWrite}
         onClose={() => setVolumeFor(null)} onSaved={() => void refresh()} />
+      <UpgradeContext.Provider value={onUpgrade}>
       <VolumeContext.Provider value={openVolume}>
       <AllowContext.Provider value={allowCtx}>
       <ConnectContext.Provider value={canPolicies}>
@@ -1370,6 +1402,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, freeSpot, selectedId
       </ConnectContext.Provider>
       </AllowContext.Provider>
       </VolumeContext.Provider>
+      </UpgradeContext.Provider>
       <LinkAppsDialog open={!!linking?.open} from={apps.find((a) => a.id === linking?.from) ?? null} to={apps.find((a) => a.id === linking?.to) ?? null}
         link={data.data?.links.find((l) => l.from === linking?.from && l.to === linking?.to)} base={base} envId={env.id}
         onClose={() => setLinking((l) => l && { ...l, open: false })} onDone={() => void refresh()} />
@@ -1392,7 +1425,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, freeSpot, selectedId
         <AppInspector
           key={selected.id}
           me={me} projectId={projectId} env={env} app={selected}
-          template={data.data?.templateInstances?.find((i) => i.id === selected.templateInstance)}
+          template={data.data?.templateInstances?.find((i) => i.id === selected.templateInstance)} onUpgrade={onUpgrade}
           appNames={apps.map((a) => a.name)}
           references={referencesFor(data.data?.apps ?? [], data.data?.secretNames ?? {}, selected.id)}
           tab={inspectorTab} onTabChange={setInspectorTab} policyFocus={policyFocus}
@@ -1421,7 +1454,8 @@ function groupFrames(nodes: Node[], instances: TemplateInstance[], draggable: bo
       id: `group:${inst.id}`, type: "templateGroup", position: { x: minX - pad, y: minY - top }, zIndex: -1, selectable: false, draggable,
       // The box isn't kept in the node state, so it carries its own size: React Flow hides
       // nodes it hasn't measured.
-      data: { label: `${inst.templateName} v${inst.version}`, instanceId: inst.id, width, height }, style: { width, height },
+      data: { label: `${inst.templateName} v${inst.version}`, instanceId: inst.id, width, height, newer: newerVersion(inst), importance: inst.latestImportance },
+      style: { width, height },
       width, height, measured: { width, height },
     }]
   })
@@ -1761,6 +1795,7 @@ export function CanvasPage({ me }: { me: Me }) {
   const waiting = requests.data?.requests.length ?? 0
   const startCreate = useCallback((step: CreateStep = "source") => { setCreateStep(step); setCreating(true) }, [])
   const [picking, setPicking] = useState(false)
+  const [upgrading, setUpgrading] = useState<string | null>(null)
   const freeSpot = useRef<(() => { x: number; y: number }) | null>(null)
   const [templateAt, setTemplateAt] = useState<{ x: number; y: number } | undefined>()
   const [deployingTemplate, setDeployingTemplate] = useState<string | null>(null)
@@ -1848,6 +1883,7 @@ export function CanvasPage({ me }: { me: Me }) {
             canManage={can(me, "environment:manage", projectId, env?.name)} canSecure={can(me, "environment:security", projectId, env?.name)} />
         )}
         {env && !env.connected && <Badge variant="destructive">Unreachable, deploys will wait</Badge>}
+
         <div className="ml-auto flex items-center gap-1">
           {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={setChosen} open={creatingEnv} onOpenChange={setCreatingEnv} />}
           <ProjectAccessDialog me={me} projectId={projectId} projectName={project?.name} />
@@ -1882,8 +1918,19 @@ export function CanvasPage({ me }: { me: Me }) {
       )}
       {env && (
         <div className="relative flex min-h-0 flex-1 flex-col">
+          {(apps.data?.templateInstances ?? []).filter((i) => newerVersion(i) > 0 && i.latestImportance === "urgent").slice(0, 1).map((i) => (
+            <button key={i.id} type="button" onClick={() => setUpgrading(i.id)}
+              className={cn("bg-background absolute top-3 right-3 z-10 flex max-w-sm items-start gap-2 rounded-lg border px-3 py-2 text-left text-sm shadow-sm", importanceStyle.urgent)}>
+              <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+              <span className="grid min-w-0">
+                <span className="font-medium">Urgent: {i.templateName} v{i.latestVersion}</span>
+                {i.latestNotes && <span className="line-clamp-2 text-xs opacity-80">{i.latestNotes}</span>}
+                <span className="text-xs underline underline-offset-2">Review the upgrade</span>
+              </span>
+            </button>
+          ))}
           <ReactFlowProvider key={env.id}>
-            <Canvas me={me} projectId={projectId} env={env} onCreate={startCreate} onTemplate={(at) => { setTemplateAt(at); setPicking(true) }} freeSpot={freeSpot}
+            <Canvas me={me} projectId={projectId} env={env} onCreate={startCreate} onTemplate={(at) => { setTemplateAt(at); setPicking(true) }} freeSpot={freeSpot} onUpgrade={setUpgrading}
               selectedId={selectedId} setSelectedId={setSelectedId} />
           </ReactFlowProvider>
           <ChangesBar base={`/projects/${projectId}/environments/${env.id}`} changes={changes.data} canDeploy={canDeploy} canWrite={canWrite}
@@ -1915,6 +1962,10 @@ export function CanvasPage({ me }: { me: Me }) {
             await queryClient.invalidateQueries({ queryKey: ["apps", env.id] })
           }}
         />
+      )}
+      {env && (
+        <TemplateUpgradeDialog instanceId={upgrading} envBase={`/projects/${projectId}/environments/${env.id}`} onClose={() => setUpgrading(null)}
+          onDone={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })} />
       )}
       <TemplatePicker open={picking} onOpenChange={setPicking} onPick={(t) => { setPicking(false); setDeployingTemplate(t.id) }} />
       {env && (

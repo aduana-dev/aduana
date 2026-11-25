@@ -109,7 +109,8 @@ function TemplateVariables({ variables, references, onChange }: {
   return (
     <div className="grid gap-4">
       <p className="text-muted-foreground text-sm leading-relaxed">
-        Reference another service with <code className="text-xs">{"${{ service.NAME }}"}</code> and generate a random value with{" "}
+        Reference another service with <code className="text-xs">{"${{ service.NAME }}"}</code>, this one's own automatic variables with{" "}
+        <code className="text-xs">{"${{ E_APP_NAME }}"}</code>, and generate a random value with{" "}
         <code className="text-xs">{"${{ secret(32) }}"}</code>. Leave a value empty to ask for it when the template is deployed, unless it's optional.
       </p>
       {variables.length === 0 && (
@@ -191,7 +192,7 @@ function ServiceSettings({ service: s, onChange, onDelete, onOpenVolume }: {
           <Switch checked={!!s.tagInput} onCheckedChange={(tagInput) => onChange({ ...s, tagInput })} />
         </label>
       )}
-      deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite base="" savedWorkload={s.spec.deploy?.workload} />}
+      deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite base="" savedWorkload={s.spec.deploy?.workload} savedStartOrder={s.spec.deploy?.startOrder} />}
       availability={<AvailabilitySettings spec={spec} setSpec={setSpec} canWrite status={null} deployed={false} />}
       danger={
         <div className="grid gap-4">

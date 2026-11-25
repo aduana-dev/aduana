@@ -50,7 +50,7 @@ func TestSystemVariablesAreSet(t *testing.T) {
 	want := map[string]string{
 		"E_PUBLIC_DOMAIN": "shop.apps.example.com", "E_PRIVATE_DOMAIN": "checkout.shop-staging.svc.cluster.local",
 		"E_PROJECT_NAME": "Shop $$(x)", "E_PROJECT_ID": "proj-1", "E_ENVIRONMENT_NAME": "staging",
-		"E_ENVIRONMENT_ID": "env-1", "E_APP_NAME": "checkout", "E_APP_ID": "app-1",
+		"E_ENVIRONMENT_ID": "env-1", "E_APP_NAME": "checkout", "E_APP_ID": "app-1", "E_APP_NAMESPACE": "shop-staging",
 	}
 	for k, v := range want {
 		if got[k] != v {
@@ -122,5 +122,35 @@ func TestReferencingSystemVariables(t *testing.T) {
 	api.Spec.Port, api.Spec.Routes = 0, nil
 	if _, err := EnvironmentBundle(sysEnv, []App{api, web}, "c1", 1); err == nil {
 		t.Fatal("referenced a private domain the app doesn't have")
+	}
+}
+
+func TestAnAppReferencesItsOwnNamespace(t *testing.T) {
+	a := app(func(a *App) {
+		a.Spec.Variables = map[string]string{"PEER": "rabbit@checkout-0.checkout-headless.${{ checkout.E_APP_NAMESPACE }}.svc.cluster.local"}
+	})
+	p, err := EnvironmentBundle(sysEnv, []App{a}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := envValues(containerOf(t, decodeAll(t, p.Manifests), "Deployment/checkout"))["PEER"]; got != "rabbit@checkout-0.checkout-headless.shop-staging.svc.cluster.local" {
+		t.Fatalf("PEER = %q", got)
+	}
+}
+
+func TestOwnSystemVariablesInShortForm(t *testing.T) {
+	if got := Qualify("rabbit@${{ E_APP_NAME }}-0.${{E_APP_NAME}}-headless.${{ E_APP_NAMESPACE }} ${{ E_NOPE }} ${{ other.E_APP_ID }}", "rabbitmq"); got !=
+		"rabbit@${{ rabbitmq.E_APP_NAME }}-0.${{ rabbitmq.E_APP_NAME }}-headless.${{ rabbitmq.E_APP_NAMESPACE }} ${{ E_NOPE }} ${{ other.E_APP_ID }}" {
+		t.Fatalf("qualified: %s", got)
+	}
+	a := app(func(a *App) {
+		a.Spec.Variables = map[string]string{"NODES": "rabbit@${{ E_APP_NAME }}-0.${{ E_APP_NAME }}-headless.${{ E_APP_NAMESPACE }}.svc.cluster.local"}
+	})
+	p, err := EnvironmentBundle(sysEnv, []App{a}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := envValues(containerOf(t, decodeAll(t, p.Manifests), "Deployment/checkout"))["NODES"]; got != "rabbit@checkout-0.checkout-headless.shop-staging.svc.cluster.local" {
+		t.Fatalf("NODES = %q", got)
 	}
 }

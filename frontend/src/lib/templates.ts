@@ -55,7 +55,7 @@ export function deleteService(doc: TemplateDoc, key: string): TemplateDoc {
 export function systemNames(s: TemplateService): string[] {
   return [
     ...(s.spec.port ? ["E_PRIVATE_DOMAIN"] : []),
-    "E_PROJECT_NAME", "E_PROJECT_ID", "E_ENVIRONMENT_NAME", "E_ENVIRONMENT_ID", "E_APP_NAME", "E_APP_ID",
+    "E_PROJECT_NAME", "E_PROJECT_ID", "E_ENVIRONMENT_NAME", "E_ENVIRONMENT_ID", "E_APP_NAME", "E_APP_ID", "E_APP_NAMESPACE",
   ]
 }
 
@@ -64,7 +64,11 @@ export function systemNames(s: TemplateService): string[] {
 export function referencesFor(doc: TemplateDoc, selfKey: string): string[] {
   const out: string[] = []
   for (const s of doc.services) {
-    if (s.key === selfKey) continue
+    // A service can reference its own system variables, such as its namespace.
+    if (s.key === selfKey) {
+      for (const n of systemNames(s)) out.push(`${s.name}.${n}`)
+      continue
+    }
     for (const v of s.variables) if (!/\$\{\{\s*[a-z][a-z0-9-]*\.[A-Za-z_]/.test(v.value)) out.push(`${s.name}.${v.name}`)
     for (const n of systemNames(s)) out.push(`${s.name}.${n}`)
   }
