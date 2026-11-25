@@ -178,13 +178,6 @@ type ClusterDomain struct {
 	IsDefault bool      `json:"isDefault"`
 }
 
-type ClusterLabelCatalog struct {
-	ClusterID  uuid.UUID `json:"clusterId"`
-	Namespaces []byte    `json:"namespaces"`
-	PodLabels  []byte    `json:"podLabels"`
-	UpdatedAt  time.Time `json:"updatedAt"`
-}
-
 type CustomDomain struct {
 	ID         uuid.UUID  `json:"id"`
 	AppID      uuid.UUID  `json:"appId"`

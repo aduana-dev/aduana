@@ -111,7 +111,7 @@ function ExtraPorts({ spec, setSpec, canWrite }: { spec: AppSpec; setSpec: (s: A
     <div className="grid gap-2">
       <Label>Extra ports</Label>
       <p className="text-muted-foreground text-xs">
-        Other apps reach these on the same number. A public route can send to any TCP port here; the health check uses the HTTP port unless you choose another.
+        Other apps reach these on the same number. An external endpoint can send to any TCP port here; the health check uses the HTTP port unless you choose another.
       </p>
       {ports.map((p, i) => (
         <div key={i} className="flex items-center gap-2">
@@ -440,7 +440,7 @@ export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, aut
     },
     {
       id: "networking", title: "Networking", icon: Network,
-      action: <NetworkingSwitch spec={spec} setSpec={setSpec} disabled={!canWrite} />, keywords: "http port ports grpc tcp udp metrics routes url urls host path public private internal endpoint dns service",
+      action: <NetworkingSwitch spec={spec} setSpec={setSpec} disabled={!canWrite} />, keywords: "http port ports grpc tcp udp metrics routes url urls host path public external endpoints private internal endpoint dns service",
       content: spec.port ? (
         <>
           <fieldset disabled={!canWrite} className="grid gap-6">
@@ -600,7 +600,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   )
 }
 
-// RoutesTab lists the public routes, each with the port that serves it, and adds new ones
+// RoutesTab lists the external endpoints, each with the port that serves it, and adds new ones
 // from a single row: host label, base domain, path and port.
 function RoutesTab({ spec, setSpec, env, app, canWrite }: {
   spec: AppSpec; setSpec: (s: AppSpec) => void; env: Environment; app: App; canWrite: boolean
@@ -636,8 +636,8 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
     setSpec({ ...spec, routes: spec.routes.map((x, j) => (j === i ? r : x)) })
   }
   return (
-    <SettingItem title="Public networking"
-      description="Reach the app over HTTPS on these routes. Other apps, even in other projects, can use other paths on the same host; the longest matching path wins.">
+    <SettingItem title="External endpoints"
+      description="Reach the app over HTTPS on these routes from outside its environment. Apps in other environments or projects connect to it here too. Other apps can use other paths on the same host; the longest matching path wins.">
       <div className="grid gap-3">
         {spec.routes.length > 0 && (
           <div className="divide-y rounded-md border">
@@ -679,7 +679,7 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
             })}
           </div>
         )}
-        {spec.routes.length === 0 && <p className="text-muted-foreground rounded-md border border-dashed px-4 py-3 text-sm">No public routes. Only other apps can reach this one.</p>}
+        {spec.routes.length === 0 && <p className="text-muted-foreground rounded-md border border-dashed px-4 py-3 text-sm">No external endpoints. Only apps in this environment can reach this one.</p>}
         {canWrite && !adding && (
           <Button variant="outline" size="sm" className="justify-self-start" onClick={() => setAdding(true)}><Plus />Add route</Button>
         )}
@@ -717,20 +717,20 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
 }
 
 // InternalEndpoint is the app's Kubernetes Service name: how other apps reach it inside
-// the cluster, without leaving it. Network policies still decide who may connect.
-function InternalEndpoint({ env, app }: { env: Environment; app: App }) {
-  const fqdn = `${app.name}.${env.namespace}.svc.cluster.local`
+// the environment, without leaving it. Network policies still decide who may connect.
+function InternalEndpoint({ app }: { app: App }) {
+  const ports = [app.spec.port, ...(app.spec.ports ?? []).map((p) => p.port)].filter(Boolean)
   return (
-    <SettingItem title="Internal endpoint" description="Reach this app from other apps in the cluster, without going through the internet.">
+    <SettingItem title="Internal endpoint" description="Reach this app from other apps in this environment, without going through the internet. Apps elsewhere use its external endpoints.">
       <div className="flex items-start gap-3 rounded-md border px-4 py-3">
         <Lock className="text-muted-foreground mt-0.5 size-4 shrink-0" />
         <div className="grid min-w-0 flex-1 gap-1.5">
-          <span className="min-w-0 truncate font-mono text-sm" title={fqdn}>{fqdn}</span>
+          <span className="min-w-0 truncate font-mono text-sm">{app.name}{ports.length ? `:${ports[0]}` : ""}</span>
           <span className="text-muted-foreground text-xs leading-relaxed">
-            Apps in this environment can also simply call it <code className="bg-muted text-foreground rounded px-1 py-0.5 font-mono">{app.name}</code>, on the same ports. Network policies decide which apps may connect.
+            Other apps in this environment call it by name, on {ports.length > 1 ? `ports ${ports.join(", ")}` : "the same port"}. Network policies decide which apps may connect.
           </span>
         </div>
-        <CopyButton text={fqdn} label={`Copy ${fqdn}`} />
+        <CopyButton text={app.name} label={`Copy ${app.name}`} />
       </div>
     </SettingItem>
   )
@@ -1337,8 +1337,9 @@ function RolloutPanel({ base, app, canDeploy, onChanged, onViewLogs }: {
   )
 }
 
-function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes, canLogs }: {
-  base: string; app: App; canDeploy: boolean; onChanged: () => void; onViewLogs: (filter?: string) => void; onViewRoutes: () => void; canLogs: boolean
+function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes, onViewBuilds, canLogs }: {
+  base: string; app: App; canDeploy: boolean; onChanged: () => void; onViewLogs: (filter?: string) => void; onViewRoutes: () => void
+  onViewBuilds?: () => void; canLogs: boolean
 }) {
   const [historyOpen, setHistoryOpen] = useState(true)
   const [confirmRedeploy, setConfirmRedeploy] = useState(false)
@@ -1394,6 +1395,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
         ? [{ label: "Roll back to this", icon: <RotateCcw />, disabled: rollback.isPending, onSelect: () => setRollbackTo(d.appRevision) }]
         : []),
       ...(canLogs && isActive ? [{ label: "View logs", icon: <ScrollText />, onSelect: () => onViewLogs() }] : []),
+      ...(onViewBuilds && d.commitSha ? [{ label: "View build logs", icon: <Hammer />, onSelect: onViewBuilds }] : []),
       ...(canDeploy && isActive ? [{ label: "Redeploy", icon: <RefreshCw />, disabled: restart.isPending, onSelect: () => setConfirmRedeploy(true) }] : []),
     ]
     return (
@@ -1433,7 +1435,10 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
         meta={<>
           {timeAgo(x.startedAt)}{x.triggeredByEmail ? ` by ${x.triggeredByEmail}` : ""}
           {x.commitSha && <> · <code className="font-mono" title={x.commitSha}>{x.commitSha.slice(0, 7)}</code></>}
-        </>}>
+        </>}
+        actions={onViewBuilds && (
+          <Button variant="outline" size="sm" onClick={onViewBuilds}><Hammer />{x.status === "building" ? "Follow build" : "Build logs"}</Button>
+        )}>
         {x.error && <p className="text-destructive border-t px-4 py-3 text-xs break-words">{x.error}</p>}
         <DeploySteps base={base} target={{ run: x.id }} defaultOpen={x.status === "building" || x.status === "awaiting_approval"} fallbackStatus={x.status} />
       </Row>
@@ -1501,7 +1506,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
           </div>
         ) : (
           <button type="button" className="hover:text-foreground flex items-center gap-2" onClick={onViewRoutes}>
-            <Globe className="size-4" /> <span className="text-xs">{app.spec.port ? "No public route" : "Networking off"}</span>
+            <Globe className="size-4" /> <span className="text-xs">{app.spec.port ? "No external endpoint" : "Networking off"}</span>
           </button>
         )}
         <div className="flex items-center gap-5 text-xs">
@@ -1924,9 +1929,16 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
     onLogsOpened?.()
   }, [openLogs, canLogs, onLogsOpened])
   // Healthcheck used to be its own tab; it is a section of Settings now.
-  // Healthcheck and Networking used to be tabs; Networking's policies keep a tab of their own.
-  const defaultTab = app.fromRepo && app.deployedRevision === null ? "builds" : "deploys"
-  const currentTab = tab === "health" || tab === "scalability" ? "settings" : tab === "urls" ? "policies" : tab ?? defaultTab
+  // Healthcheck and Networking used to be tabs; network policies now sit in Security.
+  const defaultTab = "deploys"
+  // Builds open in their own drawer, like logs. Asking for the old Builds tab opens it.
+  const [buildsOpen, setBuildsOpen] = useState(false)
+  useEffect(() => {
+    if (tab !== "builds") return
+    if (app.fromRepo) setBuildsOpen(true)
+    onTabChange?.("deploys")
+  }, [tab, app.fromRepo, onTabChange])
+  const currentTab = tab === "health" || tab === "scalability" ? "settings" : tab === "urls" || tab === "policies" ? "security" : tab ?? defaultTab
   const setTab = (t: string) => onTabChange?.(t)
   const editsSpec = currentTab === "settings"
   const [settingsFocus, setSettingsFocus] = useState<{ id: string; nonce: number } | undefined>(focusSection)
@@ -1976,10 +1988,8 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
             <TabsList variant="line" className="-mb-px mt-6 w-full group-data-horizontal/tabs:h-auto justify-start gap-6 overflow-x-auto p-0">
               {([
                 ["deploys", "Deployments", true],
-                ["builds", "Builds", !!app.fromRepo],
-                ["security", <span key="security" className="flex items-center gap-1.5">Security{app.security && <SecurityFlag scan={app.security} />}</span>, true],
                 ["variables", "Variables", true],
-                ["policies", "Network policies", true],
+                ["security", <span key="security" className="flex items-center gap-1.5">Security{app.security && <SecurityFlag scan={app.security} />}</span>, true],
                 ["settings", "Settings", true],
               ] as [string, ReactNode, boolean][]).filter(([, , show]) => show).map(([value, label]) => (
                 <TabsTrigger key={value as string} value={value as string}
@@ -1999,19 +2009,19 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
             )}
             <TabsContent value="deploys">
               <DeploysTab base={base} app={app} canDeploy={can(me, "app:deploy", projectId, env?.name)} onChanged={onChanged}
-                canLogs={canLogs} onViewLogs={(filter) => { setLogsFilter(filter ?? "all"); setLogsOpen(true) }} onViewRoutes={() => { setTab("settings"); setSettingsFocus({ id: "networking", nonce: Date.now() }) }} />
+                canLogs={canLogs} onViewLogs={(filter) => { setLogsFilter(filter ?? "all"); setLogsOpen(true) }} onViewRoutes={() => { setTab("settings"); setSettingsFocus({ id: "networking", nonce: Date.now() }) }}
+                onViewBuilds={app.fromRepo ? () => setBuildsOpen(true) : undefined} />
             </TabsContent>
-            {app.fromRepo && <TabsContent value="builds"><BuildsTab base={base} canBuild={can(me, "app:deploy", projectId, env?.name)} deployed={app.deployedRevision !== null} /></TabsContent>}
-            <TabsContent value="security"><SecurityTab base={base} fromRepo={!!app.fromRepo} canScan={can(me, "app:deploy", projectId, env?.name)} /></TabsContent>
-            <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} systemVariables={app.systemVariables ?? []} appName={app.name} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
-            <TabsContent value="policies">
+            <TabsContent value="security" className="grid min-w-0 grid-cols-1 gap-8">
+              <SecurityTab base={base} fromRepo={!!app.fromRepo} canScan={can(me, "app:deploy", projectId, env?.name)} />
               <NetworkPolicies base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}
                 canEdit={can(me, "app:write", projectId, env?.name)} focus={policyFocus} />
             </TabsContent>
+            <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} systemVariables={app.systemVariables ?? []} appName={app.name} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
             <TabsContent value="settings">
               <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} focus={settingsFocus}
                 routes={<RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} />}
-                internal={<InternalEndpoint env={env} app={app} />}
+                internal={<InternalEndpoint app={app} />}
                 availability={<AvailabilitySettings spec={spec} setSpec={setSpec} canWrite={canWrite} status={app.status} deployed={app.deployedRevision !== null} />}
                 deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite={canWrite} base={base} savedWorkload={app.spec.deploy?.workload} savedStartOrder={app.spec.deploy?.startOrder} />}
                 repoSettings={app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}|${app.source.waitForCi}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
@@ -2038,6 +2048,11 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
               : status.state === "pending" ? <span className="text-muted-foreground">Saving…</span>
               : <><Check className="text-muted-foreground size-3.5" /><span className="text-muted-foreground">Changes save automatically. Apply them with the other changes from the canvas.</span></>}
           </div>
+        )}
+        {app.fromRepo && (
+          <BuildsDrawer open={buildsOpen} onOpenChange={setBuildsOpen} app={app}>
+            <BuildsTab base={base} canBuild={can(me, "app:deploy", projectId, env?.name)} deployed={app.deployedRevision !== null} />
+          </BuildsDrawer>
         )}
         {canLogs && <LogsDrawer open={logsOpen} onOpenChange={setLogsOpen} base={base} app={app} filter={logsFilter} />}
       </SheetContent>
@@ -2108,6 +2123,31 @@ function GateNotice({ base, app, onViewFindings }: { base: string; app: App; onV
         </span>
       </AlertDescription>
     </Alert>
+  )
+}
+
+// BuildsDrawer opens over the app's drawer, like the logs: the app's builds, each with
+// its log. Closing it leaves the app's drawer where it was.
+function BuildsDrawer({ open, onOpenChange, app, children }: { open: boolean; onOpenChange: (v: boolean) => void; app: App; children: ReactNode }) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent showCloseButton={false}
+        className="flex flex-col gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-none data-[side=right]:md:w-[80vw] data-[side=right]:md:min-w-160">
+        <div className="px-6 pt-16 pb-4 sm:px-8">{/* Room for the floating Apply bar */}
+          <SheetHeader className="flex-row items-center gap-4 p-0">
+            <span className="bg-muted flex size-11 shrink-0 items-center justify-center rounded-xl border"><Hammer className="size-5" /></span>
+            <div className="grid min-w-0 gap-1">
+              <SheetTitle className="truncate text-xl font-semibold">Builds</SheetTitle>
+              <SheetDescription className="truncate text-xs">{app.name}</SheetDescription>
+            </div>
+            <SheetClose asChild>
+              <Button variant="ghost" size="icon" className="ml-auto self-start" aria-label="Close builds"><X /></Button>
+            </SheetClose>
+          </SheetHeader>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto border-t px-6 py-6 sm:px-8">{children}</div>
+      </SheetContent>
+    </Sheet>
   )
 }
 

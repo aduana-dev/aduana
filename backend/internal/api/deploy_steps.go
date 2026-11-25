@@ -879,8 +879,8 @@ func networkStep(ctx context.Context, q *store.Queries, in stepsInput, deploySta
 		st.State, st.Summary = stepSkipped, "Networking off"
 		return st, nil
 	case len(spec.Routes) == 0:
-		st.State, st.Summary = stepSkipped, "No public routes"
-		st.line(nil, "info", "Reachable inside the cluster on port %d.", spec.Port)
+		st.State, st.Summary = stepSkipped, "No external endpoints"
+		st.line(nil, "info", "Reachable only from apps in this environment, on port %d.", spec.Port)
 		return st, nil
 	}
 	st.Summary = fmt.Sprintf("%d %s", len(spec.Routes), plural(len(spec.Routes), "route", "routes"))

@@ -8,8 +8,6 @@ import (
 	"aduana/backend/internal/render"
 	"aduana/backend/internal/store"
 	agentv1 "aduana/proto/agent/v1"
-
-	"github.com/google/uuid"
 )
 
 func TestAdminDestinationsCanBePickedByDevelopers(t *testing.T) {
@@ -178,50 +176,13 @@ func TestOtherNamespacesPoliciesShowOnTheCanvas(t *testing.T) {
 		t.Fatalf("external: %+v", v.External)
 	}
 
-	// Once web lets that namespace in, the path is open. Nothing is deployed yet, so nothing is live.
-	admin.must(204, "PUT", c.envPath()+"/apps/"+web.ID.String()+"/network", render.NetworkSpec{Ingress: []render.PolicyRule{{Peers: []render.Peer{{
+	// Rules can't name another namespace by label, so the path stays blocked on this side.
+	admin.must(400, "PUT", c.envPath()+"/apps/"+web.ID.String()+"/network", render.NetworkSpec{Ingress: []render.PolicyRule{{Peers: []render.Peer{{
 		Kind: render.PeerSelector, NamespaceSelector: &render.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "monitoring"}},
 	}}}}})
-	admin.must(200, "GET", c.envPath()+"/apps", nil).json(t, &v)
-	if l := v.External.Links; len(l) != 1 || l[0].State != "open" || l[0].LiveState != "" || !l[0].Ours {
-		t.Fatalf("after the rule: %+v", v.External)
-	}
 }
 
-func TestLabelSuggestionsComeFromTheCluster(t *testing.T) {
-	e := newEnv(t)
-	admin, _ := e.signInAdmin()
-	c := e.setupCluster(admin)
-	agent := e.newAgentKeys()
-	agent.enroll(e.client(), c.Token)
-	if err := agent.connect(); err != nil {
-		t.Fatal(err)
-	}
-	e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1"})
-	type suggestions struct {
-		Namespaces []namespaceLabels `json:"namespaces"`
-		PodLabels  []labelValues     `json:"podLabels"`
-	}
-	// Before the agent reports, the environment's own namespace and apps are there.
-	var s suggestions
-	admin.must(200, "GET", c.envPath()+"/label-suggestions", nil).json(t, &s)
-	if len(s.Namespaces) != 1 || len(s.PodLabels) != 1 || s.PodLabels[0].Values[0] != "web" {
-		t.Fatalf("before a report: %+v", s)
-	}
-	agent.send(&agentv1.AgentMessage{Message: &agentv1.AgentMessage_NetworkPolicies{NetworkPolicies: &agentv1.NetworkPolicyReport{
-		Namespaces: []*agentv1.NamespaceLabels{{Name: "monitoring", Labels: map[string]string{"team": "ops"}}},
-		PodLabels:  []*agentv1.LabelValues{{Key: "tier", Values: []string{"db", "web"}}},
-	}}})
-	e.eventually("catalog", func() bool {
-		admin.must(200, "GET", c.envPath()+"/label-suggestions", nil).json(t, &s)
-		return len(s.Namespaces) == 2
-	})
-	if s.Namespaces[0].Name != "monitoring" || len(s.PodLabels) != 2 {
-		t.Fatalf("after a report: %+v", s)
-	}
-}
-
-func TestRulesNameEnvironmentsAndApps(t *testing.T) {
+func TestRulesStayInTheEnvironment(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	c := e.setupCluster(admin)
@@ -231,37 +192,22 @@ func TestRulesNameEnvironmentsAndApps(t *testing.T) {
 	admin.must(201, "POST", otherPath+"/apps", createAppRequest{Name: "ledger", Spec: render.AppSpec{Image: "nginx:1"}}).json(t, &otherApp)
 	otherEnv := otherApp.EnvironmentID.String()
 
-	// A user who can only see the Shop project.
-	shop, shopID := e.addUser("shop@test.local")
-	e.addTeam(admin, "Shop team", []uuid.UUID{c.Project.ID}, shopID, "app:read", "app:write")
-
-	type targets struct {
-		Targets []networkTarget `json:"targets"`
-	}
-	var all, mine targets
-	admin.must(200, "GET", c.envPath()+"/network-targets", nil).json(t, &all)
-	shop.must(200, "GET", c.envPath()+"/network-targets", nil).json(t, &mine)
-	if len(all.Targets) != 2 || len(mine.Targets) != 1 || mine.Targets[0].Apps[0] != "web" {
-		t.Fatalf("targets: admin %+v, shop %+v", all.Targets, mine.Targets)
-	}
-
 	path := c.envPath() + "/apps/" + web.ID.String() + "/network"
 	from := func(envID, app string) render.NetworkSpec {
 		return render.NetworkSpec{Ingress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerWorkload, Environment: envID, App: app}}}}}
 	}
-	shop.must(400, "PUT", path, from(otherEnv, "ledger"))                // A project they can't see
-	admin.must(400, "PUT", path, from(otherEnv, "nope"))                 // No such app
-	admin.must(400, "PUT", path, from(c.Env.ID.String(), "web"))         // Itself
-	shop.must(204, "PUT", path, from(c.Env.ID.String(), render.AllApps)) // Every app here
-	admin.must(204, "PUT", path, from(otherEnv, "ledger"))
-
-	var v struct {
-		External externalView `json:"external"`
+	selector := func(sel render.LabelSelector) render.NetworkSpec {
+		return render.NetworkSpec{Ingress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerSelector, NamespaceSelector: &sel}}}}}
 	}
-	admin.must(200, "GET", c.envPath()+"/apps", nil).json(t, &v)
-	if len(v.External.Nodes) != 1 || v.External.Nodes[0].Label != "Billing / staging" {
-		t.Fatalf("the other environment's node: %+v", v.External)
-	}
+	// Apps in other environments connect through external endpoints, not network rules.
+	admin.must(400, "PUT", path, from(otherEnv, "ledger"))
+	admin.must(400, "PUT", path, from(otherEnv, render.AllApps))
+	admin.must(400, "PUT", path, from(c.Env.ID.String(), "nope")) // No such app
+	admin.must(400, "PUT", path, from(c.Env.ID.String(), "web"))  // Itself
+	admin.must(204, "PUT", path, from(c.Env.ID.String(), render.AllApps))
+	// Label selectors can't be set, even for namespaces outside aduana.
+	admin.must(400, "PUT", path, selector(render.LabelSelector{}))
+	admin.must(400, "PUT", path, selector(render.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "monitoring"}}))
 }
 
 func TestDestinationExceptions(t *testing.T) {

@@ -521,7 +521,6 @@ export interface ExternalNode {
   kind: "namespace" | "destination" | "cidr" | "selector"
   label: string
   detail?: string
-  environment?: string // Set when the namespace is an aduana environment
 }
 
 // ExternalLink is traffic between an app and an external node. Ours is set when the app's
@@ -559,7 +558,7 @@ export interface Peer {
   cidr?: string
   except?: string[]
   destination?: string
-  environment?: string // For workload: an environment ID, with app naming one of its apps or "*" for all
+  environment?: string // For workload: this environment's ID, with app naming one of its apps or "*" for all. Rules can't name other environments
   ports?: PolicyPort[] // None means every port
 }
 
@@ -578,15 +577,6 @@ export interface NetworkSpec {
   ingress: PolicyRule[]
   egressRestricted: boolean
   egress: PolicyRule[]
-}
-
-// NetworkTarget is an environment that network rules can name, with its apps.
-export interface NetworkTarget {
-  projectId: string
-  projectName: string
-  environmentId: string
-  environmentName: string
-  apps: string[]
 }
 
 // NetworkDestination is a named address, such as nexus.local, kept by an admin.

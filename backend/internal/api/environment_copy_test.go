@@ -91,12 +91,12 @@ func TestCopyingFromAnotherProjectsEnvironmentFails(t *testing.T) {
 	}
 }
 
-func TestRetargetNetworkDropsUnreachablePeers(t *testing.T) {
+func TestRetargetNetworkDropsOtherEnvironments(t *testing.T) {
 	n := render.NetworkSpec{Egress: []render.PolicyRule{
 		{Peers: []render.Peer{{Kind: render.PeerWorkload, Environment: "elsewhere", App: render.AllApps}}},
 		{Peers: []render.Peer{{Kind: render.PeerWorkload, Environment: "old", App: "db"}, {Kind: render.PeerDestination, Destination: "d"}}},
 	}}
-	got := retargetNetwork(n, "old", "new", map[string]bool{"new": true})
+	got := retargetNetwork(n, "old", "new")
 	if len(got.Egress) != 1 || len(got.Egress[0].Peers) != 2 || got.Egress[0].Peers[0].Environment != "new" {
 		t.Fatalf("got %+v", got.Egress)
 	}

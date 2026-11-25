@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aduana/backend/internal/audit"
-	"aduana/backend/internal/authz"
 	"aduana/backend/internal/render"
 	"aduana/backend/internal/store"
 	agentv1 "aduana/proto/agent/v1"
@@ -354,59 +352,32 @@ func destinationCIDRs(ctx context.Context, q *store.Queries, apps []render.App) 
 	return out, nil
 }
 
-// checkNetworkRefs makes sure the apps and destinations a spec's rules name exist. Apps
-// can't list raw IP blocks: addresses outside the cluster come from the destinations an
-// admin keeps.
-func checkNetworkRefs(ctx context.Context, q *store.Queries, env store.Environment, self string, n render.NetworkSpec, canRead func(uuid.UUID) bool) error {
-	if ids := n.Environments(); len(ids) > 0 {
-		envs, err := q.ClusterEnvironments(ctx, env.ClusterID)
-		if err != nil {
-			return err
-		}
-		apps, err := q.ClusterAppNames(ctx, env.ClusterID)
-		if err != nil {
-			return err
-		}
-		found := map[string]store.ClusterEnvironmentsRow{}
-		for _, e := range envs {
-			found[e.ID.String()] = e
-		}
-		have := map[string]bool{}
-		for _, a := range apps {
-			have[a.EnvironmentID.String()+"/"+a.Name] = true
-		}
-		for _, rules := range [][]render.PolicyRule{n.Ingress, n.Egress} {
-			for _, r := range rules {
-				for _, p := range r.Peers {
-					if p.Kind != render.PeerWorkload {
-						continue
-					}
-					target, ok := found[p.Environment]
-					// Environments on other clusters can't be reached by a NetworkPolicy, and
-					// ones in projects you can't see can't be picked.
-					if !ok || (target.ID != env.ID && !canRead(target.ProjectID)) {
-						return badRequest("choose an environment on this cluster from the list")
-					}
-					if p.App != render.AllApps && !have[p.Environment+"/"+p.App] {
-						return badRequest(fmt.Sprintf("there's no app called %s in %s / %s", p.App, target.ProjectName, target.Name))
-					}
-					if p.App == self && target.ID == env.ID {
-						return badRequest("a rule can't name the app itself")
-					}
-				}
-			}
-		}
-	}
+// checkNetworkRefs makes sure the apps and destinations a spec's rules name exist. Rules
+// stay inside the environment: apps in other environments and projects connect through
+// each other's external endpoints. Apps can't list raw IP blocks or label selectors either:
+// addresses outside the environment come from the destinations an admin keeps.
+func checkNetworkRefs(ctx context.Context, q *store.Queries, env store.Environment, self string, n render.NetworkSpec) error {
+	names := n.Apps()
 	for _, rules := range [][]render.PolicyRule{n.Ingress, n.Egress} {
 		for _, r := range rules {
 			for _, p := range r.Peers {
-				if p.Kind == render.PeerCIDR {
+				switch p.Kind {
+				case render.PeerCIDR:
 					return badRequest("IP blocks can't be set on an app. Pick a named destination, or ask an admin to add one")
+				case render.PeerWorkload:
+					if p.Environment != env.ID.String() {
+						return badRequest(otherEnvironment)
+					}
+					if p.App != render.AllApps {
+						names = append(names, p.App)
+					}
+				case render.PeerSelector:
+					return badRequest("label selectors can't be set on an app. Name an app in this environment, or pick a named destination")
 				}
 			}
 		}
 	}
-	if names := n.Apps(); len(names) > 0 {
+	if len(names) > 0 {
 		rows, err := q.EnvironmentApps(ctx, env.ID)
 		if err != nil {
 			return err
@@ -436,6 +407,8 @@ func checkNetworkRefs(ctx context.Context, q *store.Queries, env store.Environme
 	return nil
 }
 
+const otherEnvironment = "rules can only name apps in this environment. Apps in other environments or projects connect through each other's external endpoints"
+
 // --- Links on the canvas ---
 
 type linkView struct {
@@ -451,11 +424,7 @@ type linkView struct {
 
 // environmentLinks works out the canvas links from the apps' network policies.
 func (s *Server) environmentLinks(ctx context.Context, env store.Environment, rows []store.ListAppsRow) ([]linkView, error) {
-	workloads, err := workloadEnvs(ctx, s.q, env.ClusterID)
-	if err != nil {
-		return nil, err
-	}
-	renv := render.Environment{ID: env.ID.String(), Namespace: env.Namespace, Name: env.Name, Workloads: workloads}
+	renv := render.Environment{ID: env.ID.String(), Namespace: env.Namespace, Name: env.Name}
 	ids := map[string]uuid.UUID{}
 	latest := []render.App{}
 	for _, row := range rows {
@@ -608,11 +577,7 @@ type observedPolicyView struct {
 // and IP blocks, from their own rules and from the policies the cluster's agent reported.
 func (s *Server) environmentExternal(ctx context.Context, env store.Environment, rows []store.ListAppsRow) (externalView, error) {
 	out := externalView{Nodes: []render.ExternalNode{}, Links: []externalLinkView{}, Policies: []observedPolicyView{}}
-	workloads, err := workloadEnvs(ctx, s.q, env.ClusterID)
-	if err != nil {
-		return out, err
-	}
-	renv := render.Environment{ID: env.ID.String(), Namespace: env.Namespace, Name: env.Name, Workloads: workloads}
+	renv := render.Environment{ID: env.ID.String(), Namespace: env.Namespace, Name: env.Name}
 	observedRows, err := s.q.ListObservedNetworkPolicies(ctx, env.ClusterID)
 	if err != nil {
 		return out, err
@@ -751,9 +716,6 @@ func (s *Server) recordNetworkPolicies(ctx context.Context, cluster store.Cluste
 	if err != nil {
 		return err
 	}
-	if err := s.recordLabelCatalog(ctx, cluster, report); err != nil {
-		return err
-	}
 	// Canvases on this cluster refresh to show the new paths.
 	envs, err := s.q.ClusterEnvironmentIDs(ctx, cluster.ID)
 	if err != nil {
@@ -765,175 +727,4 @@ func (s *Server) recordNetworkPolicies(ctx context.Context, cluster store.Cluste
 		}
 	}
 	return nil
-}
-
-// --- Label suggestions for selectors ---
-
-type namespaceLabels struct {
-	Name   string            `json:"name"`
-	Labels map[string]string `json:"labels"`
-}
-
-type labelValues struct {
-	Key    string   `json:"key"`
-	Values []string `json:"values"`
-}
-
-func (s *Server) recordLabelCatalog(ctx context.Context, cluster store.Cluster, report *agentv1.NetworkPolicyReport) error {
-	ns := []namespaceLabels{}
-	for _, n := range report.Namespaces {
-		if len(ns) >= 2000 {
-			break
-		}
-		ns = append(ns, namespaceLabels{Name: truncate(n.Name, 253), Labels: n.Labels})
-	}
-	pods := []labelValues{}
-	for _, l := range report.PodLabels {
-		if len(pods) >= 500 {
-			break
-		}
-		vals := l.Values
-		if len(vals) > 200 {
-			vals = vals[:200]
-		}
-		pods = append(pods, labelValues{Key: truncate(l.Key, 317), Values: vals})
-	}
-	rawNS, err := json.Marshal(ns)
-	if err != nil {
-		return err
-	}
-	rawPods, err := json.Marshal(pods)
-	if err != nil {
-		return err
-	}
-	return s.q.UpsertClusterLabelCatalog(ctx, store.UpsertClusterLabelCatalogParams{ClusterID: cluster.ID, Namespaces: rawNS, PodLabels: rawPods})
-}
-
-// labelSuggestions offers the labels in use on the environment's cluster, plus the ones
-// aduana puts on its own apps, so selectors can be picked rather than typed.
-func (s *Server) labelSuggestions(w http.ResponseWriter, r *http.Request) {
-	env, err := s.environmentFrom(r)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	ctx := r.Context()
-	out := struct {
-		Namespaces []namespaceLabels `json:"namespaces"`
-		PodLabels  []labelValues     `json:"podLabels"`
-	}{Namespaces: []namespaceLabels{}, PodLabels: []labelValues{}}
-	row, err := s.q.GetClusterLabelCatalog(ctx, env.ClusterID)
-	if err == nil {
-		_ = json.Unmarshal(row.Namespaces, &out.Namespaces)
-		_ = json.Unmarshal(row.PodLabels, &out.PodLabels)
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		s.internal(w, r, err)
-		return
-	}
-	// The apps in this environment, even before the agent has reported them.
-	apps, err := s.q.EnvironmentApps(ctx, env.ID)
-	if err != nil {
-		s.internal(w, r, err)
-		return
-	}
-	names := []string{}
-	for _, a := range apps {
-		names = append(names, a.Name)
-	}
-	merged := false
-	for i, l := range out.PodLabels {
-		if l.Key == render.LabelApp {
-			out.PodLabels[i].Values = mergeSorted(l.Values, names)
-			merged = true
-		}
-	}
-	if !merged && len(names) > 0 {
-		out.PodLabels = append(out.PodLabels, labelValues{Key: render.LabelApp, Values: mergeSorted(nil, names)})
-	}
-	found := false
-	for _, n := range out.Namespaces {
-		found = found || n.Name == env.Namespace
-	}
-	if !found {
-		out.Namespaces = append(out.Namespaces, namespaceLabels{Name: env.Namespace, Labels: map[string]string{"kubernetes.io/metadata.name": env.Namespace}})
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-func mergeSorted(a, b []string) []string {
-	seen := map[string]bool{}
-	out := []string{}
-	for _, v := range append(append([]string{}, a...), b...) {
-		if !seen[v] {
-			seen[v] = true
-			out = append(out, v)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-// --- Environments and apps that rules can name ---
-
-// workloadEnvs maps every environment on a cluster to its namespace and a name for people.
-func workloadEnvs(ctx context.Context, q *store.Queries, cluster uuid.UUID) (map[string]render.WorkloadEnv, error) {
-	rows, err := q.ClusterEnvironments(ctx, cluster)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]render.WorkloadEnv{}
-	for _, r := range rows {
-		out[r.ID.String()] = render.WorkloadEnv{Namespace: r.Namespace, Label: r.ProjectName + " / " + r.Name}
-	}
-	return out, nil
-}
-
-type networkTarget struct {
-	ProjectID       uuid.UUID `json:"projectId"`
-	ProjectName     string    `json:"projectName"`
-	EnvironmentID   uuid.UUID `json:"environmentId"`
-	EnvironmentName string    `json:"environmentName"`
-	Apps            []string  `json:"apps"`
-}
-
-// networkTargets lists the environments a rule can name: those on the same cluster in
-// projects the caller can see, each with its apps.
-func (s *Server) networkTargets(w http.ResponseWriter, r *http.Request) {
-	env, err := s.environmentFrom(r)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	ctx := r.Context()
-	perms, err := authz.Load(ctx, s.q, sessionFrom(ctx).UserID)
-	if err != nil {
-		s.internal(w, r, err)
-		return
-	}
-	envs, err := s.q.ClusterEnvironments(ctx, env.ClusterID)
-	if err != nil {
-		s.internal(w, r, err)
-		return
-	}
-	apps, err := s.q.ClusterAppNames(ctx, env.ClusterID)
-	if err != nil {
-		s.internal(w, r, err)
-		return
-	}
-	byEnv := map[uuid.UUID][]string{}
-	for _, a := range apps {
-		byEnv[a.EnvironmentID] = append(byEnv[a.EnvironmentID], a.Name)
-	}
-	out := []networkTarget{}
-	for _, e := range envs {
-		if e.ID != env.ID && !perms.CanSee(e.ProjectID) {
-			continue
-		}
-		names := byEnv[e.ID]
-		if names == nil {
-			names = []string{}
-		}
-		out = append(out, networkTarget{ProjectID: e.ProjectID, ProjectName: e.ProjectName, EnvironmentID: e.ID, EnvironmentName: e.Name, Apps: names})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"targets": out})
 }

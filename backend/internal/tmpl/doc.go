@@ -290,8 +290,9 @@ func checkRef(r render.Ref, from Service, services map[string]Service) string {
 	return fmt.Sprintf("references %s.%s, but %s has no variable called %s", r.App, r.Name, r.App, r.Name)
 }
 
-// validatePeers allows network rules that name other services, admin destinations and
-// label selectors; rules naming a particular environment can't travel with a template.
+// validatePeers allows network rules that name other services and admin destinations;
+// rules naming a particular environment can't travel with a template, and label selectors
+// can't be set on apps.
 func (s Service) validatePeers(services map[string]Service) []string {
 	var out []string
 	rules := append(append([]render.PolicyRule{}, s.Spec.Network.Ingress...), s.Spec.Network.Egress...)
@@ -302,9 +303,9 @@ func (s Service) validatePeers(services map[string]Service) []string {
 				if _, ok := services[p.App]; !ok && p.App != render.AllApps {
 					out = append(out, fmt.Sprintf("a network rule names %s, which isn't a service of the template", p.App))
 				}
-			case render.PeerDestination, render.PeerSelector:
+			case render.PeerDestination:
 			default:
-				out = append(out, fmt.Sprintf("network rules can name services, destinations or labels, not a %s", p.Kind))
+				out = append(out, fmt.Sprintf("network rules can name services or destinations, not a %s", p.Kind))
 			}
 		}
 	}

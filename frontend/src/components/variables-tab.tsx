@@ -95,7 +95,7 @@ function EditDialog({ open, onOpenChange, initial, canSecrets, references, onSav
               placeholder={initial?.kind === "sealed" ? "Sealed. Enter a new value to replace it" : "value, or ${{ app.NAME }}"}
               value={value} onValueChange={setValue} />
             <p className="text-muted-foreground text-xs">
-              Type <code>{"${{"}</code> for suggestions. <code>{"${{ app.NAME }}"}</code> reads another app's variable or secret in the cluster, so credentials aren't copied. <code>{"${{ secret(32) }}"}</code> is replaced by a random value when you save, the same for every instance.
+              Type <code>{"${{"}</code> for suggestions. <code>{"${{ app.NAME }}"}</code> reads another app's variable or secret in this environment, so credentials aren't copied. <code>{"${{ secret(32) }}"}</code> is replaced by a random value when you save, the same for every instance.
             </p>
           </div>
           {canSecrets && (

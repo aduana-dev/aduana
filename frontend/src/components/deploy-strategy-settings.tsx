@@ -162,7 +162,7 @@ function RollingFields({ d, set }: { d: DeploySpec; set: (d: DeploySpec) => void
 }
 
 const previewModes: { value: PreviewMode; title: string; description: string }[] = [
-  { value: "none", title: "No public preview", description: "Only other apps in the cluster reach the new revision, at its preview address." },
+  { value: "none", title: "No external preview", description: "Only other apps in the environment reach the new revision, at its preview address." },
   { value: "header", title: "Same URL with a header", description: "Requests to the app's URLs that carry a header go to the new revision." },
   { value: "subdomain", title: "Preview subdomain", description: "Each route gets a preview host, such as shop-preview.example.com." },
 ]
@@ -250,7 +250,7 @@ function PreviewExamples({ mode, preview, routes, base }: {
   })
   const customHosts = (domains.data ?? []).some((x) => x.verified)
   if (!routes.length) {
-    return <p className="text-muted-foreground text-xs">Add a route in Networking to preview the new revision publicly.</p>
+    return <p className="text-muted-foreground text-xs">Add an external endpoint in Networking to preview the new revision from outside.</p>
   }
   const header = preview.headerName || defaultPreviewHeader
   const value = preview.headerValue ?? defaultPreviewValue

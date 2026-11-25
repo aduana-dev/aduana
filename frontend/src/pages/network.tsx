@@ -56,7 +56,15 @@ function DestinationDialog({ existing, trigger }: { existing?: NetworkDestinatio
             <p className="text-muted-foreground text-xs">One per line. A single address becomes a /32.</p>
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="dest-except">Except</Label>
+            <div className="flex items-center justify-between">
+              <Label htmlFor="dest-except">Except</Label>
+              <Button type="button" variant="outline" size="sm" className="h-7 text-xs"
+                title={`Adds ${PRIVATE_RANGES.join(", ")}`}
+                onClick={() => {
+                  const have = form.except.split(/[\s,]+/).filter(Boolean)
+                  setForm({ ...form, except: [...have, ...PRIVATE_RANGES.filter((r) => !have.includes(r))].join("\n") })
+                }}>Private IPs</Button>
+            </div>
             <Textarea id="dest-except" rows={3} className="font-mono text-xs" placeholder={"10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16"}
               value={form.except} onChange={(e) => setForm({ ...form, except: e.target.value })} />
             <p className="text-muted-foreground text-xs">Optional. Addresses inside the ones above that stay blocked, for example private ranges when the destination is 0.0.0.0/0.</p>
@@ -85,6 +93,10 @@ function DestinationDialog({ existing, trigger }: { existing?: NetworkDestinatio
 
 // NetworkPage lists the named destinations, such as nexus.local, that developers can use
 // in network rules.
+// PRIVATE_RANGES are the IPv4 ranges that never route on the internet: RFC 1918, carrier-grade
+// NAT, and link-local (where cloud metadata services live).
+const PRIVATE_RANGES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"]
+
 export function NetworkPage() {
   const queryClient = useQueryClient()
   const destinations = useQuery({

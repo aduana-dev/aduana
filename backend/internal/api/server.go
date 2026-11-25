@@ -238,8 +238,6 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.createApp},
 		{Method: "PUT", Path: appPath, Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateApp},
 		{Method: "POST", Path: appPath + "/duplicate", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.duplicateApp},
-		{Method: "GET", Path: envPath + "/network-targets", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.networkTargets},
-		{Method: "GET", Path: envPath + "/label-suggestions", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.labelSuggestions},
 		{Method: "PUT", Path: appPath + "/network", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateAppNetwork},
 		{Method: "DELETE", Path: appPath, Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.deleteApp},
 		{Method: "GET", Path: envPath + "/deleted-apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeletedApps},

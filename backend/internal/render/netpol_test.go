@@ -142,42 +142,65 @@ func TestPortsArePerPeer(t *testing.T) {
 	}
 }
 
-func TestWorkloadPeersBecomeSelectors(t *testing.T) {
+func TestWorkloadPeersStayInTheEnvironment(t *testing.T) {
 	const other = "22222222-2222-2222-2222-222222222222"
-	const gone = "33333333-3333-3333-3333-333333333333"
 	e := env
 	e.ID = "11111111-1111-1111-1111-111111111111"
-	e.Workloads = map[string]WorkloadEnv{other: {Namespace: "billing-prod", Label: "Billing / prod"}}
 	web := named("web", NetworkSpec{Egress: []PolicyRule{{Peers: []Peer{{Kind: PeerApp, App: "api"}}}}})
 	api := named("api", NetworkSpec{Ingress: []PolicyRule{
 		{Peers: []Peer{{Kind: PeerWorkload, Environment: e.ID, App: "web"}}},    // Same environment, one app
-		{Peers: []Peer{{Kind: PeerWorkload, Environment: other, App: AllApps}}}, // Another environment, every app
-		{Peers: []Peer{{Kind: PeerWorkload, Environment: gone, App: "x"}}},      // Deleted: must not open anything
+		{Peers: []Peer{{Kind: PeerWorkload, Environment: other, App: AllApps}}}, // Another environment, from an older rule
 	}})
 	p, err := EnvironmentBundle(e, []App{web, api}, "c1", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rules := decodeAll(t, p.Manifests)["NetworkPolicy/api-ingress"]["spec"].(map[string]any)["ingress"].([]any)
-	if len(rules) != 2 {
-		t.Fatalf("a rule for a deleted environment was rendered (it would allow everyone): %v", rules)
+	if len(rules) != 1 {
+		t.Fatalf("a rule naming another environment was rendered (it would allow everyone): %v", rules)
 	}
 	raw, _ := json.Marshal(rules)
-	for _, want := range []string{`"podSelector":{"matchLabels":{"` + labelApp + `":"web"}}`, `"kubernetes.io/metadata.name":"billing-prod"`} {
-		if !strings.Contains(string(raw), want) {
-			t.Errorf("missing %s in %s", want, raw)
-		}
+	if want := `"podSelector":{"matchLabels":{"` + labelApp + `":"web"}}`; !strings.Contains(string(raw), want) {
+		t.Errorf("missing %s in %s", want, raw)
 	}
-	if strings.Contains(string(raw), `"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"shop-staging"`) {
-		t.Error("the same environment got a namespace selector")
+	if strings.Contains(string(raw), "namespaceSelector") {
+		t.Errorf("a workload rule reached outside the namespace: %s", raw)
 	}
 	links := Links(e, []App{web, api})
 	if len(links) != 1 || links[0].From != "web" || links[0].State != "open" {
 		t.Fatalf("links: %+v", links)
 	}
-	nodes, ext := ExternalLinks(e, []App{web, api}, nil, nil)
-	if len(nodes) != 1 || nodes[0].Label != "Billing / prod" || nodes[0].Detail != "billing-prod" || len(ext) != 1 || ext[0].State != "open" {
+	if nodes, ext := ExternalLinks(e, []App{web, api}, nil, nil); len(nodes) != 0 || len(ext) != 0 {
 		t.Fatalf("external: %+v %+v", nodes, ext)
+	}
+}
+
+func TestNamespaceSelectorsSkipOtherEnvironments(t *testing.T) {
+	all := Peer{Kind: PeerSelector, NamespaceSelector: &LabelSelector{}, PodSelector: &LabelSelector{MatchLabels: map[string]string{"tier": "web"}}}
+	ops := Peer{Kind: PeerSelector, NamespaceSelector: &LabelSelector{MatchLabels: map[string]string{"team": "ops"}}}
+	api := named("api", NetworkSpec{Ingress: []PolicyRule{{Peers: []Peer{all}}, {Peers: []Peer{ops}}}})
+	p, err := EnvironmentBundle(env, []App{api}, "c1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := decodeAll(t, p.Manifests)["NetworkPolicy/api-ingress"]["spec"].(map[string]any)["ingress"].([]any)
+	raw, _ := json.Marshal(rules)
+	// Every namespace but aduana's, plus this one, which every namespace includes.
+	notAduana := `"namespaceSelector":{"matchExpressions":[{"key":"` + labelProject + `","operator":"DoesNotExist"}]}`
+	if !strings.Contains(string(raw), notAduana+`,"podSelector":{"matchLabels":{"tier":"web"}}`) ||
+		!strings.Contains(string(raw), `{"podSelector":{"matchLabels":{"tier":"web"}}}`) {
+		t.Errorf("all namespaces: %s", raw)
+	}
+	// A selector that can't match this namespace gets no peer for it.
+	if !strings.Contains(string(raw), `"namespaceSelector":{"matchExpressions":[{"key":"`+labelProject+`","operator":"DoesNotExist"}],"matchLabels":{"team":"ops"}}`) ||
+		strings.Count(string(raw), `{"podSelector":`) != 1 {
+		t.Errorf("team=ops: %s", raw)
+	}
+	// Another environment's policy naming this one is left off the canvas.
+	other := ObservedPolicy{Namespace: "billing-prod", Name: "x", NamespaceLabels: map[string]string{labelProject: "billing"},
+		Spec: observedSpec{Egress: []observedRule{{To: []observedPeer{{NamespaceSelector: &LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": env.Namespace}}}}}}}}
+	if nodes, _ := ExternalLinks(env, []App{named("web", NetworkSpec{})}, []ObservedPolicy{other}, nil); len(nodes) != 0 {
+		t.Fatalf("another environment showed: %+v", nodes)
 	}
 }
 
@@ -206,16 +229,14 @@ func TestExceptsWithin(t *testing.T) {
 }
 
 func TestLinksCarryAddresses(t *testing.T) {
-	const other = "22222222-2222-2222-2222-222222222222"
 	e := env
-	e.Workloads = map[string]WorkloadEnv{other: {Namespace: "billing-prod", Label: "Billing / prod"}}
 	web := named("web", NetworkSpec{Egress: []PolicyRule{{Peers: []Peer{
 		{Kind: PeerApp, App: "api"},
-		{Kind: PeerWorkload, Environment: other, App: "ledger", Ports: []PolicyPort{{Protocol: "TCP", Port: 9000}}},
+		{Kind: PeerDestination, Destination: "d1", Ports: []PolicyPort{{Protocol: "TCP", Port: 9000}}},
 	}}}})
 	api := named("api", NetworkSpec{Ingress: []PolicyRule{
 		{Peers: []Peer{{Kind: PeerApp, App: "web", Ports: []PolicyPort{{Protocol: "TCP", Port: 8080}}}}},
-		{Peers: []Peer{{Kind: PeerWorkload, Environment: other, App: AllApps}}},
+		{Peers: []Peer{{Kind: PeerSelector, NamespaceSelector: &LabelSelector{MatchLabels: map[string]string{"team": "ops"}}}}},
 	}})
 	api.Spec.Port = 8080
 	api.Spec.Ports = []AppPort{{Name: "grpc", Port: 9090, Protocol: "TCP"}}
@@ -224,7 +245,7 @@ func TestLinksCarryAddresses(t *testing.T) {
 	if len(links) != 1 || strings.Join(links[0].Addresses, ",") != "api:8080" {
 		t.Fatalf("links: %+v", links)
 	}
-	_, ext := ExternalLinks(e, []App{web, api}, nil, nil)
+	_, ext := ExternalLinks(e, []App{web, api}, nil, map[string]string{"d1": "ledger.example.com"})
 	got := map[string]string{}
 	for _, l := range ext {
 		got[l.App+"|"+l.Direction] = strings.Join(l.Addresses, ",")
@@ -232,7 +253,35 @@ func TestLinksCarryAddresses(t *testing.T) {
 	if got["api|in"] != "api.shop-staging.svc.cluster.local:8080,api.shop-staging.svc.cluster.local:9090" {
 		t.Errorf("inbound: %q", got["api|in"])
 	}
-	if got["web|out"] != "ledger.billing-prod.svc.cluster.local:9000" {
+	if got["web|out"] != "ledger.example.com:9000" {
 		t.Errorf("outbound: %q", got["web|out"])
+	}
+}
+
+func TestRepeatedPeersMerge(t *testing.T) {
+	d := func(ports ...int32) Peer {
+		p := Peer{Kind: PeerDestination, Destination: "d1"}
+		for _, n := range ports {
+			p.Ports = append(p.Ports, PolicyPort{Protocol: "TCP", Port: n})
+		}
+		return p
+	}
+	n := NetworkSpec{Egress: []PolicyRule{
+		{Peers: []Peer{d(443)}},
+		{Peers: []Peer{d(443), {Kind: PeerDestination, Destination: "d2"}}}, // The same again, plus another
+		{Peers: []Peer{d(5432)}},
+	}}
+	n.normalize()
+	if len(n.Egress) != 2 || len(n.Egress[0].Peers) != 1 || len(n.Egress[1].Peers) != 1 || n.Egress[1].Peers[0].Destination != "d2" {
+		t.Fatalf("rules: %+v", n.Egress)
+	}
+	if got := n.Egress[0].Peers[0].Ports; len(got) != 2 || got[0].Port != 443 || got[1].Port != 5432 {
+		t.Fatalf("ports: %+v", got)
+	}
+	// A repeat on every port makes the first allow every port.
+	n.Egress = append(n.Egress, PolicyRule{Peers: []Peer{d()}})
+	n.normalize()
+	if len(n.Egress) != 2 || len(n.Egress[0].Peers[0].Ports) != 0 {
+		t.Fatalf("all ports: %+v", n.Egress)
 	}
 }

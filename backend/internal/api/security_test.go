@@ -17,8 +17,9 @@ func TestNetworkHasItsOwnPermission(t *testing.T) {
 	admin.must(202, "POST", c.envPath()+"/deploy", map[string]string{"message": "first"})
 	dev, _ := e.addUser("dev@test.local", "Developer")
 
-	dev.must(204, "PUT", path+"/network", render.NetworkSpec{EgressRestricted: true, Egress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerSelector, PodSelector: &render.LabelSelector{MatchLabels: map[string]string{"tier": "db"}}, Ports: []render.PolicyPort{{Protocol: "TCP", Port: 5432}}}}}}})
-	// IP blocks are only for admins, through named destinations.
+	dev.must(204, "PUT", path+"/network", render.NetworkSpec{EgressRestricted: true, Egress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerWorkload, Environment: c.Env.ID.String(), App: render.AllApps, Ports: []render.PolicyPort{{Protocol: "TCP", Port: 5432}}}}}}})
+	// IP blocks are only for admins, through named destinations, and label selectors are gone.
+	dev.must(400, "PUT", path+"/network", render.NetworkSpec{EgressRestricted: true, Egress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerSelector, PodSelector: &render.LabelSelector{MatchLabels: map[string]string{"tier": "db"}}}}}}})
 	dev.must(400, "PUT", path+"/network", render.NetworkSpec{EgressRestricted: true, Egress: []render.PolicyRule{{Peers: []render.Peer{{Kind: render.PeerCIDR, CIDR: "10.0.0.0/8"}}}}})
 	// The whole-spec update keeps the network settings.
 	dev.must(204, "PUT", path, updateAppRequest{Spec: render.AppSpec{Image: "nginx:1"}})
@@ -29,7 +30,7 @@ func TestNetworkHasItsOwnPermission(t *testing.T) {
 	for _, it := range list.Apps[0].Items {
 		keys[it.Key] = it
 	}
-	if !strings.HasPrefix(keys["setting:network"].To, "egress restricted, out: selector") || !strings.HasSuffix(keys["setting:network"].To, "on 5432/TCP") {
+	if !strings.HasPrefix(keys["setting:network"].To, "egress restricted, out: environment") || !strings.HasSuffix(keys["setting:network"].To, "on 5432/TCP") {
 		t.Fatalf("network: %+v", keys["setting:network"])
 	}
 	dev.must(204, "POST", path+"/discard", discardRequest{Keys: []string{"setting:network"}})

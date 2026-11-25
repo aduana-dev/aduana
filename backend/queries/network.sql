@@ -45,24 +45,5 @@ SELECT id FROM environments WHERE cluster_id = $1;
 -- name: NetworkDestinationNames :many
 SELECT id, name FROM network_destinations;
 
--- name: UpsertClusterLabelCatalog :exec
-INSERT INTO cluster_label_catalog (cluster_id, namespaces, pod_labels) VALUES ($1, $2, $3)
-ON CONFLICT (cluster_id) DO UPDATE SET namespaces = EXCLUDED.namespaces, pod_labels = EXCLUDED.pod_labels, updated_at = now();
-
--- name: GetClusterLabelCatalog :one
-SELECT namespaces, pod_labels FROM cluster_label_catalog WHERE cluster_id = $1;
-
--- name: ClusterEnvironments :many
-SELECT e.id, e.name, e.namespace, p.id AS project_id, p.name AS project_name
-FROM environments e JOIN projects p ON p.id = e.project_id
-WHERE e.cluster_id = $1
-ORDER BY p.name, e.name;
-
--- name: ClusterAppNames :many
-SELECT a.environment_id, a.name
-FROM apps a JOIN environments e ON e.id = a.environment_id
-WHERE e.cluster_id = $1
-ORDER BY a.name;
-
 -- name: SetEnvironmentDefaultEgress :exec
 UPDATE environments SET default_egress_applied = @applied::uuid[] WHERE id = @id;

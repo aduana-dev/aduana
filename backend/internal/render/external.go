@@ -47,8 +47,6 @@ type ExternalNode struct {
 	Kind   string `json:"kind"` // namespace, destination, cidr, selector
 	Label  string `json:"label"`
 	Detail string `json:"detail,omitempty"`
-	// Environment is set when the namespace belongs to an aduana environment.
-	Environment string `json:"environment,omitempty"`
 }
 
 // ExternalLink is traffic between an app and an external node.
@@ -72,13 +70,14 @@ type ExternalLink struct {
 }
 
 // ExternalLinks works out an environment's traffic with the world outside it, from its
-// apps' rules and from policies other namespaces declare.
+// apps' rules and from policies other namespaces declare. Other aduana environments are
+// left out: apps there connect through external endpoints, never through network rules.
 func ExternalLinks(e Environment, apps []App, observed []ObservedPolicy, destNames map[string]string) ([]ExternalNode, []ExternalLink) {
 	ownNS := envLabels(e)
 	ownNS["kubernetes.io/metadata.name"] = e.Namespace
 	known := map[string]map[string]string{} // Other namespaces and their labels
 	for _, p := range observed {
-		if p.Namespace != e.Namespace {
+		if p.Namespace != e.Namespace && !IsAduanaNamespace(p.NamespaceLabels) {
 			labels := map[string]string{"kubernetes.io/metadata.name": p.Namespace}
 			for k, v := range p.NamespaceLabels {
 				labels[k] = v
@@ -98,31 +97,15 @@ func ExternalLinks(e Environment, apps []App, observed []ObservedPolicy, destNam
 		links[k] = l
 		return l
 	}
-	labelOf, envOf := map[string]string{}, map[string]string{} // Namespaces of aduana environments
-	for id, w := range e.Workloads {
-		labelOf[w.Namespace], envOf[w.Namespace] = w.Label, id
-	}
 	namespaceNode := func(ns string) string {
 		id := "ns:" + ns
-		n := ExternalNode{ID: id, Kind: "namespace", Label: ns}
-		if l := labelOf[ns]; l != "" {
-			n.Label, n.Detail, n.Environment = l, ns, envOf[ns]
-		}
-		nodes[id] = n
+		nodes[id] = ExternalNode{ID: id, Kind: "namespace", Label: ns}
 		return id
 	}
 
 	// Peers in the apps' own rules that point outside the environment.
 	peerNodes := func(p Peer) []string {
 		switch p.Kind {
-		case PeerWorkload:
-			if p.Environment == e.ID {
-				return nil // App-to-app links cover this environment
-			}
-			if w, ok := e.Workloads[p.Environment]; ok {
-				return []string{namespaceNode(w.Namespace)}
-			}
-			return nil
 		case PeerDestination:
 			id := "dest:" + p.Destination
 			name := destNames[p.Destination]
@@ -202,7 +185,7 @@ func ExternalLinks(e Environment, apps []App, observed []ObservedPolicy, destNam
 
 	// Policies in other namespaces that name this one.
 	for _, pol := range observed {
-		if pol.Namespace == e.Namespace {
+		if pol.Namespace == e.Namespace || IsAduanaNamespace(pol.NamespaceLabels) {
 			continue
 		}
 		mention := func(peers []observedPeer, dir string) {
@@ -239,9 +222,6 @@ func ExternalLinks(e Environment, apps []App, observed []ObservedPolicy, destNam
 		for _, r := range rules {
 			for _, p := range r.Peers {
 				if p.Kind == PeerSelector && p.NamespaceSelector != nil && p.NamespaceSelector.matches(labels) {
-					return true
-				}
-				if w, ok := e.Workloads[p.Environment]; ok && p.Kind == PeerWorkload && w.Namespace == labels["kubernetes.io/metadata.name"] {
 					return true
 				}
 			}
@@ -342,11 +322,7 @@ func selectorText(s *LabelSelector) string {
 func outAddresses(node string, p Peer, n ExternalNode) []string {
 	switch {
 	case strings.HasPrefix(node, "ns:"):
-		app := "*"
-		if p.Kind == PeerWorkload && p.App != AllApps && p.App != "" {
-			app = p.App
-		}
-		return serviceAddresses(app+"."+strings.TrimPrefix(node, "ns:")+"."+ServiceDomain, nil, p.Ports, false)
+		return serviceAddresses("*."+strings.TrimPrefix(node, "ns:")+"."+ServiceDomain, nil, p.Ports, false)
 	case n.Kind == "destination" && len(p.Ports) > 0:
 		return serviceAddresses(n.Label, nil, p.Ports, false)
 	}

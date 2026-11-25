@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 
 	"aduana/backend/internal/audit"
-	"aduana/backend/internal/authz"
 	"aduana/backend/internal/render"
 	"aduana/backend/internal/store"
 )
@@ -34,12 +33,7 @@ func (s *Server) updateAppNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 	ev := audit.Event{Action: "app.network_update", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID}
 	err := s.audit.Mutate(r.Context(), ev, s.replaceSpecPart(r.Context(), env, app, req, func(spec *render.AppSpec) { spec.Network = req }, func(q *store.Queries) error {
-		perms, err := authz.Load(r.Context(), q, sessionFrom(r.Context()).UserID)
-		if err != nil {
-			return err
-		}
-		canRead := func(project uuid.UUID) bool { return perms.CanSee(project) }
-		return checkNetworkRefs(r.Context(), q, env, app.Name, req, canRead)
+		return checkNetworkRefs(r.Context(), q, env, app.Name, req)
 	}))
 	s.finishSpecPart(w, r, err)
 }

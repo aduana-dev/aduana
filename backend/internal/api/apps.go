@@ -352,10 +352,6 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 	if err != nil {
 		return store.Bundle{}, err
 	}
-	workloads, err := workloadEnvs(ctx, q, env.ClusterID)
-	if err != nil {
-		return store.Bundle{}, err
-	}
 	restorable, err := q.RestorableAppIDs(ctx, store.RestorableAppIDsParams{EnvironmentID: env.ID, RetentionDays: deletedRetentionDays})
 	if err != nil {
 		return store.Bundle{}, err
@@ -366,7 +362,7 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 	}
 	payload, err := render.EnvironmentBundle(render.Environment{
 		ID: env.ID.String(), Project: project.Slug, ProjectID: project.ID.String(), ProjectName: project.Name, Name: env.Name, Namespace: env.Namespace, GatewayFrom: cluster.GatewayNamespace,
-		RegistryKey: "registry:" + env.ClusterID.String(), PullSecrets: pulls, Destinations: destinations, Workloads: workloads,
+		RegistryKey: "registry:" + env.ClusterID.String(), PullSecrets: pulls, Destinations: destinations,
 		RestorableApps: keep,
 	}, apps, env.ClusterID.String(), revision)
 	var refErr *render.RefError

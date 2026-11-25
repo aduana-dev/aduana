@@ -53,7 +53,7 @@ const (
 	PeerSelector    = "selector"    // Pods and namespaces by labels
 	PeerCIDR        = "cidr"        // An IP block, with exceptions. Only read from older revisions; apps can't add one
 	PeerDestination = "destination" // A named destination kept by an admin
-	PeerWorkload    = "workload"    // An aduana environment, or one app in it, by ID and name
+	PeerWorkload    = "workload"    // An app in this environment, or every app in it, by environment ID and name
 )
 
 // AllApps, as a workload peer's App, means every app in the environment.
@@ -72,9 +72,10 @@ type Peer struct {
 	Except []string `json:"except,omitempty"`
 	// Destination is the ID of an admin-kept destination, for PeerDestination.
 	Destination string `json:"destination,omitempty"`
-	// Environment is an environment's ID, for PeerWorkload, with App naming one of its
-	// apps, or AllApps for every app in it. The backend turns these
-	// into namespace and pod selectors, so people never write labels by hand.
+	// Environment is the app's own environment ID, for PeerWorkload, with App naming one of
+	// its apps, or AllApps for every app in it. The backend turns these into pod selectors,
+	// so people never write labels by hand. Rules can't name other environments: apps there
+	// connect through each other's external endpoints, and older rules that do are skipped.
 	Environment string `json:"environment,omitempty"`
 	// Ports this peer may use. None means every port.
 	Ports []PolicyPort `json:"ports"`
@@ -163,6 +164,68 @@ func normalizeRules(rules []PolicyRule) []PolicyRule {
 			}
 		}
 		out = append(out, r)
+	}
+	return mergePeers(out)
+}
+
+// mergePeers keeps one peer per target across a direction's rules, so allowing the same app
+// or destination again never piles up rules. A repeat adds its ports to the first; one that
+// allows every port makes the first allow every port. Rules left without peers go, while
+// a rule that came in empty stays for validation to refuse.
+func mergePeers(rules []PolicyRule) []PolicyRule {
+	first := map[string][2]int{} // Target to rule and peer index
+	out := make([]PolicyRule, 0, len(rules))
+	for _, r := range rules {
+		if len(r.Peers) == 0 {
+			out = append(out, r)
+			continue
+		}
+		kept := make([]Peer, 0, len(r.Peers))
+		for _, p := range r.Peers {
+			p.Ports = uniquePorts(p.Ports)
+			key := p.target()
+			at, seen := first[key]
+			if !seen {
+				first[key] = [2]int{len(out), len(kept)}
+				kept = append(kept, p)
+				continue
+			}
+			var prev *Peer
+			if at[0] < len(out) {
+				prev = &out[at[0]].Peers[at[1]] // An earlier rule
+			} else {
+				prev = &kept[at[1]] // This one
+			}
+			switch {
+			case len(prev.Ports) == 0:
+			case len(p.Ports) == 0:
+				prev.Ports = []PolicyPort{}
+			default:
+				prev.Ports = uniquePorts(append(prev.Ports, p.Ports...))
+			}
+		}
+		if len(kept) > 0 {
+			out = append(out, PolicyRule{Peers: kept})
+		}
+	}
+	return out
+}
+
+// target names what a peer allows, ports aside.
+func (p Peer) target() string {
+	raw, _ := json.Marshal(Peer{Kind: p.Kind, App: p.App, PodSelector: p.PodSelector, NamespaceSelector: p.NamespaceSelector,
+		CIDR: p.CIDR, Except: p.Except, Destination: p.Destination, Environment: p.Environment})
+	return string(raw)
+}
+
+func uniquePorts(ports []PolicyPort) []PolicyPort {
+	out := make([]PolicyPort, 0, len(ports))
+	seen := map[PolicyPort]bool{}
+	for _, p := range ports {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
 	}
 	return out
 }
@@ -356,26 +419,6 @@ func (n NetworkSpec) WithDefaultEgress(ids []string) NetworkSpec {
 	return n
 }
 
-// Environments returns the IDs of the environments the spec's workload rules name.
-func (n NetworkSpec) Environments() []string {
-	seen := map[string]bool{}
-	for _, rules := range [][]PolicyRule{n.Ingress, n.Egress} {
-		for _, r := range rules {
-			for _, p := range r.Peers {
-				if p.Kind == PeerWorkload {
-					seen[p.Environment] = true
-				}
-			}
-		}
-	}
-	out := make([]string, 0, len(seen))
-	for id := range seen {
-		out = append(out, id)
-	}
-	sort.Strings(out)
-	return out
-}
-
 // Apps returns the app names the spec's rules name.
 func (n NetworkSpec) Apps() []string {
 	seen := map[string]bool{}
@@ -398,6 +441,20 @@ func (n NetworkSpec) Apps() []string {
 
 // --- Rendering ---
 
+// outsideAduana is the selector narrowed to namespaces that aren't aduana environments,
+// so a label selector can't open a way into another project or environment.
+func (s *LabelSelector) outsideAduana() *LabelSelector {
+	out := &LabelSelector{MatchLabels: s.MatchLabels}
+	out.MatchExpressions = append(append([]LabelExpression{}, s.MatchExpressions...), LabelExpression{Key: labelProject, Operator: "DoesNotExist"})
+	return out
+}
+
+// IsAduanaNamespace tells whether a namespace's labels mark it as an aduana environment's.
+func IsAduanaNamespace(labels map[string]string) bool {
+	_, ok := labels[labelProject]
+	return ok
+}
+
 func (s *LabelSelector) render() obj {
 	out := obj{}
 	if len(s.MatchLabels) > 0 {
@@ -418,6 +475,8 @@ func (s *LabelSelector) render() obj {
 }
 
 func (e Environment) renderPeers(peers []Peer) ([]obj, error) {
+	ownNS := envLabels(e)
+	ownNS["kubernetes.io/metadata.name"] = e.Namespace
 	out := []obj{}
 	for _, p := range peers {
 		switch p.Kind {
@@ -429,7 +488,16 @@ func (e Environment) renderPeers(peers []Peer) ([]obj, error) {
 				x["podSelector"] = p.PodSelector.render()
 			}
 			if p.NamespaceSelector != nil {
-				x["namespaceSelector"] = p.NamespaceSelector.render()
+				x["namespaceSelector"] = p.NamespaceSelector.outsideAduana().render()
+				// The selector never reaches other aduana environments, but it may still
+				// pick this one, which the namespace selector above now leaves out.
+				if p.NamespaceSelector.matches(ownNS) {
+					own := obj{"podSelector": obj{}}
+					if p.PodSelector != nil {
+						own["podSelector"] = p.PodSelector.render()
+					}
+					out = append(out, own)
+				}
 			}
 			out = append(out, x)
 		case PeerCIDR:
@@ -443,15 +511,11 @@ func (e Environment) renderPeers(peers []Peer) ([]obj, error) {
 			if p.App != AllApps {
 				pods = obj{"matchLabels": obj{labelApp: p.App}}
 			}
+			// Another environment, named by an older rule, lets nothing through: apps
+			// there connect through external endpoints.
 			if p.Environment == e.ID {
 				out = append(out, obj{"podSelector": pods})
-				continue
 			}
-			w, ok := e.Workloads[p.Environment]
-			if !ok {
-				continue // The environment is gone, so nothing may pass
-			}
-			out = append(out, obj{"namespaceSelector": obj{"matchLabels": obj{"kubernetes.io/metadata.name": w.Namespace}}, "podSelector": pods})
 		case PeerDestination:
 			d, ok := e.Destinations[p.Destination]
 			if !ok {

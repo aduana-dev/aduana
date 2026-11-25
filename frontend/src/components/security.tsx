@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "@yusufceng1z/ding-react"
-import { ChevronDown, ExternalLink, KeyRound, LoaderCircle, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion, ShieldX } from "lucide-react"
+import { ChevronDown, ChevronRight, ExternalLink, KeyRound, LoaderCircle, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion, ShieldX } from "lucide-react"
 import { useMemo, useState, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -268,8 +268,10 @@ export function SecurityTab({ base, fromRepo, canScan }: { base: string; fromRep
   )
 }
 
-// ImageSection sums up one image's scan and lists its findings, with filters.
+// ImageSection sums up one image's scan on a single row, which expands to list its
+// findings, with filters.
 function ImageSection({ scan, findings, label, title, action }: { scan: ScanSummary; findings: Finding[]; label: ReactNode; title?: string; action?: ReactNode }) {
+  const [open, setOpen] = useState(false)
   const [shown, setShown] = useState<Set<Severity>>(new Set(severities))
   const [fixableOnly, setFixableOnly] = useState(false)
   const visible = useMemo(() => findings.filter((f) => f.kind === "secret" || (shown.has(f.severity) && (!fixableOnly || f.fixed))), [findings, shown, fixableOnly])
@@ -280,17 +282,21 @@ function ImageSection({ scan, findings, label, title, action }: { scan: ScanSumm
     return next
   })
   return (
-    <section className="grid min-w-0 grid-cols-1 gap-4">
-      {title && <p className="text-muted-foreground text-xs">{title}</p>}
-      <div className="bg-card flex items-start gap-4 rounded-lg border px-4 py-3">
-        <div className="grid min-w-0 flex-1 gap-2">
-          <ScanLine scan={scan} />
-          <p className="text-muted-foreground truncate font-mono text-[11px]" title={scan.digest}>{label}</p>
-        </div>
+    <section className="bg-card grid min-w-0 grid-cols-1 rounded-lg border">
+      <div className="flex items-center gap-3 px-4 py-3">
+        <button type="button" className="flex min-w-0 flex-1 items-start gap-3 text-left disabled:cursor-default" disabled={!findings.length}
+          aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          <ChevronRight className={cn("text-muted-foreground mt-0.5 size-4 shrink-0 transition-transform", open && "rotate-90", !findings.length && "invisible")} />
+          <span className="grid min-w-0 flex-1 gap-2">
+            <span className="flex items-center gap-2 text-sm font-medium">Vulnerabilities{title && <span className="text-muted-foreground text-xs font-normal">{title}</span>}</span>
+            <ScanLine scan={scan} />
+            <span className="text-muted-foreground truncate font-mono text-[11px]" title={scan.digest}>{label}</span>
+          </span>
+        </button>
         {action}
       </div>
-      {!!findings.length && (
-        <>
+      {open && !!findings.length && (
+        <div className="grid min-w-0 grid-cols-1 gap-4 border-t px-4 py-4">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             {severities.filter((s) => scan.counts[s] > 0).map((s) => (
               <button key={s} type="button" onClick={() => toggle(s)} aria-pressed={shown.has(s)}
@@ -307,7 +313,7 @@ function ImageSection({ scan, findings, label, title, action }: { scan: ScanSumm
               ? <p className="text-muted-foreground px-4 py-6 text-center text-xs">No vulnerabilities match these filters.</p>
               : <FindingList findings={visible} />}
           </div>
-        </>
+        </div>
       )}
     </section>
   )

@@ -77,7 +77,7 @@ func (s *Server) duplicateApp(w http.ResponseWriter, r *http.Request) {
 
 // copyApp creates an app called name in to from src's latest settings in from, following
 // the rules duplicateApp describes. When the environments differ, network rules that name
-// from move to to, and rules naming environments the new cluster can't reach are dropped.
+// from move to to, and rules naming any other environment are dropped.
 func (s *Server) copyApp(ctx context.Context, q *store.Queries, eff *authz.Effective, from, to store.Environment, src store.App, name string, by uuid.UUID) (store.App, error) {
 	spec, err := latestSpec(ctx, q, src.ID, src.LatestRevision)
 	if err != nil {
@@ -86,15 +86,7 @@ func (s *Server) copyApp(ctx context.Context, q *store.Queries, eff *authz.Effec
 	spec.Routes = nil
 	spec.Security = render.SecuritySpec{} // Filled in at deploy
 	if from.ID != to.ID {
-		envs, err := q.ClusterEnvironments(ctx, to.ClusterID)
-		if err != nil {
-			return store.App{}, err
-		}
-		reachable := map[string]bool{to.ID.String(): true}
-		for _, e := range envs {
-			reachable[e.ID.String()] = true
-		}
-		spec.Network = retargetNetwork(spec.Network, from.ID.String(), to.ID.String(), reachable)
+		spec.Network = retargetNetwork(spec.Network, from.ID.String(), to.ID.String())
 	}
 	link, err := q.GetRepoLink(ctx, src.ID)
 	fromRepo := err == nil
@@ -137,9 +129,9 @@ func (s *Server) copyApp(ctx context.Context, q *store.Queries, eff *authz.Effec
 }
 
 // retargetNetwork points workload peers that name environment from at to instead, and drops
-// peers naming environments that aren't reachable. A rule that loses all its peers is dropped
-// too, since a rule without peers would allow everything.
-func retargetNetwork(n render.NetworkSpec, from, to string, reachable map[string]bool) render.NetworkSpec {
+// peers naming any other environment, which rules can't reach. A rule that loses all its
+// peers is dropped too, since a rule without peers would allow everything.
+func retargetNetwork(n render.NetworkSpec, from, to string) render.NetworkSpec {
 	fix := func(rules []render.PolicyRule) []render.PolicyRule {
 		out := make([]render.PolicyRule, 0, len(rules))
 		for _, r := range rules {
@@ -149,7 +141,7 @@ func retargetNetwork(n render.NetworkSpec, from, to string, reachable map[string
 					if p.Environment == from {
 						p.Environment = to
 					}
-					if !reachable[p.Environment] {
+					if p.Environment != to {
 						continue
 					}
 				}

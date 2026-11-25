@@ -4,7 +4,7 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, HardDrive, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert } from "lucide-react"
+import { Hammer, LoaderCircle, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, HardDrive, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -20,6 +20,7 @@ import { TemplateUpgradeDialog, importanceStyle } from "@/components/template-up
 import { DeleteAppDialog, restoreApp } from "@/components/delete-app-dialog"
 import { SecurityFlag } from "@/components/security"
 import { InstanceDot } from "@/components/instance-dot"
+import { AddDestinationDialog } from "@/components/destination-dialog"
 import { LinkAppsDialog } from "@/components/link-apps-dialog"
 import { VolumeDialog } from "@/components/volume-dialog"
 import { dotOrder, dotState, slotDot, slotName, type DotState } from "@/lib/instances"
@@ -39,7 +40,7 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type NetworkSpec, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
+import { api, type App, type AutoDeployStatus, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { ProjectAccessDialog } from "@/components/project-access"
 import { ProjectWebhooksDialog } from "@/components/project-webhooks"
@@ -47,7 +48,8 @@ import { autoLayout, borderPoint, intersects, placeNear, rectOf, spreadAlong, ty
 import { cn } from "@/lib/utils"
 
 type AppNodeData = { app: App; changeCount?: number }
-type ExternalNodeData = { node: ExternalNodeInfo; blocked: ExternalLink[] }
+// uses are the apps that call a destination, each with the ports its rules allow (none: all).
+type ExternalNodeData = { node: ExternalNodeInfo; blocked: ExternalLink[]; uses?: { app: string; ports: string }[] }
 type ObservedPolicy = { namespace: string; name: string; spec: unknown }
 type External = { nodes: ExternalNodeInfo[]; links: ExternalLink[]; policies?: ObservedPolicy[] }
 
@@ -74,14 +76,12 @@ function toYaml(v: unknown, indent = ""): string {
 
 // ForeignPolicyDialog shows what another namespace configured about this environment.
 // Its owners manage it; here it can only be read, and the apps' own side can be changed.
-function ForeignPolicyDialog({ node, external, appName, canAllow, onAllow, onShowRule, onClose }: {
-  node: ExternalNodeInfo | null; external: External; appName: (id: string) => string; canAllow: boolean
-  onAllow: (node: ExternalNodeInfo, links: ExternalLink[]) => void; onShowRule: (link: ExternalLink) => void; onClose: () => void
+function ForeignPolicyDialog({ node, external, appName, onShowRule, onClose }: {
+  node: ExternalNodeInfo | null; external: External; appName: (id: string) => string; onShowRule: (link: ExternalLink) => void; onClose: () => void
 }) {
   const links = node ? external.links.filter((l) => l.node === node.id) : []
   const names = new Set(links.flatMap((l) => l.theirs ?? []))
   const policies = (external.policies ?? []).filter((p) => names.has(`${p.namespace}/${p.name}`))
-  const blocked = links.filter((l) => l.state === "blocked")
   return (
     <Dialog open={!!node} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="max-h-[85svh] overflow-y-auto sm:max-w-2xl">
@@ -105,11 +105,6 @@ function ForeignPolicyDialog({ node, external, appName, canAllow, onAllow, onSho
               {l.ours && <Button size="sm" variant="ghost" onClick={() => onShowRule(l)}>Show rule</Button>}
             </div>
           ))}
-          {canAllow && blocked.length > 0 && node && (
-            <Button size="sm" variant="outline" className="justify-self-start border-amber-500/50" onClick={() => { onAllow(node, blocked); onClose() }}>
-              Allow on this environment's side
-            </Button>
-          )}
         </section>
         {policies.map((p) => (
           <section key={`${p.namespace}/${p.name}`} className="grid gap-2">
@@ -311,48 +306,75 @@ function SlotRows({ app }: { app: App }) {
   )
 }
 
-// rolloutLine says where a blue/green rollout is, in place of the usual status line.
-function rolloutLine(app: App) {
-  const r = app.rollout!
-  const other = slotName(r.activeSlot === "blue" ? "green" : "blue").toLowerCase()
-  switch (r.phase) {
-    case "entering": return "Moving onto blue/green"
-    case "leaving": return "Moving off blue/green"
-    case "deploying": return `Starting revision ${r.candidateRevision} in ${other}`
-    case "ready": return `Revision ${r.candidateRevision} is ready to promote`
-    case "failed": return r.message || `Revision ${r.candidateRevision} isn't healthy`
-    case "promoted": return "Promoted · rolling back is instant"
-  }
-  return ""
+
+
+type StatusTone = "ok" | "progress" | "warn" | "bad" | "muted"
+// AppState is what an app is doing, as a short badge, with the details beside it.
+type AppState = { badge: string; tone: StatusTone; detail?: string }
+
+const toneStyle: Record<StatusTone, string> = {
+  ok: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  progress: "border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300",
+  warn: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  bad: "border-destructive/40 bg-destructive/10 text-destructive",
+  muted: "border-border bg-muted text-muted-foreground",
 }
 
-// buildLine describes a repo app's latest build: always before the app first runs, and
-// afterwards only while a new build is underway.
-function buildLine(app: App): string | null {
+function buildState(app: App): AppState | null {
   const b = app.build
   if (!b) return null
   const sha = b.commitSha.slice(0, 7)
-  if (b.status === "waiting") return `Waiting for CI on ${sha}`
-  if (b.status === "queued") return `Waiting to build ${sha}`
-  if (b.status === "dispatched" || b.status === "running") return `Building ${sha}…`
+  if (b.status === "waiting") return { badge: "Waiting for CI", tone: "progress", detail: sha }
+  if (b.status === "queued") return { badge: "Queued", tone: "muted", detail: `to build ${sha}` }
+  if (b.status === "dispatched" || b.status === "running") return { badge: "Building", tone: "progress", detail: sha }
   if (app.deployedRevision !== null) return null
-  if (b.status === "failed") return b.message ? `Build failed · ${b.message}` : "Build failed"
-  if (b.status === "skipped") return b.message || `Skipped ${sha}`
-  return `Built ${sha} · deploying…`
+  if (b.status === "failed") return { badge: "Build failed", tone: "bad", detail: b.message }
+  if (b.status === "skipped") return { badge: "Skipped", tone: "muted", detail: b.message || sha }
+  return { badge: "Deploying", tone: "progress", detail: `built ${sha}` }
 }
 
-function statusLine(app: App) {
-  if (app.stoppedAt && app.deployStatus !== "pending") return "Shut down"
-  if (rolloutActive(app) && app.deployStatus !== "failed") return rolloutLine(app)
-  if (app.deployedRevision === null) return app.fromRepo ? buildLine(app) ?? "Deploy to start its first build" : "Not deployed yet"
-  if (app.deployStatus === "failed") return "Deploy failed"
-  if (app.deployStatus === "pending") return "Deploying…"
-  const building = buildLine(app)
+function appState(app: App): AppState {
+  if (app.stoppedAt && app.deployStatus !== "pending") return { badge: "Shut down", tone: "muted" }
+  if (rolloutActive(app) && app.deployStatus !== "failed") {
+    const r = app.rollout!
+    const other = slotName(r.activeSlot === "blue" ? "green" : "blue").toLowerCase()
+    switch (r.phase) {
+      case "entering": return { badge: "Switching", tone: "progress", detail: "onto blue/green" }
+      case "leaving": return { badge: "Switching", tone: "progress", detail: "off blue/green" }
+      case "deploying": return { badge: "Deploying", tone: "progress", detail: `revision ${r.candidateRevision} in ${other}` }
+      case "ready": return { badge: "Ready to promote", tone: "warn", detail: `revision ${r.candidateRevision}` }
+      case "failed": return { badge: "Failed", tone: "bad", detail: r.message || `revision ${r.candidateRevision} isn't healthy` }
+      case "promoted": return { badge: "Promoted", tone: "ok", detail: "rolling back is instant" }
+    }
+  }
+  if (app.deployedRevision === null) {
+    return buildState(app) ?? { badge: "Not deployed", tone: "muted", detail: app.fromRepo ? "deploy to start its first build" : undefined }
+  }
+  if (app.deployStatus === "failed") return { badge: "Deploy failed", tone: "bad" }
+  if (app.deployStatus === "pending") return { badge: "Deploying", tone: "progress" }
+  const building = buildState(app)
   if (building) return building
-  if (app.status?.message) return app.status.message
-  if (app.status?.phase === "healthy") return "Running"
-  return "Starting…"
+  if (app.status?.phase === "degraded") return { badge: "Unhealthy", tone: "bad", detail: app.status.message }
+  if (app.status?.message) return { badge: "Starting", tone: "warn", detail: app.status.message }
+  const scan = app.security?.status
+  const scanning = scan === "queued" || scan === "scanning" || scan === "pending" || scan === "matching"
+  if (app.status?.phase === "healthy") return scanning ? { badge: "Scanning", tone: "progress", detail: "running" } : { badge: "Running", tone: "ok" }
+  return { badge: "Starting", tone: "progress" }
 }
+
+// StateBadge shows what an app is doing, with a spinner while it's under way.
+function StateBadge({ state }: { state: AppState }) {
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 text-xs" title={state.detail ? `${state.badge}: ${state.detail}` : state.badge}>
+      <span className={cn("inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium", toneStyle[state.tone])}>
+        {state.tone === "progress" && <LoaderCircle className="size-3 animate-spin" />}
+        {state.badge}
+      </span>
+      {state.detail && <span className="text-muted-foreground truncate">{state.detail}</span>}
+    </span>
+  )
+}
+
 
 const formatCPU = (m: number) => (m >= 1000 ? `${(m / 1000).toFixed(m >= 10000 ? 0 : 1)} cores` : `${m}m`)
 
@@ -461,7 +483,7 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
             <CircleAlert className="size-3.5 shrink-0" /> {changeCount} {changeCount === 1 ? "change" : "changes"} to apply
           </p>
         ) : (
-          <p className={cn("line-clamp-2 min-w-0 text-xs", firstBuildFailed(app) ? "text-destructive" : "text-muted-foreground")}>{statusLine(app)}</p>
+          <StateBadge state={appState(app)} />
         )}
         {app.security && <SecurityFlag scan={app.security} compact className="ml-auto" />}
       </div>
@@ -493,33 +515,42 @@ const externalKinds = { namespace: "Namespace", destination: "Destination", cidr
 
 // ExternalNode stands for something outside the environment: another namespace, a named
 // destination, an IP block, or a namespace selector.
-// AllowContext lets an external node with blocked traffic add the rules that allow it.
-const AllowContext = createContext<{ can: boolean; pending: boolean; appName: (id: string) => string; run: (node: ExternalNodeInfo, links: ExternalLink[]) => void } | null>(null)
-
 function ExternalNode({ data }: NodeProps<Node<ExternalNodeData>>) {
-  const allow = useContext(AllowContext)
   const Icon = externalIcons[data.node.kind]
+  const destinations = useContext(DestinationsContext)
+  const dest = data.node.kind === "destination" ? destinations.get(data.node.id.replace(/^dest:/, "")) : undefined
   return (
-    <div className="bg-muted/60 text-card-foreground flex w-56 cursor-pointer items-center gap-2 rounded-lg border border-dashed px-3 py-2 text-xs shadow-sm"
+    <div className="bg-muted/60 text-card-foreground flex w-56 cursor-pointer items-start gap-2 rounded-lg border border-dashed px-3 py-2 text-xs shadow-sm"
       title={data.node.detail ? `${data.node.label} (${data.node.detail})` : data.node.label}>
       <Handle type="target" position={Position.Left} className="!opacity-0" isConnectable={false} />
       <Handle type="source" position={Position.Right} className="!opacity-0" isConnectable={false} />
-      <Icon className="text-muted-foreground size-4 shrink-0" />
-      <div className="grid min-w-0">
+      <Icon className="text-muted-foreground mt-0.5 size-4 shrink-0" />
+      <div className="grid min-w-0 flex-1">
         <span className="text-muted-foreground text-[10px] uppercase tracking-wide">{externalKinds[data.node.kind]}</span>
         <span className="truncate font-mono">{data.node.label}</span>
         {data.node.detail && <span className="text-muted-foreground truncate">{data.node.detail}</span>}
+        {dest && (
+          <span className="text-muted-foreground truncate font-mono text-[11px]" title={dest.cidrs.join("\n")}>
+            {dest.cidrs.slice(0, 2).join(", ")}{dest.cidrs.length > 2 ? ` +${dest.cidrs.length - 2}` : ""}
+          </span>
+        )}
+        {!!data.uses?.length && (
+          <div className="mt-1 grid gap-0.5 border-t pt-1">
+            {data.uses.map((u) => (
+              <span key={u.app} className="flex min-w-0 items-center justify-between gap-2">
+                <span className="truncate">{u.app}</span>
+                <span className="text-muted-foreground shrink-0 font-mono text-[11px]">{u.ports}</span>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
-      {allow?.can && data.blocked.length > 0 && (
-        <Button size="sm" variant="outline" className="nodrag ml-auto h-7 shrink-0 border-amber-500/50 px-2 text-xs"
-          disabled={allow.pending} onClick={(e) => { e.stopPropagation(); allow.run(data.node, data.blocked) }}
-          title={`Add a rule to ${[...new Set(data.blocked.map((l) => allow.appName(l.app)))].join(", ")} so this traffic is allowed`}>
-          Allow
-        </Button>
-      )}
     </div>
   )
 }
+
+// DestinationsContext holds the admin-kept destinations, so their boxes can show addresses.
+const DestinationsContext = createContext<Map<string, NetworkDestination>>(new Map())
 
 type GroupNodeData = { label: string; instanceId: string; width: number; height: number; newer: number; importance: VersionImportance }
 
@@ -732,13 +763,30 @@ function layoutFor(apps: App[], links: PolicyLink[], external: External, positio
     .map((n) => n.id).filter((id) => external.links.every((l) => l.node !== id || l.direction === "in")))
   const xs = nodes.map((n) => n.position.x), ys = nodes.map((n) => n.position.y)
   const minX = xs.length ? Math.min(...xs) : 0, maxX = xs.length ? Math.max(...xs) : 0, top = ys.length ? Math.min(...ys) : 80
-  let left = 0, right = 0
+  let left = 0
+  // Who calls each destination, and on which ports, as their egress rules say.
+  const usesOf = (n: ExternalNodeInfo) => {
+    if (n.kind !== "destination") return undefined
+    const destId = n.id.replace(/^dest:/, "")
+    return apps.flatMap((a) => {
+      const peers = (a.spec.network?.egress ?? []).flatMap((r) => r.peers).filter((p) => p.kind === "destination" && p.destination === destId)
+      if (!peers.length) return []
+      const all = peers.some((p) => !p.ports?.length)
+      const ports = all ? "all ports" : [...new Set(peers.flatMap((p) => p.ports ?? []).map((p) => `${p.port}${p.endPort ? `-${p.endPort}` : ""}${p.protocol !== "TCP" ? `/${p.protocol}` : ""}`))].join(", ")
+      return [{ app: a.name, ports }]
+    })
+  }
+  let rightY = top
   external.nodes.forEach((n) => {
     const id = `ext:${n.id}`
-    const fallback = inboundOnly.has(n.id) ? { x: minX - 320, y: top + left++ * 90 } : { x: maxX + 400, y: top + right++ * 90 }
-    nodes.push({ id, type: "external", position: positions[id] ?? fallback, data: { node: n, blocked: external.links.filter((l) => l.node === n.id && l.state === "blocked") }, selectable: false })
+    const uses = usesOf(n)
+    // A destination's box grows with the apps it lists.
+    const h = 70 + (uses?.length ?? 0) * 16
+    const fallback = inboundOnly.has(n.id) ? { x: minX - 320, y: top + left++ * 90 } : { x: maxX + 400, y: (rightY += h + 20) - h - 20 }
+    nodes.push({ id, type: "external", position: positions[id] ?? fallback, data: { node: n, blocked: external.links.filter((l) => l.node === n.id && l.state === "blocked"), uses }, selectable: false })
   })
   const labels = new Map(external.nodes.map((n) => [n.id, n.label]))
+  const kinds = new Map(external.nodes.map((n) => [n.id, n.kind]))
   external.links.forEach((l) => {
     const app = names.get(l.app) ?? "?", other = labels.get(l.node) ?? "?"
     const ext = `ext:${l.node}`
@@ -751,7 +799,8 @@ function layoutFor(apps: App[], links: PolicyLink[], external: External, positio
     const theirs = l.theirs?.length ? ` Allowed on their side by ${l.theirs.join(", ")}.` : ""
     edges.push({
       id: `ext:${l.node}:${l.app}:${l.direction}`, type: "labeled", interactionWidth: 16,
-      data: { ext: l, lines: [...addressLines(l.addresses), stateLine({ removing, blocked, pending }, !l.ours && l.theirs?.length ? " · their policy" : "")] },
+      // A destination's addresses and ports are in its box, so its edge only says the state.
+      data: { ext: l, lines: [...(kinds.get(l.node) === "destination" ? [] : addressLines(l.addresses)), stateLine({ removing, blocked, pending }, !l.ours && l.theirs?.length ? " · their policy" : "")] },
       source: l.direction === "in" ? ext : l.app, target: l.direction === "in" ? l.app : ext,
       animated: pending && !removing, selectable: false, deletable: false, focusable: false,
       markerEnd: { type: MarkerType.ArrowClosed, color },
@@ -868,8 +917,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
     const node = ext?.nodes.find((n) => n.id === nodeId)
     const l = link ?? ext?.links.find((x) => x.node === nodeId && x.state === "blocked") ?? ext?.links.find((x) => x.node === nodeId)
     if (!node || !l) return
-    const target: FocusTarget = node.kind === "namespace" && node.environment ? { kind: "workload", envId: node.environment }
-      : node.kind === "namespace" ? { kind: "namespace", name: node.detail ?? node.label }
+    const target: FocusTarget = node.kind === "namespace" ? { kind: "namespace", name: node.detail ?? node.label }
       : node.kind === "destination" ? { kind: "destination", id: nodeId.replace(/^dest:/, "") }
       : node.kind === "cidr" ? { kind: "cidr", cidr: node.label }
       : { kind: "selector", label: node.label }
@@ -998,6 +1046,12 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
     return () => { freeSpot.current = null }
   }, [freeSpot, getNodes])
   const instances = data.data?.templateInstances
+  const destinationList = useQuery({
+    queryKey: ["network-destinations"],
+    queryFn: () => api.get<{ destinations: NetworkDestination[] }>("/network-destinations").then((r) => r.destinations),
+    staleTime: 60_000,
+  })
+  const destinationMap = useMemo(() => new Map((destinationList.data ?? []).map((d) => [d.id, d])), [destinationList.data])
   const shownNodes = useMemo(() => {
     const shown = nodes.map((n) => n.type === "external" && !!n.hidden !== !settings.policies ? { ...n, hidden: !settings.policies } : n)
     return [...groupFrames(shown, instances ?? [], canWrite), ...shown]
@@ -1130,40 +1184,14 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
     saveTimer.current = window.setTimeout(() => persist(positionsOf(getNodes())), 800)
   }, [getNodes, persist, remember])
 
-  // Allow adds, to each app whose rules block the traffic, a rule for the other namespace.
-  // It saves like any other edit and goes live with Apply.
-  const allowTraffic = useMutation({
-    mutationFn: async ({ node, links }: { node: ExternalNodeInfo; links: ExternalLink[] }) => {
-      if (node.kind !== "namespace") throw new Error("Only traffic with another namespace can be allowed from here")
-      // An aduana environment is named by project and environment; other namespaces by label.
-      const peer: Peer = node.environment ? { kind: "workload", environment: node.environment, app: "*", ports: [] }
-        : { kind: "selector", namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": node.detail ?? node.label } }, podSelector: {}, ports: [] }
-      const byApp = new Map<string, ExternalLink[]>()
-      links.forEach((l) => byApp.set(l.app, [...(byApp.get(l.app) ?? []), l]))
-      for (const [appId, ls] of byApp) {
-        const app = data.data?.apps.find((a) => a.id === appId)
-        if (!app) continue
-        const net: NetworkSpec = { ingress: [], egress: [], ...app.spec.network, egressRestricted: true }
-        if (ls.some((l) => l.direction === "in")) net.ingress = [...net.ingress, { peers: [peer] }]
-        if (ls.some((l) => l.direction === "out")) net.egress = [...net.egress, { peers: [peer] }]
-        await api.put(`${base}/apps/${appId}/network`, net)
-      }
-    },
-    onSuccess: (_, { node }) => { toast.success(`Allowed ${node.label}. Apply to deploy it.`); return queryClient.invalidateQueries({ queryKey: ["apps", env.id] }) },
-    onError: (e) => toast.error(e.message),
-  })
   const canPolicies = can(me, "app:write", projectId, env?.name)
   // Dropping a link from one app onto another asks how to let the first call the second.
   // The pair stays after closing, so the dialog keeps its text while it fades out.
+  const [destinationFor, setDestinationFor] = useState<string | null>(null) // An app whose link was dropped on empty canvas
   const [linking, setLinking] = useState<{ from: string; to: string; open: boolean } | null>(null)
   const isValidConnection = useCallback((c: Connection | Edge) =>
     c.source !== c.target && getNodes().find((n) => n.id === c.target)?.type === "app", [getNodes])
-  const allowCtx = {
-    can: canPolicies,
-    pending: allowTraffic.isPending,
-    appName: (id: string) => data.data?.apps.find((a) => a.id === id)?.name ?? "the app",
-    run: (node: ExternalNodeInfo, links: ExternalLink[]) => allowTraffic.mutate({ node, links }),
-  }
+  const appName = (id: string) => data.data?.apps.find((a) => a.id === id)?.name ?? "the app"
 
   const [menuAt, setMenuAt] = useState<{ x: number; y: number; flow?: { x: number; y: number } } | null>(null)
   // The menu a right click on an app opens, and what its items lead to.
@@ -1255,6 +1283,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
               onSelect={() => { openApp(menuApp.id, "deploys"); setLogsFor(menuApp.id) }}>
               <ScrollText /> View logs
             </DropdownMenuItem>
+            {menuApp.fromRepo && <DropdownMenuItem onSelect={() => openApp(menuApp.id, "builds")}><Hammer /> View builds</DropdownMenuItem>}
             <DropdownMenuItem onSelect={() => openApp(menuApp.id, "settings")}><Settings2 /> View settings</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => openApp(menuApp.id, "variables")}><Braces /> View variables</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => openApp(menuApp.id, "policies")}><Network /> View network policies</DropdownMenuItem>
@@ -1325,9 +1354,9 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
         onRestored={() => { void refresh(); void deleted.refetch() }} />
       <VolumeDialog app={apps.find((a) => a.id === volumeFor) ?? null} base={base} canWrite={canWrite}
         onClose={() => setVolumeFor(null)} onSaved={() => void refresh()} />
+      <DestinationsContext.Provider value={destinationMap}>
       <UpgradeContext.Provider value={onUpgrade}>
       <VolumeContext.Provider value={openVolume}>
-      <AllowContext.Provider value={allowCtx}>
       <ConnectContext.Provider value={canPolicies}>
       <HoverContext.Provider value={hoveredNode}>
       <ReactFlow
@@ -1375,6 +1404,11 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
         }}
         onPaneClick={() => setSelectedId(null)} nodesConnectable={canPolicies} edgesFocusable={false}
         isValidConnection={isValidConnection} onConnect={(c) => setLinking({ from: c.source, to: c.target, open: true })}
+        onConnectEnd={(e, c) => {
+          // Dropped on empty canvas: offer the named destinations instead of another app.
+          if (c.isValid || c.toNode || !c.fromNode || c.fromNode.type !== "app") return
+          if ((e.target as HTMLElement | null)?.classList.contains("react-flow__pane")) setDestinationFor(c.fromNode.id)
+        }}
         connectionLineStyle={policyEdge("#8b5cf6", 2)} connectionRadius={30} zoomOnDoubleClick={false}
         deleteKeyCode={canWrite ? ["Backspace", "Delete"] : null}
         onDoubleClick={(e) => { if (canWrite && (e.target as HTMLElement).classList.contains("react-flow__pane")) onCreate() }}
@@ -1400,16 +1434,18 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
       </ReactFlow>
       </HoverContext.Provider>
       </ConnectContext.Provider>
-      </AllowContext.Provider>
       </VolumeContext.Provider>
       </UpgradeContext.Provider>
+      </DestinationsContext.Provider>
+      <AddDestinationDialog app={apps.find((a) => a.id === destinationFor) ?? null} base={base}
+        onClose={() => setDestinationFor(null)} onDone={() => void refresh()} />
       <LinkAppsDialog open={!!linking?.open} from={apps.find((a) => a.id === linking?.from) ?? null} to={apps.find((a) => a.id === linking?.to) ?? null}
         link={data.data?.links.find((l) => l.from === linking?.from && l.to === linking?.to)} base={base} envId={env.id}
         onClose={() => setLinking((l) => l && { ...l, open: false })} onDone={() => void refresh()} />
       <DestinationDialog node={destinationNode} external={data.data?.external ?? noExternal} apps={apps}
         onShowRule={(l) => { setDestinationNode(null); focusExternal(l.node, l) }} onClose={() => setDestinationNode(null)} />
-      <ForeignPolicyDialog node={foreignNode} external={data.data?.external ?? noExternal} appName={allowCtx.appName} canAllow={allowCtx.can}
-        onAllow={allowCtx.run} onShowRule={(l) => { setForeignNode(null); focusExternal(l.node, l) }} onClose={() => setForeignNode(null)} />
+      <ForeignPolicyDialog node={foreignNode} external={data.data?.external ?? noExternal} appName={appName}
+        onShowRule={(l) => { setForeignNode(null); focusExternal(l.node, l) }} onClose={() => setForeignNode(null)} />
       {data.isSuccess && apps.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
           <div className="bg-background/80 pointer-events-auto w-full max-w-md rounded-xl backdrop-blur">

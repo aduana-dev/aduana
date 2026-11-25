@@ -196,6 +196,13 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 
 **Not committed yet: generated values in app variables.** `${{ secret(len[, "charset"]) }}` in an app's variable (the Variables tab, the raw editor, or `spec.variables` when creating an app) is replaced by a random value when it's saved (`tmpl.Generate` in `changeVariables` and `createApp`). It's stored like any typed value, so every instance and every later deploy gets the same one. Before, only templates generated it; apps kept the literal text. Autocomplete (`RefTextarea`) offers `secret(length, characters)` first whenever `${{` is typed; it inserts `secret(32, "<all letters and digits>")` with the length selected.
 
+**Not committed yet: network rules stay inside the environment; "External endpoints".**
+- **Rules:** a network rule can only name apps in the app's own environment. Apps in other environments or projects connect through each other's external endpoints (the routes, formerly "Public networking"). `checkNetworkRefs` (`api/network.go`) refuses workload peers naming another environment, and namespace selectors that name aduana environments (`aduana.io/*` labels, or another environment's namespace by name).
+- **Render:** workload peers naming another environment render nothing, so older rules stop letting traffic through on the next deploy; the UI shows them in red to remove. A namespace selector gets `aduana.io/project DoesNotExist`, so "all namespaces" or a label never reaches another environment, plus a plain pod selector when it also matched the app's own namespace.
+- **Removed:** `GET …/network-targets`, `render.Environment.Workloads`, `ExternalNode.environment`. The canvas no longer shows other aduana environments as external nodes, and label suggestions leave out their namespaces and `aduana.io/*` labels. Copying an app to another environment keeps only the rules for its own environment, retargeted.
+- **No label selectors:** rules name apps in this environment or admin destinations, nothing else. `checkNetworkRefs` refuses selector peers; older ones still render (narrowed as above) and show in red to remove. Removed: `GET …/label-suggestions`, the label catalog (migration 00042 drops `cluster_label_catalog`; agents still send labels, the backend ignores them), selector parsing and suggestions in the editor, and the canvas "Allow" button for other namespaces (it wrote selector rules). Templates refuse selectors too.
+- **UI:** the peer kind is "App in this environment" (one app picker). Settings → Networking's routes section is now "External endpoints".
+
 ## Known gaps
 
 - Real Bitbucket and GitHub are untested. Only the stand-in at `deploy/dev/fake-bitbucket.py` was used.

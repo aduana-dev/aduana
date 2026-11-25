@@ -58,38 +58,6 @@ func (q *Queries) ClearObservedNetworkPolicies(ctx context.Context, clusterID uu
 	return err
 }
 
-const clusterAppNames = `-- name: ClusterAppNames :many
-SELECT a.environment_id, a.name
-FROM apps a JOIN environments e ON e.id = a.environment_id
-WHERE e.cluster_id = $1
-ORDER BY a.name
-`
-
-type ClusterAppNamesRow struct {
-	EnvironmentID uuid.UUID `json:"environmentId"`
-	Name          string    `json:"name"`
-}
-
-func (q *Queries) ClusterAppNames(ctx context.Context, clusterID uuid.UUID) ([]ClusterAppNamesRow, error) {
-	rows, err := q.db.Query(ctx, clusterAppNames, clusterID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ClusterAppNamesRow{}
-	for rows.Next() {
-		var i ClusterAppNamesRow
-		if err := rows.Scan(&i.EnvironmentID, &i.Name); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const clusterEnvironmentIDs = `-- name: ClusterEnvironmentIDs :many
 SELECT id FROM environments WHERE cluster_id = $1
 `
@@ -107,47 +75,6 @@ func (q *Queries) ClusterEnvironmentIDs(ctx context.Context, clusterID uuid.UUID
 			return nil, err
 		}
 		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const clusterEnvironments = `-- name: ClusterEnvironments :many
-SELECT e.id, e.name, e.namespace, p.id AS project_id, p.name AS project_name
-FROM environments e JOIN projects p ON p.id = e.project_id
-WHERE e.cluster_id = $1
-ORDER BY p.name, e.name
-`
-
-type ClusterEnvironmentsRow struct {
-	ID          uuid.UUID `json:"id"`
-	Name        string    `json:"name"`
-	Namespace   string    `json:"namespace"`
-	ProjectID   uuid.UUID `json:"projectId"`
-	ProjectName string    `json:"projectName"`
-}
-
-func (q *Queries) ClusterEnvironments(ctx context.Context, clusterID uuid.UUID) ([]ClusterEnvironmentsRow, error) {
-	rows, err := q.db.Query(ctx, clusterEnvironments, clusterID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ClusterEnvironmentsRow{}
-	for rows.Next() {
-		var i ClusterEnvironmentsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Namespace,
-			&i.ProjectID,
-			&i.ProjectName,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -223,22 +150,6 @@ DELETE FROM network_destinations WHERE id = $1
 func (q *Queries) DeleteNetworkDestination(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteNetworkDestination, id)
 	return err
-}
-
-const getClusterLabelCatalog = `-- name: GetClusterLabelCatalog :one
-SELECT namespaces, pod_labels FROM cluster_label_catalog WHERE cluster_id = $1
-`
-
-type GetClusterLabelCatalogRow struct {
-	Namespaces []byte `json:"namespaces"`
-	PodLabels  []byte `json:"podLabels"`
-}
-
-func (q *Queries) GetClusterLabelCatalog(ctx context.Context, clusterID uuid.UUID) (GetClusterLabelCatalogRow, error) {
-	row := q.db.QueryRow(ctx, getClusterLabelCatalog, clusterID)
-	var i GetClusterLabelCatalogRow
-	err := row.Scan(&i.Namespaces, &i.PodLabels)
-	return i, err
 }
 
 const getNetworkDestination = `-- name: GetNetworkDestination :one
@@ -463,20 +374,4 @@ func (q *Queries) UpdateNetworkDestination(ctx context.Context, arg UpdateNetwor
 		&i.ExceptCidrs,
 	)
 	return i, err
-}
-
-const upsertClusterLabelCatalog = `-- name: UpsertClusterLabelCatalog :exec
-INSERT INTO cluster_label_catalog (cluster_id, namespaces, pod_labels) VALUES ($1, $2, $3)
-ON CONFLICT (cluster_id) DO UPDATE SET namespaces = EXCLUDED.namespaces, pod_labels = EXCLUDED.pod_labels, updated_at = now()
-`
-
-type UpsertClusterLabelCatalogParams struct {
-	ClusterID  uuid.UUID `json:"clusterId"`
-	Namespaces []byte    `json:"namespaces"`
-	PodLabels  []byte    `json:"podLabels"`
-}
-
-func (q *Queries) UpsertClusterLabelCatalog(ctx context.Context, arg UpsertClusterLabelCatalogParams) error {
-	_, err := q.db.Exec(ctx, upsertClusterLabelCatalog, arg.ClusterID, arg.Namespaces, arg.PodLabels)
-	return err
 }

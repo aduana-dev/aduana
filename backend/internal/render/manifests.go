@@ -50,16 +50,8 @@ type Environment struct {
 	PullSecrets []PullSecret
 	// Destinations maps the ID of each admin-kept network destination to its addresses.
 	Destinations map[string]Destination
-	// Workloads maps environment IDs that network rules name to where they live.
-	Workloads map[string]WorkloadEnv
 	// RestorableApps are IDs of apps deleted but still restorable, whose claims are kept.
 	RestorableApps []string
-}
-
-// WorkloadEnv is another environment a network rule can name.
-type WorkloadEnv struct {
-	Namespace string
-	Label     string // Project / environment, for people
 }
 
 // Secret is a secret reference. It carries a version, never a value.
