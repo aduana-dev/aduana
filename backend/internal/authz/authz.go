@@ -34,6 +34,7 @@ const (
 	UserManage          Permission = "user:manage"
 	RoleManage          Permission = "role:manage"
 	TemplateCreate      Permission = "template:create"
+	DomainManage        Permission = "domain:manage"
 
 	// Project permissions, granted to team members.
 	ProjectDelete       Permission = "project:delete"
@@ -81,6 +82,7 @@ var Catalog = []Definition{
 	{UserManage, ScopeGlobal, false, "Enable and disable users"},
 	{RoleManage, ScopeGlobal, false, "Define roles and change who holds them (admin only)"},
 	{TemplateCreate, ScopeGlobal, false, "Create templates in the marketplace"},
+	{DomainManage, ScopeGlobal, false, "Manage domains and approve endpoints on them"},
 
 	{ProjectDelete, ScopeProject, false, "Delete the project"},
 	{ProjectTeams, ScopeProject, false, "Choose which teams work on the project"},

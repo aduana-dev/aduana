@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Check, Copy, Download, Plus, RefreshCw, Trash2, X } from "lucide-react"
+import { Check, Copy, Download, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react"
 import { useState, type FormEvent } from "react"
 import { toast } from "@yusufceng1z/ding-react"
 
@@ -13,8 +13,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, type Cluster, type Me, type Registry } from "@/lib/api"
 import { can } from "@/lib/auth"
 
@@ -248,61 +250,138 @@ function agentState(c: Cluster) {
   return <Badge variant="outline">Waiting for agent</Badge>
 }
 
-export function ClustersPage({ me }: { me: Me }) {
+const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0)
+const cores = (milli: number) => `${(milli / 1000).toFixed(milli < 10000 ? 1 : 0)}`
+const gib = (bytes: number) => `${(bytes / 2 ** 30).toFixed(bytes < 10 * 2 ** 30 ? 1 : 0)} GiB`
+
+// Above 85% a cluster can't fit much more; above 70% it's worth watching.
+type Level = "ok" | "warn" | "bad"
+const level = (p: number): Level => (p >= 85 ? "bad" : p >= 70 ? "warn" : "ok")
+const levelText: Record<Level, string> = { ok: "text-emerald-600 dark:text-emerald-400", warn: "text-amber-600 dark:text-amber-400", bad: "text-red-600 dark:text-red-400" }
+const levelBar: Record<Level, string> = { ok: "bg-emerald-500", warn: "bg-amber-500", bad: "bg-red-500" }
+
+function Meter({ label, value, whole, detail }: { label: string; value: number | null; whole: number; detail: (v: number) => string }) {
+  if (value == null) {
+    return (
+      <div className="grid gap-1" title="Install metrics-server to see usage">
+        <div className="flex justify-between text-xs"><span className="text-muted-foreground">{label}</span><span className="text-muted-foreground">—</span></div>
+        <div className="bg-muted h-1.5 rounded-full" />
+      </div>
+    )
+  }
+  const p = pct(value, whole)
+  const l = level(p)
+  return (
+    <div className="grid gap-1" title={detail(value)}>
+      <div className="flex justify-between text-xs">
+        <span className="text-muted-foreground">{label}</span>
+        <span className={`font-medium tabular-nums ${levelText[l]}`}>{p}%</span>
+      </div>
+      <div className="bg-muted h-1.5 overflow-hidden rounded-full">
+        <div className={`h-full rounded-full ${levelBar[l]}`} style={{ width: `${Math.min(p, 100)}%` }} />
+      </div>
+    </div>
+  )
+}
+
+// health is the worst of what the card shows, for the dot beside the name.
+function health(c: Cluster): Level | null {
+  if (!c.connected) return null
+  const u = c.usage
+  if (!u) return "ok"
+  const worst = Math.max(
+    pct(u.cpuRequested, u.cpuAllocatable), pct(u.memoryRequested, u.memoryAllocatable),
+    pct(u.cpuUsed ?? 0, u.cpuAllocatable), pct(u.memoryUsed ?? 0, u.memoryAllocatable),
+  )
+  if (u.readyNodes < u.nodes) return worst >= 85 ? "bad" : "warn"
+  return level(worst)
+}
+
+function DomainChips({ domains }: { domains: Cluster["domains"] }) {
+  const all = [...(domains ?? [])].sort((a, b) => Number(b.isDefault) - Number(a.isDefault))
+  if (all.length === 0) return <span className="text-muted-foreground text-xs">No domains</span>
+  const rest = all.slice(2)
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1">
+      {all.slice(0, 2).map((d) => <Badge key={d.id} variant="secondary" className="max-w-[12rem] truncate">{d.domain}</Badge>)}
+      {rest.length > 0 && (
+        <Tooltip>
+          <TooltipTrigger asChild><Badge variant="outline" className="cursor-default">+{rest.length}</Badge></TooltipTrigger>
+          <TooltipContent>{rest.map((d) => <div key={d.id}>{d.domain}</div>)}</TooltipContent>
+        </Tooltip>
+      )}
+    </div>
+  )
+}
+
+function ClusterCard({ c, manage, onEdit, onUpgrade }: { c: Cluster; manage: boolean; onEdit: () => void; onUpgrade: () => void }) {
+  const u = c.usage
+  const h = health(c)
+  return (
+    <Card className="gap-4">
+      <CardHeader>
+        <CardTitle className="flex min-w-0 items-center gap-2">
+          {h && <span className={`size-2 shrink-0 rounded-full ${levelBar[h]}`} title={{ ok: "Healthy", warn: "Getting full", bad: "Nearly full or nodes down" }[h]} />}
+          <span className="truncate">{c.name}</span>
+        </CardTitle>
+        <CardDescription className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          {agentState(c)}
+          {c.kubernetesVersion && <span>Kubernetes {c.kubernetesVersion}</span>}
+          {c.agentVersion && <span>agent {c.agentVersion}</span>}
+          {c.outdated && (manage
+            ? <button type="button" onClick={onUpgrade}><Badge className="bg-amber-500 text-white hover:bg-amber-600">Update available</Badge></button>
+            : <Badge className="bg-amber-500 text-white">Update available</Badge>)}
+        </CardDescription>
+        <CardAction>
+          <Button variant="ghost" size="icon" aria-label={`${manage ? "Edit" : "View"} ${c.name}`} onClick={onEdit}><Pencil /></Button>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <DomainChips domains={c.domains} />
+        {u ? (
+          <>
+            <div className="flex gap-4 text-sm">
+              <span><span className="font-medium tabular-nums">{u.nodes}</span> <span className="text-muted-foreground">nodes</span>
+                {u.readyNodes < u.nodes && <span className="text-red-600 dark:text-red-400"> ({u.nodes - u.readyNodes} not ready)</span>}</span>
+              <span><span className="font-medium tabular-nums">{u.pods}</span> <span className="text-muted-foreground">pods</span></span>
+            </div>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+              <Meter label="CPU requested" value={u.cpuRequested} whole={u.cpuAllocatable}
+                detail={(v) => `${cores(v)} of ${cores(u.cpuAllocatable)} cores requested, ${cores(Math.max(u.cpuAllocatable - v, 0))} free`} />
+              <Meter label="Memory requested" value={u.memoryRequested} whole={u.memoryAllocatable}
+                detail={(v) => `${gib(v)} of ${gib(u.memoryAllocatable)} requested, ${gib(Math.max(u.memoryAllocatable - v, 0))} free`} />
+              <Meter label="CPU used" value={u.cpuUsed} whole={u.cpuAllocatable} detail={(v) => `${cores(v)} of ${cores(u.cpuAllocatable)} cores in use`} />
+              <Meter label="Memory used" value={u.memoryUsed} whole={u.memoryAllocatable} detail={(v) => `${gib(v)} of ${gib(u.memoryAllocatable)} in use`} />
+            </div>
+          </>
+        ) : (
+          <p className="text-muted-foreground text-xs">
+            {!c.connected ? "No capacity while the agent is offline." : c.outdated ? "Update the agent to see capacity." : "Waiting for the first capacity report."}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function EditSheet({ c, all, me, registry, onClose, onManifest }: {
+  c: Cluster | undefined; all: Cluster[]; me: Me; registry?: Registry; onClose: () => void; onManifest: (m: string) => void
+}) {
   const queryClient = useQueryClient()
   const manage = can(me, "cluster:manage")
-  const [manifest, setManifest] = useState<string | null>(null)
-  const clusters = useQuery({
-    queryKey: ["clusters"],
-    queryFn: () => api.get<{ clusters: Cluster[] }>("/clusters").then((r) => r.clusters),
-    refetchInterval: 5000,
-  })
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["clusters"] })
-  const registries = useQuery({
-    queryKey: ["registries"],
-    queryFn: () => api.get<{ registries: Registry[] }>("/registries").then((r) => r.registries),
-  })
-  const register = manage ? <RegisterDialog onManifest={setManifest} /> : undefined
   return (
-    <Page title="Clusters" description="Existing clusters that apps can run on." action={register}>
-      {clusters.isPending && <Skeleton className="h-40" />}
-      {clusters.isError && <ErrorNotice error={clusters.error} />}
-      {clusters.data?.length === 0 && (
-        <EmptyState title="No clusters yet" body="Register an existing cluster, then install the agent with one command." action={register} />
-      )}
-      <div className="grid gap-4">
-        {clusters.data?.map((c) => (
-          <Card key={c.id}>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">{c.name} {agentState(c)}</CardTitle>
-              <CardDescription>
+    <Sheet open={!!c} onOpenChange={(v) => { if (!v) onClose() }}>
+      <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
+        {c && (
+          <>
+            <SheetHeader>
+              <SheetTitle className="flex items-center gap-2">{c.name} {agentState(c)}</SheetTitle>
+              <SheetDescription>
                 {c.kubernetesVersion ? `Kubernetes ${c.kubernetesVersion}, agent ${c.agentVersion}` : `Gateway class ${c.gatewayClass}`}
-              </CardDescription>
-              {manage && (
-                <CardAction className="flex gap-1">
-                  {c.outdated && (
-                    <Button variant="outline" size="sm" onClick={() => api.get<{ manifest: string }>(`/clusters/${c.id}/upgrade`).then((r) => setManifest(r.manifest))}>
-                      Update agent
-                    </Button>
-                  )}
-                  <ConfirmDialog
-                    trigger={<Button variant="ghost" size="icon" aria-label={`Re-enroll ${c.name}`}><RefreshCw /></Button>}
-                    title={`Re-enroll ${c.name}?`}
-                    description="This disconnects the current agent straight away and creates a new install file. Running apps aren't affected."
-                    confirmLabel="Re-enroll"
-                    onConfirm={() => api.post<{ installManifest: string }>(`/clusters/${c.id}/reenroll`).then((r) => { setManifest(r.installManifest); return refresh() })}
-                  />
-                  <ConfirmDialog
-                    trigger={<Button variant="ghost" size="icon" aria-label={`Delete ${c.name}`}><Trash2 /></Button>}
-                    title={`Delete ${c.name}?`}
-                    description="aduana forgets this cluster. Nothing on the cluster is removed."
-                    confirmLabel="Delete cluster"
-                    onConfirm={() => api.delete(`/clusters/${c.id}`).then(refresh)}
-                  />
-                </CardAction>
-              )}
-            </CardHeader>
-            <CardContent className="flex flex-col gap-3">
+              </SheetDescription>
+            </SheetHeader>
+            <div className="flex flex-col gap-6 px-4 pb-6">
               {c.connected && (!c.hasGatewayApi || !c.hasCertManager) && (
                 <Alert variant="destructive">
                   <AlertDescription>
@@ -310,16 +389,79 @@ export function ClustersPage({ me }: { me: Me }) {
                   </AlertDescription>
                 </Alert>
               )}
-              <Domains cluster={c} manage={manage} />
-              <GatewaySetting cluster={c} manage={manage} />
-              {registries.data && (
-                <BuildSettings cluster={c} all={clusters.data ?? []} manage={manage} canRegistry={can(me, "registry:manage")}
-                  registry={registries.data.find((r) => r.clusterId === c.id)} />
+              <section className="grid gap-2">
+                <h3 className="text-sm font-medium">Domains</h3>
+                <Domains cluster={c} manage={manage} />
+              </section>
+              <section className="grid gap-2">
+                <h3 className="text-sm font-medium">Gateway</h3>
+                <GatewaySetting key={c.id} cluster={c} manage={manage} />
+              </section>
+              <section className="grid gap-2">
+                <h3 className="text-sm font-medium">Builds</h3>
+                <BuildSettings key={c.id} cluster={c} all={all} manage={manage} canRegistry={can(me, "registry:manage")} registry={registry} />
+              </section>
+              {manage && (
+                <section className="flex flex-wrap gap-2 border-t pt-4">
+                  {c.outdated && (
+                    <Button variant="outline" onClick={() => api.get<{ manifest: string }>(`/clusters/${c.id}/upgrade`).then((r) => onManifest(r.manifest))}>
+                      Update agent
+                    </Button>
+                  )}
+                  <ConfirmDialog
+                    trigger={<Button variant="outline"><RefreshCw /> Re-enroll</Button>}
+                    title={`Re-enroll ${c.name}?`}
+                    description="This disconnects the current agent straight away and creates a new install file. Running apps aren't affected."
+                    confirmLabel="Re-enroll"
+                    onConfirm={() => api.post<{ installManifest: string }>(`/clusters/${c.id}/reenroll`).then((r) => { onManifest(r.installManifest); return refresh() })}
+                  />
+                  <ConfirmDialog
+                    trigger={<Button variant="outline" className="text-destructive"><Trash2 /> Delete</Button>}
+                    title={`Delete ${c.name}?`}
+                    description="aduana forgets this cluster. Nothing on the cluster is removed."
+                    confirmLabel="Delete cluster"
+                    onConfirm={() => api.delete(`/clusters/${c.id}`).then(() => { onClose(); return refresh() })}
+                  />
+                </section>
               )}
-            </CardContent>
-          </Card>
+            </div>
+          </>
+        )}
+      </SheetContent>
+    </Sheet>
+  )
+}
+
+export function ClustersPage({ me }: { me: Me }) {
+  const manage = can(me, "cluster:manage")
+  const [manifest, setManifest] = useState<string | null>(null)
+  const [editing, setEditing] = useState<string | null>(null)
+  const clusters = useQuery({
+    queryKey: ["clusters"],
+    queryFn: () => api.get<{ clusters: Cluster[] }>("/clusters").then((r) => r.clusters),
+    refetchInterval: 5000,
+  })
+  const registries = useQuery({
+    queryKey: ["registries"],
+    queryFn: () => api.get<{ registries: Registry[] }>("/registries").then((r) => r.registries),
+  })
+  const upgrade = (id: string) => api.get<{ manifest: string }>(`/clusters/${id}/upgrade`).then((r) => setManifest(r.manifest))
+  const register = manage ? <RegisterDialog onManifest={setManifest} /> : undefined
+  const current = clusters.data?.find((c) => c.id === editing)
+  return (
+    <Page title="Clusters" description="Existing clusters that apps can run on." action={register}>
+      {clusters.isPending && <Skeleton className="h-40" />}
+      {clusters.isError && <ErrorNotice error={clusters.error} />}
+      {clusters.data?.length === 0 && (
+        <EmptyState title="No clusters yet" body="Register an existing cluster, then install the agent with one command." action={register} />
+      )}
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {clusters.data?.map((c) => (
+          <ClusterCard key={c.id} c={c} manage={manage} onEdit={() => setEditing(c.id)} onUpgrade={() => upgrade(c.id)} />
         ))}
       </div>
+      <EditSheet c={current} all={clusters.data ?? []} me={me} onClose={() => setEditing(null)} onManifest={setManifest}
+        registry={current && registries.data?.find((r) => r.clusterId === current.id)} />
       <InstallDialog manifest={manifest} onClose={() => setManifest(null)} />
     </Page>
   )

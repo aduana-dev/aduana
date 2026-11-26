@@ -635,6 +635,13 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
   function update(i: number, r: Route) {
     setSpec({ ...spec, routes: spec.routes.map((x, j) => (j === i ? r : x)) })
   }
+  // An endpoint under a domain that needs approval doesn't serve until someone who
+  // manages domains approves it. Until its row arrives from the server, a route just
+  // added under such a domain reads as waiting.
+  const needsApproval = (h: string) => (env.approvalDomains ?? []).includes(h.slice(h.indexOf(".") + 1))
+  const noticeOf = (r: Route) => app.endpointNotices?.find((n) => n.host === r.host && n.path === r.path)
+  const saved = (r: Route) => app.spec.routes.some((x) => x.host === r.host && x.path === r.path)
+  const waiting = (r: Route) => noticeOf(r)?.status === "pending" || (needsApproval(r.host) && !saved(r))
   return (
     <SettingItem title="External endpoints"
       description="Reach the app over HTTPS on these routes from outside its environment. Apps in other environments or projects connect to it here too. Other apps can use other paths on the same host; the longest matching path wins.">
@@ -643,14 +650,30 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
           <div className="divide-y rounded-md border">
             {spec.routes.map((r, i) => {
               const missing = !!r.port && portOf(r.port) === undefined
+              const rejected = noticeOf(r)?.status === "rejected"
+              const held = rejected || waiting(r)
               return (
                 <div key={`${r.host}${r.path}`} className="flex items-start gap-3 px-4 py-3">
-                  <Globe className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <Globe className={cn("mt-0.5 size-4 shrink-0", rejected ? "text-destructive" : held ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400")} />
                   <div className="grid min-w-0 flex-1 gap-2">
-                    <a href={`https://${routeURL(r)}`} target="_blank" rel="noopener noreferrer" title={`Open ${routeURL(r)}`}
-                      className="min-w-0 truncate font-mono text-sm underline-offset-4 hover:underline">
-                      {r.host}<span className="text-violet-600 dark:text-violet-400">{r.path === "/" ? "" : r.path}</span>
-                    </a>
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <a href={`https://${routeURL(r)}`} target="_blank" rel="noopener noreferrer" title={`Open ${routeURL(r)}`}
+                        className="min-w-0 truncate font-mono text-sm underline-offset-4 hover:underline">
+                        {r.host}<span className="text-violet-600 dark:text-violet-400">{r.path === "/" ? "" : r.path}</span>
+                      </a>
+                      {rejected && <Badge variant="destructive">Rejected</Badge>}
+                      {!rejected && held && <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">Waiting for approval</Badge>}
+                    </div>
+                    {rejected && (
+                      <span className="text-destructive text-xs">
+                        This endpoint was refused, so it doesn't serve.{noticeOf(r)?.reason ? ` Reason: “${noticeOf(r)?.reason}”.` : ""} Remove it, or ask whoever manages domains.
+                      </span>
+                    )}
+                    {!rejected && held && (
+                      <span className="text-muted-foreground text-xs">
+                        Endpoints under {r.host.slice(r.host.indexOf(".") + 1)} need approval from someone who manages domains. The rest of the app deploys as usual, and this endpoint starts serving once it's approved.
+                      </span>
+                    )}
                     <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
                       <span className="flex items-center gap-1.5">
                         <ArrowRight className="size-3" />Port
@@ -687,7 +710,7 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
           <form onSubmit={add} onKeyDown={(e) => { if (e.key === "Escape") close() }} className="grid gap-2 rounded-md border border-dashed p-3">
             <div className="flex flex-wrap items-center gap-2 @xl:flex-nowrap">
               <div className="flex min-w-0 flex-[3] basis-64 items-center gap-1">
-                <Input aria-label="Host name" required autoFocus className="min-w-0 flex-1" value={label} onChange={(e) => setLabel(e.target.value)} />
+                <Input aria-label="Host name" required autoFocus className="min-w-24 flex-1" value={label} onChange={(e) => setLabel(e.target.value)} />
                 <span className="text-muted-foreground">.</span>
                 <Select value={domain} onValueChange={setDomain}>
                   <SelectTrigger aria-label="Base domain" className="max-w-48 min-w-0"><SelectValue /></SelectTrigger>
@@ -701,6 +724,11 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
                 <Button type="button" variant="ghost" onClick={close}>Cancel</Button>
               </div>
             </div>
+            {needsApproval(host) && (
+              <p className="text-xs text-amber-700 dark:text-amber-400">
+                Endpoints under {domain} need approval. This one will serve once someone who manages domains approves it.
+              </p>
+            )}
             {clean !== "/" && (
               <label className="flex items-center gap-2 text-xs">
                 <Switch size="sm" checked={strip} onCheckedChange={setStrip} aria-label="Remove the path before it reaches the app" />

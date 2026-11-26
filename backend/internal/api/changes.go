@@ -386,7 +386,10 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 			if err := q.DropRevisionsAfter(ctx, store.DropRevisionsAfterParams{AppID: app.ID, Number: *locked.DeployedRevision}); err != nil {
 				return err
 			}
-			return q.SetLatestRevision(ctx, store.SetLatestRevisionParams{ID: app.ID, LatestRevision: *locked.DeployedRevision})
+			if err := q.SetLatestRevision(ctx, store.SetLatestRevisionParams{ID: app.ID, LatestRevision: *locked.DeployedRevision}); err != nil {
+				return err
+			}
+			return reconcileApp(ctx, q, app.ID, &by)
 		}
 		return nil
 	})

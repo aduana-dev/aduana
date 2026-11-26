@@ -207,6 +207,15 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/clusters/{clusterID}/domains", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.addClusterDomain},
 		{Method: "DELETE", Path: "/clusters/{clusterID}/domains/{domainID}", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.deleteClusterDomain},
 
+		{Method: "GET", Path: "/domains", Access: accessPerm, Perm: authz.DomainManage, Handler: s.listBaseDomains},
+		{Method: "POST", Path: "/domains", Access: accessPerm, Perm: authz.DomainManage, Handler: s.createBaseDomain},
+		{Method: "GET", Path: "/domains/analytics", Access: accessPerm, Perm: authz.DomainManage, Handler: s.domainAnalytics},
+		{Method: "GET", Path: "/domains/requests", Access: accessPerm, Perm: authz.DomainManage, Handler: s.listEndpointRequests},
+		{Method: "POST", Path: "/domains/requests/{endpointID}/approve", Access: accessPerm, Perm: authz.DomainManage, Handler: s.decideEndpoint},
+		{Method: "POST", Path: "/domains/requests/{endpointID}/reject", Access: accessPerm, Perm: authz.DomainManage, Handler: s.decideEndpoint},
+		{Method: "PUT", Path: "/domains/{domainID}", Access: accessPerm, Perm: authz.DomainManage, Handler: s.updateBaseDomain},
+		{Method: "DELETE", Path: "/domains/{domainID}", Access: accessPerm, Perm: authz.DomainManage, Handler: s.deleteBaseDomain},
+
 		{Method: "GET", Path: "/projects/{projectID}/activity", Access: accessProject, Project: "projectID", Handler: s.listActivity},
 		{Method: "GET", Path: "/projects/{projectID}/activity/{eventID}/changes", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.activityChanges},
 		{Method: "GET", Path: "/projects/{projectID}/teams", Access: accessProject, Project: "projectID", Handler: s.listProjectTeams},

@@ -13,17 +13,19 @@ import (
 )
 
 const clusterRouteSpecs = `-- name: ClusterRouteSpecs :many
-SELECT a.id, a.name AS app_name, e.name AS environment_name, p.name AS project_name, r.spec
+SELECT a.id, a.name AS app_name, e.name AS environment_name, p.name AS project_name,
+       e.cluster_id, c.name AS cluster_name, r.spec
 FROM apps a
 JOIN environments e ON e.id = a.environment_id
 JOIN projects p ON p.id = e.project_id
+JOIN clusters c ON c.id = e.cluster_id
 JOIN app_revisions r ON r.app_id = a.id AND (r.number = a.latest_revision OR r.number = a.deployed_revision)
-WHERE e.cluster_id = $1 AND a.id <> $2
+WHERE e.cluster_id = ANY ($1::uuid[]) AND a.id <> $2
 `
 
 type ClusterRouteSpecsParams struct {
-	ClusterID uuid.UUID `json:"clusterId"`
-	AppID     uuid.UUID `json:"appId"`
+	ClusterIds []uuid.UUID `json:"clusterIds"`
+	AppID      uuid.UUID   `json:"appId"`
 }
 
 type ClusterRouteSpecsRow struct {
@@ -31,13 +33,15 @@ type ClusterRouteSpecsRow struct {
 	AppName         string    `json:"appName"`
 	EnvironmentName string    `json:"environmentName"`
 	ProjectName     string    `json:"projectName"`
+	ClusterID       uuid.UUID `json:"clusterId"`
+	ClusterName     string    `json:"clusterName"`
 	Spec            []byte    `json:"spec"`
 }
 
-// Every app on a cluster, at its latest and its running revision, to find routes that
-// would collide.
+// Every app on these clusters, at its latest and its running revision, to find routes
+// that would collide.
 func (q *Queries) ClusterRouteSpecs(ctx context.Context, arg ClusterRouteSpecsParams) ([]ClusterRouteSpecsRow, error) {
-	rows, err := q.db.Query(ctx, clusterRouteSpecs, arg.ClusterID, arg.AppID)
+	rows, err := q.db.Query(ctx, clusterRouteSpecs, arg.ClusterIds, arg.AppID)
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +54,8 @@ func (q *Queries) ClusterRouteSpecs(ctx context.Context, arg ClusterRouteSpecsPa
 			&i.AppName,
 			&i.EnvironmentName,
 			&i.ProjectName,
+			&i.ClusterID,
+			&i.ClusterName,
 			&i.Spec,
 		); err != nil {
 			return nil, err

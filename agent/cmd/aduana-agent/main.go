@@ -26,13 +26,14 @@ import (
 	"aduana/agent/internal/identity"
 	"aduana/agent/internal/kube"
 	"aduana/agent/internal/logs"
+	"aduana/agent/internal/capacity"
 	"aduana/agent/internal/netpol"
 	"aduana/agent/internal/status"
 	agentv1 "aduana/proto/agent/v1"
 )
 
 const (
-	version    = "0.8.1"
+	version    = "0.9.0"
 	maxMessage = 32 << 20
 	maxBackoff = 60 * time.Second
 	// An unreachable registry must not hold up the rest of a bundle for long.
@@ -77,6 +78,7 @@ func run() error {
 	a := &agent{platform: platform, id: id, kube: k, state: state, watcher: status.NewWatcher(), policies: netpol.NewReporter()}
 	go status.Run(ctx, k.Typed, a.watcher, a.sendStatus)
 	go netpol.Run(ctx, k.Typed, a.policies, a.sendPolicies)
+	go capacity.Run(ctx, k.Typed, a.sendUsage)
 	retry(ctx, func() error { return a.session(ctx) })
 	return ctx.Err()
 }
@@ -146,6 +148,10 @@ func (a *agent) sendStatus(batch []*agentv1.WorkloadStatus) error {
 
 func (a *agent) sendPolicies(report *agentv1.NetworkPolicyReport) error {
 	return a.send(context.Background(), &agentv1.AgentMessage{Message: &agentv1.AgentMessage_NetworkPolicies{NetworkPolicies: report}})
+}
+
+func (a *agent) sendUsage(u *agentv1.ClusterUsage) error {
+	return a.send(context.Background(), &agentv1.AgentMessage{Message: &agentv1.AgentMessage_ClusterUsage{ClusterUsage: u}})
 }
 
 func connectURL(platform string) (string, error) {

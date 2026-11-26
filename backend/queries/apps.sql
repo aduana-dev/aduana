@@ -178,14 +178,16 @@ ON CONFLICT (environment_id) DO UPDATE SET positions = EXCLUDED.positions, updat
 SELECT pg_notify('aduana_agent', $1::text);
 
 -- name: ClusterRouteSpecs :many
--- Every app on a cluster, at its latest and its running revision, to find routes that
--- would collide.
-SELECT a.id, a.name AS app_name, e.name AS environment_name, p.name AS project_name, r.spec
+-- Every app on these clusters, at its latest and its running revision, to find routes
+-- that would collide.
+SELECT a.id, a.name AS app_name, e.name AS environment_name, p.name AS project_name,
+       e.cluster_id, c.name AS cluster_name, r.spec
 FROM apps a
 JOIN environments e ON e.id = a.environment_id
 JOIN projects p ON p.id = e.project_id
+JOIN clusters c ON c.id = e.cluster_id
 JOIN app_revisions r ON r.app_id = a.id AND (r.number = a.latest_revision OR r.number = a.deployed_revision)
-WHERE e.cluster_id = @cluster_id AND a.id <> @app_id;
+WHERE e.cluster_id = ANY (@cluster_ids::uuid[]) AND a.id <> @app_id;
 
 -- name: RevisionSpec :one
 SELECT spec FROM app_revisions WHERE app_id = $1 AND number = $2;

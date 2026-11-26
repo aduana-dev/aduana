@@ -32,6 +32,7 @@ message AgentMessage {
     LogChunk log_chunk = 6;
     NetworkPolicyReport network_policies = 7;
     ScanResult scan_result = 8;
+    ClusterUsage cluster_usage = 9;
   }
 }
 
@@ -136,6 +137,22 @@ message ResourceError {
   string namespace = 2;
   string name = 3;
   string message = 4;
+}
+
+// ClusterUsage is a snapshot of the whole cluster's capacity, sent every minute by
+// agents 0.9.0 and later. It covers every node and pod, not only aduana's.
+message ClusterUsage {
+  int32 nodes = 1;
+  int32 ready_nodes = 2;
+  int32 pods = 3;  // Pods that are pending or running
+  int64 cpu_allocatable_millicores = 4;
+  int64 memory_allocatable_bytes = 5;
+  // Summed over pods that are pending or running.
+  int64 cpu_requested_millicores = 6;
+  int64 memory_requested_bytes = 7;
+  // From metrics-server's node metrics. Unset when it isn't available.
+  optional int64 cpu_used_millicores = 8;
+  optional int64 memory_used_bytes = 9;
 }
 
 // StatusUpdate carries only workloads that changed.

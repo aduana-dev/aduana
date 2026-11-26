@@ -16,17 +16,25 @@ DELETE FROM clusters WHERE id = $1;
 -- name: CountClusterEnvironments :one
 SELECT count(*) FROM environments WHERE cluster_id = $1;
 
--- name: AddClusterDomain :one
-INSERT INTO cluster_domains (cluster_id, domain, is_default) VALUES ($1, $2, $3) RETURNING *;
+-- name: AddClusterDomain :execrows
+INSERT INTO cluster_domains (cluster_id, domain_id, is_default) VALUES ($1, $2, $3)
+ON CONFLICT (cluster_id, domain_id) DO NOTHING;
 
 -- name: ListClusterDomains :many
-SELECT * FROM cluster_domains WHERE cluster_id = $1 ORDER BY is_default DESC, domain;
+SELECT cd.id, cd.cluster_id, cd.domain_id, d.name AS domain, cd.is_default
+FROM cluster_domains cd JOIN domains d ON d.id = cd.domain_id
+WHERE cd.cluster_id = $1 ORDER BY cd.is_default DESC, d.name;
 
 -- name: ListAllClusterDomains :many
-SELECT * FROM cluster_domains ORDER BY is_default DESC, domain;
+SELECT cd.id, cd.cluster_id, cd.domain_id, d.name AS domain, cd.is_default, c.name AS cluster_name
+FROM cluster_domains cd JOIN domains d ON d.id = cd.domain_id JOIN clusters c ON c.id = cd.cluster_id
+ORDER BY cd.is_default DESC, d.name, lower(c.name);
+
+-- name: GetClusterDomain :one
+SELECT * FROM cluster_domains WHERE id = $1 AND cluster_id = $2;
 
 -- name: DeleteClusterDomain :execrows
-DELETE FROM cluster_domains WHERE id = $1 AND cluster_id = $2 AND NOT is_default;
+DELETE FROM cluster_domains WHERE domain_id = $1 AND cluster_id = $2 AND NOT is_default;
 
 -- name: CreateEnrollmentToken :one
 INSERT INTO enrollment_tokens (cluster_id, token_hash, expires_at, created_by) VALUES ($1, $2, $3, $4) RETURNING *;
@@ -63,3 +71,6 @@ SELECT * FROM environments WHERE cluster_id = $1 ORDER BY created_at FOR UPDATE;
 
 -- name: ListAppClusters :many
 SELECT id, name FROM clusters WHERE role = 'apps' ORDER BY lower(name);
+
+-- name: SetClusterUsage :exec
+UPDATE clusters SET usage = $2, usage_at = now() WHERE id = $1;

@@ -77,6 +77,8 @@ export function describe(e: ActivityEvent): { text: string; icon: LucideIcon } {
     case "domain.add": return { text: `Added ${d.host ?? "a domain"}`, icon: Globe }
     case "domain.verify": return { text: `Verified ${d.host ?? "a domain"}`, icon: Globe }
     case "domain.delete": return { text: `Removed ${d.host ?? "a domain"}`, icon: Globe }
+    case "endpoint.approve": return { text: `Approved the endpoint ${d.host ?? ""}`.trim(), icon: Check }
+    case "endpoint.reject": return { text: `Rejected the endpoint ${d.host ?? ""}`.trim(), icon: X }
   }
   // Anything newer reads well enough from its name: app.foo_bar is "Foo bar".
   const verb = e.action.split(".").pop()!.replace(/_/g, " ")

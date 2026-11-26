@@ -44,9 +44,12 @@ func (s *Server) environmentFrom(r *http.Request) (store.Environment, error) {
 
 type environmentView struct {
 	store.ListEnvironmentsRow
+	// Domains are the ones on the cluster that this project may use.
 	Domains       []string `json:"domains"`
 	DefaultDomain string   `json:"defaultDomain"`
-	Connected     bool     `json:"connected"`
+	// ApprovalDomains are the ones whose endpoints wait for someone to approve them.
+	ApprovalDomains []string `json:"approvalDomains"`
+	Connected       bool     `json:"connected"`
 }
 
 func (s *Server) listEnvironments(w http.ResponseWriter, r *http.Request) {
@@ -72,16 +75,20 @@ func (s *Server) listEnvironments(w http.ResponseWriter, r *http.Request) {
 		if !eff.SeesEnvironment(projectID, e.Name) {
 			continue
 		}
-		domains, err := s.q.ListClusterDomains(ctx, e.ClusterID)
+		domains, err := s.q.EnvironmentDomains(ctx, store.EnvironmentDomainsParams{ClusterID: e.ClusterID, ProjectID: projectID})
 		if err != nil {
 			s.internal(w, r, err)
 			return
 		}
-		v := environmentView{ListEnvironmentsRow: e, Domains: []string{}}
+		v := environmentView{ListEnvironmentsRow: e, Domains: []string{}, ApprovalDomains: []string{}}
 		for _, d := range domains {
-			v.Domains = append(v.Domains, d.Domain)
-			if d.IsDefault {
-				v.DefaultDomain = d.Domain
+			v.Domains = append(v.Domains, d.Name)
+			// The cluster's default comes first; without it, the first one the project may use.
+			if v.DefaultDomain == "" {
+				v.DefaultDomain = d.Name
+			}
+			if d.RequiresApproval {
+				v.ApprovalDomains = append(v.ApprovalDomains, d.Name)
 			}
 		}
 		v.Connected = e.ClusterLastSeenAt != nil && time.Since(*e.ClusterLastSeenAt) < connectedAfter
@@ -307,6 +314,22 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 	}
 	if err := applyRollouts(ctx, q, env.ID, apps, deployed); err != nil {
 		return store.Bundle{}, err
+	}
+	// Endpoints that wait for approval, or were refused, are left out until someone
+	// approves them. Everything else about their apps deploys as usual.
+	gate, err := reconcileEndpoints(ctx, q, store.RouteSpecsParams{EnvironmentID: &env.ID}, nil)
+	if err != nil {
+		return store.Bundle{}, err
+	}
+	for i := range apps {
+		id, err := uuid.Parse(apps[i].ID)
+		if err != nil {
+			return store.Bundle{}, err
+		}
+		apps[i].Spec.Routes = gate.servable(id, apps[i].Spec.Routes)
+		for j := range apps[i].Workloads {
+			apps[i].Workloads[j].Spec.Routes = gate.servable(id, apps[i].Workloads[j].Spec.Routes)
+		}
 	}
 	repoApps, err := q.EnvironmentRepoApps(ctx, env.ID)
 	if err != nil {
@@ -630,7 +653,13 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	if instances == nil {
 		instances = []store.EnvironmentTemplateInstancesRow{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "templateInstances": instances, "repoApps": repoApps, "repoSources": sources, "builds": builds, "secretNames": secretNames, "links": links, "external": external, "autoDeploy": autoDeploy, "security": security, "positions": json.RawMessage(positions)})
+	// Endpoints that don't serve yet: waiting for approval, or refused.
+	endpoints, err := environmentNotices(ctx, s.q, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "endpoints": endpoints, "templateInstances": instances, "repoApps": repoApps, "repoSources": sources, "builds": builds, "secretNames": secretNames, "links": links, "external": external, "autoDeploy": autoDeploy, "security": security, "positions": json.RawMessage(positions)})
 }
 
 func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {
@@ -638,13 +667,29 @@ func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Envi
 	if err := s.checkVolume(ctx, q, env, appID, spec); err != nil {
 		return err
 	}
-	rows, err := q.ListClusterDomains(ctx, env.ClusterID)
+	allowed, err := q.EnvironmentDomains(ctx, store.EnvironmentDomainsParams{ClusterID: env.ClusterID, ProjectID: env.ProjectID})
 	if err != nil {
 		return err
 	}
-	domains := make([]string, len(rows))
-	for i, d := range rows {
-		domains[i] = d.Domain
+	domains := make([]string, len(allowed))
+	for i, d := range allowed {
+		domains[i] = d.Name
+	}
+	// A domain that is on the cluster but not this project's to use gets its own message.
+	onCluster, err := q.ClusterDomainFlags(ctx, env.ClusterID)
+	if err != nil {
+		return err
+	}
+	for _, r := range spec.Routes {
+		base := baseDomain(r.Host)
+		if slices.Contains(domains, base) {
+			continue
+		}
+		for _, d := range onCluster {
+			if d.Name == base {
+				return forbidden(fmt.Sprintf("this project isn't allowed to use %s. Ask whoever manages domains to add it", base))
+			}
+		}
 	}
 	if err := spec.Validate(domains); err != nil {
 		return badRequest(err.Error())
@@ -751,7 +796,11 @@ func newRevisionBy(ctx context.Context, q *store.Queries, appID uuid.UUID, numbe
 	if err := q.CreateRevision(ctx, store.CreateRevisionParams{AppID: appID, Number: number, Spec: spec, Secrets: raw, CreatedBy: by}); err != nil {
 		return err
 	}
-	return q.SetLatestRevision(ctx, store.SetLatestRevisionParams{ID: appID, LatestRevision: number})
+	if err := q.SetLatestRevision(ctx, store.SetLatestRevisionParams{ID: appID, LatestRevision: number}); err != nil {
+		return err
+	}
+	// Whoever saved the revision is who added any endpoint that is new in it.
+	return reconcileApp(ctx, q, appID, by)
 }
 
 type createAppRequest struct {
@@ -1177,17 +1226,33 @@ func (s *Server) storeEmptyBundle(ctx context.Context, q *store.Queries, env sto
 	return err
 }
 
-// checkRouteCollisions makes sure no other app on the cluster, in any project, serves
-// the same host and path, in its latest settings or in what is running.
+// checkRouteCollisions makes sure no other app, in any project, serves the same host and
+// path on the cluster, in its latest settings or in what is running. A domain can be on
+// several clusters, and a hostname under it belongs to one of them: whichever claimed
+// it first.
 func checkRouteCollisions(ctx context.Context, q *store.Queries, clusterID, appID uuid.UUID, routes []render.Route) error {
 	if len(routes) == 0 {
 		return nil
 	}
-	others, err := q.ClusterRouteSpecs(ctx, store.ClusterRouteSpecsParams{ClusterID: clusterID, AppID: appID})
+	var names []string
+	for _, r := range routes {
+		if d := baseDomain(r.Host); !slices.Contains(names, d) {
+			names = append(names, d)
+		}
+	}
+	clusters, err := q.ClustersServing(ctx, names)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(clusters, clusterID) {
+		clusters = append(clusters, clusterID)
+	}
+	others, err := q.ClusterRouteSpecs(ctx, store.ClusterRouteSpecsParams{ClusterIds: clusters, AppID: appID})
 	if err != nil {
 		return err
 	}
 	taken := map[string]store.ClusterRouteSpecsRow{}
+	elsewhere := map[string]store.ClusterRouteSpecsRow{} // Hosts in use on another cluster
 	for _, o := range others {
 		var spec render.AppSpec
 		if err := json.Unmarshal(o.Spec, &spec); err != nil {
@@ -1195,12 +1260,19 @@ func checkRouteCollisions(ctx context.Context, q *store.Queries, clusterID, appI
 		}
 		spec.Normalize()
 		for _, r := range spec.ClaimedRoutes() {
-			taken[r.Key()] = o
+			if o.ClusterID == clusterID {
+				taken[r.Key()] = o
+			} else {
+				elsewhere[r.Host] = o
+			}
 		}
 	}
 	for _, r := range routes {
 		if o, ok := taken[r.Key()]; ok {
 			return conflict(fmt.Sprintf("%s is already used by %s in %s (%s)", r.URL(), o.AppName, o.ProjectName, o.EnvironmentName))
+		}
+		if o, ok := elsewhere[r.Host]; ok {
+			return conflict(fmt.Sprintf("%s is already used on the %s cluster, by %s in %s (%s). A hostname is served by one cluster", r.Host, o.ClusterName, o.AppName, o.ProjectName, o.EnvironmentName))
 		}
 	}
 	return nil

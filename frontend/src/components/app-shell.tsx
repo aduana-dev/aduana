@@ -1,5 +1,5 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Boxes, ChartLine, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, KeyRound, LogOut, Moon, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Boxes, ChartLine, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, KeyRound, LogOut, Moon, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 
 import { Brand } from "@/components/brand"
@@ -10,23 +10,36 @@ import {
 } from "@/components/ui/dropdown-menu"
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader,
-  SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail,
+  SidebarInset, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail,
 } from "@/components/ui/sidebar"
 import { api, type Me } from "@/lib/api"
 import { can } from "@/lib/auth"
 
-function NavItem({ to, icon: Icon, label }: { to: string; icon: typeof Users; label: string }) {
+function NavItem({ to, icon: Icon, label, count = 0 }: { to: string; icon: typeof Users; label: string; count?: number }) {
   const { pathname } = useLocation()
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton asChild tooltip={label} isActive={pathname === to || pathname.startsWith(`${to}/`)}>
-        <NavLink to={to}>
+      <SidebarMenuButton asChild tooltip={count ? `${label} (${count} to approve)` : label} isActive={pathname === to || pathname.startsWith(`${to}/`)}>
+        <NavLink to={to} className="relative">
           <Icon />
+          {/* The badge hides with the labels, so a collapsed sidebar gets a dot instead. */}
+          {count > 0 && <span aria-hidden className="bg-primary absolute top-1 left-5 hidden size-2 rounded-full group-data-[collapsible=icon]:block" />}
           <span>{label}</span>
         </NavLink>
       </SidebarMenuButton>
+      {count > 0 && <SidebarMenuBadge className="bg-primary text-primary-foreground! rounded-full">{count}</SidebarMenuBadge>}
     </SidebarMenuItem>
   )
+}
+
+// How many endpoints wait for approval, for people who manage domains.
+function usePendingEndpoints(enabled: boolean) {
+  return useQuery({
+    queryKey: ["domain-requests", "count"],
+    enabled,
+    queryFn: () => api.get<{ pending: number }>("/domains/requests").then((r) => r.pending),
+    refetchInterval: 30_000,
+  }).data ?? 0
 }
 
 // The sidebar remembers whether it was collapsed; SidebarProvider writes this cookie.
@@ -50,7 +63,8 @@ export function AppShell({ me }: { me: Me }) {
     onSuccess: () => queryClient.clear(),
     onSettled: () => window.location.assign("/login"),
   })
-  const admin = can(me, "user:manage") || can(me, "audit:read") || can(me, "cluster:read") || can(me, "network:destinations") || can(me, "git:connect") || can(me, "registry:manage")
+  const admin = can(me, "user:manage") || can(me, "audit:read") || can(me, "cluster:read") || can(me, "network:destinations") || can(me, "git:connect") || can(me, "registry:manage") || can(me, "domain:manage")
+  const pendingEndpoints = usePendingEndpoints(can(me, "domain:manage"))
 
   return (
     <SidebarProvider defaultOpen={sidebarOpen()}>
@@ -75,6 +89,7 @@ export function AppShell({ me }: { me: Me }) {
               <SidebarGroupContent>
                 <SidebarMenu>
                   {can(me, "cluster:read") && <NavItem to="/clusters" icon={Server} label="Clusters" />}
+                  {can(me, "domain:manage") && <NavItem to="/domains" icon={Globe} label="Domains" count={pendingEndpoints} />}
                   {can(me, "git:connect") && <NavItem to="/git" icon={GitBranch} label="Git Sources" />}
                   {can(me, "registry:manage") && <NavItem to="/registries" icon={Boxes} label="Image Registries" />}
                   {can(me, "network:destinations") && <NavItem to="/network" icon={Network} label="Network destinations" />}

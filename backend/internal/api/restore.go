@@ -143,6 +143,12 @@ func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		// Its endpoints come back as new ones: under a domain that needs approval, they
+		// wait for it again.
+		by := sessionFrom(ctx).UserID
+		if err := reconcileApp(ctx, q, id, &by); err != nil {
+			return err
+		}
 		if restored.DeployedRevision == nil {
 			return nil
 		}

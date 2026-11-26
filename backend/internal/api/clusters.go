@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"text/template"
@@ -14,6 +15,7 @@ import (
 	"aduana/backend/internal/render"
 	"aduana/backend/internal/secure"
 	"aduana/backend/internal/store"
+	agentv1 "aduana/proto/agent/v1"
 )
 
 const (
@@ -23,17 +25,44 @@ const (
 
 type clusterView struct {
 	store.Cluster
-	Connected bool                  `json:"connected"`
-	Enrolled  bool                  `json:"enrolled"`
-	Outdated  bool                  `json:"outdated"`
-	Domains   []store.ClusterDomain `json:"domains"`
+	Connected bool                             `json:"connected"`
+	Enrolled  bool                             `json:"enrolled"`
+	Outdated  bool                             `json:"outdated"`
+	Domains   []store.ListAllClusterDomainsRow `json:"domains"`
+	// Usage shadows the stored JSON so it's sent as an object. Nil until an agent 0.9.0 or
+	// later reports, and when the last report is too old to trust.
+	Usage   *clusterUsage `json:"usage"`
+	UsageAt *time.Time    `json:"usageAt,omitempty"`
 }
 
-func toClusterView(c store.Cluster, domains []store.ClusterDomain) clusterView {
+// clusterUsage is what agents report in ClusterUsage.
+type clusterUsage struct {
+	Nodes          int32  `json:"nodes"`
+	ReadyNodes     int32  `json:"readyNodes"`
+	Pods           int32  `json:"pods"`
+	CPUAllocatable int64  `json:"cpuAllocatable"` // Millicores
+	MemAllocatable int64  `json:"memoryAllocatable"`
+	CPURequested   int64  `json:"cpuRequested"`
+	MemRequested   int64  `json:"memoryRequested"`
+	CPUUsed        *int64 `json:"cpuUsed"` // Nil without metrics-server
+	MemUsed        *int64 `json:"memoryUsed"`
+}
+
+// usageStaleAfter is how long a usage report stays on show. Agents send one a minute.
+const usageStaleAfter = 5 * time.Minute
+
+func toClusterView(c store.Cluster, domains []store.ListAllClusterDomainsRow) clusterView {
 	v := clusterView{Cluster: c, Domains: domains, Enrolled: len(c.AgentSigningKey) > 0}
 	v.Connected = v.Enrolled && c.LastSeenAt != nil && time.Since(*c.LastSeenAt) < connectedAfter
 	// Public keys aren't secret, but the UI has no use for them.
 	v.Cluster.AgentSigningKey, v.Cluster.AgentSealingKey = nil, nil
+	if len(c.Usage) > 0 && c.UsageAt != nil && time.Since(*c.UsageAt) < usageStaleAfter {
+		var u clusterUsage
+		if json.Unmarshal(c.Usage, &u) == nil {
+			v.Usage, v.UsageAt = &u, c.UsageAt
+		}
+	}
+	v.Cluster.Usage = nil
 	return v
 }
 
@@ -49,7 +78,7 @@ func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	byCluster := map[uuid.UUID][]store.ClusterDomain{}
+	byCluster := map[uuid.UUID][]store.ListAllClusterDomainsRow{}
 	for _, d := range domains {
 		byCluster[d.ClusterID] = append(byCluster[d.ClusterID], d)
 	}
@@ -129,7 +158,12 @@ func (s *Server) createCluster(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		ev.TargetID = c.ID.String()
-		if _, err := q.AddClusterDomain(ctx, store.AddClusterDomainParams{ClusterID: c.ID, Domain: domain, IsDefault: true}); err != nil {
+		// The domain may already serve other clusters. A new one is open to every project.
+		d, err := q.EnsureDomain(ctx, store.EnsureDomainParams{Name: domain, CreatedBy: &creator})
+		if err != nil {
+			return err
+		}
+		if _, err := q.AddClusterDomain(ctx, store.AddClusterDomainParams{ClusterID: c.ID, DomainID: d.ID, IsDefault: true}); err != nil {
 			return err
 		}
 		if err := mintToken(ctx, q, c.ID, token, creator); err != nil {
@@ -333,6 +367,8 @@ type domainRequest struct {
 	Domain string `json:"domain"`
 }
 
+// addClusterDomain puts a domain on a cluster by name. A name aduana doesn't know yet
+// becomes a new domain, open to every project.
 func (s *Server) addClusterDomain(w http.ResponseWriter, r *http.Request) {
 	id, err := pathUUID(r, "clusterID")
 	if err != nil {
@@ -350,16 +386,14 @@ func (s *Server) addClusterDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	by := sessionFrom(ctx).UserID
 	ev := audit.Event{Action: "cluster.domain_add", TargetType: "cluster", TargetID: id.String(), Changes: map[string]any{"domain": domain}}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
-		c, err := q.GetClusterForUpdate(ctx, id)
+		d, err := q.EnsureDomain(ctx, store.EnsureDomainParams{Name: domain, CreatedBy: &by})
 		if err != nil {
 			return err
 		}
-		if _, err := q.AddClusterDomain(ctx, store.AddClusterDomainParams{ClusterID: id, Domain: domain}); err != nil {
-			return err
-		}
-		return s.buildClusterBundle(ctx, q, c)
+		return s.attachDomain(ctx, q, d, id)
 	})
 	if err != nil {
 		s.fail(w, r, err)
@@ -381,25 +415,37 @@ func (s *Server) deleteClusterDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	ev := audit.Event{Action: "cluster.domain_remove", TargetType: "cluster", TargetID: id.String(), Changes: map[string]any{"domainId": domainID}}
-	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
-		c, err := q.GetClusterForUpdate(ctx, id)
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		// The ID in the URL is the cluster's own entry for the domain.
+		entry, err := q.GetClusterDomain(ctx, store.GetClusterDomainParams{ID: domainID, ClusterID: id})
 		if err != nil {
 			return err
 		}
-		n, err := q.DeleteClusterDomain(ctx, store.DeleteClusterDomainParams{ID: domainID, ClusterID: id})
+		d, err := q.GetDomain(ctx, entry.DomainID)
 		if err != nil {
 			return err
 		}
-		if n == 0 {
-			return conflict("the default domain can't be removed")
-		}
-		return s.buildClusterBundle(ctx, q, c)
+		ev.Changes = map[string]any{"domain": d.Name}
+		return s.detachDomain(ctx, q, d, id)
 	})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) recordClusterUsage(ctx context.Context, cluster store.Cluster, m *agentv1.ClusterUsage) error {
+	raw, err := json.Marshal(clusterUsage{
+		Nodes: m.Nodes, ReadyNodes: m.ReadyNodes, Pods: m.Pods,
+		CPUAllocatable: m.CpuAllocatableMillicores, MemAllocatable: m.MemoryAllocatableBytes,
+		CPURequested: m.CpuRequestedMillicores, MemRequested: m.MemoryRequestedBytes,
+		CPUUsed: m.CpuUsedMillicores, MemUsed: m.MemoryUsedBytes,
+	})
+	if err != nil {
+		return err
+	}
+	return s.q.SetClusterUsage(ctx, store.SetClusterUsageParams{ID: cluster.ID, Usage: raw})
 }
 
 var installTemplate = template.Must(template.New("install").Parse(`# Installs or upgrades aduana-agent. A token, when present, is single-use and expires in one hour.
@@ -417,7 +463,7 @@ metadata:
   namespace: aduana-system
 ---
 # Lists only the kinds aduana renders, plus the claims of apps' volumes. Of nodes, only
-# their usage stats, read from each kubelet. No RBAC, no CRD definitions.
+# their capacity and usage stats, read from each kubelet. No RBAC, no CRD definitions.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -433,10 +479,13 @@ rules:
     resources: [persistentvolumeclaims]
     verbs: [get, list, watch, patch, delete]
   - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+  - apiGroups: [""]
     resources: [nodes/stats]
     verbs: [get]
   - apiGroups: [metrics.k8s.io]
-    resources: [pods]
+    resources: [pods, nodes]
     verbs: [get, list]
   - apiGroups: [apps]
     resources: [deployments, statefulsets]

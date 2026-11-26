@@ -12,26 +12,23 @@ import (
 	"github.com/google/uuid"
 )
 
-const addClusterDomain = `-- name: AddClusterDomain :one
-INSERT INTO cluster_domains (cluster_id, domain, is_default) VALUES ($1, $2, $3) RETURNING id, cluster_id, domain, is_default
+const addClusterDomain = `-- name: AddClusterDomain :execrows
+INSERT INTO cluster_domains (cluster_id, domain_id, is_default) VALUES ($1, $2, $3)
+ON CONFLICT (cluster_id, domain_id) DO NOTHING
 `
 
 type AddClusterDomainParams struct {
 	ClusterID uuid.UUID `json:"clusterId"`
-	Domain    string    `json:"domain"`
+	DomainID  uuid.UUID `json:"domainId"`
 	IsDefault bool      `json:"isDefault"`
 }
 
-func (q *Queries) AddClusterDomain(ctx context.Context, arg AddClusterDomainParams) (ClusterDomain, error) {
-	row := q.db.QueryRow(ctx, addClusterDomain, arg.ClusterID, arg.Domain, arg.IsDefault)
-	var i ClusterDomain
-	err := row.Scan(
-		&i.ID,
-		&i.ClusterID,
-		&i.Domain,
-		&i.IsDefault,
-	)
-	return i, err
+func (q *Queries) AddClusterDomain(ctx context.Context, arg AddClusterDomainParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addClusterDomain, arg.ClusterID, arg.DomainID, arg.IsDefault)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const claimEnrollmentToken = `-- name: ClaimEnrollmentToken :one
@@ -68,7 +65,7 @@ func (q *Queries) CountClusterEnvironments(ctx context.Context, clusterID uuid.U
 }
 
 const createCluster = `-- name: CreateCluster :one
-INSERT INTO clusters (name, gateway_class, gateway_namespace, cluster_issuer, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by
+INSERT INTO clusters (name, gateway_class, gateway_namespace, cluster_issuer, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at
 `
 
 type CreateClusterParams struct {
@@ -106,6 +103,8 @@ func (q *Queries) CreateCluster(ctx context.Context, arg CreateClusterParams) (C
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CreatedBy,
+		&i.Usage,
+		&i.UsageAt,
 	)
 	return i, err
 }
@@ -151,16 +150,16 @@ func (q *Queries) DeleteCluster(ctx context.Context, id uuid.UUID) error {
 }
 
 const deleteClusterDomain = `-- name: DeleteClusterDomain :execrows
-DELETE FROM cluster_domains WHERE id = $1 AND cluster_id = $2 AND NOT is_default
+DELETE FROM cluster_domains WHERE domain_id = $1 AND cluster_id = $2 AND NOT is_default
 `
 
 type DeleteClusterDomainParams struct {
-	ID        uuid.UUID `json:"id"`
+	DomainID  uuid.UUID `json:"domainId"`
 	ClusterID uuid.UUID `json:"clusterId"`
 }
 
 func (q *Queries) DeleteClusterDomain(ctx context.Context, arg DeleteClusterDomainParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteClusterDomain, arg.ID, arg.ClusterID)
+	result, err := q.db.Exec(ctx, deleteClusterDomain, arg.DomainID, arg.ClusterID)
 	if err != nil {
 		return 0, err
 	}
@@ -177,7 +176,7 @@ func (q *Queries) ExpireEnrollmentTokens(ctx context.Context, clusterID uuid.UUI
 }
 
 const getCluster = `-- name: GetCluster :one
-SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by FROM clusters WHERE id = $1
+SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at FROM clusters WHERE id = $1
 `
 
 func (q *Queries) GetCluster(ctx context.Context, id uuid.UUID) (Cluster, error) {
@@ -201,12 +200,35 @@ func (q *Queries) GetCluster(ctx context.Context, id uuid.UUID) (Cluster, error)
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CreatedBy,
+		&i.Usage,
+		&i.UsageAt,
+	)
+	return i, err
+}
+
+const getClusterDomain = `-- name: GetClusterDomain :one
+SELECT id, cluster_id, is_default, domain_id FROM cluster_domains WHERE id = $1 AND cluster_id = $2
+`
+
+type GetClusterDomainParams struct {
+	ID        uuid.UUID `json:"id"`
+	ClusterID uuid.UUID `json:"clusterId"`
+}
+
+func (q *Queries) GetClusterDomain(ctx context.Context, arg GetClusterDomainParams) (ClusterDomain, error) {
+	row := q.db.QueryRow(ctx, getClusterDomain, arg.ID, arg.ClusterID)
+	var i ClusterDomain
+	err := row.Scan(
+		&i.ID,
+		&i.ClusterID,
+		&i.IsDefault,
+		&i.DomainID,
 	)
 	return i, err
 }
 
 const getClusterForUpdate = `-- name: GetClusterForUpdate :one
-SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by FROM clusters WHERE id = $1 FOR UPDATE
+SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at FROM clusters WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetClusterForUpdate(ctx context.Context, id uuid.UUID) (Cluster, error) {
@@ -230,28 +252,43 @@ func (q *Queries) GetClusterForUpdate(ctx context.Context, id uuid.UUID) (Cluste
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CreatedBy,
+		&i.Usage,
+		&i.UsageAt,
 	)
 	return i, err
 }
 
 const listAllClusterDomains = `-- name: ListAllClusterDomains :many
-SELECT id, cluster_id, domain, is_default FROM cluster_domains ORDER BY is_default DESC, domain
+SELECT cd.id, cd.cluster_id, cd.domain_id, d.name AS domain, cd.is_default, c.name AS cluster_name
+FROM cluster_domains cd JOIN domains d ON d.id = cd.domain_id JOIN clusters c ON c.id = cd.cluster_id
+ORDER BY cd.is_default DESC, d.name, lower(c.name)
 `
 
-func (q *Queries) ListAllClusterDomains(ctx context.Context) ([]ClusterDomain, error) {
+type ListAllClusterDomainsRow struct {
+	ID          uuid.UUID `json:"id"`
+	ClusterID   uuid.UUID `json:"clusterId"`
+	DomainID    uuid.UUID `json:"domainId"`
+	Domain      string    `json:"domain"`
+	IsDefault   bool      `json:"isDefault"`
+	ClusterName string    `json:"clusterName"`
+}
+
+func (q *Queries) ListAllClusterDomains(ctx context.Context) ([]ListAllClusterDomainsRow, error) {
 	rows, err := q.db.Query(ctx, listAllClusterDomains)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ClusterDomain{}
+	items := []ListAllClusterDomainsRow{}
 	for rows.Next() {
-		var i ClusterDomain
+		var i ListAllClusterDomainsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ClusterID,
+			&i.DomainID,
 			&i.Domain,
 			&i.IsDefault,
+			&i.ClusterName,
 		); err != nil {
 			return nil, err
 		}
@@ -293,21 +330,32 @@ func (q *Queries) ListAppClusters(ctx context.Context) ([]ListAppClustersRow, er
 }
 
 const listClusterDomains = `-- name: ListClusterDomains :many
-SELECT id, cluster_id, domain, is_default FROM cluster_domains WHERE cluster_id = $1 ORDER BY is_default DESC, domain
+SELECT cd.id, cd.cluster_id, cd.domain_id, d.name AS domain, cd.is_default
+FROM cluster_domains cd JOIN domains d ON d.id = cd.domain_id
+WHERE cd.cluster_id = $1 ORDER BY cd.is_default DESC, d.name
 `
 
-func (q *Queries) ListClusterDomains(ctx context.Context, clusterID uuid.UUID) ([]ClusterDomain, error) {
+type ListClusterDomainsRow struct {
+	ID        uuid.UUID `json:"id"`
+	ClusterID uuid.UUID `json:"clusterId"`
+	DomainID  uuid.UUID `json:"domainId"`
+	Domain    string    `json:"domain"`
+	IsDefault bool      `json:"isDefault"`
+}
+
+func (q *Queries) ListClusterDomains(ctx context.Context, clusterID uuid.UUID) ([]ListClusterDomainsRow, error) {
 	rows, err := q.db.Query(ctx, listClusterDomains, clusterID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ClusterDomain{}
+	items := []ListClusterDomainsRow{}
 	for rows.Next() {
-		var i ClusterDomain
+		var i ListClusterDomainsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ClusterID,
+			&i.DomainID,
 			&i.Domain,
 			&i.IsDefault,
 		); err != nil {
@@ -358,7 +406,7 @@ func (q *Queries) ListClusterEnvironments(ctx context.Context, clusterID uuid.UU
 }
 
 const listClusters = `-- name: ListClusters :many
-SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by FROM clusters ORDER BY lower(name)
+SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at FROM clusters ORDER BY lower(name)
 `
 
 func (q *Queries) ListClusters(ctx context.Context) ([]Cluster, error) {
@@ -388,6 +436,8 @@ func (q *Queries) ListClusters(ctx context.Context) ([]Cluster, error) {
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CreatedBy,
+			&i.Usage,
+			&i.UsageAt,
 		); err != nil {
 			return nil, err
 		}
@@ -463,6 +513,20 @@ type SetClusterGatewayNamespaceParams struct {
 
 func (q *Queries) SetClusterGatewayNamespace(ctx context.Context, arg SetClusterGatewayNamespaceParams) error {
 	_, err := q.db.Exec(ctx, setClusterGatewayNamespace, arg.ID, arg.GatewayNamespace)
+	return err
+}
+
+const setClusterUsage = `-- name: SetClusterUsage :exec
+UPDATE clusters SET usage = $2, usage_at = now() WHERE id = $1
+`
+
+type SetClusterUsageParams struct {
+	ID    uuid.UUID `json:"id"`
+	Usage []byte    `json:"usage"`
+}
+
+func (q *Queries) SetClusterUsage(ctx context.Context, arg SetClusterUsageParams) error {
+	_, err := q.db.Exec(ctx, setClusterUsage, arg.ID, arg.Usage)
 	return err
 }
 

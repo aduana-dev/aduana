@@ -289,6 +289,20 @@ export interface Cluster {
   buildClusterId: string | null
   outdated: boolean
   domains: ClusterDomain[] | null
+  usage: ClusterUsage | null // Null before agent 0.9.0 reports, or when its report is stale
+}
+
+// ClusterUsage covers every node and pod in the cluster, not only aduana's.
+export interface ClusterUsage {
+  nodes: number
+  readyNodes: number
+  pods: number
+  cpuAllocatable: number // Millicores
+  memoryAllocatable: number // Bytes
+  cpuRequested: number
+  memoryRequested: number
+  cpuUsed: number | null // Null without metrics-server
+  memoryUsed: number | null
 }
 
 export interface Environment {
@@ -298,9 +312,90 @@ export interface Environment {
   namespace: string // The Kubernetes namespace its apps run in
   clusterId: string
   clusterName: string
-  domains: string[]
+  domains: string[] // The ones on the cluster that this project may use
   defaultDomain: string
+  approvalDomains?: string[] // Endpoints under these wait for someone to approve them
   connected: boolean
+}
+
+// EndpointNotice is an external endpoint that doesn't serve yet: it waits for someone
+// who manages domains to approve it, or they refused it.
+export interface EndpointNotice {
+  appId: string
+  host: string
+  path: string
+  status: "pending" | "rejected"
+  reason: string
+}
+
+// Domain is a base domain apps get addresses under. It's defined once and served by the
+// clusters it's put on.
+export interface Domain {
+  id: string
+  name: string
+  allProjects: boolean // Every project may use it; otherwise only `projects`
+  requiresApproval: boolean
+  createdAt: string
+  projects: { id: string; name: string }[]
+  clusters: { id: string; name: string; isDefault: boolean }[]
+  endpoints: number
+  hostnames: number
+  pending: number
+}
+
+export interface DomainsPage {
+  domains: Domain[]
+  clusters: { id: string; name: string }[] // Every cluster a domain can be put on
+  projects: { id: string; name: string }[] // Every project a domain can be limited to
+}
+
+export interface EndpointRequest {
+  id: string
+  host: string
+  path: string
+  status: "pending" | "approved" | "rejected"
+  reason: string
+  requestedAt: string
+  decidedAt: string | null
+  domain: string
+  appId: string
+  appName: string
+  environmentId: string
+  environmentName: string
+  projectId: string
+  projectName: string
+  clusterName: string
+  requestedByName: string
+  requestedByEmail: string
+  decidedByName: string
+  decidedByEmail: string
+}
+
+// EndpointUse is one host and path an app claims under a domain.
+export interface EndpointUse {
+  host: string
+  path: string
+  domain: string
+  protocol: string // How the cluster's Gateway serves it: HTTPS
+  listenPort: number // 443
+  stripPrefix: boolean // The path is removed before the request reaches the app
+  port: number // The app's port it sends to; 0 when the app no longer has the port it names
+  portName: string // Empty for the application port
+  state: "live" | "not_deployed" | "pending" | "rejected"
+  appId: string
+  appName: string
+  environmentId: string
+  environmentName: string
+  projectId: string
+  projectName: string
+  clusterName: string
+  addedBy: string // Empty when it isn't known
+  addedAt: string | null
+}
+
+export interface DomainAnalytics {
+  domains: { id: string; name: string; allProjects: boolean; requiresApproval: boolean; clusters: string[] }[]
+  endpoints: EndpointUse[]
 }
 
 // Route sends requests for a host, under a path prefix, to an app.
@@ -643,6 +738,8 @@ export interface App {
   autoDeploy?: AutoDeployStatus
   // What the scan of the deployed image found; unset when that image wasn't scanned.
   security?: ScanSummary
+  // Its external endpoints that don't serve yet.
+  endpointNotices?: EndpointNotice[]
   // The template deploy the app came from, and its service in that template.
   templateInstance?: string | null
   templateService?: string

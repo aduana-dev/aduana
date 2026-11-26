@@ -169,13 +169,15 @@ type Cluster struct {
 	CreatedAt         time.Time  `json:"createdAt"`
 	UpdatedAt         time.Time  `json:"updatedAt"`
 	CreatedBy         *uuid.UUID `json:"createdBy"`
+	Usage             []byte     `json:"usage"`
+	UsageAt           *time.Time `json:"usageAt"`
 }
 
 type ClusterDomain struct {
 	ID        uuid.UUID `json:"id"`
 	ClusterID uuid.UUID `json:"clusterId"`
-	Domain    string    `json:"domain"`
 	IsDefault bool      `json:"isDefault"`
+	DomainID  uuid.UUID `json:"domainId"`
 }
 
 type CustomDomain struct {
@@ -241,6 +243,35 @@ type Deployment struct {
 	Message     string     `json:"message"`
 	Gate        string     `json:"gate"`
 	InPlace     bool       `json:"inPlace"`
+}
+
+type Domain struct {
+	ID               uuid.UUID  `json:"id"`
+	Name             string     `json:"name"`
+	AllProjects      bool       `json:"allProjects"`
+	RequiresApproval bool       `json:"requiresApproval"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	UpdatedAt        time.Time  `json:"updatedAt"`
+	CreatedBy        *uuid.UUID `json:"createdBy"`
+}
+
+type DomainProject struct {
+	DomainID  uuid.UUID `json:"domainId"`
+	ProjectID uuid.UUID `json:"projectId"`
+}
+
+type Endpoint struct {
+	ID          uuid.UUID  `json:"id"`
+	AppID       uuid.UUID  `json:"appId"`
+	DomainID    uuid.UUID  `json:"domainId"`
+	Host        string     `json:"host"`
+	Path        string     `json:"path"`
+	Status      string     `json:"status"`
+	RequestedBy *uuid.UUID `json:"requestedBy"`
+	RequestedAt time.Time  `json:"requestedAt"`
+	DecidedBy   *uuid.UUID `json:"decidedBy"`
+	DecidedAt   *time.Time `json:"decidedAt"`
+	Reason      string     `json:"reason"`
 }
 
 type EnrollmentToken struct {
