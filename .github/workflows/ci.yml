@@ -77,7 +77,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
       - name: Lint and render
         run: |
           for f in charts/aduana/ci/*.yaml; do
@@ -147,7 +147,7 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v5
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
       - name: Package the chart
         run: |
           version="${GITHUB_REF_NAME#v}"
