@@ -317,6 +317,59 @@ export interface Environment {
   defaultDomain: string
   approvalDomains?: string[] // Endpoints under these wait for someone to approve them
   connected: boolean
+  pullRequest: PullRequestInfo | null // Set on a PR environment
+}
+
+// PullRequestInfo is the pull request a PR environment was made for.
+export interface PullRequestInfo {
+  baseEnvironmentId: string
+  baseName: string
+  number: number
+  title: string
+  url: string
+  author: string
+  repo: string
+  headBranch: string
+  targetBranch: string
+  headSha: string
+  notes: string[]
+  commentError: string
+}
+
+// PRRule is how an environment makes PR environments.
+export interface PRRule {
+  environmentId: string
+  enabled: boolean
+  targetBranch: string
+  maxEnvironments: number
+  commentOnPr: boolean
+  ignoredAuthors: string[]
+  lastCheckedAt: string | null
+  lastError: string
+}
+
+// TrackedPullRequest is a pull request a rule acted on.
+export interface TrackedPullRequest {
+  id: string
+  environmentId: string | null
+  repo: string
+  number: number
+  title: string
+  url: string
+  author: string
+  headBranch: string
+  headSha: string
+  status: "active" | "skipped" | "dismissed" | "closed"
+  reason: string
+  notes: string[]
+  commentError: string
+}
+
+export interface PRRuleView {
+  rule: PRRule | null
+  branches: string[] // The ones this environment's repo apps build from
+  triggerApps: { name: string; repo: string; connection: string; deployed: boolean }[]
+  pullRequests: TrackedPullRequest[]
 }
 
 // EndpointNotice is an external endpoint that doesn't serve yet: it waits for someone

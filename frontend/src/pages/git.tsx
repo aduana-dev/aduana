@@ -205,7 +205,7 @@ export function GitPage() {
       {hook && (
         <Alert>
           <AlertDescription className="grid gap-1 break-all">
-            <span>Optional: add this webhook for instant builds. The secret won't be shown again.</span>
+            <span>Optional: add this webhook for instant builds and PR environments. Send push and pull request events (on Bitbucket: push, plus pull request opened, source branch updated, merged, declined and deleted). The secret won't be shown again.</span>
             <code className="text-xs">{hook.url}</code>
             <code className="text-xs">{hook.secret}</code>
           </AlertDescription>

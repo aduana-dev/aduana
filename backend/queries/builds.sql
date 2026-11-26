@@ -32,10 +32,14 @@ SELECT * FROM repo_links WHERE app_id = $1;
 -- name: EnvironmentRepoApps :many
 SELECT l.app_id FROM repo_links l JOIN apps a ON a.id = l.app_id WHERE a.environment_id = $1;
 
+-- name: EnvironmentFollowingRepoApps :many
+-- Repo apps that build their branch. The others run the build they were given.
+SELECT l.app_id FROM repo_links l JOIN apps a ON a.id = l.app_id WHERE a.environment_id = $1 AND l.follow;
+
 -- name: DueRepoLinks :many
 SELECT l.*, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
 FROM repo_links l JOIN git_connections c ON c.id = l.git_connection_id
-WHERE l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds);
+WHERE l.follow AND (l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds));
 
 -- name: MarkPolled :exec
 UPDATE repo_links SET last_polled_at = now() WHERE app_id = $1;

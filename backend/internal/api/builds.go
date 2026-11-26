@@ -401,9 +401,13 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "bad_signature", "signature did not verify")
 		return
 	}
-	// Any signed hook, such as a push or a CI status change, prompts both checks at once.
+	// Any signed hook, such as a push, a CI status change or a pull request event, prompts
+	// every check at once.
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
 		if err := q.PollConnectionNow(ctx, id); err != nil {
+			return err
+		}
+		if err := q.MarkPRRulesDueForConnection(ctx, id); err != nil {
 			return err
 		}
 		return q.CheckWaitingNow(ctx, id)
@@ -978,7 +982,12 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 	ev := audit.Event{Action: action, TargetType: "build", TargetID: id.String()}
 	return s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		// The query matches the sender's cluster, so one cluster can't finish another's build.
+		// A build whose app is gone, such as with its PR environment, is gone too.
 		b, err := q.GetBuild(ctx, store.GetBuildParams{ID: id, ClusterID: cluster.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			ev.Outcome = audit.OutcomeFailed
+			return nil
+		}
 		if err != nil {
 			return err
 		}

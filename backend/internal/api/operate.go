@@ -138,8 +138,9 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 		return none, out, err
 	}
 	// A repo app has no image until its first build. Deploying it starts that build, and the
-	// app deploys itself once it succeeds.
-	linked, err := q.EnvironmentRepoApps(ctx, env.ID)
+	// app deploys itself once it succeeds. One that doesn't follow its branch already has
+	// its image, so it deploys like any other app.
+	linked, err := q.EnvironmentFollowingRepoApps(ctx, env.ID)
 	if err != nil {
 		return none, out, err
 	}

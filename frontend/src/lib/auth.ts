@@ -39,7 +39,16 @@ export function can(me: Me | null | undefined, permission: string, projectId?: s
   if (project.owner) return true
   const grant = project.permissions.find((g) => g.name === permission)
   if (!grant) return false
-  return !environment || grant.environments.length === 0 || grant.environments.includes(environment)
+  if (!environment || grant.environments.length === 0 || grant.environments.includes(environment)) return true
+  const base = prBase(environment)
+  return base !== null && grant.environments.includes(base)
+}
+
+// prBase is the environment a PR environment copies, read from its name as the backend
+// does: staging's PR environment for #12 is staging-pr-12. Permissions on the base cover it.
+export function prBase(environment: string): string | null {
+  const m = /^(.+?)-pr-\d/.exec(environment)
+  return m ? m[1] : null
 }
 
 // managesTeam reports whether the user may change a team's members and permissions.

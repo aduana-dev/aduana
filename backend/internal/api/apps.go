@@ -50,6 +50,8 @@ type environmentView struct {
 	// ApprovalDomains are the ones whose endpoints wait for someone to approve them.
 	ApprovalDomains []string `json:"approvalDomains"`
 	Connected       bool     `json:"connected"`
+	// PullRequest is set on a PR environment.
+	PullRequest *prEnvironmentView `json:"pullRequest"`
 }
 
 func (s *Server) listEnvironments(w http.ResponseWriter, r *http.Request) {
@@ -68,6 +70,15 @@ func (s *Server) listEnvironments(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.internal(w, r, err)
 		return
+	}
+	prs, err := s.q.ProjectPREnvironments(ctx, projectID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	prOf := map[uuid.UUID]store.ProjectPREnvironmentsRow{}
+	for _, p := range prs {
+		prOf[*p.EnvironmentID] = p
 	}
 	// Only environments where the person holds some permission are listed.
 	out := []environmentView{}
@@ -92,6 +103,9 @@ func (s *Server) listEnvironments(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		v.Connected = e.ClusterLastSeenAt != nil && time.Since(*e.ClusterLastSeenAt) < connectedAfter
+		if p, ok := prOf[e.ID]; ok {
+			v.PullRequest = prViewOf(p)
+		}
 		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"environments": out})
@@ -118,6 +132,10 @@ func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := render.ValidName(req.Name, 22); err != nil {
 		s.fail(w, r, badRequest(err.Error()))
+		return
+	}
+	if reservedPRName(req.Name) {
+		s.fail(w, r, badRequest("names with -pr- and a number are kept for PR environments"))
 		return
 	}
 	ctx := r.Context()
@@ -188,6 +206,11 @@ func (s *Server) copyEnvironment(ctx context.Context, q *store.Queries, eff *aut
 	if err != nil {
 		return err
 	}
+	if pr, err := prEnvironmentFor(ctx, q, from.ID); err != nil {
+		return err
+	} else if pr != nil {
+		return badRequest("a PR environment can't be copied. Copy its base environment instead")
+	}
 	if err := q.SetEnvironmentApproval(ctx, store.SetEnvironmentApprovalParams{
 		ID: env.ID, RequireApproval: from.RequireApproval, AllowSelfApproval: from.AllowSelfApproval,
 	}); err != nil {
@@ -219,7 +242,13 @@ func (s *Server) copyEnvironment(ctx context.Context, q *store.Queries, eff *aut
 		names = append(names, a.Name)
 	}
 	ev.Changes = map[string]any{"name": env.Name, "clusterId": env.ClusterID, "copyFrom": from.Name, "apps": names}
-	raw, err := q.GetCanvasLayout(ctx, from.ID)
+	return copyLayout(ctx, q, from.ID, env.ID, ids)
+}
+
+// copyLayout places copied apps where their originals sit on the source's canvas. ids maps
+// each original app ID to its copy's.
+func copyLayout(ctx context.Context, q *store.Queries, fromID, toID uuid.UUID, ids map[string]string) error {
+	raw, err := q.GetCanvasLayout(ctx, fromID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -242,7 +271,7 @@ func (s *Server) copyEnvironment(ctx context.Context, q *store.Queries, eff *aut
 	if raw, err = json.Marshal(moved); err != nil {
 		return err
 	}
-	return q.SaveCanvasLayout(ctx, store.SaveCanvasLayoutParams{EnvironmentID: env.ID, Positions: raw})
+	return q.SaveCanvasLayout(ctx, store.SaveCanvasLayoutParams{EnvironmentID: toID, Positions: raw})
 }
 
 func (s *Server) deleteEnvironment(w http.ResponseWriter, r *http.Request) {
@@ -252,12 +281,32 @@ func (s *Server) deleteEnvironment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	// A PR environment goes with everything in it, and stays gone until the PR has a new commit.
+	pr, err := prEnvironmentFor(ctx, s.q, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if pr != nil {
+		who := sessionFrom(ctx).User.Email
+		if err := s.deletePREnvironment(ctx, *pr, who); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	ev := audit.Event{Action: "environment.delete", TargetType: "environment", TargetID: env.ID.String(), ProjectID: &env.ProjectID,
 		Changes: map[string]any{"name": env.Name}}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
 		locked, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: env.ID, ProjectID: env.ProjectID})
 		if err != nil {
 			return err
+		}
+		if n, err := q.CountBasePREnvironments(ctx, env.ID); err != nil {
+			return err
+		} else if n > 0 {
+			return conflict("this environment still has PR environments. Turn PR environments off and wait for them to go first")
 		}
 		n, err := q.CountEnvironmentApps(ctx, env.ID)
 		if err != nil {

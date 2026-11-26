@@ -2,6 +2,7 @@
 package gitprovider
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/tls"
@@ -55,6 +56,11 @@ type Provider interface {
 	// Owners lists the projects (Bitbucket) or the user and organizations (GitHub) the
 	// token can see, so a connection can be limited to some of them.
 	Owners(ctx context.Context) ([]Owner, error)
+	// OpenPullRequests lists the open pull requests that target a branch of repo.
+	OpenPullRequests(ctx context.Context, repo, branch string) ([]PullRequest, error)
+	// UpsertPRComment adds a comment to a pull request, or edits the one with id. Bitbucket
+	// needs the version it last returned to edit it. A comment that is gone is added again.
+	UpsertPRComment(ctx context.Context, repo string, number int, id string, version int, body string) (string, int, error)
 }
 
 // Owner is the first part of a PROJECT/name repo path.
@@ -111,11 +117,27 @@ type client struct {
 // get calls the server and decodes JSON. Error bodies are read so that the server's own
 // message reaches the person, such as which permission a token lacks.
 func (c client) get(ctx context.Context, target string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	return c.send(ctx, http.MethodGet, target, nil, out)
+}
+
+// send is get for any method, with body sent as JSON when it isn't nil.
+func (c client) send(ctx context.Context, method, target string, body, out any) error {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, reader)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}

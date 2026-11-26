@@ -4,7 +4,7 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { Hammer, LoaderCircle, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, History, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert } from "lucide-react"
+import { Hammer, LoaderCircle, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, History, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -45,6 +45,7 @@ import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, 
 import { can } from "@/lib/auth"
 import { ProjectAccessDialog } from "@/components/project-access"
 import { ProjectWebhooksDialog } from "@/components/project-webhooks"
+import { PREnvironmentSettings } from "@/components/pr-environments"
 import { autoLayout, borderPoint, intersects, placeNear, rectOf, spreadAlong, type Direction, type Rect, type Side, type Size } from "@/lib/canvas-layout"
 import { cn } from "@/lib/utils"
 
@@ -1659,9 +1660,12 @@ function DuplicateDialog({ app, base, onClose, onDone }: { app: App | null; base
   )
 }
 
-// EnvironmentSettings holds approval, for people who manage the environment, and the
-// security gate, which everyone can read and only people with environment:security change.
-function EnvironmentSettings({ base, requests, canManage, canSecure }: { base: string; requests?: Requests; canManage: boolean; canSecure: boolean }) {
+// EnvironmentSettings holds approval, for people who manage the environment, the
+// security gate, which everyone can read and only people with environment:security change,
+// and PR environments, which a PR environment can't have.
+function EnvironmentSettings({ base, projectId, env, requests, canManage, canSecure }: {
+  base: string; projectId: string; env: Environment; requests?: Requests; canManage: boolean; canSecure: boolean
+}) {
   const queryClient = useQueryClient()
   const save = useMutation({
     mutationFn: (v: { requireApproval: boolean; allowSelfApproval: boolean }) => api.put(`${base}/approval`, v),
@@ -1682,7 +1686,7 @@ function EnvironmentSettings({ base, requests, canManage, canSecure }: { base: s
   return (
     <Dialog>
       <DialogTrigger asChild><Button variant="ghost" size="icon" aria-label="Environment settings"><Settings2 /></Button></DialogTrigger>
-      <DialogContent>
+      <DialogContent className="max-h-[90svh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Environment settings</DialogTitle>
           <DialogDescription>Control how changes reach this environment.</DialogDescription>
@@ -1737,8 +1741,29 @@ function EnvironmentSettings({ base, requests, canManage, canSecure }: { base: s
             </>
           )}
         </div>
+        {!env.pullRequest && <PREnvironmentSettings base={base} projectId={projectId} canManage={canManage} />}
       </DialogContent>
     </Dialog>
+  )
+}
+
+// PullRequestBanner says which pull request a PR environment shows, and that it's temporary.
+function PullRequestBanner({ env }: { env: Environment }) {
+  const pr = env.pullRequest
+  if (!pr) return null
+  return (
+    <div className="bg-background absolute top-3 left-3 z-10 grid max-w-md gap-1 rounded-lg border px-3 py-2 text-sm shadow-sm">
+      <a href={pr.url} target="_blank" rel="noreferrer" className="flex items-center gap-2 font-medium hover:underline">
+        <GitPullRequest className="size-4 shrink-0 text-violet-500" />
+        <span className="truncate">#{pr.number} {pr.title}</span>
+      </a>
+      <span className="text-muted-foreground text-xs">
+        A copy of {pr.baseName} running <code>{pr.headBranch}</code> at <code>{pr.headSha.slice(0, 7)}</code>, into {pr.targetBranch}.
+        Removed when the pull request is merged or closed.
+      </span>
+      {pr.notes.map((n) => <span key={n} className="text-xs text-amber-600 dark:text-amber-400">{n}</span>)}
+      {pr.commentError && <span className="text-destructive text-xs">{pr.commentError}</span>}
+    </div>
   )
 }
 
@@ -1813,7 +1838,7 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
                 <SelectTrigger aria-label="Copy from"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value={NO_COPY}>Nothing, start empty</SelectItem>
-                  {envs.data?.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
+                  {envs.data?.filter((e) => !e.pullRequest).map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
                 </SelectContent>
               </Select>
               {copyFrom !== NO_COPY && (
@@ -1944,8 +1969,18 @@ export function CanvasPage({ me }: { me: Me }) {
               <SelectContent>
                 <SelectGroup>
                   <SelectLabel>Environments</SelectLabel>
-                  {envs.data.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
+                  {envs.data.filter((e) => !e.pullRequest).map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
                 </SelectGroup>
+                {envs.data.some((e) => e.pullRequest) && (
+                  <SelectGroup>
+                    <SelectLabel>Pull requests</SelectLabel>
+                    {envs.data.filter((e) => e.pullRequest).map((e) => (
+                      <SelectItem key={e.id} value={e.id} title={`#${e.pullRequest?.number} ${e.pullRequest?.title}`}>
+                        <GitPullRequest className="text-muted-foreground" />{e.name}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                )}
                 {canEnv && (
                   <>
                     <SelectSeparator />
@@ -1957,7 +1992,15 @@ export function CanvasPage({ me }: { me: Me }) {
           </>
         )}
         {env && can(me, "environment:manage", projectId, env.name) && (
-          appCount === 0 ? (
+          env.pullRequest ? (
+            <ConfirmDialog
+              trigger={<Button variant="ghost" size="icon" className="size-8" aria-label={`Delete ${env.name}`}><Trash2 /></Button>}
+              title={`Delete ${env.name}?`}
+              description={`Its apps, secrets and volumes are removed from the cluster. It comes back if PR #${env.pullRequest.number} gets a new commit.`}
+              confirmLabel="Delete environment"
+              onConfirm={deleteEnvironment}
+            />
+          ) : appCount === 0 ? (
             <ConfirmDialog
               trigger={<Button variant="ghost" size="icon" className="size-8" aria-label={`Delete ${env.name}`}><Trash2 /></Button>}
               title={`Delete ${env.name}?`}
@@ -1971,8 +2014,8 @@ export function CanvasPage({ me }: { me: Me }) {
             </span>
           )
         )}
-        {envBase && (can(me, "environment:manage", projectId, env?.name) || can(me, "app:read", projectId, env?.name)) && (
-          <EnvironmentSettings base={envBase} requests={requests.data}
+        {envBase && env && (can(me, "environment:manage", projectId, env.name) || can(me, "app:read", projectId, env.name)) && (
+          <EnvironmentSettings base={envBase} projectId={projectId} env={env} requests={requests.data}
             canManage={can(me, "environment:manage", projectId, env?.name)} canSecure={can(me, "environment:security", projectId, env?.name)} />
         )}
         {env && !env.connected && <Badge variant="destructive">Unreachable, deploys will wait</Badge>}
@@ -2011,6 +2054,7 @@ export function CanvasPage({ me }: { me: Me }) {
       )}
       {env && (
         <div className="relative flex min-h-0 flex-1 flex-col">
+          {env.pullRequest && <PullRequestBanner env={env} />}
           {(apps.data?.templateInstances ?? []).filter((i) => newerVersion(i) > 0 && i.latestImportance === "urgent").slice(0, 1).map((i) => (
             <button key={i.id} type="button" onClick={() => setUpgrading(i.id)}
               className={cn("bg-background absolute top-3 right-3 z-10 flex max-w-sm items-start gap-2 rounded-lg border px-3 py-2 text-left text-sm shadow-sm", importanceStyle.urgent)}>

@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -190,12 +191,33 @@ func (s *envSet) add(names []string) {
 	}
 }
 
+// covers reports whether the set reaches env. A PR environment is covered wherever its
+// base environment is.
 func (s *envSet) covers(env string) bool {
 	if s.all {
 		return true
 	}
-	_, ok := s.names[env]
+	if _, ok := s.names[env]; ok {
+		return true
+	}
+	base, ok := PRBase(env)
+	if !ok {
+		return false
+	}
+	_, ok = s.names[base]
 	return ok
+}
+
+// PRBase reads which environment a PR environment copies from its name: staging's PR
+// environment for #12 is staging-pr-12. Only the system names environments that way, so
+// the name can be trusted.
+func PRBase(env string) (string, bool) {
+	for i := 1; i < len(env); i++ {
+		if strings.HasPrefix(env[i:], "-pr-") && len(env) > i+4 && env[i+4] >= '0' && env[i+4] <= '9' {
+			return env[:i], true
+		}
+	}
+	return "", false
 }
 
 // Effective is what one user may do.

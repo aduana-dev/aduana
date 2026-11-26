@@ -224,9 +224,9 @@ func (q *Queries) DeleteGitConnection(ctx context.Context, id uuid.UUID) error {
 }
 
 const dueRepoLinks = `-- name: DueRepoLinks :many
-SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, l.wait_for_ci, l.build_context, l.build_target, l.build_args, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
+SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, l.wait_for_ci, l.build_context, l.build_target, l.build_args, l.follow, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
 FROM repo_links l JOIN git_connections c ON c.id = l.git_connection_id
-WHERE l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds)
+WHERE l.follow AND (l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds))
 `
 
 type DueRepoLinksRow struct {
@@ -241,6 +241,7 @@ type DueRepoLinksRow struct {
 	BuildContext    string     `json:"buildContext"`
 	BuildTarget     string     `json:"buildTarget"`
 	BuildArgs       []byte     `json:"buildArgs"`
+	Follow          bool       `json:"follow"`
 	Provider        string     `json:"provider"`
 	BaseUrl         string     `json:"baseUrl"`
 	TokenCipher     []byte     `json:"tokenCipher"`
@@ -269,6 +270,7 @@ func (q *Queries) DueRepoLinks(ctx context.Context) ([]DueRepoLinksRow, error) {
 			&i.BuildContext,
 			&i.BuildTarget,
 			&i.BuildArgs,
+			&i.Follow,
 			&i.Provider,
 			&i.BaseUrl,
 			&i.TokenCipher,
@@ -278,6 +280,31 @@ func (q *Queries) DueRepoLinks(ctx context.Context) ([]DueRepoLinksRow, error) {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const environmentFollowingRepoApps = `-- name: EnvironmentFollowingRepoApps :many
+SELECT l.app_id FROM repo_links l JOIN apps a ON a.id = l.app_id WHERE a.environment_id = $1 AND l.follow
+`
+
+// Repo apps that build their branch. The others run the build they were given.
+func (q *Queries) EnvironmentFollowingRepoApps(ctx context.Context, environmentID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, environmentFollowingRepoApps, environmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var app_id uuid.UUID
+		if err := rows.Scan(&app_id); err != nil {
+			return nil, err
+		}
+		items = append(items, app_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -588,7 +615,7 @@ func (q *Queries) GetRegistry(ctx context.Context, clusterID uuid.UUID) (Registr
 }
 
 const getRepoLink = `-- name: GetRepoLink :one
-SELECT app_id, git_connection_id, repo, branch, dockerfile_path, last_seen_commit, last_polled_at, wait_for_ci, build_context, build_target, build_args FROM repo_links WHERE app_id = $1
+SELECT app_id, git_connection_id, repo, branch, dockerfile_path, last_seen_commit, last_polled_at, wait_for_ci, build_context, build_target, build_args, follow FROM repo_links WHERE app_id = $1
 `
 
 func (q *Queries) GetRepoLink(ctx context.Context, appID uuid.UUID) (RepoLink, error) {
@@ -606,6 +633,7 @@ func (q *Queries) GetRepoLink(ctx context.Context, appID uuid.UUID) (RepoLink, e
 		&i.BuildContext,
 		&i.BuildTarget,
 		&i.BuildArgs,
+		&i.Follow,
 	)
 	return i, err
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -31,10 +32,15 @@ type fakeBitbucket struct {
 	commit   string
 	calls    int
 	statuses map[string]string // Commit to the JSON of its build statuses, for Wait for CI
+	branches map[string]string // Commits of branches other than main
+	prs      []fakePR          // Open pull requests to main
+	prFail   bool              // Listing pull requests fails
+	comments map[string]string // Comment ID to text
+	posted   int               // Comments added
 }
 
 func newBitbucket(t *testing.T) *fakeBitbucket {
-	f := &fakeBitbucket{commit: strings.Repeat("a", 40), statuses: map[string]string{}}
+	f := &fakeBitbucket{commit: strings.Repeat("a", 40), statuses: map[string]string{}, branches: map[string]string{}, comments: map[string]string{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer git-token" {
 			w.WriteHeader(401)
@@ -55,12 +61,31 @@ func newBitbucket(t *testing.T) *fakeBitbucket {
 		case repo + "/default-branch":
 			fmt.Fprint(w, `{"id":"refs/heads/main","displayId":"main","type":"BRANCH"}`)
 		case repo + "/commits":
-			if r.URL.Query().Get("until") != "refs/heads/main" || r.URL.Query().Get("limit") != "1" {
+			branch, ok := strings.CutPrefix(r.URL.Query().Get("until"), "refs/heads/")
+			commit := f.commit
+			if branch != "main" {
+				commit, ok = f.branches[branch]
+			}
+			if !ok || r.URL.Query().Get("limit") != "1" {
 				w.WriteHeader(400)
 				return
 			}
 			f.calls++
-			fmt.Fprintf(w, `{"values":[{"id":%q,"message":%q}]}`, f.commit, "Change "+f.commit[:4]+"\n\nWith a body.")
+			fmt.Fprintf(w, `{"values":[{"id":%q,"message":%q}]}`, commit, "Change "+commit[:4]+"\n\nWith a body.")
+		case repo + "/pull-requests":
+			if f.prFail {
+				w.WriteHeader(500)
+				return
+			}
+			if r.URL.Query().Get("at") != "refs/heads/main" || r.URL.Query().Get("state") != "OPEN" {
+				fmt.Fprint(w, `{"values":[],"isLastPage":true}`)
+				return
+			}
+			values := []string{}
+			for _, p := range f.prs {
+				values = append(values, p.json())
+			}
+			fmt.Fprintf(w, `{"values":[%s],"isLastPage":true}`, strings.Join(values, ","))
 		case repo + "/commits/" + strings.Repeat("0", 40):
 			f.calls++
 			fmt.Fprint(w, `{"id":"0000000000000000000000000000000000000000","message":"Older change\n\nRecorded before messages were."}`)
@@ -71,6 +96,27 @@ func newBitbucket(t *testing.T) *fakeBitbucket {
 			}
 			fmt.Fprint(w, `{"type":"FILE"}`)
 		default:
+			if rest, ok := strings.CutPrefix(r.URL.Path, repo+"/pull-requests/"); ok && strings.Contains(rest, "/comments") {
+				var body struct {
+					Text string `json:"text"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				_, id, _ := strings.Cut(rest, "/comments")
+				id = strings.TrimPrefix(id, "/")
+				switch {
+				case r.Method == "POST":
+					f.posted++
+					id = fmt.Sprint(f.posted)
+					f.comments[id] = body.Text
+				case r.Method == "PUT" && f.comments[id] != "":
+					f.comments[id] = body.Text
+				default:
+					w.WriteHeader(404)
+					return
+				}
+				fmt.Fprintf(w, `{"id":%s,"version":0}`, id)
+				return
+			}
 			if sha, ok := strings.CutPrefix(r.URL.Path, "/rest/build-status/latest/commits/"); ok {
 				fmt.Fprintf(w, `{"isLastPage":true,"values":[%s]}`, f.statuses[sha])
 				return
@@ -80,6 +126,25 @@ func newBitbucket(t *testing.T) *fakeBitbucket {
 	}))
 	t.Cleanup(f.Close)
 	return f
+}
+
+// fakePR is a pull request from branch to main in shop/web.
+type fakePR struct {
+	number      int
+	branch, sha string
+	author      string
+	draft, bot  bool
+	fromProject string // SHOP, or a fork's project such as ~EVE
+}
+
+func (p fakePR) json() string {
+	kind, project := "NORMAL", cmp.Or(p.fromProject, "SHOP")
+	if p.bot {
+		kind = "SERVICE"
+	}
+	return fmt.Sprintf(`{"id":%d,"title":"PR %d","draft":%t,"author":{"user":{"name":%q,"slug":%q,"type":%q}},
+		"fromRef":{"displayId":%q,"latestCommit":%q,"repository":{"slug":"web","project":{"key":%q}}},
+		"links":{"self":[{"href":"https://bb.test/pr/%d"}]}}`, p.number, p.number, p.draft, cmp.Or(p.author, "ana"), cmp.Or(p.author, "ana"), kind, p.branch, p.sha, project, p.number)
 }
 
 func (f *fakeBitbucket) push(sha string) {

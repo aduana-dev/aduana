@@ -286,6 +286,8 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: envPath + "/approval", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.setApproval},
 		{Method: "GET", Path: envPath + "/security-gate", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.getSecurityGate},
 		{Method: "PUT", Path: envPath + "/security-gate", Access: accessPerm, Perm: authz.EnvironmentSecurity, Project: "projectID", Handler: s.setSecurityGate},
+		{Method: "GET", Path: envPath + "/pr-environments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.getPRRule},
+		{Method: "PUT", Path: envPath + "/pr-environments", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.setPRRule},
 		{Method: "PATCH", Path: appPath + "/variables", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.changeVariables},
 		{Method: "GET", Path: appPath + "/secrets/values", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.revealSecrets},
 		{Method: "POST", Path: appPath + "/secrets/{name}/seal", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.sealSecret},
@@ -310,6 +312,7 @@ func (s *Server) Run(ctx context.Context) {
 	go s.RunRegistryRefresh(ctx)
 	go s.RunImageSizes(ctx)
 	go s.PurgeDeletedApps(ctx)
+	go s.RunPREnvironments(ctx)
 	s.hub.listen(ctx, s.pool)
 	close(s.done)
 }

@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { Box, Braces, Check, ChevronRight, CircleX, FolderPlus, GitBranch, Globe, Hammer, History, LoaderCircle, Network, Pencil, Plus, Power, Rocket, RotateCcw, Settings2, Shield, Trash2, Undo2, X, type LucideIcon } from "lucide-react"
+import { Box, Braces, Check, ChevronRight, CircleX, FolderPlus, GitBranch, GitPullRequest, Globe, Hammer, History, LoaderCircle, Network, Pencil, Plus, Power, Rocket, RotateCcw, Settings2, Shield, Trash2, Undo2, X, type LucideIcon } from "lucide-react"
 
 import { ItemIcon, Value, opStyle, type AppChanges } from "@/components/changes"
 import { Button } from "@/components/ui/button"
@@ -22,7 +22,7 @@ export interface ActivityEvent {
   environmentId: string | null
   environmentName: string
   failed: boolean
-  details: { apps?: string[]; app?: string; name?: string; toRevision?: number; host?: string; summary?: string; commit?: string
+  details: { apps?: string[]; app?: string; name?: string; pullRequest?: number; toRevision?: number; host?: string; summary?: string; commit?: string
     revision?: number; abortedRevision?: number; stopped?: number; step?: string }
 }
 
@@ -48,6 +48,9 @@ export function describe(e: ActivityEvent): { text: string; icon: LucideIcon } {
     case "project.create": return { text: "Created the project", icon: FolderPlus }
     case "environment.create": return { text: "Created the environment", icon: Plus }
     case "environment.delete": return { text: "Deleted the environment", icon: Trash2 }
+    case "environment.pr_create": return { text: `Created a PR environment for #${d.pullRequest ?? "?"}`, icon: GitPullRequest }
+    case "environment.pr_delete": return { text: `Removed the PR environment for #${d.pullRequest ?? "?"}`, icon: Trash2 }
+    case "environment.pr_rule_update": return { text: "Changed PR environments", icon: GitPullRequest }
     case "environment.deploy": return { text: d.apps?.length ? `Deployed ${d.apps.join(", ")}` : "Deployed changes", icon: Rocket }
     case "environment.approval_update": return { text: "Changed who approves deploys", icon: Shield }
     case "deploy.approve": return { text: "Approved a deploy", icon: Check }

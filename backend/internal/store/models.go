@@ -387,6 +387,45 @@ type OidcTeamMapping struct {
 	TeamID     uuid.UUID `json:"teamId"`
 }
 
+type PrEnvironment struct {
+	ID                uuid.UUID  `json:"id"`
+	BaseEnvironmentID uuid.UUID  `json:"baseEnvironmentId"`
+	EnvironmentID     *uuid.UUID `json:"environmentId"`
+	GitConnectionID   uuid.UUID  `json:"gitConnectionId"`
+	Repo              string     `json:"repo"`
+	Number            int32      `json:"number"`
+	Title             string     `json:"title"`
+	Url               string     `json:"url"`
+	Author            string     `json:"author"`
+	HeadBranch        string     `json:"headBranch"`
+	TargetBranch      string     `json:"targetBranch"`
+	HeadSha           string     `json:"headSha"`
+	Status            string     `json:"status"`
+	Reason            string     `json:"reason"`
+	Notes             []string   `json:"notes"`
+	DismissedSha      string     `json:"dismissedSha"`
+	CommentID         string     `json:"commentId"`
+	CommentVersion    int32      `json:"commentVersion"`
+	CommentHash       string     `json:"commentHash"`
+	CommentError      string     `json:"commentError"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	UpdatedAt         time.Time  `json:"updatedAt"`
+}
+
+type PrEnvironmentRule struct {
+	EnvironmentID   uuid.UUID  `json:"environmentId"`
+	Enabled         bool       `json:"enabled"`
+	TargetBranch    string     `json:"targetBranch"`
+	MaxEnvironments int32      `json:"maxEnvironments"`
+	CommentOnPr     bool       `json:"commentOnPr"`
+	IgnoredAuthors  []string   `json:"ignoredAuthors"`
+	NextCheckAt     time.Time  `json:"nextCheckAt"`
+	LastCheckedAt   *time.Time `json:"lastCheckedAt"`
+	LastError       string     `json:"lastError"`
+	UpdatedBy       *uuid.UUID `json:"updatedBy"`
+	UpdatedAt       time.Time  `json:"updatedAt"`
+}
+
 type Project struct {
 	ID        uuid.UUID  `json:"id"`
 	Name      string     `json:"name"`
@@ -471,6 +510,7 @@ type RepoLink struct {
 	BuildContext    string     `json:"buildContext"`
 	BuildTarget     string     `json:"buildTarget"`
 	BuildArgs       []byte     `json:"buildArgs"`
+	Follow          bool       `json:"follow"`
 }
 
 type Role struct {
