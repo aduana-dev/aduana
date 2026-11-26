@@ -19,7 +19,7 @@ function NavItem({ to, icon: Icon, label, count = 0 }: { to: string; icon: typeo
   const { pathname } = useLocation()
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton asChild tooltip={count ? `${label} (${count} to approve)` : label} isActive={pathname === to || pathname.startsWith(`${to}/`)}>
+      <SidebarMenuButton asChild className="h-9 gap-3 px-2.5" tooltip={count ? `${label} (${count} to approve)` : label} isActive={pathname === to || pathname.startsWith(`${to}/`)}>
         <NavLink to={to} className="relative">
           <Icon />
           {/* The badge hides with the labels, so a collapsed sidebar gets a dot instead. */}
@@ -27,7 +27,7 @@ function NavItem({ to, icon: Icon, label, count = 0 }: { to: string; icon: typeo
           <span>{label}</span>
         </NavLink>
       </SidebarMenuButton>
-      {count > 0 && <SidebarMenuBadge className="bg-primary text-primary-foreground! rounded-full">{count}</SidebarMenuBadge>}
+      {count > 0 && <SidebarMenuBadge className="bg-primary text-primary-foreground! top-2! rounded-full">{count}</SidebarMenuBadge>}
     </SidebarMenuItem>
   )
 }
@@ -63,8 +63,42 @@ export function AppShell({ me }: { me: Me }) {
     onSuccess: () => queryClient.clear(),
     onSettled: () => window.location.assign("/login"),
   })
-  const admin = can(me, "user:manage") || can(me, "audit:read") || can(me, "cluster:read") || can(me, "network:destinations") || can(me, "git:connect") || can(me, "registry:manage") || can(me, "domain:manage")
   const pendingEndpoints = usePendingEndpoints(can(me, "domain:manage"))
+  // A group shows when the person can open at least one of its pages, so no
+  // permission can grant a route without a menu entry.
+  const groups: { label?: string; items: { to: string; icon: typeof Users; label: string; show: boolean; count?: number }[] }[] = [
+    {
+      items: [
+        { to: "/projects", icon: FolderKanban, label: "Projects", show: true },
+        { to: "/templates", icon: LayoutTemplate, label: "Templates", show: true },
+        { to: "/analytics", icon: ChartLine, label: "Analytics", show: true },
+      ],
+    },
+    {
+      label: "Platform",
+      items: [
+        { to: "/clusters", icon: Server, label: "Clusters", show: can(me, "cluster:read") },
+        { to: "/domains", icon: Globe, label: "Domains", show: can(me, "domain:manage"), count: pendingEndpoints },
+        { to: "/network", icon: Network, label: "Network destinations", show: can(me, "network:destinations") },
+      ],
+    },
+    {
+      label: "Connections",
+      items: [
+        { to: "/git", icon: GitBranch, label: "Git Sources", show: can(me, "git:connect") },
+        { to: "/registries", icon: Boxes, label: "Image Registries", show: can(me, "registry:manage") },
+      ],
+    },
+    {
+      label: "Organization",
+      items: [
+        { to: "/teams", icon: Users, label: "Teams", show: true },
+        { to: "/users", icon: UserCog, label: "Users", show: can(me, "user:manage") },
+        { to: "/roles", icon: KeyRound, label: "Roles", show: can(me, "role:manage") },
+        { to: "/audit", icon: ScrollText, label: "Audit log", show: can(me, "audit:read") },
+      ],
+    },
+  ]
 
   return (
     <SidebarProvider defaultOpen={sidebarOpen()}>
@@ -73,33 +107,20 @@ export function AppShell({ me }: { me: Me }) {
           <Brand />
         </SidebarHeader>
         <SidebarContent>
-          <SidebarGroup>
-            <SidebarGroupContent>
-              <SidebarMenu>
-                <NavItem to="/projects" icon={FolderKanban} label="Projects" />
-                <NavItem to="/templates" icon={LayoutTemplate} label="Templates" />
-                <NavItem to="/analytics" icon={ChartLine} label="Analytics" />
-                <NavItem to="/teams" icon={Users} label="Teams" />
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-          {admin && (
-            <SidebarGroup>
-              <SidebarGroupLabel>Administration</SidebarGroupLabel>
-              <SidebarGroupContent>
-                <SidebarMenu>
-                  {can(me, "cluster:read") && <NavItem to="/clusters" icon={Server} label="Clusters" />}
-                  {can(me, "domain:manage") && <NavItem to="/domains" icon={Globe} label="Domains" count={pendingEndpoints} />}
-                  {can(me, "git:connect") && <NavItem to="/git" icon={GitBranch} label="Git Sources" />}
-                  {can(me, "registry:manage") && <NavItem to="/registries" icon={Boxes} label="Image Registries" />}
-                  {can(me, "network:destinations") && <NavItem to="/network" icon={Network} label="Network destinations" />}
-                  {can(me, "user:manage") && <NavItem to="/users" icon={UserCog} label="Users" />}
-                  {can(me, "role:manage") && <NavItem to="/roles" icon={KeyRound} label="Roles" />}
-                  {can(me, "audit:read") && <NavItem to="/audit" icon={ScrollText} label="Audit log" />}
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </SidebarGroup>
-          )}
+          {groups.map((group) => {
+            const items = group.items.filter((item) => item.show)
+            if (items.length === 0) return null
+            return (
+              <SidebarGroup key={group.label ?? "main"} className="py-3">
+                {group.label && <SidebarGroupLabel className="px-2.5">{group.label}</SidebarGroupLabel>}
+                <SidebarGroupContent>
+                  <SidebarMenu className="gap-1">
+                    {items.map((item) => <NavItem key={item.to} to={item.to} icon={item.icon} label={item.label} count={item.count} />)}
+                  </SidebarMenu>
+                </SidebarGroupContent>
+              </SidebarGroup>
+            )
+          })}
         </SidebarContent>
         <SidebarFooter>
           <SidebarMenu>
