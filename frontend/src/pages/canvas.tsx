@@ -41,7 +41,7 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type AutoDeployStatus, type EndpointNotice, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
+import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { ProjectAccessDialog } from "@/components/project-access"
 import { ProjectWebhooksDialog } from "@/components/project-webhooks"
@@ -589,7 +589,16 @@ function TemplateGroupNode({ data }: NodeProps<Node<GroupNodeData>>) {
 const nodeTypes = { app: AppNode, world: WorldNode, external: ExternalNode, templateGroup: TemplateGroupNode }
 
 // LabelLine is one line of an edge's label: a domain, an address, or the traffic's state.
-type LabelLine = { text: string; color?: string; mono?: boolean; title?: string }
+// A line's mark says whether a public route serves: "ok" serves, "waiting" waits for a
+// domain approval, "rejected" was refused. Lines without one are plain text.
+type RouteMark = "ok" | "waiting" | "rejected"
+type LabelLine = { text: string; color?: string; mono?: boolean; title?: string; mark?: RouteMark }
+
+const markStyle: Record<RouteMark, { dot: string; text?: string }> = {
+  ok: { dot: "bg-emerald-500" },
+  waiting: { dot: "bg-amber-500", text: "text-amber-700 dark:text-amber-400" },
+  rejected: { dot: "bg-destructive", text: "text-destructive line-through" },
+}
 type LabeledData = { lines?: LabelLine[] }
 
 // Edges float: each end sits on the side of its node that faces the other node, so
@@ -663,7 +672,10 @@ function LabeledEdge({ id, source, target, sourceX, sourceY, targetX, targetY, s
               </span>
             )}
             {lines.map((l, i) => (
-              <span key={i} className={cn("truncate", l.mono && "font-mono")} style={l.color ? { color: l.color } : undefined} title={l.title ?? l.text}>{l.text}</span>
+              <span key={i} className={cn("flex min-w-0 items-center gap-1", l.mark && markStyle[l.mark].text)} title={l.title ?? l.text}>
+                {l.mark && <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", markStyle[l.mark].dot)} />}
+                <span className={cn("truncate", l.mono && "font-mono")} style={l.color && l.mark !== "waiting" && l.mark !== "rejected" ? { color: l.color } : undefined}>{l.text}</span>
+              </span>
             ))}
           </div>
         </EdgeLabelRenderer>
@@ -720,25 +732,53 @@ function layoutFor(apps: App[], links: PolicyLink[], external: External, positio
     const saved = positions[app.id]
     const pos = saved ?? { x: 360 + (i % 3) * 300, y: 80 + Math.floor(i / 3) * 200 }
     nodes.push({ id: app.id, type: "app", position: pos, data: { app, changeCount: changeCounts[app.id] ?? 0 } })
-    // Public domains reach the app from the World node, all on one edge.
+    // Public domains reach the app from the World node: a green edge for the routes that
+    // serve, and dashed amber and red edges for routes waiting for a domain approval or
+    // rejected, so the lines themselves say whether traffic gets through.
     const traffic = slotTraffic(app)
     if (!app.spec.routes.length) return
     const liveColor = traffic?.live.slot ? slotStroke[traffic.live.slot] : undefined
-    const lines: LabelLine[] = app.spec.routes.map((route) => ({ text: routeURL(route), mono: true, color: liveColor }))
-    if (traffic) lines.push({ text: traffic.live.label, color: liveColor })
-    traffic?.preview?.forEach((p) => lines.push({
+    const markOf = (route: Route): RouteMark => {
+      const n = app.endpointNotices?.find((x) => x.host === route.host && x.path === route.path)
+      return n?.status === "rejected" ? "rejected" : n?.status === "pending" ? "waiting" : "ok"
+    }
+    const groups: Record<RouteMark, Route[]> = { ok: [], waiting: [], rejected: [] }
+    for (const route of app.spec.routes) groups[markOf(route)].push(route)
+    world = true
+    // One label lists every route with its state, so two edges never stack their labels;
+    // it sits on the first edge drawn, and the others are bare lines.
+    const marked = Object.values(groups).filter((g) => g.length).length > 1
+    const label: LabelLine[] = (["ok", "waiting", "rejected"] as const).flatMap((mark) => groups[mark].map((route): LabelLine => ({
+      text: routeURL(route), mono: true, color: liveColor, mark: marked || mark !== "ok" ? mark : undefined,
+      title: mark === "waiting" ? `${routeURL(route)}: waiting for a domain approval, so it doesn't serve yet`
+        : mark === "rejected" ? `${routeURL(route)}: rejected by whoever manages domains, so it doesn't serve` : routeURL(route),
+    })))
+    if (traffic) label.push({ text: traffic.live.label, color: liveColor })
+    traffic?.preview?.forEach((p) => label.push({
       text: p.header ? `${p.url} + ${p.header}` : p.url, mono: true, color: slotStroke[traffic.preview!.slot],
       title: `${traffic.preview!.label}: ${p.url}${p.header ? ` with ${p.header}` : ""}`,
     }))
-    if (traffic?.preview) lines.push({ text: traffic.preview.label, color: slotStroke[traffic.preview.slot] })
-    world = true
-    edges.push({
-      id: `world->${app.id}`, type: "labeled", source: "world", target: app.id, data: { lines, appId: app.id }, interactionWidth: 16,
-      animated: app.deployStatus === "pending" || !!traffic?.preview, selectable: false, deletable: false, focusable: false,
-      markerEnd: { type: MarkerType.ArrowClosed, color: liveColor ?? "#a1a1aa" },
-      style: { stroke: liveColor ?? "#a1a1aa", strokeWidth: 1.5 },
-      ariaLabel: `Public traffic reaches ${app.name} at ${app.spec.routes.map(routeURL).join(", ")}`,
-    })
+    if (traffic?.preview) label.push({ text: traffic.preview.label, color: slotStroke[traffic.preview.slot] })
+    if (groups.waiting.length) label.push({ text: "waiting for approval", mark: "waiting" })
+    if (groups.rejected.length) label.push({ text: "rejected", mark: "rejected" })
+    let labelled = false
+    for (const mark of ["ok", "waiting", "rejected"] as const) {
+      const routes = groups[mark]
+      if (!routes.length) continue
+      const lines = labelled ? [] : label
+      labelled = true
+      const stroke = mark === "waiting" ? "#f59e0b" : mark === "rejected" ? "var(--destructive)" : liveColor ?? "#10b981"
+      edges.push({
+        id: mark === "ok" ? `world->${app.id}` : `world->${app.id}:${mark}`, type: "labeled", source: "world", target: app.id,
+        data: { lines, appId: app.id }, interactionWidth: 16,
+        animated: mark === "ok" && (app.deployStatus === "pending" || !!traffic?.preview), selectable: false, deletable: false, focusable: false,
+        markerEnd: { type: MarkerType.ArrowClosed, color: stroke },
+        style: mark === "ok" ? { stroke, strokeWidth: 1.5 } : { stroke, strokeWidth: 1.5, strokeDasharray: "5 4" },
+        ariaLabel: mark === "ok"
+          ? `Public traffic reaches ${app.name} at ${routes.map(routeURL).join(", ")}`
+          : `${routes.map(routeURL).join(", ")} ${mark === "waiting" ? "waits for a domain approval" : "was rejected"}, so it doesn't reach ${app.name}`,
+      })
+    }
   })
   if (world) {
     const appNodes = nodes.filter((n) => n.type === "app")
