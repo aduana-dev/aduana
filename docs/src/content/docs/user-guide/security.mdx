@@ -1,0 +1,91 @@
+---
+title: Security
+description: See vulnerabilities and leaked secrets in your images, and block risky images with an environment's security gate.
+sidebar:
+  order: 11
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+aduana scans every image an app runs for known vulnerabilities and for secrets left in its files. An environment's **security gate** can refuse to deploy images with findings you choose to block.
+
+## When images are scanned
+
+- **Repo apps**: the image is scanned as the last step of each build.
+- **Image apps**: each image is scanned once, on the app's cluster, within a minute of being deployed or when a deploy needs it.
+- **Every image is re-checked every six hours** against an updated vulnerability database, so new vulnerabilities show up on images you deployed long ago.
+
+The scan runs where the app runs. For secrets, only the rule that matched, the file and the line are reported, never the secret itself.
+
+## See an app's findings
+
+On the canvas, a flag on the app's card shows its worst critical, high or medium vulnerabilities.
+
+Open the app and choose **Security**:
+
+- **Vulnerabilities** for the **Deployed image**: how many are known, by severity, and how many have a fix. Expand it to list each one, filtered by severity or to fixable ones only.
+- **Next deploy's image**, when a newer image is waiting to deploy. The security gate checks it before it ships.
+- **Secrets found in the image's files.** Remove them from the image and rotate them: anyone who can pull the image can read them.
+- **Scan now** checks the deployed image against today's vulnerability database. You need `app:deploy`.
+
+The **Security** tab also holds the app's network policies. See [Networking](/docs/user-guide/networking/#edit-network-policies).
+
+The **Analytics** page shows vulnerabilities across every project you can see: services at risk, open and fixable vulnerabilities, scan coverage, the most exposed services and the most widespread vulnerabilities.
+
+## The security gate
+
+Each environment has a gate, on by default. Open **Environment settings** (the gear on the canvas) and find **Security gate**:
+
+- **Block known vulnerabilities**, with the **Lowest severity to block**: **Critical** (default), **High or worse**, **Medium or worse** or **Low or worse**.
+- **Block images with secrets in their files.**
+
+Anyone who can see the environment can read the gate. Changing it needs the `environment:security` permission.
+
+### What the gate checks
+
+The gate checks a new image before it deploys to the environment, when:
+
+- someone deploys changes;
+- someone requests a deploy, and again when it's approved;
+- a repo app's build finishes;
+- an image app follows a new tag.
+
+It does **not** check rollbacks, restarts, or changes that only touch settings, so you can always go back to what ran before.
+
+### What happens when it blocks
+
+- **You deploy an image that hasn't been scanned yet.** The deploy is refused and a scan is queued. The app panel shows **Scanning the new image before it can deploy**. Deploy again once it finishes; if it passed, the panel tells you so.
+- **The image has findings the gate blocks.** The deploy is refused, and the panel shows **The security gate blocks this image** with a link to **View the findings**.
+- **A repo build's image.** The build waits for its scan, then deploys on its own, or is refused. The build list says why. A build whose scan doesn't finish within two hours is given up.
+- **A new tag that an image app follows.** A held or refused tag is left as a pending change instead of deploying.
+
+<Aside type="caution">
+Blocking secrets needs a recent cluster agent. With an older one and **Block images with secrets in their files** on, deploys to that environment are refused until the agent is upgraded.
+</Aside>
+
+## Fix a blocked image
+
+<Steps>
+
+1. Open the app's **Security** tab and expand the findings for the next deploy's image.
+
+2. Upgrade the packages or base image that have a fix, or remove the leaked secret from the image.
+
+3. Push the fix (repo apps build it on their own), or change the image tag.
+
+4. Deploy again.
+
+</Steps>
+
+If you need to ship anyway, someone with `environment:security` can lower the gate's severity or turn a check off for that environment. That change is recorded in the audit log.
+
+## When scanning is off
+
+Your platform team can turn scanning off for the whole platform. The gate then shows "Scanning is off on this platform, so the gate can't check anything", and doesn't block deploys.
+
+## Other built-in protections
+
+- Images must run as a non-root user.
+- Images must come from an allowed registry.
+- Apps are closed by default on the network. See [Networking](/docs/user-guide/networking/).
+- Secret values are encrypted, and references to them resolve where the app runs.

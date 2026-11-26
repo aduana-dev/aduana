@@ -1,0 +1,104 @@
+---
+title: How it works
+description: What happens between editing an app on the canvas and that app running.
+sidebar:
+  order: 3
+---
+
+import { Steps } from "@astrojs/starlight/components"
+
+This page explains the path a change takes, without the details. For the full picture, see the [architecture pages](/docs/operator/architecture/components/) in the operator guide.
+
+## The pieces
+
+```mermaid
+flowchart LR
+  you(["You, in the browser"]) --> ui["aduana UI"]
+  ui --> backend["aduana backend"]
+  backend --- db[("Database")]
+  agentA["Agent"] -- "dials out" --> backend
+  agentB["Agent"] -- "dials out" --> backend
+  subgraph clusterA ["Where apps run (A)"]
+    agentA --> appsA["Your apps"]
+  end
+  subgraph clusterB ["Where apps run (B)"]
+    agentB --> appsB["Your apps"]
+  end
+```
+
+- **The aduana UI** is the web app you use. It shows the canvas and every setting.
+- **The backend** stores projects, apps, revisions and secrets, checks permissions, and records every action.
+- **An agent** runs wherever your apps run. It keeps one outbound connection to the backend, applies what it receives, and reports back what is running.
+
+aduana never connects into the places your apps run. The agent dials out, and everything it receives is signed and checked before it acts on it.
+
+## From a change to a running app
+
+```mermaid
+sequenceDiagram
+  actor You
+  participant aduana
+  participant Agent
+  You->>aduana: Edit an app (saved as a revision)
+  You->>aduana: Deploy the changes
+  opt Environment requires approval
+    aduana-->>You: Waiting for approval
+  end
+  aduana->>aduana: Security gate checks new images
+  aduana->>Agent: A new revision is ready
+  Agent->>aduana: Fetch it
+  aduana-->>Agent: Signed changes, sealed secrets
+  Agent->>Agent: Check signature, target and freshness
+  Agent->>Agent: Apply, remove what's gone
+  Agent-->>aduana: Health, CPU and memory
+  aduana-->>You: The canvas shows it live
+```
+
+<Steps>
+
+1. **You edit an app.** Each edit saves a new revision of its settings. Nothing that is running changes yet.
+
+2. **You apply the changes.** On the canvas you review every pending change in the environment and deploy them. If the environment needs approval, the deploy waits until someone approves it.
+
+3. **The security gate checks new images.** If the environment's gate is on, an image that hasn't been scanned yet, or that has findings the gate blocks, is held back. See [Security](/docs/user-guide/security/).
+
+4. **aduana prepares the deploy.** It turns the environment's apps, endpoints, network rules and scaling settings into what the agent needs, and signs it. Secret values are sealed so only that agent can open them.
+
+5. **The agent fetches and checks it.** It checks the signature, that the deploy is meant for it, and that it is newer than what it already applied. Anything else is refused.
+
+6. **The agent applies it.** It creates or updates your apps and removes what is no longer there. Each image is pinned to its exact version, so every instance runs the same one.
+
+7. **Status flows back.** The agent reports each app's health, CPU and memory every few seconds. The canvas shows the deploy settle, or fail.
+
+</Steps>
+
+## Builds
+
+Apps from a repo are built next to where they run, not on the aduana server. When a new commit lands on the app's branch, aduana asks an agent to build it. The agent clones the repo, builds the Dockerfile, and pushes the image to a registry. The image is then scanned and, if it passes, deployed.
+
+```mermaid
+flowchart LR
+  commit(["New commit"]) --> build["Build"] --> scan["Scan"]
+  scan -- "passes the gate" --> deploy(["Deploy"])
+  scan -- "blocked" --> held(["Held, with the reason"])
+```
+
+By default aduana checks the Git server every so often for new commits. A webhook from the Git server makes it react at once.
+
+## Scanning
+
+Every image an app runs is scanned. aduana keeps the list of packages in each image and checks it against a vulnerability database again every few hours, so new vulnerabilities show up on old images too. Secret scanning reports only where a secret was found, never the secret itself.
+
+## Network rules
+
+Every app is closed by default. Other apps can't reach it unless a rule lets them, and it can only call DNS, the apps its rules allow, and outside addresses your platform team allows by default. Each line on the canvas is a pair of rules: one letting the caller out, one letting the other app accept it. External endpoints always reach their app.
+
+## Why changes go through revisions
+
+Keeping every setting as a revision gives three things:
+
+- **Review.** You see exactly what will change before it changes.
+- **Rollback.** Any earlier revision can come back, including its image and the secret versions it used.
+- **Audit.** Every revision, deploy and approval is recorded with who made it.
+
+aduana applies what you deploy. If someone changes a running app by hand, outside aduana, aduana doesn't undo it. The next deploy sets what aduana manages back to what you deployed.

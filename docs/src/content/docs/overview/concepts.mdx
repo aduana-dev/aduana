@@ -1,0 +1,76 @@
+---
+title: Concepts
+description: The handful of ideas aduana is built on, from projects and environments to revisions and changes.
+sidebar:
+  order: 2
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+aduana has few concepts. Once you know these, the UI follows from them.
+
+## Projects and teams
+
+A **project** groups the apps that make up one product or service. A person creates it and owns it. **Teams** work on it: each member gets the permissions their team gives them, and those permissions can be limited to some environments. See [Access and permissions](/docs/user-guide/access/).
+
+## Environments
+
+A project has one or more **environments**, such as `staging` and `prod`. Each environment runs on exactly one cluster. Apps in one environment are separate from apps in another: they have their own settings, variables, secrets and deploy history.
+
+An environment holds its own rules: whether deploys need approval, and what the security gate blocks.
+
+**PR environments** are short-lived copies of an environment, one per open pull request. See [PR environments](/docs/user-guide/pr-environments/).
+
+## Apps
+
+An **app** is one thing that runs: a web service, a worker, a database. It comes from one of three sources:
+
+- **An image** you already have, such as `ghcr.io/acme/checkout:1.4.2`.
+- **A repo**: aduana builds the image from a Git branch on every push.
+- **A template**: a group of apps your platform team prepared.
+
+An app runs as one or more **instances**. It can be **stateless** (instances are interchangeable) or **stateful** (each instance keeps its name and, with a volume, its own data).
+
+## The canvas
+
+The **canvas** shows an environment's apps as cards. A line from one app to another means the first may call the second. A **World** node shows which apps the internet can reach. See [The canvas](/docs/user-guide/canvas/).
+
+## Revisions and changes
+
+Every edit to an app saves a new **revision** of its settings, about a second after you stop typing. A revision is not live yet. It is a **change to apply**.
+
+The canvas collects every pending change in the environment. You review them together and deploy them in one step. If the environment requires approval, you request a deploy instead, and someone else approves it. A **rollback** brings back an earlier revision as a new one.
+
+<Aside>
+Nothing goes live until changes are applied. Editing settings is always safe.
+</Aside>
+
+## Endpoints
+
+- An **internal endpoint** is the private address other apps in the same environment use to reach an app.
+- **External endpoints** are public HTTPS routes: a host name under a domain, and a path. Apps in other environments and projects reach an app this way too.
+
+See [Networking](/docs/user-guide/networking/).
+
+## Variables and secrets
+
+**Variables** are plain settings. **Secrets** are encrypted and their values are hidden. **Sealed** secrets can never be shown again, only replaced. A value can reference another app's variable or secret with `${{ app.NAME }}`. See [Variables and secrets](/docs/user-guide/variables-and-secrets/).
+
+## Clusters and the agent
+
+A **cluster** is a place where apps run, set up by your platform team. You pick one when you create an environment. Each cluster runs a small **agent** that connects out to aduana, applies your deploys, and reports status back. A cluster also provides the domains for public addresses and a place to run builds.
+
+A cluster can be marked as a **production cluster**. It then runs only environments named `prod`. See [Production](/docs/user-guide/production/).
+
+## Platform connections
+
+Platform engineers keep a few shared resources that every project draws on:
+
+- **Git Sources**: connections to Git servers, used to build repo apps.
+- **Image Registries**: which registries images may come from, and how to sign in to them.
+- **Domains**: base domains offered to projects, some requiring approval for each new route.
+- **Network destinations**: named outside addresses that apps may be allowed to call.
+
+## Templates
+
+A **template** is a versioned group of apps, such as "RabbitMQ (HA)", that teams can add to an environment in one step. Templates publish new versions, and apps deployed from them are offered upgrades. See [Templates](/docs/user-guide/templates/).

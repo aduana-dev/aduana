@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Boxes, ChartLine, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, KeyRound, LogOut, Moon, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
+import { BookOpen, Boxes, ChartLine, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, KeyRound, LogOut, Moon, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 
 import { Brand } from "@/components/brand"
@@ -124,6 +124,14 @@ export function AppShell({ me }: { me: Me }) {
         </SidebarContent>
         <SidebarFooter>
           <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton asChild className="h-9 gap-3 px-2.5" tooltip="Documentation">
+                <a href="/docs/" target="_blank" rel="noreferrer">
+                  <BookOpen />
+                  <span>Documentation</span>
+                </a>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
             <SidebarMenuItem>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>

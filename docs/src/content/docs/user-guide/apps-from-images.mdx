@@ -1,0 +1,79 @@
+---
+title: Apps from images
+description: Run an image you already have, and optionally follow new versions of it automatically.
+sidebar:
+  order: 3
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+Use an image app when you already publish an image, or want to run an off-the-shelf one such as a database or a proxy.
+
+You need the `app:write` permission in the environment.
+
+## Add an image app
+
+<Steps>
+
+1. Right-click the empty canvas, or press <kbd>N</kbd>, and choose **From an image**.
+
+2. Enter a **Name**: lowercase letters, numbers and dashes, starting with a letter. Other apps use it to reach this one.
+
+3. Enter the **Image**, such as `ghcr.io/acme/checkout:1.4.2`. aduana shows which registry connection it matched.
+
+4. Optionally turn on **Follow new image versions** (see below).
+
+5. Choose **Add to canvas**.
+
+</Steps>
+
+The app is added as a change to apply. Networking starts off: open the app's **Settings** to set its port and routes, then deploy. See [Networking](/docs/user-guide/networking/).
+
+## Image requirements
+
+- **It must run as a normal user, not as root.** Images that run as root fail to start. Many projects publish an unprivileged variant, such as `nginxinc/nginx-unprivileged:alpine`, which listens on 8080.
+- **It must come from a registry your platform team allows.** Docker Hub, `ghcr.io`, `gcr.io` and `mcr.microsoft.com` are allowed out of the box. Using another registry fails with an error until a platform engineer adds it under **Image Registries**.
+- **Private images** work when the platform team has added the registry with credentials. aduana adds the pull credentials to your environment for you.
+
+If a registry is later removed from the allowed list, apps using it keep running, but can't be deployed or rolled back until it's allowed again.
+
+## Change the image
+
+Open the app's **Settings**, find **Source**, and edit **Image**. Like any setting, it saves as a change to apply.
+
+## Follow new image versions
+
+aduana can watch the registry for newer tags of the image and update the app to them.
+
+<Steps>
+
+1. Turn on **Follow new image versions**, when you create the app or later under **Settings** > **Source** > **Auto-deploy**.
+
+2. Choose how tags are ordered:
+   - **Version numbers**: tags like `1.4.2`, `v2.0.0` or `1.5.0-rc.1`, compared as semantic versions.
+   - **Alphabetical**: the last tag in alphabetical order, such as dates: `main-20261116`.
+   - **Numeric**: the highest number, such as build numbers: `120` comes after `99`.
+
+3. For version numbers, choose **Follow updates up to**:
+   - **Patch**: `1.4.2` → `1.4.9`, never a new minor or major version.
+   - **Minor**: `1.4.2` → `1.9.0`, never a new major version.
+   - **Major**: any newer version.
+
+4. Optionally set **Pre-releases** (the part after the dash, with `*` as a wildcard) and a **Tag filter** (a regular expression tags must match).
+
+5. Choose **When a newer tag is found**:
+   - **Add as a pending change**: it waits in the changes bar until someone deploys it.
+   - **Deploy right away**: it deploys on its own, or asks for approval where approval is on. You need `app:deploy` to choose this.
+
+</Steps>
+
+aduana checks the registry every 30 seconds. The settings preview which tag the app would move to, and list the matching tags. This setting saves at once; it isn't a change to apply.
+
+<Aside type="note">
+When the [security gate](/docs/user-guide/security/#the-security-gate) refuses a newer tag, it is left as a pending change instead of deploying.
+</Aside>
+
+## Related
+
+- [Deployments and rollbacks](/docs/user-guide/deployments/)
+- [Apps from repos](/docs/user-guide/apps-from-repos/)

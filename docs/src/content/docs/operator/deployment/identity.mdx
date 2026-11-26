@@ -1,0 +1,105 @@
+---
+title: Set up sign-in
+description: The local Admin account, connecting an OpenID Connect provider, and mapping identity provider groups to roles and teams.
+sidebar:
+  order: 5
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+aduana has two ways to sign in:
+
+- **The local Admin.** One account with a password and two-step sign-in, created at first start. It's there to set things up and as a way in when single sign-on is down.
+- **Single sign-on** through an OpenID Connect (OIDC) provider, for everyone else.
+
+aduana can't create other local accounts. Plan on an identity provider for anyone besides the first Admin.
+
+## The local Admin
+
+On its first start, with no local user in the database, the backend creates an Admin from `ADUANA_ADMIN_EMAIL` and `ADUANA_ADMIN_PASSWORD`. It refuses to start without them. Later starts ignore both settings, so changing them doesn't change the account.
+
+At the first sign-in, aduana walks the Admin through:
+
+1. **Choose a new password**, at least 12 characters.
+2. **Set up two-step sign-in**: scan the QR code with an authenticator app and enter its 6-digit code.
+3. **Save your recovery codes**: 10 single-use codes.
+
+Later sign-ins ask for the password and then **Enter your code**. Five failed attempts lock the account for 15 minutes. Attempts during a lock don't extend it.
+
+When single sign-on is on, the sign-in page shows **Continue with &lt;label&gt;** first and hides the password form behind **Sign in with the local Admin account**.
+
+<Aside type="danger">
+`ADUANA_DEV_ADMIN_LOGIN=true` adds a one-click **Continue as local Admin (dev)** button that skips the password and two-step sign-in. The backend refuses to start with it unless `ADUANA_PUBLIC_URL` is `http://localhost`, `http://127.0.0.1` or `http://[::1]`. Never set it on a real installation.
+</Aside>
+
+## Connect an OIDC provider
+
+aduana works with any OIDC provider that supports discovery and the authorization code flow. Development uses Dex (`deploy/dev/dex.yaml`).
+
+<Steps>
+
+1. **Register aduana as a client** in your identity provider:
+
+   - Type: web application, confidential client, authorization code flow.
+   - Redirect URL: `{ADUANA_PUBLIC_URL}/api/v1/auth/oidc/callback`, such as `https://aduana.example.com/api/v1/auth/oidc/callback`.
+   - Scopes: `openid`, `profile`, `email`, and a scope with the same name as your groups claim (`groups` by default). aduana asks for all four.
+   - The ID token must include `email`. It should include `name` and the groups claim. aduana reads groups from the ID token, not from the userinfo endpoint.
+
+2. **Set the backend's environment:**
+
+   ```sh
+   ADUANA_OIDC_ISSUER=https://idp.example.com/realms/main
+   ADUANA_OIDC_CLIENT_ID=aduana
+   ADUANA_OIDC_CLIENT_SECRET=<client secret>
+   ADUANA_OIDC_GROUPS_CLAIM=groups          # default
+   ADUANA_OIDC_LABEL="Example SSO"          # shown as "Continue with Example SSO"
+   ```
+
+   The issuer must be the exact URL the provider puts in its tokens. The backend fetches `/.well-known/openid-configuration` from it on the first sign-in, not at startup, so the backend can start while the provider is down.
+
+3. **Restart the backend** and check that the sign-in page shows **Continue with Example SSO**.
+
+</Steps>
+
+aduana uses PKCE, a state value and a nonce, kept in a short-lived encrypted cookie for 10 minutes.
+
+### Who a person is
+
+aduana identifies a single sign-on user by the token's issuer and subject. The first sign-in creates the user. Later sign-ins update their email and name.
+
+An email address never links a single sign-on user to an existing account. Someone whose IdP email matches the local Admin's gets a separate account. This stops an IdP user from taking over the Admin.
+
+Sessions last 12 hours. aduana leaves two-step sign-in for single sign-on users to the identity provider.
+
+### Sign-in errors
+
+Failed sign-ins return to the sign-in page with a message, and are recorded in the audit log with a reason.
+
+| Message | Cause |
+| --- | --- |
+| Single sign-on is unavailable right now | Discovery failed. Check `ADUANA_OIDC_ISSUER` and that the backend can reach it. |
+| Your identity provider didn't allow this sign-in | The provider returned an error, such as a user not assigned to the client |
+| Your identity provider didn't share an email address | The ID token has no `email` claim |
+| Your account has been disabled | An Admin disabled the user under **Users** |
+
+Other failures, such as a wrong client secret or redirect URL, show "We couldn't sign you in. Try again." The backend's log names the reason (`exchange_failed`, `invalid_token`, `invalid_state`).
+
+## Map groups to roles
+
+Under **Users**, **Roles from single sign-on** maps an **Identity provider group** to a role.
+
+- At each sign-in, a person gets the most powerful role any of their groups maps to.
+- Someone who no longer has a mapped group goes back to **User**.
+- A role an Admin set by hand on the **Users** page is kept. Sign-ins don't change it.
+- The last Admin is never demoted by a sign-in.
+- Roles that came from single sign-on are marked **From SSO** in the users list.
+
+## Map groups to teams
+
+On a team's page, the **Single sign-on** tab maps identity provider groups to that team.
+
+- At each sign-in, people join the teams their groups map to, with the team's default permissions from the **Defaults** tab, and leave the ones they no longer belong to.
+- Memberships an admin added by hand stay.
+- Memberships that came from single sign-on are marked **From SSO**.
+
+Both mappings apply at sign-in only. A change in the identity provider reaches aduana the next time the person signs in.

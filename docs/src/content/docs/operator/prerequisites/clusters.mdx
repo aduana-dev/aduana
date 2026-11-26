@@ -1,0 +1,92 @@
+---
+title: Cluster prerequisites
+description: What a Kubernetes cluster must already have before you register it with aduana.
+sidebar:
+  order: 2
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+aduana never creates clusters. It attaches to clusters you already run. Each cluster needs a few components installed first. The script `deploy/dev/minikube.sh` builds a local cluster with all of them and is the reference for this page.
+
+## Checklist
+
+| Component | Required | What aduana uses it for | Used in development |
+| --- | --- | --- | --- |
+| Kubernetes | Yes | Runs everything | v1.33.1 with containerd |
+| A CNI that enforces NetworkPolicy | Yes | The lines between apps on the canvas are NetworkPolicies. Without enforcement they do nothing. | Calico |
+| Gateway API CRDs and an implementation | Yes | Public addresses (HTTPRoutes on one shared Gateway) | Envoy Gateway v1.10.0 |
+| A GatewayClass | Yes | Named when you register the cluster | `aduana-dev` |
+| cert-manager with Gateway API support | Yes | TLS certificates for the Gateway's listeners | cert-manager v1.21.3 |
+| A ClusterIssuer | Yes | Named when you register the cluster | Self-signed `aduana-dev` |
+| metrics-server | Recommended | CPU and memory meters on apps, cluster usage, automatic scaling | minikube addon |
+| A default StorageClass | Recommended | App volumes and the shared scanner cache | minikube's default |
+| A container registry | For repo apps | Where builds push images | `deploy/dev/registry.sh` |
+
+## Kubernetes
+
+aduana is developed against Kubernetes 1.33. Older versions are not tested.
+
+The agent installs into its own namespaces:
+
+- `aduana-system` holds the agent. It is labelled `pod-security.kubernetes.io/enforce: restricted`.
+- `aduana-builds` holds build and scan Jobs. It is labelled `pod-security.kubernetes.io/enforce: privileged`, because rootless BuildKit needs unconfined seccomp and AppArmor profiles.
+- `aduana-gateway` holds the shared Gateway.
+- Each environment gets a namespace named `<project slug>-<environment name>`.
+
+<Aside type="caution">
+If you run an admission policy engine such as Kyverno or Gatekeeper, let `aduana-builds` run pods with unconfined seccomp and AppArmor. Otherwise every build fails.
+</Aside>
+
+aduana refuses to take over a namespace that exists but wasn't created by aduana, and names starting with `kube-` or `aduana-` are reserved.
+
+## NetworkPolicy enforcement
+
+Every environment gets NetworkPolicies that only let in what the canvas allows. Traffic from the internet is allowed only from the **Gateway proxy namespace** you set on the cluster. If your CNI doesn't enforce NetworkPolicy, apps can reach each other freely and the canvas is misleading.
+
+## Gateway API
+
+aduana renders one Gateway named `aduana` in `aduana-gateway`, plus HTTPRoutes in each environment's namespace. It uses `gateway.networking.k8s.io/v1`.
+
+- Your implementation must support the `HTTPRouteURLRewrite` and `HTTPRouteHeaderModifier` features. aduana uses them when a route strips its path prefix: it rewrites the path and sets `X-Forwarded-Prefix`.
+- The Gateway has one HTTPS listener on port 443 for each base domain, as a wildcard (`*.apps.example.com`), plus one per custom host name. There is no plain HTTP listener.
+- Note the namespace where your implementation runs its proxy pods. You enter it as the **Gateway proxy namespace**. For Envoy Gateway, that is `envoy-gateway-system`. The default, `aduana-gateway`, fits implementations that run the proxy next to the Gateway.
+
+Point a wildcard DNS record for each base domain, such as `*.apps.example.com`, at the Gateway's external address.
+
+## cert-manager
+
+The Gateway carries the annotation `cert-manager.io/cluster-issuer: <your issuer>`. cert-manager reads it and issues a certificate for each listener. That needs:
+
+- cert-manager with Gateway API support turned on. The development cluster installs the Helm chart with `crds.enabled=true` and `config.enableGatewayAPI=true`.
+- A ClusterIssuer that can issue wildcard certificates. For real domains, that means an ACME issuer using the DNS-01 challenge, or an internal CA issuer.
+
+## metrics-server
+
+Without metrics-server, aduana still deploys apps. You lose the CPU and memory meters on app cards, the "used" figures on the Clusters page, and automatic scaling, which relies on HorizontalPodAutoscalers.
+
+## Storage
+
+- App volumes are claims on StatefulSets. They use the default StorageClass. Volumes can only grow, so the StorageClass must allow volume expansion for that to work.
+- Scans share a 10 GiB claim named `trivy-cache` in `aduana-builds` for Trivy's Java index. Without a default StorageClass, the agent skips it and each scan downloads its own copy, which is slower.
+- minikube's hostPath provisioner reports no usage and can't grow volumes. Use the `csi-hostpath-driver` addon locally if you need either.
+
+## A registry for builds
+
+Apps built from a repo need a registry for each cluster that runs them. Builds push to `<registry>/<project slug>/<app name>:<commit>`, and the cluster pulls from there.
+
+- You give aduana the registry's host, a username and a password on the Clusters page. See [Register a cluster](/docs/operator/deployment/register-a-cluster/#builds).
+- The cluster's nodes must trust the registry's TLS certificate themselves. aduana can't configure the container runtime. For a registry on plain HTTP, the nodes need their own configuration too, as `deploy/dev/registry.sh` shows for containerd.
+
+## Outbound network from the cluster
+
+| From | To | Why |
+| --- | --- | --- |
+| Agent pod | aduana's agent URL (HTTPS and WebSocket) | Enrollment and its connection |
+| Agent pod | Image registries | Pinning image tags to digests before applying |
+| Nodes | Image registries, including Docker Hub | Pulling app images, the agent image, `alpine/git:v2.47.2`, `moby/buildkit:v0.21.1-rootless` and the Trivy image (`aquasec/trivy:0.76.2` by default) |
+| Build pods | Your Git servers | Cloning repos |
+| Build pods | Registries used by Dockerfiles, and the build registry | Base images and pushing results |
+| Scan pods | Registries of scanned images, and Trivy's Java index | Producing package lists |
+
+aduana doesn't restrict what build pods can reach. Only the Trivy image can be changed (`ADUANA_TRIVY_IMAGE`). The Git and BuildKit images are fixed in the agent, so an air-gapped cluster needs a registry mirror for them.

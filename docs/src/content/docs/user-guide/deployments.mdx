@@ -1,0 +1,124 @@
+---
+title: Deployments and rollbacks
+description: Deploy changes, follow a deploy, roll back, choose a deploy strategy, and size and scale an app.
+sidebar:
+  order: 7
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+## Deploy changes
+
+Every edit saves as a pending change. To make changes live:
+
+<Steps>
+
+1. On the canvas, the bar at the top reads **Apply N changes**. Choose **Details** to review them, app by app, with each value's current and new version. Discard any you don't want.
+
+2. Optionally write a **Deploy message**.
+
+3. Choose **Deploy changes** (or **Deploy** on the bar, or <kbd>Shift</kbd>+<kbd>Enter</kbd>).
+
+</Steps>
+
+All pending changes in the environment deploy together. You need the `app:deploy` permission. If the environment requires approval, the button reads **Request deploy** instead. See [Approvals](/docs/user-guide/approvals/).
+
+A deploy settles as successful once every instance is healthy and up to date. If the app isn't healthy 20 minutes after the deploy started, the deploy times out.
+
+## The Deployments tab
+
+Open an app and choose **Deployments** to see its history. Each entry shows the revision, who deployed it, its message, and a status such as **Building**, **Approval**, **Deploying**, **Deployed**, **Failed**, **Timed out** or **Replaced**. The revision that is running is marked **Active**. Repo apps also show their builds here.
+
+The app's state at the top of the panel is one of:
+
+- **Not deployed yet**
+- **Shut down**
+- **Has changes that aren't live**
+- **Deployed, but not healthy**
+- **Live**
+
+## Roll back
+
+<Steps>
+
+1. On the **Deployments** tab, find the revision you want.
+
+2. Choose **Roll back to this**.
+
+3. Confirm with **Roll back**.
+
+</Steps>
+
+The app's settings, image and secret versions go back to that revision, as a new revision, and deploy right away. Later revisions stay in the history. Where approval is required, the rollback is sent for approval instead.
+
+Rollbacks aren't checked by the security gate, so you can always go back to what ran before.
+
+## Redeploy, shut down and start
+
+From the app's right-click menu on the canvas, or the **Deployments** tab:
+
+- **Redeploy** replaces the running instances with fresh ones, one by one, keeping the current revision.
+- **Shutdown** stops every instance. The app can't serve requests or run jobs until you start it again. Its settings stay as they are.
+- **Start** brings a shut-down app back.
+
+## Delete and restore
+
+Delete an app with **Delete service** on its right-click menu, or under **Settings** > **Danger** > **Delete app**. You need `app:delete`. It stops running and is removed. To restore it within 7 days, right-click the empty canvas and choose it under **Recently deleted**.
+
+## Deployment settings
+
+Open the app's **Settings** > **Deployment**.
+
+### Start command
+
+Override the image's default command. Leave it empty to use the image's default.
+
+### Workload type
+
+- **Stateless** (default): instances are interchangeable and get new names on each deploy. Suits web apps and APIs that keep their data elsewhere.
+- **Stateful**: each instance keeps a stable name and address (`app-0`, `app-1`…) across restarts and deploys, and starts and updates in order. Suits databases and queues. Apps with a volume are always stateful.
+
+For stateful apps, **Start order** is either **One at a time** (default; each instance starts once the one before it is ready, and they stop in reverse) or **All at once** (needed by apps such as a RabbitMQ cluster to come back after a full restart).
+
+### Strategy
+
+| Strategy | What happens |
+| --- | --- |
+| **Rolling update** (default) | Replaces instances a few at a time, so the app keeps serving. Old and new run side by side for a moment. You can set extra instances during the update and how many may be unavailable. |
+| **Recreate** | Stops every instance, then starts the new ones. The app is down in between, but two versions never run at once. |
+| **Blue/Green** | Starts the new revision beside the live one, then moves all traffic at once when it's promoted. Rolling back is instant. |
+
+Stateful apps can't use a strategy other than the default.
+
+### Blue/green deploys
+
+With **Blue/Green**, the new revision starts in the slot that isn't serving.
+
+- **Promote automatically** promotes as soon as every new instance is healthy. Turned off, someone must choose **Promote** on the **Deployments** tab, so you can check it first. **Abort** stops the new revision.
+- **Keep the previous revision running for (minutes)**: rolling back within this time only switches traffic back. `0` stops it right after promotion.
+- **Preview** chooses how people reach the new revision before promotion: **No external preview**, **Same URL with a header** (requests carrying a header you choose go to the new revision), or **Preview subdomain** (each route gets a preview host, such as `shop-preview.example.com`).
+
+## Health check
+
+Under **Settings** > **Healthcheck**, choose how aduana knows an instance is ready: **None**, **HTTP request** (ready when the response status is 200 to 399), **TCP connection**, or **Command**. You can set the initial delay, interval, timeout and failures before unready.
+
+## Resources
+
+Under **Settings** > **Resources**, set **CPU** and **Memory** per instance. CPU is reserved but not capped, so the app can use spare CPU. Memory is a hard limit: going over it restarts the instance.
+
+## Scale
+
+Under **Settings** > **Scale**, either set a fixed number of **Instances**, or turn on **Automatic scaling**:
+
+- **At least** and **At most** instances.
+- **Add instances when usage goes above** a CPU percentage, a memory percentage, or both.
+
+Automatic scaling needs usage numbers from where the app runs. Until it does, the app stays at its minimum.
+
+## Container security
+
+Under **Settings** > **Container Security** you can set the user, group and filesystem group the container runs as (at least 100), and turn on **Read-only root filesystem**. With a read-only filesystem the app can only write to `/tmp`, which is emptied on restart.
+
+<Aside>
+Some features need a recent cluster agent. If a setting fails with "needs the cluster agent at version X or later", ask your platform team to upgrade the agent.
+</Aside>

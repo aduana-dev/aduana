@@ -1,0 +1,149 @@
+---
+title: Register a cluster
+description: Attach an existing Kubernetes cluster to aduana by installing its agent, then set its domains, gateway, builds and production status.
+sidebar:
+  order: 3
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+A cluster becomes usable once its agent is installed and connected. aduana never connects to the cluster: you apply a manifest with `kubectl`, and the agent dials out to aduana.
+
+Before you start, check the cluster against [Cluster prerequisites](/docs/operator/prerequisites/clusters/), and make sure the backend's `ADUANA_AGENT_IMAGE` names an agent image the cluster can pull. See [Deploy the backend](/docs/operator/deployment/backend/).
+
+You need the `cluster:manage` permission to register and change clusters, and `registry:manage` to set a cluster's image registry. Admin and Platform roles have both.
+
+## Register and install
+
+<Steps>
+
+1. Open **Clusters** in the sidebar and click **Register cluster**.
+
+2. Fill in **Register a cluster**:
+
+   | Field | What to enter |
+   | --- | --- |
+   | **Name** | A name people will recognise, such as `eu-prod-1`. |
+   | **Base domain** | Apps get addresses under it, such as `apps.example.com` for `web.apps.example.com`. Point `*.apps.example.com` at the cluster's Gateway. You can add more later. |
+   | **Gateway class** | The name of the GatewayClass in the cluster. |
+   | **Gateway proxy namespace** | Where the gateway's proxy pods run. Only traffic from this namespace can reach apps' public addresses. Envoy Gateway uses `envoy-gateway-system`. Leave it empty for `aduana-gateway`. |
+   | **Certificate issuer** | The name of the cert-manager ClusterIssuer that issues the Gateway's certificates. |
+
+   Click **Continue**.
+
+3. **Install the agent** shows a command. Copy it with **Copy command** and paste it into a terminal whose `kubectl` points at the cluster:
+
+   ```sh
+   kubectl apply -f - <<'ADUANA_AGENT_EOF'
+   # Installs or upgrades aduana-agent. A token, when present, is single-use and expires in one hour.
+   apiVersion: v1
+   kind: Namespace
+   …
+   ADUANA_AGENT_EOF
+   ```
+
+   You can also **Copy YAML** or **Download YAML** and run `kubectl apply -f aduana-agent.yaml`.
+
+   The manifest holds a single-use enrollment token that expires in one hour. It's shown only once. If it expires, use **Re-enroll** to get a new one.
+
+4. Wait for the cluster to show **Connected** on the Clusters page. It usually takes a few seconds.
+
+</Steps>
+
+## What the manifest installs
+
+| Object | Notes |
+| --- | --- |
+| Namespace `aduana-system` | Pod Security level `restricted` |
+| ServiceAccount `aduana-agent` | |
+| ClusterRole and ClusterRoleBinding `aduana-agent` | Full access to the kinds aduana renders (namespaces, services, service accounts, config maps, secrets, resource quotas, limit ranges, deployments, stateful sets, autoscalers, disruption budgets, network policies, gateways, HTTP routes). Read access to pods, logs, events and replica sets. Get, list, watch, patch and delete on volume claims. Nodes, node stats and metrics read-only. No RBAC or CRD permissions. |
+| Namespace `aduana-builds` | Pod Security level `privileged`, for rootless BuildKit. A NetworkPolicy denies all ingress. |
+| Role and RoleBinding `aduana-agent-builds` | Jobs, pods and logs, creating and deleting Secrets, and volume claims, in `aduana-builds` only |
+| Secret `aduana-agent-enrollment` | The token. Only in manifests that carry one. |
+| Deployment `aduana-agent` | One replica, `Recreate` strategy, user 65532, read-only root filesystem, all capabilities dropped. Requests 50m CPU and 64Mi memory, limited to 256Mi. Environment: `ADUANA_PLATFORM_URL` (your `ADUANA_AGENT_URL`) and `ADUANA_ENROLLMENT_TOKEN` from the Secret. |
+
+It installs no CRDs. The agent can read Secrets in every namespace, which is a known gap.
+
+## Check the agent
+
+```sh
+kubectl -n aduana-system get pods
+kubectl -n aduana-system logs deploy/aduana-agent
+```
+
+A healthy agent logs `identity ready` and then `connected`. The badge on the Clusters page means:
+
+| Badge | Meaning |
+| --- | --- |
+| **Waiting for agent** | No agent has enrolled yet. Check the pod, that it can reach the agent URL, and that the token hasn't expired. |
+| **Connected** | The platform heard from the agent in the last 90 seconds. |
+| **Unreachable** | The agent enrolled but isn't connected now. Deploys to this cluster wait. Projects on it show "Unreachable, deploys will wait". |
+| **Update available** | The agent reports a different version from the backend's `ADUANA_AGENT_VERSION`. See [Upgrade an agent](/docs/operator/deployment/upgrade-agent/). |
+| **Production** | The cluster is a production cluster. |
+
+Common enrollment failures in the agent's log:
+
+- `enrollment refused with status 401; the token may be expired or used`: get a new token with **Re-enroll**.
+- `no enrollment token is installed`: the Secret `aduana-agent-enrollment` is missing or empty.
+- Connection errors: the pod can't reach `ADUANA_PLATFORM_URL`, or the proxy doesn't upgrade WebSockets.
+
+Once connected, a cluster card shows nodes, pods, and CPU and memory requested and used (agent 0.9.0 and later, with metrics-server for "used").
+
+## Cluster settings
+
+Click the pencil on a cluster card to open its settings.
+
+### Production
+
+Turn on **Production cluster** to make it a production cluster. A production cluster only runs environments named exactly `prod`, and a `prod` environment only runs on a production cluster. People see production warnings while they work there. See [Production](/docs/user-guide/production/).
+
+- You can't turn it on while the cluster runs any environment other than `prod`, or while PR environments are set up on it.
+- You can't turn it off while it runs `prod`.
+
+### Domains
+
+The base domains apps on this cluster can use. Add one by name, or remove one. A domain can serve several clusters. Which projects may use a domain, and whether its routes need approval, is set on the **Domains** page.
+
+### Gateway
+
+- **Gateway class**: the GatewayClass of the cluster's Gateway. Changing it moves all public traffic to the new class.
+- **Gateway proxy namespace**: only traffic from this namespace can reach apps with a public address. If public addresses hang and then return 503, this is usually wrong.
+
+Saving rebuilds every environment on the cluster, because their NetworkPolicies depend on it.
+
+### Builds
+
+Repo apps need a registry to push to and pull from.
+
+- **Image registry**: host (such as `registry.example.com`), username and password. aduana pushes built images to `<host>/<project slug>/<app name>:<commit>` and adds a pull Secret to each environment's namespace. Turn on **Plain HTTP (development only)** only for a registry without TLS. The cluster's nodes must trust the registry themselves, as aduana can't configure the container runtime.
+- **Run builds on**: **This cluster**, or another cluster that runs the builds for this one. Images still go to this cluster's registry, so the build cluster must be able to push there.
+
+Without a registry, a repo app on this cluster can't build, and the error says "this cluster has no registry yet".
+
+## Re-enroll a cluster
+
+**Re-enroll** disconnects the current agent straight away and gives you a new install manifest with a fresh token. Use it when the cluster was rebuilt, the token expired before the agent enrolled, or you suspect the agent's key leaked. Running apps aren't affected.
+
+<Steps>
+
+1. Click **Re-enroll** and confirm.
+2. Apply the new manifest, as during installation.
+3. Restart the agent so that it reads the new token:
+
+   ```sh
+   kubectl -n aduana-system rollout restart deployment/aduana-agent
+   ```
+
+   The agent reads its token only when it starts. Until it restarts, it keeps trying to connect with the identity that was just revoked.
+
+</Steps>
+
+## Delete a cluster
+
+**Delete** works only once the cluster runs no environments. aduana forgets the cluster but removes nothing from it. To clean up the cluster afterwards:
+
+```sh
+kubectl delete namespace aduana-gateway aduana-builds aduana-system
+kubectl delete clusterrolebinding aduana-agent
+kubectl delete clusterrole aduana-agent
+```

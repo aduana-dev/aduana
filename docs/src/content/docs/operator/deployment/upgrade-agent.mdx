@@ -1,0 +1,65 @@
+---
+title: Upgrade an agent
+description: Move a cluster's agent to the version the backend expects, and know which versions need the full manifest applied again.
+sidebar:
+  order: 4
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+Each backend release expects one agent version, `ADUANA_AGENT_VERSION` (0.10.0 today). When a cluster's agent reports a different version, its card shows **Update available**. Features that need a newer agent are refused on that cluster with a message such as:
+
+> volumes need the cluster agent at version 0.7.0 or later. Ask an admin to upgrade eu-prod-1
+
+## Upgrade
+
+<Steps>
+
+1. Build and push the new agent image under a new tag, and point the backend at it:
+
+   ```sh
+   docker build -f agent/Dockerfile -t registry.example.com/aduana/aduana-agent:0.10.0 .
+   docker push registry.example.com/aduana/aduana-agent:0.10.0
+   ```
+
+   Set `ADUANA_AGENT_IMAGE` to that tag and `ADUANA_AGENT_VERSION` to the version in `agent/cmd/aduana-agent/main.go`, then restart the backend. Normally you upgrade the backend and the agent image from the same checkout, and the default `ADUANA_AGENT_VERSION` already matches.
+
+2. On **Clusters**, open the cluster and click **Update agent**. It shows the same **Install the agent** dialog as registration, with the current manifest.
+
+3. Apply it with **Copy command** in a terminal whose `kubectl` points at that cluster.
+
+4. Wait for the card to show **Connected** without **Update available**.
+
+</Steps>
+
+The update manifest carries no token, so the agent keeps its identity and doesn't enroll again. Running apps aren't affected. The Deployment uses the `Recreate` strategy, so the agent is briefly offline. Deploys to the cluster wait during that time.
+
+<Aside type="caution">
+Always apply the full manifest from **Update agent**, not just a new image with `kubectl set image`. Some versions need new permissions, and the manifest is the only place they come from.
+
+Use a new image tag for each version. The manifest sets `imagePullPolicy: IfNotPresent`, so nodes that already have a tag keep running the old image under it.
+
+Keep the Secret `aduana-system/aduana-agent-enrollment`. The Deployment reads its token from it, and the pod won't start without it.
+</Aside>
+
+## Versions
+
+| Version | Adds | Re-apply the manifest |
+| --- | --- | --- |
+| 0.3.1 | Blue/green deployments (reports both slots apart) | |
+| 0.4.0 | The scan step at the end of build Jobs | |
+| 0.5.0 | Scans of images aduana didn't build | |
+| 0.6.1 | Secret search in images. 0.6.0 also had it, but its output template failed. Required by **Block images with secrets in their files**. | |
+| 0.7.0 | Volumes: grows, replaces and prunes StatefulSet claims, reports volume usage | Yes. Adds permissions on volume claims and `nodes/stats`. Manifests from this period also added StatefulSets and the shared scanner cache claim. |
+| 0.8.0 | Build-time variables | |
+| 0.8.1 | Start order for stateful apps (replaces a StatefulSet whose start order changed, keeping its pods) | |
+| 0.9.0 | Cluster capacity: nodes, pods, allocatable, requested and used CPU and memory | Yes. Adds `nodes` and `metrics.k8s.io` nodes. |
+| 0.10.0 | Build context folder and target stage for repo apps | |
+
+If you skip versions, apply the manifest of the newest one. It includes every earlier permission.
+
+Agents that report no version, or a version that isn't numbered such as a development build, count as recent for every check.
+
+## Downgrades
+
+aduana doesn't block an older agent, but every feature newer than it is refused on that cluster. A downgrade keeps the agent's identity, as long as the manifest carries no token.

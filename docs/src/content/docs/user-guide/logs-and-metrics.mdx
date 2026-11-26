@@ -1,0 +1,69 @@
+---
+title: Logs and metrics
+description: Read an app's live logs, follow its builds, and see its CPU, memory and instance health.
+sidebar:
+  order: 10
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+## Live logs
+
+You need the `app:logs` permission in the environment, and the app must have been deployed.
+
+<Steps>
+
+1. Right-click the app on the canvas and choose **View logs**. You can also choose **View logs** on the **Deployments** tab.
+
+2. The logs drawer opens and streams new lines as they're written.
+
+</Steps>
+
+In the drawer you can:
+
+- **Search** messages and fields with the search box.
+- **Pick an instance** to see only its lines, or **All instances**. Each instance's lines have their own color, and the picker shows each instance's health and restart count. During a blue/green deploy you can also pick a slot.
+- **Filter by level**: click a level chip (trace, debug, info, warn, error, fatal or other) to hide or show it. Each chip counts its lines.
+- **Expand a line** to see its structured fields, and copy it as JSON or raw text. **Expand all** and **Collapse all** work on every shown line.
+- **Follow logs** keeps the newest lines in view. Scrolling up or opening a line pauses it; the button then counts new lines.
+- **Clear** empties the drawer.
+
+The status next to the buttons reads **Live**, **Connecting…** or **Unavailable**. **Unavailable** usually means the cluster can't be reached right now.
+
+<Aside type="note">
+The drawer starts with each instance's most recent lines and streams new ones while it's open. aduana doesn't store logs. For history, ship your logs to your company's log system.
+</Aside>
+
+## Build logs
+
+For repo apps, choose **View builds** on the app's right-click menu. Open a build and choose **View log**, or **Follow build** while it runs. See [Apps from repos](/docs/user-guide/apps-from-repos/#builds).
+
+## Metrics on the canvas
+
+Each app card shows:
+
+- **A dot per instance**, colored by its health: starting, ready, failing, or being replaced.
+- **CPU**: what the instances use, compared with what they reserve. CPU isn't capped, so it can go above 100%.
+- **Memory**: what they use, compared with their limit. An instance that goes over its memory limit restarts.
+
+Usage is reported every 15 seconds or so. If the meters don't show, usage isn't available yet; ask your platform team.
+
+The same usage drives [automatic scaling](/docs/user-guide/deployments/#scale).
+
+## Instance health
+
+Open the app and pick an instance in the logs drawer to see its state, its restart count, and the last error reported for it, such as a crash or a failed health check.
+
+The card's state sums it up: **Running**, **Starting**, **Unhealthy**, **Deploying** and so on. On the app panel, **Deployed, but not healthy** means the latest deploy is out but some instances aren't ready.
+
+## Volume usage
+
+Volumes have their own usage chart. See [Volumes and config files](/docs/user-guide/volumes-and-config-files/#see-usage-and-change-a-volume).
+
+## Across projects
+
+The **Analytics** page in the sidebar shows numbers across every project you can see: projects, healthy services, average deploy time, successful builds, a deployments chart, and how many services have open vulnerabilities.
+
+## Activity
+
+The **Activity** panel on the canvas lists what happened in the project: deploys, rollbacks, restarts, setting and variable changes, approvals, and apps created, deleted or restored, with who did each.

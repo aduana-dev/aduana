@@ -1,0 +1,119 @@
+---
+title: Install with Helm
+description: Run the backend, the web UI and the docs on Kubernetes with the aduana Helm chart.
+sidebar:
+  order: 0
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+The chart in `charts/aduana` runs two Deployments:
+
+- **backend**: the API, with a volume for Trivy's vulnerability database. One replica, because live logs don't cross replicas yet.
+- **web**: nginx serving the UI and these docs, forwarding `/api` to the backend. Two replicas.
+
+An Ingress or an HTTPRoute sends your public host name to the web pods. PostgreSQL isn't included.
+
+## Images and the chart
+
+CI publishes these to GHCR, under the account or organization that owns the repository it runs in, written `<owner>` here:
+
+| What | Where | Tags |
+| --- | --- | --- |
+| Backend | `ghcr.io/<owner>/aduana-backend` | `master`, `sha-<commit>`, and `1.2.3`, `1.2`, `latest` for release `v1.2.3` |
+| Web UI and docs | `ghcr.io/<owner>/aduana-web` | The same |
+| Agent | `ghcr.io/<owner>/aduana-agent` | The same |
+| Helm chart | `oci://ghcr.io/<owner>/charts/aduana` | `1.2.3` for release `v1.2.3` |
+
+Each release's chart defaults to that release's images. Each GitHub release also has the chart's `.tgz` attached.
+
+<Aside type="caution" title="Private packages">
+While these packages are private, both your Helm client and your clusters need credentials. Create a GitHub token that can only read packages (`read:packages`), and use it in steps 2 and 4.
+</Aside>
+
+## Install
+
+<Steps>
+
+1. **Create the database and its two roles.** See step 1 of [Deploy the backend](/docs/operator/deployment/backend/). The connection strings go in the values below.
+
+2. **Let the cluster pull the images**, if they're private.
+
+   ```sh
+   kubectl create namespace aduana
+   kubectl -n aduana create secret docker-registry ghcr \
+     --docker-server=ghcr.io --docker-username=<github user> --docker-password=<token>
+   ```
+
+3. **Write your values.**
+
+   ```yaml title="aduana-values.yaml"
+   publicUrl: https://aduana.example.com
+   # Already set in published charts. Set it when installing from a checkout.
+   imageRegistry: ghcr.io/<owner>
+   imagePullSecrets:
+     - name: ghcr
+   secrets:
+     masterKey: <output of openssl rand -base64 32>
+     databaseUrl: postgres://aduana_app:change-me-app@db.internal:5432/aduana?sslmode=require
+     migrateDatabaseUrl: postgres://aduana_owner:change-me-owner@db.internal:5432/aduana?sslmode=require
+     adminPassword: <a temporary password>
+     # Lets registered clusters pull the private agent image. See step 4.
+     agentPullSecret: '{"auths":{"ghcr.io":{"auth":"<base64 of user:token>"}}}'
+   config:
+     adminEmail: admin@example.com
+   ingress:
+     enabled: true
+     className: nginx
+     annotations:
+       nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+       nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+       nginx.ingress.kubernetes.io/proxy-body-size: 2m
+     tls:
+       - secretName: aduana-tls
+         hosts: [aduana.example.com]
+   ```
+
+   To keep secrets out of the values file, create a Secret whose keys are the variable names, such as `ADUANA_MASTER_KEY` and `ADUANA_DATABASE_URL`, and set `secrets.existingSecret` to its name. Every option is described in the chart's `values.yaml`. To use the Gateway API, set `httpRoute.enabled` and `httpRoute.parentRefs` instead of `ingress`.
+
+4. **Let clusters pull the agent**, if its image is private. Install files name the agent image, and clusters pull it themselves. `secrets.agentPullSecret` (`ADUANA_AGENT_PULL_SECRET`) puts a pull secret in every install file. Build its value with:
+
+   ```sh
+   printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' "$(printf '%s:%s' <github user> <token> | base64 | tr -d '\n')"
+   ```
+
+   Clusters registered before you set it need **Update agent** and the new file applied.
+
+5. **Install.**
+
+   ```sh
+   helm registry login ghcr.io --username <github user>   # only while the chart is private
+   helm install aduana oci://ghcr.io/<owner>/charts/aduana --version 1.2.3 \
+     --namespace aduana -f aduana-values.yaml
+   ```
+
+6. **Check it.** The backend runs migrations before it listens, and is ready once `/healthz` passes.
+
+   ```sh
+   kubectl -n aduana rollout status deploy/aduana-backend
+   curl -s https://aduana.example.com/api/v1/auth/config
+   ```
+
+   Then sign in as the local Admin, set a new password, and remove `secrets.adminPassword`.
+
+</Steps>
+
+## Upgrade
+
+```sh
+helm upgrade aduana oci://ghcr.io/<owner>/charts/aduana --version <new version> \
+  --namespace aduana -f aduana-values.yaml
+```
+
+The backend migrates the database when it starts. A new release can also bring a new agent; the Clusters page then shows **Update available**. See [Upgrade an agent](/docs/operator/deployment/upgrade-agent/).
+
+## Long-lived connections
+
+Agents hold a WebSocket to `/api/v1/agent/connect`, and the UI streams logs and canvas updates as Server-Sent Events. Whatever sits in front of the web Service must upgrade WebSockets and allow connections to stay open, at least several minutes. With ingress-nginx, that's the annotations in step 3. The web pods already handle both.
+
+If clusters reach aduana by another address, set `agent.url`. See [A separate address for agents](/docs/operator/deployment/frontend-and-docs/#a-separate-address-for-agents).

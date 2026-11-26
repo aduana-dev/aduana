@@ -1,0 +1,110 @@
+---
+title: Templates
+description: Add a ready-made group of apps to an environment, keep it up to date, and publish templates of your own.
+sidebar:
+  order: 5
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+A template is a group of apps, ready to deploy into an environment. A platform team might publish "RabbitMQ (HA)" or "Postgres with backups" once, and every team adds it in one step. Templates are versioned, so teams are told when a newer version is out.
+
+Find them under **Templates** in the sidebar.
+
+## Add a template to an environment
+
+You need `app:write` in the environment, and access to the template.
+
+<Steps>
+
+1. Right-click the empty canvas and choose **New app** > **From a template**. You can also open a template's page and choose an environment under **Where to deploy it**.
+
+2. Pick the template.
+
+3. Fill in what it asks for:
+   - **App name** for each service. It defaults to the service's name.
+   - **Image tag** or **Branch**, where the template asks for them.
+   - Variables the template leaves to you. Generated secrets are filled in for you, and optional ones are left out unless you fill them in.
+
+4. Choose **Add N apps**.
+
+</Steps>
+
+The apps appear on the canvas as a group, ready to apply. Nothing goes live until you deploy the changes.
+
+## Upgrade to a newer version
+
+When a template publishes a new version, its group on the canvas offers it. An urgent version also shows a banner on the canvas, with **Review the upgrade**.
+
+<Steps>
+
+1. Right-click the group and choose **Upgrade to vN**.
+
+2. Review the differences, app by app: new variables, settings that changed, services added or removed. A service the new version adds is added as a new app. A service it removes stays as it is.
+
+3. Choose **Save N changes**. The upgrade becomes pending changes on the canvas.
+
+4. Deploy the changes.
+
+</Steps>
+
+To skip a version, choose **Dismiss vN**. To stop treating the apps as a group, choose **Ungroup**.
+
+## Create a template
+
+You need the `template:create` permission.
+
+<Steps>
+
+1. On **Templates**, choose **New template**. Enter a **Name**, **Description** and **Category**, then **Create and edit**. It starts as a private **Draft**.
+
+2. Right-click the template's canvas to add services from an image or a repo. Drag from one service to another to connect them.
+
+3. Select a service to set its **Service name**, **Variables** and **Settings**: its image (and whether to **Ask for the tag when deploying**), or its repo, branch and Dockerfile path, plus an optional volume.
+
+4. Open **Template details** to set the name, description and icon people see. These change at once, without publishing.
+
+5. Publish the first version (see below), then choose who can use it.
+
+</Steps>
+
+### Template variables
+
+A variable's value can be:
+
+- **Text**.
+- **Empty**: people are asked for it when they deploy (**Asked at deploy**). Mark it optional to leave it out when empty.
+- **A generated secret**: `${{ secret(32) }}` makes a random 32-character value at deploy, from letters and digits. `${{ secret(16, "abcdef0123456789") }}` uses your own characters.
+- **A reference to another service**: `${{ db.PASSWORD }}`, which becomes a reference to the deployed app.
+
+Mark a variable as a secret to make it a secret of the deployed app.
+
+A template can have up to 20 services and 100 variables.
+
+### Publish a version
+
+In the editor, choose **Publish**. The **Publish version N** dialog asks for **What changed**: apps on older versions see these notes. Choose how strongly to suggest it:
+
+| Level | Effect |
+| --- | --- |
+| **Normal** | Offered on the group. |
+| **Recommended** | The notice stands out. |
+| **Urgent** | Also shown on each environment's top bar until taken or dismissed. |
+
+New deploys use the latest version. Apps already deployed from earlier versions keep running as they are until someone upgrades them.
+
+### Who can use it
+
+Under **Who can use this template**, choose **Everyone** (anyone signed in can find and deploy it) or **Only those listed**. Add teams and people with **Can use** or **Can manage**. You can add teams you're in; platform people can add any team. The owner and admins can always change it.
+
+<Aside>
+Using a template also needs permission to create apps in the environment.
+</Aside>
+
+### Archive a template
+
+On the template's page, choose **Archive**. Archived templates leave the marketplace and can't be deployed. Apps already deployed from them keep running.
+
+## The template page
+
+A template's page shows **What it deploys**, **Where it runs** (every environment using it, and which version), its **Versions**, and **Where to deploy it**.

@@ -1,0 +1,137 @@
+---
+title: The canvas
+description: Find your way around a project's canvas, its app cards, menus, shortcuts and the changes bar.
+sidebar:
+  order: 2
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+The canvas is where you work on a project. It shows one environment at a time: its apps, how they connect, and what is waiting to deploy.
+
+![The canvas of the shop project's staging environment: World reaches web at shop.apps.example.com, web calls api, and worker calls api. api and worker have one change each to apply.](../../../assets/canvas/canvas-overview.png)
+
+Here the `staging` environment of a project called `shop` has three apps:
+
+- **World** is the internet. Its line to **web** is the public address `shop.apps.example.com`.
+- **web** may call **api**, and so may **worker**. The label on each line, `api:8080`, is the port the call may use, and **reachable** means both sides allow it.
+- **api** and **worker** are **Edited**: they each have a change that isn't live yet.
+
+## App cards
+
+Each card shows, from top to bottom:
+
+| Part | What it tells you |
+| --- | --- |
+| Name and source | The app's name, and the image or the repo and branch it comes from. |
+| Dots | One per instance. Green is healthy. |
+| **CPU** and **Memory** | How much the instances use, once usage is reported. |
+| State | **Running**, **Deploying**, **Unhealthy**, **Shut down**, or the number of changes to apply. |
+| **Edited** tag | The app has changes that aren't live. |
+| Flags | A security flag when the image has critical, high or medium vulnerabilities, and a footer for volumes and config files. |
+
+## The app panel
+
+Click a card to open its panel.
+
+![The panel for web: Live, with the tabs Deployments, Variables, Security and Settings, its public address, size, and its active deployment.](../../../assets/canvas/canvas-app-panel.png)
+
+| Tab | What's in it |
+| --- | --- |
+| **Deployments** | The live deploy and its history. Roll back, redeploy, view logs. See [Deployments and rollbacks](/docs/user-guide/deployments/). |
+| **Variables** | Variables and secrets. See [Variables and secrets](/docs/user-guide/variables-and-secrets/). |
+| **Security** | Vulnerabilities, leaked secrets and network policies. See [Security](/docs/user-guide/security/). |
+| **Settings** | Source, ports and endpoints, health check, size, scaling and more. |
+
+## Connect two apps
+
+Lines are the only way apps can talk to each other. A new app accepts nothing from the others.
+
+<Steps>
+
+1. Drag from one card onto another.
+2. **Let X call Y** opens. Pick the ports, or leave them all.
+3. Choose **Allow traffic**. The line appears and the change waits in the changes bar.
+
+</Steps>
+
+See [Networking](/docs/user-guide/networking/) for the details, including outside addresses and the dashed amber line of an endpoint waiting for approval.
+
+## Menus
+
+Right-click the empty canvas to add an app. **Recently deleted** appears there too when there is something to restore (apps can be restored for 7 days).
+
+![The canvas menu: New app, From a repo, From an image, From a template.](../../../assets/canvas/canvas-new-menu.png)
+
+Right-click an app for everything you can do with it:
+
+![The app menu for api: View logs, View settings, View variables, View network policies, Attach volume, Add config file, Duplicate, Redeploy, Shutdown, Delete service.](../../../assets/canvas/canvas-app-menu.png)
+
+| Item | What it does |
+| --- | --- |
+| **View logs** | Opens the live logs (needs `app:logs`). |
+| **View builds** | Repo apps only. Opens the build history. |
+| **View settings** / **View variables** / **View network policies** | Opens that part of the app panel. |
+| **Attach volume** / **View volume** | Adds or shows persistent storage. |
+| **Add config file** | Puts a file you write into every instance. |
+| **Duplicate** | Copies the app under a new name. |
+| **Redeploy** | Replaces running instances with fresh ones, keeping the current revision. |
+| **Start** / **Shutdown** | Stops every instance, or starts them again. Settings stay as they are. |
+| **Delete service** | Deletes the app. It can be restored for 7 days. |
+
+Apps from a template are grouped. Right-click the group to **Upgrade to vN**, **Dismiss vN**, or **Ungroup**.
+
+## Changes and the changes bar
+
+Every edit saves on its own, about a second after you stop, as a new revision. It isn't live yet. A bar at the top of the canvas collects every pending change in the environment:
+
+![The changes bar: Apply 2 changes, Details, and Deploy with the Shift+Enter shortcut.](../../../assets/canvas/canvas-changes.png)
+
+```mermaid
+flowchart LR
+  edit["Edit an app"] --> pending["Pending change<br/>(card shows Edited)"]
+  pending --> details["Details:<br/>review or discard"]
+  details --> deploy["Deploy"]
+  pending --> deploy
+  deploy --> live(["Live"])
+  deploy -. "environment needs approval" .-> request["Request deploy"] --> approved["Approved"] --> live
+```
+
+- **Apply N changes** counts them.
+- **Details** lists them by app, with each change's current and new value. You can discard single changes there and add a deploy message.
+- **Deploy** sends them all. It reads **Request deploy** when the environment needs approval, and **Review production deploy** in `prod`.
+- The menu beside it has **Discard all changes**. New apps stay; delete them to remove them.
+
+<Aside>
+Following new image versions is the exception: it saves at once and isn't a change to apply.
+</Aside>
+
+## The header
+
+| Control | What it does |
+| --- | --- |
+| Environment picker | Switch environment. Lists **Environments** and, when there are any, **Pull requests**. **+ New environment** creates one (needs `environment:manage`). |
+| Bin | Deletes the environment, once it has no apps. |
+| Gear | **Environment settings**: approval rules, the security gate and PR environments. |
+| **Access** | Which teams work on the project. See [Access and permissions](/docs/user-guide/access/). |
+| **Webhooks** | Calls to your own URLs when deploys start and finish. See [Webhooks](/docs/user-guide/webhooks/). |
+| **⌘K** | Find an app, project or action. |
+| **N to approve** | Shows when deploy requests wait for approval. |
+| **Activity** | What happened in the project: deploys, approvals, setting changes, deleted and restored apps. |
+
+If the environment's cluster can't be reached, a badge reads **Unreachable, deploys will wait**. You can keep editing; deploys go out when it is back.
+
+## Canvas controls
+
+In the bottom-left corner: zoom in and out, fit to screen, **Undo**, **Redo**, **Auto layout**, and **Canvas settings**. Canvas settings has a **Network policies** switch, to show or hide the lines between apps, and a **Layout** choice of **Horizontal** or **Vertical**.
+
+## Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| <kbd>N</kbd> | New app |
+| <kbd>Shift</kbd>+<kbd>Enter</kbd> | Deploy the pending changes |
+| <kbd>⌘</kbd>+<kbd>K</kbd> / <kbd>Ctrl</kbd>+<kbd>K</kbd> | Find an app, project or action |
+| <kbd>Delete</kbd> / <kbd>Backspace</kbd> | Delete the selected app |
+
+You can also double-click the empty canvas to add an app.

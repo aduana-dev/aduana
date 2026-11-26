@@ -1,0 +1,210 @@
+---
+title: Development setup
+description: Run aduana on your machine, attach local clusters, and try builds, single sign-on and public URLs.
+sidebar:
+  order: 1
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+This page is for engineers changing aduana's code. It covers the local stack, local Kubernetes clusters, and the stand-ins for Git and single sign-on.
+
+## Run the stack with Docker
+
+You need Docker.
+
+```bash
+make watch
+```
+
+On first run this writes `.env` from `.env.example`, with a random `ADUANA_MASTER_KEY` (`openssl rand -base64 32`). Then `docker compose watch` starts five services: Postgres 18, Dex, the backend, the frontend and the docs site. It reloads on save:
+
+| You change | What happens |
+| --- | --- |
+| Frontend source | Vite hot-reloads the browser |
+| `vite.config.ts`, `package.json`, or the lockfile in `frontend/` | The frontend image rebuilds |
+| Backend source, migrations, or `proto/` | The backend recompiles and restarts |
+| `go.mod` or `go.sum` | The backend image rebuilds |
+| Docs pages | Astro hot-reloads the page |
+| `astro.config.mjs`, `package.json`, or the lockfile in `docs/` | The docs image rebuilds |
+
+If the backend doesn't compile, its logs show the error and `Build failed. Waiting for the next change.` It restarts on your next save.
+
+The backend's watch ignores `*_test.go`, `backend/queries/` and `sqlc.yaml`. Changing a query does nothing until you run `make generate`, which rewrites `backend/internal/store`. That change then restarts the backend.
+
+The backend image (`backend/Dockerfile.dev`) copies a `trivy` binary from `aquasec/trivy:0.76.2`. `make watch` doesn't rebuild the image for changes to `Dockerfile.dev`. Rebuild it yourself:
+
+```bash
+docker compose up -d --build backend
+```
+
+Open http://localhost:5173. The docs are at http://localhost:5173/docs/.
+
+<Aside type="danger">
+Never run `docker compose down -v`. It deletes the `pgdata` volume, and with it every project, user and secret in your local database.
+</Aside>
+
+## Run the apps on your machine
+
+You need Go 1.26, Node 24 and pnpm 9. For security scanning you also need `trivy` on your `PATH`, or `ADUANA_TRIVY_PATH` set to it.
+
+<Steps>
+
+1. Start Postgres and Dex in Docker. This also writes `.env` if it's missing.
+
+   ```bash
+   make deps
+   ```
+
+2. Install the JavaScript dependencies.
+
+   ```bash
+   (cd frontend && pnpm install) && (cd docs && pnpm install)
+   ```
+
+3. Run each app in its own terminal.
+
+   ```bash
+   make backend    # API on :8080, reads .env
+   make frontend   # UI on :5173
+   make docs       # docs on :4321, served by the UI at /docs
+   ```
+
+</Steps>
+
+Vite proxies `/api` to `ADUANA_API_URL` (default `http://127.0.0.1:8080`) and `/docs` to `ADUANA_DOCS_URL` (default `http://127.0.0.1:4321`). In Compose these point at the `backend` and `docs` services.
+
+## Sign in
+
+`.env.example` turns on `ADUANA_DEV_ADMIN_LOGIN`. The login page then shows **Continue as local Admin (dev)**, which signs you in as the first Admin with no password or MFA. The backend refuses to start with this setting unless `ADUANA_PUBLIC_URL` is `http://localhost`.
+
+To sign in the normal way, choose **Sign in with the local Admin account** and use `ADUANA_ADMIN_EMAIL` and `ADUANA_ADMIN_PASSWORD` from `.env`. You then choose a new password and enrol an authenticator app.
+
+### Single sign-on with Dex
+
+Dex runs on `localhost:5556` with a mock connector. **Continue with Dev SSO** signs in a fixed user, Kilgore Trout, who is in the IdP group `authors`. New SSO users get the User role.
+
+To make that user an Admin, sign in as the local Admin, open **Users**, and under **Roles from single sign-on** map the **Identity provider group** `authors` to Admin. The role applies at the next sign-in.
+
+The backend container forwards `localhost:5556` to Dex, so the issuer URL is the same for the browser and the backend.
+
+## Attach a local cluster
+
+You also need minikube, kubectl and helm.
+
+<Steps>
+
+1. Create the cluster. `deploy/dev/minikube.sh` starts minikube profile `aduana-dev` (Kubernetes v1.33.1, containerd, Calico, metrics-server), installs Envoy Gateway and cert-manager, and creates GatewayClass `aduana-dev` and a self-signed ClusterIssuer `aduana-dev`.
+
+   ```bash
+   make cluster
+   ```
+
+2. Build the agent image and load it into the cluster.
+
+   ```bash
+   make agent-image
+   ```
+
+3. In aduana, open **Clusters**, then **Register cluster**, and use these values:
+
+   | Field | Value |
+   | --- | --- |
+   | Base domain | Any domain, such as `apps.aduana.test` |
+   | Gateway class | `aduana-dev` |
+   | Gateway proxy namespace | `envoy-gateway-system` |
+   | Certificate issuer | `aduana-dev` |
+
+4. Save the install file from **Install the agent** and apply it.
+
+   ```bash
+   kubectl --context aduana-dev apply -f aduana-agent.yaml
+   ```
+
+</Steps>
+
+The cluster shows **Connected** within a few seconds. The agent reaches the backend at `ADUANA_AGENT_URL`, which `.env.example` sets to `http://host.docker.internal:8080`.
+
+### Add a production cluster
+
+A second cluster, `aduana-prod`, stands in for production.
+
+```bash
+make cluster-prod
+make agent-image
+```
+
+`make cluster-prod` leaves kubectl on `aduana-dev`. `make agent-image` loads the image into `aduana-prod` too when it's running. Register it as above with a different base domain, such as `apps.aduana-prod.test`, and apply its install file with `--context aduana-prod`. Then open it on **Clusters** and turn on **Production cluster**. It then runs each project's `prod` environment, and only that one.
+
+### Update the agent
+
+After changing agent code, run `make agent-image` again. On **Clusters**, choose **Update agent** and apply the manifest it shows. It holds no token, so the agent keeps its identity.
+
+`make clean` deletes both minikube clusters and the local registry.
+
+## Open a public URL
+
+Without a load balancer the Gateway's address stays `<pending>`. `make tunnel` runs `minikube tunnel`, which gives it `127.0.0.1`. It asks for your password to bind port 443, so leave it running.
+
+```bash
+make tunnel
+```
+
+Point the app's hostname at your machine:
+
+```bash
+echo "127.0.0.1 web-staging.apps.aduana.test" | sudo tee -a /etc/hosts
+```
+
+Then open `https://web-staging.apps.aduana.test`. The certificate is self-signed, so the browser warns once.
+
+For the production cluster use `make tunnel-prod`. Both tunnels bind `127.0.0.1`, so run one at a time.
+
+If the request hangs and then returns a 503, check that the cluster's **Gateway proxy namespace** is `envoy-gateway-system`.
+
+## Build from a repo
+
+Repo apps need a build registry on the cluster.
+
+```bash
+make registry        # for aduana-dev
+make registry-prod   # also for aduana-prod
+```
+
+This runs `registry:2.8.3` as the container `aduana-registry` on the minikube network and tells containerd to pull from it over plain HTTP. On **Clusters**, set the cluster's image registry to host `aduana-registry:5000`, username `aduana`, password `aduana-dev`, with **Plain HTTP (development only)** on.
+
+### Fake Bitbucket
+
+`deploy/dev/fake-bitbucket.py` stands in for Bitbucket Data Center. It serves the REST calls aduana makes and Git over HTTP.
+
+```bash
+python3 deploy/dev/fake-bitbucket.py /tmp/aduana-git
+```
+
+It serves project `DEMO`, repo `app`, branch `main`, from `/tmp/aduana-git/demo/app.git`, on port 7990, with token `dev-token`.
+
+<Steps>
+
+1. Create that bare repo with `http.receivepack` on, and push a Dockerfile to `main`.
+
+2. On **Git Sources**, choose **Connect Git server**. Use your machine's network address in the server URL, not `localhost`, because the cluster must reach it too.
+
+3. Add an app from a repo with the clone URL `http://<address>:7990/scm/demo/app.git`. Each push to `main` builds and deploys it.
+
+</Steps>
+
+To try **Wait for CI**, post a build status as CI would. The top of `fake-bitbucket.py` has the `curl` command. States are `SUCCESSFUL`, `FAILED`, `INPROGRESS`, `CANCELLED` and `UNKNOWN`.
+
+## Local environment variables
+
+These only matter in development:
+
+| Variable | Used by |
+| --- | --- |
+| `ADUANA_DEV_ADMIN_LOGIN` | Backend. One-click Admin sign-in |
+| `ADUANA_TEST_ADMIN_URL` | Backend tests. See [Testing](/docs/contributing/testing/) |
+| `ADUANA_CLUSTER_NAME`, `ADUANA_K8S_VERSION` | `deploy/dev/minikube.sh` and `registry.sh` |
+| `ADUANA_API_URL`, `ADUANA_DOCS_URL` | The Vite dev proxy |
+| `ADUANA_DOCS_SITE` | The docs build |
+
+Every other setting is in [Configuration](/docs/operator/configuration/).

@@ -1,0 +1,84 @@
+---
+title: What is aduana?
+description: aduana is an internal developer platform. Teams ship apps from a visual canvas, and every step is verified rather than trusted.
+sidebar:
+  order: 1
+---
+
+import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components"
+
+aduana is an internal developer platform. Developers ship apps from a visual canvas, without needing to know the infrastructure that runs them.
+
+A team draws its system on the canvas: each card is an app, and each line is traffic one app is allowed to send to another. They set variables and secrets, give apps public addresses, and press **Deploy**. aduana does the rest.
+
+## Who it is for
+
+- **Developers** add apps, connect them, deploy, roll back and read logs. They never write configuration files.
+- **Platform engineers** run aduana, attach the clusters apps run on, decide which domains, registries and outside addresses teams can use, and set who may do what.
+
+## What you can do with it
+
+<CardGrid>
+  <Card title="Ship from an image or a repo" icon="rocket">
+    Run an image you already have, or point aduana at a Git branch. Apps from a repo are built and deployed on every push.
+  </Card>
+  <Card title="Connect apps on a canvas" icon="puzzle">
+    Drag one app onto another to let it call it. The lines on the canvas are the network rules.
+  </Card>
+  <Card title="Variables and secrets" icon="seti:lock">
+    Set them per app, reference another app's values with `${{ app.NAME }}`, and seal secrets so nobody sees them again.
+  </Card>
+  <Card title="Review before it goes live" icon="list-format">
+    Every edit is a pending change. You see the whole list, then deploy it together, or ask someone to approve it.
+  </Card>
+  <Card title="Security built in" icon="warning">
+    Every image is scanned for known vulnerabilities and leaked secrets. A gate per environment can block risky images.
+  </Card>
+  <Card title="Environments per pull request" icon="seti:git">
+    Each open pull request can get its own copy of an environment, with its own URLs.
+  </Card>
+</CardGrid>
+
+Also included: templates (groups of apps your platform team shares), volumes, config files, automatic scaling, blue/green deploys, project webhooks, single sign-on, and an audit log of every action.
+
+## Zero trust by design
+
+aduana doesn't trust a request, a connection or an app because of where it comes from. Each one has to prove who it is and is allowed only what it needs.
+
+<CardGrid>
+  <Card title="Closed by default" icon="seti:lock">
+    A new app accepts no traffic from other apps, and can only call what its rules allow. Every line on the canvas is an explicit permission, and removing it closes the path again.
+  </Card>
+  <Card title="Clusters dial out, never in" icon="random">
+    The agent in each cluster opens the connection to aduana. Nothing outside can reach into a cluster, so clusters can sit behind firewalls with no inbound ports.
+  </Card>
+  <Card title="Every deploy is signed and checked" icon="approve-check">
+    Each agent proves its identity with its own key on every connection. Everything aduana sends it is signed, and the agent refuses anything forged, replayed, meant for another cluster, or outside what it may manage.
+  </Card>
+  <Card title="Secrets stay sealed" icon="seti:shell">
+    Secrets are encrypted at rest and sealed so only the target cluster can open them. When one app references another app's secret, the value is resolved where the apps run and never passes through aduana.
+  </Card>
+  <Card title="Least privilege for people" icon="seti:config">
+    Permissions are granted per project and can be limited to some environments. Approvers can be required, and people can be stopped from approving their own deploys.
+  </Card>
+  <Card title="Verified images, recorded actions" icon="document">
+    Images must come from registries your platform team allows, and can be blocked until a scan clears them. Every action, allowed or denied, is written to a tamper-evident audit log.
+  </Card>
+</CardGrid>
+
+Sign-in follows the same idea. Everyone signs in through your identity provider, and the one local Admin account must use two-step sign-in.
+
+## How it is different
+
+- **No infrastructure vocabulary.** The UI talks about apps, instances, endpoints and volumes. You don't need to know what runs them.
+- **Changes are reviewed together.** Settings save as you type, but nothing goes live until someone applies the changes.
+- **Every change can be undone.** Each edit is a revision. Rolling back brings an earlier one back, image and secrets included.
+
+## Next steps
+
+<CardGrid>
+  <LinkCard title="Concepts" description="Projects, environments, apps and the rest." href="/docs/overview/concepts/" />
+  <LinkCard title="How it works" description="From a change on the canvas to a running app." href="/docs/overview/how-it-works/" />
+  <LinkCard title="Getting started" description="Ship your first app." href="/docs/user-guide/getting-started/" />
+  <LinkCard title="Operator prerequisites" description="What you need to run aduana." href="/docs/operator/prerequisites/platform/" />
+</CardGrid>

@@ -1,0 +1,92 @@
+---
+title: Approvals
+description: Require a second person to approve deploys to an environment, and approve or reject deploy requests.
+sidebar:
+  order: 12
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+An environment can require deploy approval. Then nobody deploys alone: changes are requested, and someone with permission approves them.
+
+## Turn on deploy approval
+
+You need `environment:manage` for the environment.
+
+<Steps>
+
+1. On the canvas, pick the environment and open **Environment settings** (the gear).
+
+2. Turn on **Require deploy approval**.
+
+3. Optionally turn on **Let people approve their own deploys**. Leave it off to make sure someone else must approve each request.
+
+</Steps>
+
+The settings save at once.
+
+## Request a deploy
+
+With approval on, the deploy button on the changes bar reads **Request deploy**.
+
+<Steps>
+
+1. Review your changes with **Details**, and add a **Deploy message** explaining them.
+
+2. Choose **Request deploy**.
+
+</Steps>
+
+The bar then shows **Waiting for approval**. You can't request the same deploy twice.
+
+Automatic deploys become requests too:
+
+- A new commit on a deployed repo app builds as usual, then waits for approval. Its request reads **From a new commit**.
+- An image app set to **Deploy right away** on a new tag asks for approval instead.
+- A rollback is sent for approval.
+
+The security gate checks the image when the deploy is requested, and again when it's approved.
+
+## Approve or reject
+
+You need the `app:approve` permission in the environment.
+
+<Steps>
+
+1. When requests wait, the canvas header shows **N to approve**. Choose it.
+
+2. The changes dialog lists the pending changes and, under **Waiting for approval**, each request with who asked for it.
+
+3. Review the changes, then choose **Approve** or **Reject**.
+
+</Steps>
+
+An approved request deploys right away.
+
+**Approve** is turned off on your own request, unless the environment lets people approve their own deploys.
+
+<Aside type="caution">
+If the changes were edited after the request was made, approval fails with "this changed after it was requested". Ask for a new deploy so the approver sees what will actually ship.
+</Aside>
+
+## Who did what
+
+Every request, approval and rejection is recorded in the project's **Activity** panel and in the audit log, with who did it.
+
+## Permissions at a glance
+
+| Task | Permission |
+| --- | --- |
+| Turn approval on or off | `environment:manage` |
+| Request a deploy | `app:deploy` |
+| Approve or reject | `app:approve` |
+
+Permissions can be limited to some environments, so a team can deploy freely to `staging` while only a few people approve `prod`. See [Access and permissions](/docs/user-guide/access/).
+
+## Approving routes is different
+
+Deploy approval is about changes to apps. Separately, some domains require each new public route to be approved by someone who manages domains. That happens on the **Domains** page, not here. See [Networking](/docs/user-guide/networking/#routes-that-need-approval).
+
+## PR environments
+
+PR environments don't require approval, even when their base environment does, so each new commit on the pull request deploys on its own. The security gate still applies. See [PR environments](/docs/user-guide/pr-environments/).

@@ -1,0 +1,152 @@
+---
+title: Webhooks
+description: Call your own URLs when deploys start and finish, with a signed JSON payload or a body you design.
+sidebar:
+  order: 16
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+Project webhooks call a URL of yours when a deploy starts and when it settles. Use them to post to chat, update a deploy tracker, or trigger tests after a deploy. Each call is signed so you can check it came from aduana.
+
+You need the `project:webhooks` permission on the project.
+
+<Aside>
+These are outbound calls about deploys. Webhooks from your Git server into aduana, for builds and PR environments, are set up by your platform team on the Git connection.
+</Aside>
+
+## Add a webhook
+
+<Steps>
+
+1. On the canvas, choose **Webhooks** in the header. **Webhooks for &lt;project&gt;** opens.
+
+2. Choose **Add webhook**.
+
+3. Enter a **Name** and the **URL**, and pick the method: `POST` (default), `PUT`, `PATCH`, `DELETE` or `GET`.
+
+4. Under **Events**, tick **Pre deploy**, **Post deploy**, or both.
+
+5. Under **Environments**, keep **Every environment, including ones added later**, or tick the environments you want.
+
+6. Optionally add **Query parameters**, **Headers** and a **Body** (see below).
+
+7. Choose **Add webhook**.
+
+</Steps>
+
+aduana then shows the webhook's **signing secret**. Copy it now: it won't be shown again.
+
+## Events
+
+| Event | When it's sent |
+| --- | --- |
+| **Pre deploy** (`pre_deploy`) | When a deploy, rollback, restart or shutdown starts. For repo apps, when the build starts. |
+| **Post deploy** (`post_deploy`) | When it settles: the app is healthy, or the deploy failed, timed out or was replaced. |
+
+Webhooks never hold up a deploy.
+
+## The payload
+
+With an empty body, aduana sends the event as JSON:
+
+```json
+{
+  "event": "post_deploy",
+  "timestamp": "2026-11-26T10:15:02Z",
+  "project": { "id": "…", "name": "Shop", "slug": "shop" },
+  "environment": { "id": "…", "name": "staging" },
+  "app": { "id": "…", "name": "checkout" },
+  "deploy": {
+    "id": "…",
+    "kind": "deploy",
+    "status": "succeeded",
+    "revision": 14,
+    "image": "registry.example.com/shop/checkout:9f2c1ab",
+    "buildId": "…",
+    "commit": { "sha": "9f2c…", "message": "Fix totals" },
+    "triggeredBy": "ana@example.com",
+    "startedAt": "2026-11-26T10:12:40Z",
+    "finishedAt": "2026-11-26T10:15:02Z",
+    "durationSeconds": 142.1
+  }
+}
+```
+
+- `deploy.kind` is `deploy`, `rollback`, `restart`, `stop` or `start`.
+- `deploy.status` is `deploying`, `succeeded`, `failed`, `timed_out` or `superseded`.
+- `deploy.error` is set when it failed. `commit` and `buildId` are only there for repo apps. `triggeredBy` is `null` for automatic deploys.
+
+## Headers
+
+Every call carries:
+
+| Header | Value |
+| --- | --- |
+| `X-Aduana-Event` | The event: `pre_deploy`, `post_deploy` or `ping`. |
+| `X-Aduana-Delivery` | A unique ID for this delivery. |
+| `X-Aduana-Timestamp` | Unix time in seconds when it was sent. |
+| `X-Aduana-Signature` | `sha256=` followed by the hex HMAC-SHA256 signature. |
+| `User-Agent` | `Aduana-Webhooks/1`, unless you set your own. |
+| `Content-Type` | `application/json`, unless you set your own. |
+
+You can add up to 20 headers of your own, such as `Authorization`. Choose the eye button to hide a header's value: hidden values are stored encrypted and never shown again. To keep a saved hidden value, leave the field empty. Headers starting with `X-Aduana-` are reserved.
+
+## Verify the signature
+
+The signature is an HMAC-SHA256 of the timestamp, a dot, and the raw request body, keyed with the signing secret:
+
+```
+X-Aduana-Signature = "sha256=" + hex(HMAC_SHA256(secret, X-Aduana-Timestamp + "." + body))
+```
+
+For example, in Node.js:
+
+```js
+import crypto from "node:crypto"
+
+function verify(req, rawBody, secret) {
+  const ts = req.headers["x-aduana-timestamp"]
+  const expected = "sha256=" + crypto.createHmac("sha256", secret).update(`${ts}.${rawBody}`).digest("hex")
+  const given = req.headers["x-aduana-signature"] ?? ""
+  return given.length === expected.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected))
+}
+```
+
+Reject calls whose timestamp is too old, so a captured call can't be replayed later. A `GET` webhook has no body, so its signature covers the timestamp and a dot only.
+
+## Custom body, query parameters and placeholders
+
+Write your own **Body** to match what the receiving service expects, such as a chat message:
+
+```json
+{"text": "{{app.name}} {{deploy.status}} in {{environment.name}}"}
+```
+
+Placeholders work in the body, query parameter values and header values. In a JSON body, put text placeholders inside quotes; they're escaped for you. Objects are inserted as JSON. The body is sent as JSON unless a `Content-Type` header says otherwise, and can be up to 16 KB. `GET` webhooks send no body; use query parameters instead.
+
+Available placeholders:
+
+- `{{payload}}`, `{{event}}`, `{{timestamp}}`
+- `{{project}}`, `{{project.id}}`, `{{project.name}}`, `{{project.slug}}`
+- `{{environment}}`, `{{environment.id}}`, `{{environment.name}}`
+- `{{app}}`, `{{app.id}}`, `{{app.name}}`
+- `{{deploy}}`, `{{deploy.id}}`, `{{deploy.kind}}`, `{{deploy.status}}`, `{{deploy.revision}}`, `{{deploy.image}}`, `{{deploy.buildId}}`, `{{deploy.commit}}`, `{{deploy.commit.sha}}`, `{{deploy.commit.message}}`, `{{deploy.triggeredBy}}`, `{{deploy.error}}`, `{{deploy.startedAt}}`, `{{deploy.finishedAt}}`, `{{deploy.durationSeconds}}`
+- `{{webhook}}`, `{{webhook.id}}`, `{{webhook.name}}`
+
+A field the event doesn't have, such as the commit of an image deploy, is empty. aduana checks your body against a sample event when you save, and refuses JSON that wouldn't parse.
+
+## Delivery and retries
+
+- Any `2xx` answer counts as delivered. Redirects aren't followed.
+- Each call times out after 10 seconds.
+- A failed call is retried after 30 seconds, 2 minutes, 10 minutes, 30 minutes and 1 hour, then marked **Failed**.
+
+## Manage webhooks
+
+Each webhook in the list has a switch to turn it on or off, and buttons to:
+
+- **Send test**: sends a `ping` event.
+- **Recent deliveries**: the last 50 calls, newest first, with their status (**Delivered**, **Pending** or **Failed**), response code and error. **Redeliver** sends one again.
+- **New signing secret**: replaces the secret. Update your receiver with the new one.
+- **Edit** and **Delete**.

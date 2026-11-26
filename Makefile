@@ -1,4 +1,4 @@
-.PHONY: watch deps backend frontend test generate cluster cluster-prod registry registry-prod tunnel tunnel-prod agent-image clean
+.PHONY: watch deps backend frontend docs test generate cluster cluster-prod registry registry-prod tunnel tunnel-prod agent-image clean
 
 # The local clusters. On the Clusters page, mark PROD_CLUSTER as a production cluster; it
 # then runs each project's prod environment.
@@ -20,6 +20,9 @@ backend: ## Run the API on :8080 (reads .env)
 
 frontend: ## Run the UI on :5173
 	cd frontend && pnpm dev
+
+docs: ## Run the docs site on :4321; the UI serves it at http://localhost:5173/docs/
+	cd docs && pnpm dev
 
 cluster: ## Create a local minikube cluster with Gateway API and cert-manager
 	ADUANA_CLUSTER_NAME=$(DEV_CLUSTER) sh deploy/dev/minikube.sh
@@ -56,6 +59,7 @@ test: ## Run backend tests against the Compose Postgres
 	cd backend && ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres go test ./...
 	cd agent && go test ./...
 	cd frontend && pnpm build
+	cd docs && pnpm build
 
 generate: ## Regenerate code after changing queries or the agent protocol
 	cd backend && go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate

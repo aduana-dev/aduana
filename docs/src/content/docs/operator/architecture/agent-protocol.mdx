@@ -1,0 +1,129 @@
+---
+title: Agent protocol
+description: How an agent enrolls, connects, proves who it is and decides whether to apply what the platform sends.
+sidebar:
+  order: 2
+---
+
+The agent and the backend talk over one WebSocket that the agent opens. Messages are Protocol Buffers, defined in `proto/agent/v1/agent.proto`. The server side is `backend/internal/api/agent_gateway.go`. The agent side is `agent/cmd/aduana-agent/main.go` and `agent/internal/*`.
+
+The design goal: a compromised network path, or even a compromised platform database, should not be able to make an agent do more than its rules allow.
+
+## Enrollment
+
+```mermaid
+sequenceDiagram
+  actor Admin
+  participant Backend
+  participant Agent as Agent (new pod)
+  Admin->>Backend: Register a cluster
+  Backend->>Backend: Store sha256(token), expires in 1 h
+  Backend-->>Admin: Install manifest (the only place the token appears)
+  Admin->>Agent: kubectl apply
+  Agent->>Agent: Generate Ed25519 signing key and X25519 sealing key
+  Agent->>Backend: POST /api/v1/agent/enroll (token + both public keys)
+  Backend->>Backend: Claim the token (single use)
+  Backend-->>Agent: clusterId + platform public key
+  Agent->>Agent: Save to Secret aduana-system/aduana-agent-identity
+```
+
+- The token is single-use and expires after one hour. Postgres stores only its hash.
+- The agent stores its private keys, the cluster ID, the platform's public key and a hash of the token in the Secret `aduana-system/aduana-agent-identity`. It pins the platform key from then on.
+- On each start, the agent compares the installed token with the hash it stored. A different token means the cluster was re-enrolled, so it enrolls again.
+
+## Connecting
+
+The agent dials `{ADUANA_PLATFORM_URL}/api/v1/agent/connect`, turning `https` into `wss` and `http` into `ws`.
+
+```mermaid
+sequenceDiagram
+  participant Agent
+  participant Backend
+  Agent->>Backend: WebSocket upgrade
+  Backend-->>Agent: Challenge (32-byte nonce)
+  Agent->>Backend: Hello (cluster ID, signature, versions, applied revisions, capabilities)
+  Backend->>Backend: Verify the signature with the enrolled agent key
+  Backend-->>Agent: Welcome (desired revision per scope)
+  Agent->>Backend: FetchBundle (scope, revision)
+  Backend-->>Agent: Bundle (payload, signature, sealed secrets)
+  Agent->>Agent: Verify and apply
+  Agent->>Backend: ApplyResult
+  loop every 20 s
+    Backend-->>Agent: ping
+  end
+```
+
+- The Hello signature is Ed25519 over `aduana-agent-hello-v1` + nonce + cluster ID. A failed handshake is written to the audit log as a denied `agent.connect`.
+- Hello also carries the agent version, the Kubernetes version and two capabilities: whether the Gateway API and cert-manager are installed.
+- Messages are limited to 32 MiB.
+- When the connection drops, the agent reconnects with exponential backoff and jitter, up to one minute between tries.
+- The Clusters page shows a cluster as **Connected** while the platform has heard from its agent in the last 90 seconds.
+
+## Messages
+
+| Direction | Message | Purpose |
+| --- | --- | --- |
+| Server → agent | `Challenge` | Nonce to sign |
+| Server → agent | `Welcome` | The latest revision of each scope |
+| Server → agent | `RevisionAvailable` | A nudge that a scope has a new revision. A missed nudge only costs a delay, because the agent compares revisions on every connect. |
+| Server → agent | `Bundle` | The requested revision, signed |
+| Server → agent | `FetchFailed` | The bundle couldn't be built, for example because Vault is down. The agent asks again after 30 seconds. |
+| Server → agent | `StartBuild` | A signed build, with the Git token and registry credentials sealed to the agent |
+| Server → agent | `StartScan` | A signed scan of one image, pinned by digest |
+| Server → agent | `StreamLogs`, `StopLogs` | Start and stop following an app's logs |
+| Agent → server | `Hello` | Answer to the challenge |
+| Agent → server | `FetchBundle` | Ask for a scope's revision |
+| Agent → server | `ApplyResult` | Success or per-object errors, and the digests images were pinned to |
+| Agent → server | `StatusUpdate` | Workload and pod status, batched every 2 seconds. Pod metrics every 15 seconds. Volume usage. |
+| Agent → server | `BuildUpdate` | Build progress and result |
+| Agent → server | `ScanResult` | A package list (CycloneDX SBOM) and secret findings |
+| Agent → server | `NetworkPolicyReport` | NetworkPolicies observed in the cluster, for the canvas |
+| Agent → server | `ClusterUsage` | Nodes, pods, allocatable, requested and used CPU and memory, every minute (agent 0.9.0 and later) |
+| Agent → server | `LogChunk` | Log lines for an open stream |
+
+## Scopes and revisions
+
+Every bundle belongs to a scope: `cluster` for the shared Gateway, or an environment's ID. Each scope has increasing revisions. A bundle is the complete desired state of its scope, not a diff.
+
+The agent records the last revision it applied per scope in the ConfigMap `aduana-system/aduana-agent-state`. It refuses any bundle that isn't newer.
+
+## What the agent checks
+
+Before applying a bundle, the agent (`agent/internal/bundle/verify.go`) checks that:
+
+1. The signature verifies against the pinned platform key. Signatures are Ed25519 over `aduana-bundle-v1` + SHA-256 of the payload.
+2. The bundle names this cluster's ID.
+3. Its scope and revision are exactly the ones the agent asked for.
+4. The revision is newer than the one already applied.
+5. Sealed secrets, if any, are signed over `aduana-secrets-v1` + the bundle's digest + the sealed bytes, so they can't be paired with another bundle. They are a NaCl sealed box that only this agent's private key opens.
+
+Builds and scans are signed the same way, with `aduana-build-v1` and `aduana-scan-v1`. A scan must name an image pinned by digest.
+
+## What the agent applies
+
+The agent (`agent/internal/apply`) applies objects with server-side apply, as field manager `aduana-agent`, and labels them `aduana.io/managed` and `aduana.io/scope`. Objects of the scope that are missing from the new bundle are pruned.
+
+It accepts only these kinds, which match its ClusterRole:
+
+| Group | Kinds |
+| --- | --- |
+| core | Namespace, Service, ServiceAccount, ConfigMap, Secret, ResourceQuota, LimitRange |
+| apps | Deployment, StatefulSet |
+| autoscaling/v2 | HorizontalPodAutoscaler |
+| policy/v1 | PodDisruptionBudget |
+| networking.k8s.io | NetworkPolicy |
+| gateway.networking.k8s.io/v1 | Gateway, HTTPRoute |
+
+It also refuses:
+
+- Namespaced objects outside a Namespace from the same bundle.
+- A namespace that exists but isn't managed by aduana, or that belongs to another environment.
+- Names starting with `kube-` or `aduana-`.
+
+Bundles never contain PersistentVolumeClaims. The agent only grows or deletes the claims StatefulSets create.
+
+Before applying, the agent resolves image tags to digests, because only the cluster is sure to reach the registry. It doesn't use pull credentials for this, so images from private registries run by tag.
+
+## Re-enrolling
+
+**Re-enroll** on a cluster clears the agent's public keys on the platform, expires its tokens, closes its connection and returns a new install manifest with a fresh token. Use it for a rebuilt cluster or a suspected key leak. Running apps aren't touched. See [Register a cluster](/docs/operator/deployment/register-a-cluster/#re-enroll-a-cluster).

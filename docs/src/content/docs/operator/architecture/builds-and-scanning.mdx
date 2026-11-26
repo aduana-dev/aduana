@@ -1,0 +1,101 @@
+---
+title: Builds and scanning
+description: How aduana builds images inside clusters, scans every image apps run, and matches findings on the platform.
+sidebar:
+  order: 4
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+Builds and scans both run as Kubernetes Jobs in the `aduana-builds` namespace of a cluster. The platform only signs and schedules them. It never runs a build or pulls an image itself.
+
+## Builds
+
+A repo app builds on every new commit to its branch, found by polling the Git server or by a webhook. The backend signs a build and sends it to the agent of the cluster that should run it.
+
+```mermaid
+sequenceDiagram
+  participant Backend
+  participant Agent as Agent (build cluster)
+  participant Job as Job in aduana-builds
+  Backend->>Backend: New commit on the app's branch<br/>image = registry/project/app:first 12 chars of commit
+  Backend->>Agent: StartBuild (signed; Git token and registry credentials sealed)
+  Agent->>Job: Verify, create the Job
+  Note over Job: 1. clone with alpine/git:v2.47.2<br/>2. build and push with moby/buildkit:v0.21.1-rootless<br/>3. scan with the Trivy image (package list, secret search)
+  Job-->>Agent: Watched until done
+  Agent-->>Backend: BuildUpdate (status, digest)
+  Agent-->>Backend: ScanResult (SBOM, findings)
+  Backend->>Backend: New revision pinned by digest, deployed unless held
+```
+
+- A build may run for 30 minutes. Finished Jobs are cleaned up after 10 minutes.
+- Rootless BuildKit needs unconfined seccomp and AppArmor profiles. That's why `aduana-builds` is labelled with the `privileged` Pod Security level, and why it is kept apart from apps. A NetworkPolicy denies all ingress to it.
+- aduana doesn't restrict where build pods can connect. A Dockerfile can reach anything the cluster network allows.
+- The image goes to the registry set on the app's cluster, under `<host>/<project slug>/<app name>:<commit>`. Apps then pull it with a pull Secret named `aduana-registry` that aduana adds to their namespace.
+- Build arguments, a build context folder and a target stage are passed to BuildKit. Context and target need agent 0.10.0. Build-time variables need agent 0.8.0.
+
+### Build clusters
+
+By default a cluster builds its own apps. On the Clusters page, **Run builds on** can name another cluster instead. Builds then run there, but images still go to the registry of the app's cluster.
+
+A cluster can also be set aside for builds only, with the `builds` role. Environments can't be placed on it. The UI doesn't offer this setting. It's only available through the API (`PATCH /api/v1/clusters/{id}` with `"role": "builds"`).
+
+## Scanning
+
+Every image an app runs gets scanned, whether aduana built it or not. Scanning has two halves:
+
+| Step | Where | What |
+| --- | --- | --- |
+| List the packages | In a cluster, with the Trivy image (`ADUANA_TRIVY_IMAGE`, default `aquasec/trivy:0.76.2`) | Produces a CycloneDX SBOM. Also searches for secrets in the image's files. |
+| Match vulnerabilities | On the platform, with the local `trivy` binary (`ADUANA_TRIVY_PATH`) | Matches the SBOM against Trivy's vulnerability database |
+
+Only the package list and secret findings leave the cluster. For secrets, that's the rule, the file and the line, never the matched value.
+
+```mermaid
+flowchart LR
+  subgraph cluster ["Cluster"]
+    job["Scan Job (Trivy image)<br/>trivy image → CycloneDX SBOM<br/>trivy image --scanners secret"]
+  end
+  subgraph platform ["Platform"]
+    match["trivy sbom --scanners vuln<br/>against the vulnerability DB<br/>(cached in ADUANA_TRIVY_CACHE_DIR)"]
+    out["Findings per image digest<br/>security gate, canvas flags"]
+  end
+  job -- "SBOM + secret findings" --> match --> out
+```
+
+### When images get scanned
+
+- **Images aduana builds** are scanned by the last step of the build Job, right after the push (agent 0.4.0 and later). The scan doesn't delay the deploy unless the environment's security gate is on.
+- **Other images** are scanned once per digest, by a separate Job in `aduana-builds`, using the app's pull credentials (agent 0.5.0 and later). A scan may run for 45 minutes.
+- Secret search needs agent 0.6.1.
+- The backend matches every deployed image's SBOM again once its last match is 6 hours old, so new vulnerabilities show up without a new scan. A failed scan is tried again after 6 hours.
+
+### Trivy versions
+
+The two Trivy installations must agree. The SBOM written by the cluster's Trivy must be readable by the backend's Trivy, so the backend's binary must be the same version as the scanner image, or newer. The backend logs a warning at startup when they differ. A match that fails because of it shows:
+
+> The platform's Trivy (X) can't read the package list the cluster's scanner (Y) wrote.
+
+The backend's `trivy` binary isn't bundled. You install it next to the backend. See [Deploy the backend](/docs/operator/deployment/backend/).
+
+### The vulnerability database
+
+The backend's Trivy downloads its database into `ADUANA_TRIVY_CACHE_DIR` on the first match, which can take a while; a match may run for 15 minutes. It needs outbound access to Trivy's default database location, or to a mirror you name in `ADUANA_TRIVY_DB_REPOSITORY`.
+
+Scan pods in clusters need Trivy's Java index (about 1 GB) to name libraries inside jars. The agent keeps one shared copy in a 10 GiB claim, `trivy-cache`, in `aduana-builds`. It needs a default StorageClass. Without one, each scan downloads its own copy. Scan pods need outbound access to download it.
+
+Each scan pod asks for `ADUANA_SCAN_STORAGE_REQUEST` (2Gi) of ephemeral storage, limited to `ADUANA_SCAN_STORAGE_LIMIT` (10Gi).
+
+### The security gate
+
+Each environment has a security gate, on by default. It refuses deploys of images with known vulnerabilities at or above a severity (critical by default), and optionally images with secrets in their files. Developers see it under **Environment settings**. See [Security](/docs/user-guide/security/).
+
+What operators should know:
+
+- A deploy of an image that hasn't been scanned yet is refused, and a scan is queued. Repo builds are held until their scan is matched, for at most 2 hours.
+- With **Block images with secrets in their files** on, deploys to a cluster whose agent is older than 0.6.1 are refused until you update the agent.
+- Rollbacks, restarts and settings-only changes aren't checked.
+
+<Aside>
+`ADUANA_SCANNING=off` turns scanning off entirely. No scans run, no findings appear, and no environment's gate blocks anything.
+</Aside>

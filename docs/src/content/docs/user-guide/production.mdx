@@ -1,0 +1,61 @@
+---
+title: Production
+description: How the prod environment and production clusters work, and what changes when you deploy to production.
+sidebar:
+  order: 14
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+aduana keeps production apart from everything else. Your platform team marks some clusters as **production clusters**, and production runs only there.
+
+## The rules
+
+- A production cluster only runs environments named exactly `prod`.
+- An environment named `prod` only runs on a production cluster.
+- PR environments can't be made from `prod` or run on a production cluster.
+
+So every project's production lives on production clusters, and nothing else does.
+
+## Create the prod environment
+
+You need `environment:manage`.
+
+<Steps>
+
+1. Open the environment picker and choose **+ New environment**.
+
+2. Pick a **Cluster** marked **Production**. The name fills in as `prod`. A production cluster only runs the `prod` environment.
+
+3. Optionally **Copy from** another environment, such as `staging`. This copies its apps with their settings, variables and network rules, plus approval settings and the canvas layout. Secrets and routes aren't copied, so add them before you deploy. Nothing deploys until you apply the changes.
+
+4. Choose **Create environment**.
+
+</Steps>
+
+If you name an environment `prod` and pick a non-production cluster, aduana stops you: "prod is kept for production clusters".
+
+## What looks different
+
+When you work in `prod`:
+
+- Production is marked in red throughout the canvas.
+- The browser tab's title starts with **PRODUCTION ·**, so you can tell tabs apart.
+- The deploy button on the changes bar reads **Review production deploy**. It always opens the full list of changes first; <kbd>Shift</kbd>+<kbd>Enter</kbd> does the same.
+- The changes dialog warns: **These changes deploy to production.** Check they were meant for prod and not another environment.
+- The final button reads **Deploy to production**, or **Request production deploy** when approval is on.
+
+<Aside type="tip">
+Turn on **Require deploy approval** for `prod`, and give `app:approve` there to a few people. See [Approvals](/docs/user-guide/approvals/).
+</Aside>
+
+## Limit who can touch production
+
+Team permissions can be limited to some environments. For example, give a team `app:deploy` for `staging, qa` only, and a smaller group `app:deploy` and `app:approve` for `prod`. See [Access and permissions](/docs/user-guide/access/).
+
+## Recommended setup for prod
+
+- **Deploy approval** on, without self-approval.
+- **Security gate** at **High or worse**, with secret blocking on. See [Security](/docs/user-guide/security/).
+- **Several instances** or automatic scaling, and a health check, so rolling updates don't drop traffic. See [Deployments](/docs/user-guide/deployments/).
+- **Webhooks** to tell your chat or incident tool about every production deploy. See [Webhooks](/docs/user-guide/webhooks/).

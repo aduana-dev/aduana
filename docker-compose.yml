@@ -69,10 +69,12 @@ services:
       dockerfile: Dockerfile.dev
     environment:
       ADUANA_API_URL: http://backend:8080
+      ADUANA_DOCS_URL: http://docs:4321
     ports:
       - "127.0.0.1:5173:5173"
     depends_on:
       - backend
+      - docs
     develop:
       watch:
         - action: sync
@@ -90,6 +92,29 @@ services:
           path: ./frontend/pnpm-lock.yaml
         - action: rebuild
           path: ./frontend/vite.config.ts
+
+  docs:
+    build:
+      context: ./docs
+      dockerfile: Dockerfile.dev
+    develop:
+      watch:
+        - action: sync
+          path: ./docs
+          target: /app
+          ignore:
+            - node_modules/
+            - dist/
+            - .astro/
+            - package.json
+            - pnpm-lock.yaml
+            - astro.config.mjs
+        - action: rebuild
+          path: ./docs/package.json
+        - action: rebuild
+          path: ./docs/pnpm-lock.yaml
+        - action: rebuild
+          path: ./docs/astro.config.mjs
 
 volumes:
   pgdata:

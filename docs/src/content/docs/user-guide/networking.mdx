@@ -1,0 +1,113 @@
+---
+title: Networking
+description: Give an app ports and public routes, let apps call each other, and allow calls to outside destinations.
+sidebar:
+  order: 8
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+Every app is closed by default. Nothing can connect to it, and it can only reach DNS and the destinations your platform team allows for every app. You open it up in three ways:
+
+- **Internal endpoint**: other apps in the same environment call it by name.
+- **External endpoints**: public HTTPS routes, for the internet and for apps in other environments or projects.
+- **Network policies**: which apps may call which, drawn as lines on the canvas.
+
+You need `app:write` in the environment for everything on this page.
+
+## Turn networking on
+
+New apps start with networking off. That suits workers that only make outbound connections.
+
+<Steps>
+
+1. Open the app and choose **Settings** > **Networking**.
+
+2. Turn the switch on. **Application port** starts at 8080.
+
+3. Set **Application port** to the main port the app listens on: HTTP, gRPC, a database protocol, anything TCP. Routes and the health check use it by default.
+
+4. Optionally add **Extra ports**, each with a port name, a port number and a protocol.
+
+</Steps>
+
+Turning networking off removes the app's ports, routes, and a health check that needs the main port. aduana asks first.
+
+## Internal endpoint
+
+With networking on, the app gets an internal endpoint: other apps in this environment call it by its name, such as `http://checkout:8080`. Its full private DNS name is in the `E_PRIVATE_DOMAIN` variable. Network policies still decide which apps may connect.
+
+## External endpoints
+
+<Steps>
+
+1. Under **External endpoints**, choose **Add route**.
+
+2. Enter the host name. It starts as `<app>-<environment>`.
+
+3. Pick a base domain from the domains your platform team offers this project.
+
+4. Enter a path, such as `/` or `/api`. For a path other than `/`, you can **remove the path before it reaches the app**: `shop.example.com/api/cart` then arrives as `/cart`.
+
+5. Pick the port to serve, if the app has extra ports.
+
+6. Choose **Add**, then deploy the changes.
+
+</Steps>
+
+Routes are served over HTTPS. Several apps can share a host on different paths; the longest matching path wins. Two apps can't serve the same host and path, even across clusters that share a domain: aduana refuses the change.
+
+Apps in other environments and projects reach this app through its external endpoints, which always reach it regardless of network policies.
+
+### Routes that need approval
+
+Some domains need each new route approved by someone who manages domains. While it waits, the route shows **Waiting for approval**, and the canvas draws its line from **World** as a dashed amber line. The route isn't served until it's approved. If it's rejected, it shows **Rejected**.
+
+Nobody is notified about a waiting route, so tell your platform team when you add one.
+
+## Let one app call another
+
+<Steps>
+
+1. On the canvas, drag from the caller's card onto the app it should call. **Let X call Y** opens.
+
+2. Under **Ports on Y**, keep the ports Y listens on, or enter your own: one port, several, or a range, such as `8080`, `9000-9100` or `53/UDP`. Empty means every port.
+
+3. Keep both **Egress on X** and **Ingress on Y** ticked. Traffic needs both sides to agree: X's egress rules let it out, and Y's ingress rules let it in.
+
+4. Choose **Allow traffic**, then deploy the changes.
+
+</Steps>
+
+A line now joins the two cards.
+
+## Edit network policies
+
+Open an app's **Security** tab, or **View network policies** on its right-click menu, to see and edit its rules:
+
+- **Ingress**: only these sources can reach the app.
+- **Egress**: only DNS and these destinations can be reached.
+
+A rule names an **App in this environment** (or **All apps**) or a **Named destination**, each with its own ports.
+
+Rules can't name apps in other environments or projects, or raw IP addresses. Call apps elsewhere through their external endpoints, and ask your platform team for a named destination for anything outside aduana.
+
+## Call something outside aduana
+
+Your platform team keeps **named destinations**: addresses outside aduana, such as a managed database or a partner API.
+
+<Steps>
+
+1. Drag from an app's card and drop it on the empty canvas. **Let X call destinations** opens.
+
+2. Tick the destinations to allow. Each uses port 443 unless you change it; empty means all ports.
+
+3. Deploy the changes.
+
+</Steps>
+
+Destinations your platform team allows by default show as **Always allowed**.
+
+## Show or hide the lines
+
+**Canvas settings** > **Network policies** shows or hides the lines between apps. Public traffic always shows.

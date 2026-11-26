@@ -1,0 +1,89 @@
+---
+title: Apps from repos
+description: Build an app from a Git branch, and deploy every new commit automatically.
+sidebar:
+  order: 4
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+A repo app is built from your code. aduana clones a branch, builds its Dockerfile, and deploys the image. Each new commit on the branch builds and deploys again.
+
+You need the `app:write` permission in the environment, and your platform team must have connected the Git server under **Git Sources**. Bitbucket Data Center and GitHub are supported.
+
+## Add a repo app
+
+<Steps>
+
+1. Right-click the empty canvas, or press <kbd>N</kbd>, and choose **From a repo**.
+
+2. Enter a **Name**.
+
+3. Paste the **Clone URL** from your repo's Clone button. HTTPS and SSH URLs both work; aduana finds the matching Git server.
+
+4. Enter the **Branch**, or leave it empty for the repo's default branch.
+
+5. Check the **Dockerfile path**, relative to the repo root. It defaults to `Dockerfile`.
+
+6. Optionally open **Advanced settings** (see below).
+
+7. Leave **Wait for CI** on, or turn it off (see below).
+
+8. Choose **Add to canvas**, then deploy the changes.
+
+</Steps>
+
+Deploying a new repo app starts its first build. It goes live once the build succeeds and its image passes the security scan.
+
+<Aside type="caution">
+The built image must run as a normal user, not as root. Add a `USER` line with a non-root user to your Dockerfile.
+</Aside>
+
+## Advanced settings
+
+- **Context**: the folder the build sees, relative to the repo root. `.` is the root.
+- **Target**: the Dockerfile stage to build. Empty builds the last stage.
+- **Build args**: name and value pairs. Read them with `ARG` in the Dockerfile.
+
+Every build also gets these build args, which you can't override: `GIT_COMMIT_SHA`, `GIT_BRANCH`, `GIT_AUTHOR`, `GIT_COMMIT_MESSAGE`, `GIT_REPO_OWNER` and `GIT_REPO_NAME`. The app's `E_*` system variables are passed too.
+
+Context and target need a recent cluster agent. If aduana says so, ask your platform team to upgrade it.
+
+## Wait for CI
+
+With **Wait for CI** on, aduana builds a new commit only after the CI checks the Git server reports for it pass.
+
+- Every check must pass. You can't choose which checks matter.
+- A commit with a failed check is skipped.
+- A newer commit replaces one that is still waiting.
+- A commit with no result after two hours is skipped.
+- A commit with no checks at all is skipped. Turn **Wait for CI** off for repos without CI.
+
+aduana reads Bitbucket build statuses, and GitHub commit statuses and check runs (including GitHub Actions). It checks every 15 seconds, or at once when the Git server sends a webhook.
+
+**Build now** builds the latest commit straight away, without waiting for CI.
+
+## Builds
+
+Open builds from the app's right-click menu with **View builds**, or from the **Deployments** tab. The builds list shows each commit, its message and its status: **Waiting for CI**, **Queued**, **Building**, **Build failed**, **Skipped** or deployed.
+
+From a build you can:
+
+- **View log** or **Follow build** to read its output.
+- **Stop build** or **Restart build**.
+- **Build now** to build the branch's latest commit.
+
+When the security gate holds or refuses a build's image, the builds list says why. See [Security](/docs/user-guide/security/).
+
+## Change the repo settings
+
+Open the app's **Settings** > **Source** to change the **Branch**, **Dockerfile path**, advanced settings and **Wait for CI**. They save straight away and take effect from the next build. The **Repository** is shown but can't be changed; to build from another repo, add a new app.
+
+## How quickly new commits show up
+
+Without a webhook, aduana checks the Git server for new commits on a schedule the platform team sets. If your platform team set up a webhook on the Git connection, new commits build at once.
+
+## Related
+
+- [PR environments](/docs/user-guide/pr-environments/): build each pull request's branch in its own environment.
+- [Deployments and rollbacks](/docs/user-guide/deployments/)

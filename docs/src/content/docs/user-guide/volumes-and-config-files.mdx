@@ -1,0 +1,85 @@
+---
+title: Volumes and config files
+description: Give an app storage that survives restarts, and mount config files into its instances.
+sidebar:
+  order: 9
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+You need `app:write` in the environment for both.
+
+## Volumes
+
+A volume is storage that keeps its data when the app restarts or is redeployed. Use it for databases, queues and anything that writes files it needs later.
+
+### Attach a volume
+
+<Steps>
+
+1. Right-click the app on the canvas and choose **Attach volume**.
+
+2. Enter the **Mount path**: an absolute folder such as `/data`, not `/`.
+
+3. Choose the **Size**, from 1 to 100 Gi. It's per instance.
+
+4. Choose **Attach volume**, then deploy the changes. The volume is created when the changes are applied.
+
+</Steps>
+
+Things to know:
+
+- **Each instance gets its own volume.** Three instances with 10 Gi each use 30 Gi.
+- **The app becomes stateful.** A stateless app switches to stateful when you attach a volume: each instance keeps its name and its volume, and instances start and update one at a time. You can't switch it back to stateless while it has a volume.
+- **Attaching or detaching restarts the app** when it's applied.
+- **Volumes grow but never shrink.** You can make a volume bigger later, not smaller.
+- **One volume per app.**
+
+<Aside type="note">
+Volumes need a recent cluster agent. If you see an error saying so, ask your platform team to upgrade the agent.
+</Aside>
+
+### See usage and change a volume
+
+A volume badge on the app's card shows its size. Click it, or choose **View volume** on the app's right-click menu.
+
+- **Metrics** shows **Volume usage** per instance over the **Last 1 hr**, **Last 3 hr**, **Last 24 hr** or **Last 7 days**. Usage shows up about a minute after the volume is deployed, if the storage reports it.
+- **Settings** lets you change the mount path and grow the size. Choose **Save**, then deploy the changes.
+
+### Detach a volume
+
+In the volume's **Settings**, choose **Detach volume**.
+
+<Aside type="danger">
+Once applied, the app restarts without the volume, and every instance's copy of it is deleted with its data. This can't be undone.
+</Aside>
+
+If the volume hasn't been deployed yet, detaching only removes it from the pending changes.
+
+## Config files
+
+A config file is a file you write in aduana that is mounted, read-only, into every instance. Use it for configuration the image reads from disk, such as `/etc/app/config.yaml`.
+
+### Add a config file
+
+<Steps>
+
+1. Right-click the app and choose **Add config file**.
+
+2. Enter the file's full **Path**, such as `/etc/app/config.yaml`. Only this file is placed there; the rest of its folder stays as the image has it.
+
+3. Write or paste the **Content**. <kbd>Tab</kbd> indents.
+
+4. Choose **Add file**, then deploy the changes.
+
+</Steps>
+
+Limits: up to 20 config files per app, holding 256 KiB together. Two files can't share a path.
+
+### Edit or remove a config file
+
+Config files are listed on the app's card. Click one to open it, change it, and choose **Save**; or choose **Remove file**. Applying an edit restarts the app, so every instance reads the new content.
+
+<Aside type="tip">
+For secrets, use a [secret](/docs/user-guide/variables-and-secrets/) instead of a config file. Config file content is stored as plain text.
+</Aside>

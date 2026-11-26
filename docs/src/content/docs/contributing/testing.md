@@ -1,0 +1,93 @@
+---
+title: Testing
+description: What make test runs, how backend tests get a real database, and what each kind of test is for.
+sidebar:
+  order: 6
+---
+
+## Run everything
+
+Start Postgres first, with `make watch` or `make deps`. Then:
+
+```bash
+make test
+```
+
+This runs, in order:
+
+1. Backend tests, with `ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres`.
+2. Agent tests, `cd agent && go test ./...`.
+3. The frontend build, `cd frontend && pnpm build`, which type-checks with `tsc -b`.
+4. The docs build, `cd docs && pnpm build`.
+
+It doesn't run `pnpm lint`. Run that in `frontend/` yourself.
+
+:::caution
+Without `ADUANA_TEST_ADMIN_URL`, every backend test that needs a database calls `t.Skip`. `go test ./...` then passes having tested almost nothing. Use `make test`, or set the variable when you run `go test` yourself:
+
+```bash
+cd backend
+ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres go test ./internal/api -run TestProductionClusters
+```
+:::
+
+## Backend tests
+
+Most backend tests are in `backend/internal/api` and drive the real HTTP handler. `newEnv(t)` in `backend/internal/api/harness_test.go` sets each test up as production runs:
+
+- It connects as the Postgres superuser from `ADUANA_TEST_ADMIN_URL` and creates a private database `aduana_test_<hex>`, owned by `aduana_owner`.
+- It runs every migration as `aduana_owner`.
+- It serves requests through `aduana_app`, so a missing grant fails the test.
+- It starts an `httptest` server with the full route table and a random master key.
+- It drops the database when the test ends.
+
+`newEnv` takes optional functions that change the config, for tests that need a setting such as OIDC or scanning.
+
+`e.client()` is a browser: it keeps cookies and sends the CSRF token. `e.signInAdmin()` completes first-run setup, including MFA, and returns a full Admin session. `c.do(method, path, body)` returns the response, and `c.must(status, ...)` fails the test on any other status.
+
+Helpers for common setup live next to the tests that introduced them: `e.setupCluster` and `e.createApp` in `agent_test.go` (with a fake agent), `e.addUser` and `e.addTeam` in `access_test.go`, `e.setupBuilds` in `builds_test.go`. Reuse them before writing new ones.
+
+A typical test reads as a story of requests and expected statuses. From `production_test.go`:
+
+```go
+func TestProductionClusters(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin) // dev, running staging
+	envs := "/projects/" + c.Project.ID.String() + "/environments"
+
+	// prod is kept for production clusters.
+	if r := admin.do("POST", envs, createEnvironmentRequest{Name: "prod", ClusterID: c.ID}); r.Status != 400 {
+		t.Fatalf("prod on a non-production cluster: %d %s", r.Status, r.Body)
+	}
+	// ...
+}
+```
+
+### Tests without a database
+
+Some tests run without Postgres and always run:
+
+- `routes_test.go` checks the route table: every route declares access, and every mutating handler calls the audit recorder. See [Backend](/docs/contributing/backend/#tests-that-guard-the-table).
+- `backend/internal/render` tests check the manifests aduana produces.
+- `backend/internal/scan` tests read Trivy output from fixtures in `backend/internal/scan/testdata`.
+
+### What to test
+
+- A new route: the happy path, the 403 for someone without the permission, and the 404 for someone who can't see the project.
+- A new state change: that it's audited, with `c.audit(query)`, and that `Changes` holds no secret.
+- Anything gated on an agent version: an old agent is refused with its message.
+
+## Agent tests
+
+```bash
+cd agent && go test ./...
+```
+
+They need no cluster; they use fake Kubernetes clients and fixtures such as `agent/internal/build/testdata/scan-alpine-3.18.0.log`. They prove what the agent refuses: forged or replayed bundles, kinds outside the allow-list, and namespaces it doesn't own. [Agent and protocol](/docs/contributing/agent-and-protocol/#what-agent-tests-must-cover) lists what a change must cover.
+
+## Frontend and docs
+
+There are no frontend unit tests. `pnpm build` catches type errors, and `pnpm lint` catches hook mistakes. Check UI changes by hand in the running app.
+
+The docs build fails on broken frontmatter or MDX. It doesn't check links.

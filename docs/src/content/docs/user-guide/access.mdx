@@ -1,0 +1,110 @@
+---
+title: Access and permissions
+description: Who can see and change a project, how teams and permissions work, and how to give someone access.
+sidebar:
+  order: 15
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+aduana has two kinds of permissions:
+
+- **Project permissions** say what someone may do inside a project: deploy apps, read logs, approve deploys. They come from **teams**, and many can be limited to some environments.
+- **Platform permissions** say what someone may do across aduana: create projects, connect Git servers, manage clusters. They come from **roles**, which admins assign.
+
+## Who has access to a project
+
+Open the project's canvas and choose **Access** in the header. The **Access to &lt;project&gt;** dialog lists the teams working on it.
+
+Full access belongs to:
+
+- The project's **owner**, the person who created it.
+- **Admins**, and people with a role that covers **Every project**, such as **Platform**.
+
+Everyone else gets access through a team. A member gets the permissions their team gives them, in every project the team works on.
+
+Projects you have no access to don't appear at all. Opening one by its link shows "not found".
+
+## Add a team to a project
+
+You need the `project:teams` permission on the project. The project's owner has it.
+
+<Steps>
+
+1. Choose **Access** in the canvas header.
+
+2. Open **Add a team…** and pick a team. You can add teams you're in.
+
+</Steps>
+
+Remove a team with the cross next to it. Its members lose access unless another team or ownership gives it to them.
+
+## Teams
+
+Open **Teams** in the sidebar. Anyone with `team:create` can make a team with **New team**, and becomes its **Maintainer**. The default **User** role has `team:create`.
+
+A team page has these tabs:
+
+- **Members**: who is in the team, and each member's permissions. **Add a member…** adds someone with the team's defaults. Click a member to change their permissions.
+- **Defaults**: the permissions new members start with. Only maintainers see it.
+- **Projects**: the projects the team works on.
+- **Single sign-on**: identity provider groups whose people join this team automatically. Needs `team:manage`.
+
+A member with no permissions **Can see the projects only**.
+
+### Give a member permissions
+
+<Steps>
+
+1. On the team's **Members** tab, click the member.
+
+2. Tick the permissions they need. For permissions that can be limited, enter environments, such as `staging, qa`, or leave the field empty for all environments.
+
+3. Optionally turn on **Maintainer**, so they can manage the team's members and their permissions.
+
+4. Choose **Save permissions**.
+
+</Steps>
+
+An environment limit also covers that environment's PR environments: `staging` covers `staging-pr-12`.
+
+## Project permissions
+
+Those marked "per environment" can be limited to some environments.
+
+| Permission | What it allows | Per environment |
+| --- | --- | --- |
+| `app:read` | See apps | Yes |
+| `app:write` | Create and change apps, including their network policies | Yes |
+| `app:delete` | Delete apps | Yes |
+| `app:deploy` | Deploy apps | Yes |
+| `app:approve` | Approve deploy requests | Yes |
+| `app:logs` | Read app logs | Yes |
+| `app:manifests` | View the generated configuration (no screen uses it yet) | Yes |
+| `secret:write` | Set, show, seal and delete app secrets | Yes |
+| `domain:custom` | Add custom domains | Yes |
+| `environment:manage` | Create and delete environments, and set approvals and PR environments | Yes |
+| `environment:security` | Change an environment's security gate | Yes |
+| `project:teams` | Choose which teams work on the project | No |
+| `project:webhooks` | Manage the project's deploy webhooks | No |
+| `project:delete` | Delete the project | No |
+
+## Platform roles
+
+Admins assign roles under **Users**. aduana comes with three:
+
+- **User** (the default): can create projects and teams.
+- **Platform**: every platform permission except managing roles, and every project permission in every project.
+- **Admin**: everything.
+
+Admins can create other roles under **Roles**. With single sign-on, your role can come from your identity provider's groups; it shows **From SSO** in the user list.
+
+## When you're missing a permission
+
+aduana tells you which permission an action needs, for example: `it needs "Add custom domains" (domain:custom)`. Ask a maintainer of one of the project's teams, the project's owner, or your platform team to grant it.
+
+Buttons you can't use are usually turned off or hidden. For example, the logs item is greyed out without `app:logs`.
+
+<Aside>
+Everything people do in aduana, allowed or denied, is written to the audit log, which admins can read.
+</Aside>

@@ -1,0 +1,99 @@
+---
+title: Connect Git servers and registries
+description: Set up the Git servers aduana builds from and the image registries apps may run images from.
+sidebar:
+  order: 6
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+Git servers and image registries are connections shared by the whole installation. They're under **Connections** in the sidebar: **Git Sources** needs the `git:connect` permission, and **Image Registries** needs `registry:manage`.
+
+Credentials for both are always encrypted in Postgres with keys derived from the master key, even when app secrets are in Vault. They're never shown again after you save them.
+
+## Git servers
+
+aduana builds repo apps from Bitbucket Data Center (9.x) or GitHub. Support for both has been tested mostly against a stand-in server, so try your setup on a test repo first.
+
+<Steps>
+
+1. On **Git Sources**, click **Connect Git server**.
+
+2. Fill in **Connect a Git server**:
+
+   | Field | What to enter |
+   | --- | --- |
+   | **Name** | A name for the connection |
+   | **Provider** | **Bitbucket Data Center** or **GitHub** |
+   | **Server URL** | Bitbucket: the server's address, such as `https://bitbucket.example.com`. GitHub: the API address, `https://api.github.com`, or `https://github.example.com/api/v3` for GitHub Enterprise Server. |
+   | **Access token** | A project or repository token, not one tied to a person. See below. |
+   | **Check for commits every (seconds)** | How often aduana polls for new commits. 300 by default, at least 5. |
+   | **Skip certificate checks** | Only for servers with self-signed certificates. Traffic stays encrypted, but aduana can't confirm the server's identity. Prefer a trusted certificate. |
+
+3. Click **Test these settings**. Optionally enter a clone URL to check the token can read that repo. The test also lists the projects (Bitbucket) or organizations (GitHub) the token can see.
+
+4. Optionally limit **Allowed projects** or **Allowed organizations**. With none chosen, apps may build from any repo the token can read.
+
+5. Save. aduana shows a webhook URL and secret once.
+
+</Steps>
+
+### Token permissions
+
+| Provider | Needs |
+| --- | --- |
+| Bitbucket Data Center | Repository read. aduana also reads build statuses with it, for **Wait for CI**. |
+| GitHub | A classic token with `repo`, or a fine-grained token with read access to contents, commit statuses and checks. PR environments that comment on pull requests also need write access to pull requests or issues. |
+
+The token is used by the backend to poll commits, statuses and pull requests, and is sealed to the build cluster's agent for cloning.
+
+### Webhooks
+
+Webhooks are optional. Without them, aduana polls on the schedule you set, and checks open pull requests for PR environments every minute. With them, builds and PR environments start right away.
+
+Add the webhook shown after saving to your Git server, pointing at `{ADUANA_PUBLIC_URL}/api/v1/git/webhook/<connection id>`, with the secret shown:
+
+- **GitHub**: content type `application/json`, events **Pushes** and **Pull requests**. aduana checks `X-Hub-Signature-256`.
+- **Bitbucket Data Center**: events push, plus pull request opened, source branch updated, merged, declined and deleted.
+
+The Git server must be able to reach your public URL. To replace the secret, edit the connection and turn on **Issue a new webhook secret**. The old one stops working at once.
+
+You can disconnect a Git server only once no apps use it.
+
+## Image registries
+
+**Image Registries** is an allowlist. An app built from an image can only be deployed if the image's address starts with a listed registry. Repo apps, whose images aduana builds, are exempt.
+
+A new installation allows Docker Hub, GitHub Container Registry, Google Container Registry (`gcr.io`) and Microsoft Artifact Registry (`mcr.microsoft.com`), without credentials.
+
+<Steps>
+
+1. Click **Add a registry**.
+2. Fill in:
+   - **Name**.
+   - **Type**: Docker Hub, GitHub Container Registry, Amazon ECR, Google Container Registry, Google Artifact Registry, Microsoft Artifact Registry, Azure Container Registry, GitLab Container Registry, Quay, Sonatype Nexus, Harbor, JFrog Artifactory, or Other registry. The type sets the hints and how aduana signs in.
+   - **Registry address**: a host, optionally with a path, such as `harbor.example.com/payments`. Images starting with it are allowed. When two entries match, the longer address wins.
+   - **Sign in to this registry**: needed for private images. Off allows only public images and stores no credentials.
+   - The username and secret the type asks for.
+   - **Plain HTTP or untrusted certificate**: lets aduana list tags from such a registry. The cluster's nodes must also be set up to trust it, or they can't pull.
+3. Optionally **Test these settings** with an image the credentials should read.
+4. Click **Add registry**.
+
+</Steps>
+
+What happens with credentials:
+
+- aduana adds a pull Secret to each environment namespace whose apps use the registry. Credential changes reach running apps without a deploy.
+- For **Amazon ECR**, you give an IAM access key with `ecr:GetAuthorizationToken` and read access. aduana gets 12-hour registry tokens itself and renews pull Secrets every 6 hours.
+- For Google registries, use `_json_key` as the username and paste the whole service account key file as the secret.
+- The backend uses the credentials to list tags every 30 seconds for apps that follow new image versions, and to read image digests and sizes. It needs outbound HTTPS to each registry.
+
+<Aside type="caution">
+Wildcard addresses aren't supported. Each Artifact Registry host (`europe-docker.pkg.dev`, `us-docker.pkg.dev`, …) and each regional `gcr.io` host needs its own entry.
+
+Removing a registry, or narrowing its address, doesn't stop running apps. Apps whose images are no longer covered keep running, but can't be deployed or rolled back until their image moves. They also lose the credentials to start new instances, unless another entry covers them.
+</Aside>
+
+### Build registries are separate
+
+The registry a cluster pushes built images to is set on the cluster itself, under **Builds**. See [Register a cluster](/docs/operator/deployment/register-a-cluster/#builds). It doesn't need an entry under **Image Registries**.

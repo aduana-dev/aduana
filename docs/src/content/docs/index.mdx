@@ -1,0 +1,51 @@
+---
+title: aduana
+description: An internal developer platform. Ship apps from a visual canvas, with every step verified rather than trusted.
+template: splash
+hero:
+  tagline: Ship apps from a visual canvas. Connect them, set their variables and secrets, and deploy, without needing to know the infrastructure that runs them.
+  actions:
+    - text: What is aduana?
+      link: /docs/overview/what-is-aduana/
+      icon: right-arrow
+    - text: Ship your first app
+      link: /docs/user-guide/getting-started/
+      icon: rocket
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components"
+
+## Find your way
+
+<CardGrid>
+  <Card title="Overview" icon="open-book">
+    What aduana is, its zero-trust approach, and the ideas it's built on.
+    <LinkCard title="Concepts" href="/docs/overview/concepts/" />
+  </Card>
+  <Card title="User guides" icon="laptop">
+    For developers: add apps from an image or a repo, connect them on the canvas, deploy, roll back and read logs.
+    <LinkCard title="Getting started" href="/docs/user-guide/getting-started/" />
+  </Card>
+  <Card title="Operator guides" icon="setting">
+    For platform engineers: prerequisites, architecture, deploying the platform and attaching clusters.
+    <LinkCard title="Prerequisites" href="/docs/operator/prerequisites/platform/" />
+  </Card>
+  <Card title="Contributing" icon="github">
+    For people changing aduana itself: local setup, layout, and the rules every change follows.
+    <LinkCard title="Development setup" href="/docs/contributing/development-setup/" />
+  </Card>
+  <Card title="FAQ" icon="information">
+    Short answers to the questions people ask first.
+    <LinkCard title="Read the FAQ" href="/docs/faq/" />
+  </Card>
+  <Card title="Troubleshooting" icon="warning">
+    Symptoms, causes and fixes, with the messages aduana shows.
+    <LinkCard title="For users" href="/docs/troubleshooting/users/" />
+    <LinkCard title="For operators" href="/docs/troubleshooting/operators/" />
+  </Card>
+</CardGrid>
+
+## For AI tools
+
+These docs are also published as plain text for language models: [`llms.txt`](/docs/llms.txt), [`llms-full.txt`](/docs/llms-full.txt) and [`llms-small.txt`](/docs/llms-small.txt).

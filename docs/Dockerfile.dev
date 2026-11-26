@@ -1,0 +1,8 @@
+# Development image for `make watch`. Compose syncs source in, and Astro hot-reloads it.
+FROM node:24-alpine
+RUN npm install -g pnpm@9.3.0
+WORKDIR /app
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY . .
+CMD ["pnpm", "dev", "--host", "0.0.0.0"]

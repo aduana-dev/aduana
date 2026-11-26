@@ -28,7 +28,11 @@ To run the apps on your machine instead, you need Go 1.26, Node 24, and pnpm. Ru
 Open http://localhost:5173.
 
 - **First Admin:** choose "Sign in with the local Admin account" and use `ADUANA_ADMIN_EMAIL` and `ADUANA_ADMIN_PASSWORD`. You then set a new password and enrol an authenticator app.
-- **Single sign-on:** Dex signs in a fixed user, Kilgore Trout, in the IdP group `authors`. To make them an Admin, open Groups, Admin, Single sign-on, and add `authors`.
+- **Single sign-on:** Dex signs in a fixed user, Kilgore Trout, in the IdP group `authors`. To make them an Admin, open Users, then **Roles from single sign-on**, and map the group `authors` to Admin.
+
+## Documentation
+
+The docs live in `docs/`, built with Astro Starlight. `make watch` runs them, and the UI serves them at http://localhost:5173/docs/. On the host, run `pnpm install` in `docs/`, then `make docs` alongside `make frontend`. The build also writes `llms.txt`, `llms-full.txt` and `llms-small.txt` for AI tools.
 
 ## Attach a local cluster
 
@@ -183,7 +187,7 @@ This covers app secrets. Git tokens and registry passwords stay encrypted in Pos
 
 ## Deploy
 
-CI (`.github/workflows/ci.yml`) tests every pull request. Pushes to `master` and `v*` tags publish `aduana-backend`, `aduana-web` and `aduana-agent` to `ghcr.io/brunocascio`, for amd64 and arm64. A `v1.2.3` tag also publishes the Helm chart to `oci://ghcr.io/brunocascio/charts/aduana` at version `1.2.3`, and a GitHub release with the chart attached.
+CI (`.github/workflows/ci.yml`) tests every pull request. Pushes to `master` and `v*` tags publish `aduana-backend`, `aduana-web` and `aduana-agent` to `ghcr.io/<owner>`, where `<owner>` is the account or organization of the repository CI runs in, for amd64 and arm64. A `v1.2.3` tag also publishes the Helm chart to `oci://ghcr.io/<owner>/charts/aduana` at version `1.2.3`, and a GitHub release with the chart attached.
 
 ```bash
 git tag v0.1.0 && git push origin v0.1.0

@@ -1,0 +1,102 @@
+---
+title: Documentation
+description: How this docs site is built and served, how to add a page, and the style rules pages follow.
+sidebar:
+  order: 7
+---
+
+This site lives in `docs/`. It's an [Astro Starlight](https://starlight.astro.build/) site, and aduana serves it itself at `/docs`, on the same origin as the UI.
+
+## Run it
+
+| How you run aduana | How the docs run |
+| --- | --- |
+| `make watch` | The Compose `docs` service runs `astro dev`, and the frontend's Vite proxy serves it at http://localhost:5173/docs/ |
+| On your machine | Run `pnpm install` in `docs/` once, then `make docs` next to `make frontend`. Astro listens on :4321 |
+
+Vite proxies `/docs` to `ADUANA_DOCS_URL`, which defaults to `http://127.0.0.1:4321`. In Compose it's `http://docs:4321`. The proxy passes WebSockets too, so hot reload works through it. The UI's sidebar links to the docs as **Documentation**.
+
+Under `make watch`, saving a page hot-reloads it. Changing `astro.config.mjs`, `package.json` or the lockfile rebuilds the docs image.
+
+## Build it
+
+```bash
+cd docs
+pnpm build
+```
+
+This writes a static site to `docs/dist`. `make test` runs the same build, so a broken page fails it.
+
+Every URL lives under the base path `/docs`. `ADUANA_DOCS_SITE` sets the absolute site URL at build time, for canonical links and `llms.txt`. It defaults to `http://localhost:5173`. Set it to the install's public URL, the same as `ADUANA_PUBLIC_URL`, when building for a real install:
+
+```bash
+ADUANA_DOCS_SITE=https://aduana.example.com pnpm build
+```
+
+In production, serve `docs/dist` at `/docs/` from the same reverse proxy that serves the UI. See [Frontend and docs](/docs/operator/deployment/frontend-and-docs/).
+
+## How the site is set up
+
+`docs/astro.config.mjs` holds the whole setup:
+
+- **Theme.** `@catppuccin/starlight`, with Mocha in dark mode, Latte in light mode, and the Mauve accent.
+- **Sidebar.** One group per audience: Overview, User guides, Operator guides (with Prerequisites, Architecture and Deployment), and Contributing. Each group lists its folder's pages automatically, so adding a page needs no config change. FAQ and Troubleshooting sit at the top level.
+- **Edit links and dates.** Each page links to its source on GitHub, and shows when it was last changed, from Git history.
+- **llms.txt.** `starlight-llms-txt` writes files for AI tools into `dist`:
+  - `llms.txt`, an index of the site
+  - `llms-full.txt`, every page in full
+  - `llms-small.txt`, a shorter version
+  - one file per custom set, in `_llms-txt/`: `user-guides.txt`, `operator-guides.txt` and `contributing.txt`
+
+  Overview pages are promoted to the top of these files, and Contributing pages are demoted to the end.
+
+## Add a page
+
+Pages are Markdown in `docs/src/content/docs/<folder>/<slug>.md`. A page's URL is its path: `contributing/testing.md` is `/docs/contributing/testing/`.
+
+Every page needs this frontmatter:
+
+```md
+---
+title: Testing
+description: What make test runs, and what each kind of test is for.
+sidebar:
+  order: 6
+---
+```
+
+- `title` is the page heading and the sidebar label. Don't repeat it as a `#` heading in the body.
+- `description` is one sentence. It's used for search results, link previews and `llms.txt`.
+- `sidebar.order` sets the page's place within its folder. Lower comes first.
+
+Use `.md` unless you need a component. Asides work in plain Markdown:
+
+```md
+:::caution
+Never run `docker compose down -v`.
+:::
+```
+
+The types are `note`, `tip`, `caution` and `danger`.
+
+For components, name the file `.mdx` and import what you use:
+
+```mdx
+import { Steps, FileTree, Tabs, TabItem } from '@astrojs/starlight/components';
+```
+
+Wrap numbered procedures in `<Steps>`. In `.mdx`, curly braces in prose are JavaScript, so put text such as `${{ app.NAME }}` inside backticks or a code block.
+
+Link to other pages with the base path and a trailing slash: `/docs/user-guide/canvas/`. The build doesn't check links, so follow each one you add.
+
+## Style
+
+- Write for the audience the section names: developers in User guides, platform operators in Operator guides, aduana engineers in Contributing.
+- Use plain, short, declarative sentences. One idea per sentence.
+- Write "aduana" in lowercase, always, even at the start of a sentence.
+- Put UI labels in **bold**, exactly as the UI writes them, in sentence case: **Require deploy approval**, **Add a domain**.
+- Put code, file paths, permissions and environment variables in backticks: `app:deploy`, `ADUANA_PUBLIC_URL`.
+- Use the UI's words: Teams, not groups; External endpoints, not public routes.
+- Ground every statement in the code. Don't describe a feature, flag or label you haven't found in the source. When something isn't supported, say so plainly.
+- Quote error messages exactly, from the code.
+- Name required agent versions, such as "needs agent 0.7.0 or later".

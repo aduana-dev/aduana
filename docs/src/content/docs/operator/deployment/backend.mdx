@@ -1,0 +1,142 @@
+---
+title: Deploy the backend
+description: Build and run aduana-backend with Trivy, PostgreSQL, a master key and the agent image it hands to clusters.
+sidebar:
+  order: 1
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+<Aside type="tip" title="On Kubernetes">
+The [Helm chart](/docs/operator/deployment/helm/) runs the backend and the UI for you. This page is for running the backend some other way, and explains what the chart sets.
+</Aside>
+
+The backend is one Go binary. It needs PostgreSQL, a master key, a public URL, the `trivy` binary and an agent image to hand to clusters. It serves only `/healthz` and `/api/v1/*`. The web UI is served separately; see [Serve the UI and docs](/docs/operator/deployment/frontend-and-docs/).
+
+<Steps>
+
+1. **Create the database and its two roles.**
+
+   Run this as a PostgreSQL superuser, with your own passwords. It mirrors `deploy/dev/postgres-init.sql`.
+
+   ```sql
+   -- The owner runs migrations and audit partition upkeep.
+   CREATE ROLE aduana_owner LOGIN PASSWORD 'change-me-owner';
+   -- The app role serves requests. It can't alter or delete audit history.
+   CREATE ROLE aduana_app LOGIN PASSWORD 'change-me-app';
+   CREATE DATABASE aduana OWNER aduana_owner;
+   ```
+
+   Nothing else is needed. Migrations create every table and grant `aduana_app` what it needs. The first migration fails if `aduana_app` doesn't exist.
+
+   On a managed service where you aren't a superuser, your admin role must be able to act as `aduana_owner` to create a database it owns. Run `GRANT aduana_owner TO CURRENT_USER;` before `CREATE DATABASE`.
+
+2. **Generate the master key.**
+
+   ```sh
+   openssl rand -base64 32
+   ```
+
+   Store it in your secret manager. It must stay the same for the life of the installation. See [Data, keys and secrets](/docs/operator/architecture/data-and-secrets/#the-master-key).
+
+3. **Build the backend binary.**
+
+   Build from a full checkout. The backend's `go.mod` points at `../proto`.
+
+   ```sh
+   cd backend
+   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o aduana-backend ./cmd/aduana-backend
+   ```
+
+4. **Install Trivy next to it.**
+
+   The backend runs `trivy` to match scans. Install the same version as the scanner image clusters use (`ADUANA_TRIVY_IMAGE`, default `aquasec/trivy:0.76.2`), or newer. Put it on the `PATH`, or set `ADUANA_TRIVY_PATH`. Give it a writable cache directory in `ADUANA_TRIVY_CACHE_DIR`, ideally on a persistent disk.
+
+   If you turn scanning off with `ADUANA_SCANNING=off`, you can skip Trivy.
+
+5. **Build and publish the agent image.**
+
+   Clusters pull the agent from a registry you choose. The backend writes that image into every install manifest.
+
+   ```sh
+   docker build -f agent/Dockerfile -t registry.example.com/aduana/aduana-agent:0.10.0 .
+   docker push registry.example.com/aduana/aduana-agent:0.10.0
+   ```
+
+   Run this from the repository root. Tag each release with its version, and set `ADUANA_AGENT_IMAGE` to it. The manifest uses `imagePullPolicy: IfNotPresent`, so reusing a tag for a new build means nodes keep running the old one.
+
+6. **Set the environment.**
+
+   ```sh title="/etc/aduana/backend.env"
+   ADUANA_HTTP_ADDR=127.0.0.1:8080
+   ADUANA_DATABASE_URL=postgres://aduana_app:change-me-app@db.internal:5432/aduana?sslmode=require
+   ADUANA_MIGRATE_DATABASE_URL=postgres://aduana_owner:change-me-owner@db.internal:5432/aduana?sslmode=require
+   ADUANA_PUBLIC_URL=https://aduana.example.com
+   ADUANA_MASTER_KEY=<output of openssl rand -base64 32>
+   ADUANA_AGENT_IMAGE=registry.example.com/aduana/aduana-agent:0.10.0
+   ADUANA_TRUST_PROXY_HEADERS=true
+   ADUANA_TRIVY_CACHE_DIR=/var/cache/aduana-trivy
+   # Read only on the very first start, to create the local Admin.
+   ADUANA_ADMIN_EMAIL=admin@example.com
+   ADUANA_ADMIN_PASSWORD=<a temporary password>
+   ```
+
+   Add [sign-in](/docs/operator/deployment/identity/) and, if you use it, [Vault](/docs/operator/deployment/vault/) settings. Every variable is listed in the [Configuration reference](/docs/operator/configuration/). Set `ADUANA_TRUST_PROXY_HEADERS=true` only when the backend is reachable through your proxy alone.
+
+7. **Start it and check its health.**
+
+   ```sh
+   set -a; . /etc/aduana/backend.env; set +a
+   ./aduana-backend
+   ```
+
+   At startup it checks the settings, runs migrations as `aduana_owner`, creates the local Admin if there are no local users yet, and starts listening. Check it with:
+
+   ```sh
+   curl -s http://127.0.0.1:8080/healthz
+   # {"status":"ok"}
+   ```
+
+   `/healthz` pings the database. It returns `503` with `database is unreachable` when Postgres is down. Use it for liveness and readiness checks.
+
+8. **Sign in as the local Admin.**
+
+   Once the UI is served, sign in with `ADUANA_ADMIN_EMAIL` and `ADUANA_ADMIN_PASSWORD`. aduana asks you to choose a new password of at least 12 characters, set up two-step sign-in and save recovery codes. You can then remove `ADUANA_ADMIN_PASSWORD` from the environment. It's only read when no local user exists.
+
+</Steps>
+
+## A container image
+
+CI publishes `ghcr.io/<owner>/aduana-backend` for every push to `master` and every release tag. It's built from `backend/Dockerfile`, runs as user 65532 and bundles a matching Trivy. To build it yourself, run this from the repository root:
+
+```sh
+docker build -f backend/Dockerfile -t aduana-backend .
+```
+
+Mount a volume at `/var/cache/aduana-trivy` so the vulnerability database survives restarts. When you change `ADUANA_TRIVY_IMAGE`, rebuild the image with the same Trivy version.
+
+## Startup failures
+
+`aduana-backend` refuses to start, and lists every problem, when:
+
+- `ADUANA_DATABASE_URL` or `ADUANA_MIGRATE_DATABASE_URL` is missing.
+- `ADUANA_PUBLIC_URL` isn't an absolute URL.
+- `ADUANA_MASTER_KEY` isn't 32 bytes, base64-encoded.
+- `ADUANA_OIDC_ISSUER` is set without `ADUANA_OIDC_CLIENT_ID`.
+- `ADUANA_SECRET_STORE` is neither `builtin` nor `vault`, or is `vault` without `ADUANA_VAULT_ADDR`.
+- `ADUANA_AUDIT_RETENTION_MONTHS` isn't a positive number.
+- `ADUANA_DEV_ADMIN_LOGIN` is on outside `http://localhost`.
+
+It also stops if a migration fails, or if there are no local users and `ADUANA_ADMIN_EMAIL` or `ADUANA_ADMIN_PASSWORD` is missing.
+
+## Running more than one replica
+
+Replicas coordinate through Postgres. Agent events cross replicas with `LISTEN`/`NOTIFY`, audit sealing takes an advisory lock, and builds, scans and PR environment checks are claimed so that only one replica handles each.
+
+Live logs don't cross replicas yet. An agent streams log lines to the replica holding its connection, so a viewer on another replica sees an empty log. Run a single replica until this changes, or route log requests to the replica that holds the cluster's agent.
+
+The backend shuts down gracefully on `SIGTERM`, within 15 seconds. Agents reconnect on their own, with backoff.
+
+## Logs
+
+The backend logs plain text lines to standard error, with a level and key-value pairs. Agent connections, rejected handshakes, scan problems and failed sign-ins are logged there. Everything people do is also in the audit log.

@@ -1,0 +1,105 @@
+---
+title: Components
+description: The four components you deploy to run aduana, how they connect, and how each one scales.
+sidebar:
+  order: 1
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+An aduana install has four components: the **frontend**, the **backend**, **PostgreSQL**, and one **agent** in each cluster that runs apps.
+
+```mermaid
+flowchart LR
+  browser(["Browsers"]) -- HTTPS --> frontend["Frontend<br/>static web app"]
+  browser -- "HTTPS /api" --> backend["Backend<br/>aduana-backend"]
+  git(["Git servers"]) -- webhooks --> backend
+  backend -- "SQL, LISTEN/NOTIFY" --> pg[("PostgreSQL")]
+  backend -- "Git APIs, registries,<br/>identity provider, Vault" --> ext(["Outside services"])
+  subgraph c1 ["Cluster A"]
+    agent1["Agent"]
+  end
+  subgraph c2 ["Cluster B"]
+    agent2["Agent"]
+  end
+  agent1 -- "dials out: WebSocket" --> backend
+  agent2 -- "dials out: WebSocket" --> backend
+```
+
+The backend never connects into a cluster. Each agent opens the connection, and every cluster only needs to reach the backend's public address.
+
+## Replicas at a glance
+
+| Component | Several replicas? | How |
+| --- | --- | --- |
+| Frontend | Yes, any number | Static files with no state. Serve them from as many places as you like. |
+| Backend | Yes, with one exception | Replicas share all state through PostgreSQL. Work queues are claimed so each job runs once. Live logs only reach viewers on the replica that holds the cluster's agent connection. |
+| PostgreSQL | One writable primary | The backend needs a single read-write endpoint. Use your provider's high availability (failover to a standby). Read replicas aren't used. |
+| Agent | No, exactly one per cluster | The install runs one replica with the `Recreate` strategy. A second copy would share the same identity and replace the first one's connection. |
+
+## Frontend
+
+A React single-page app. `pnpm build` writes static files to `frontend/dist`.
+
+- It calls `/api/v1` on its own origin, because the session cookie is first-party and every change needs a CSRF header. Serve it from the **same host name** as the backend's API.
+- It holds no state and no secrets, so any static file server works, at any number of replicas.
+
+See [Frontend and docs](/docs/operator/deployment/frontend-and-docs/) for ways to serve it.
+
+## Backend
+
+A single Go binary, `aduana-backend`. It:
+
+- Serves the API under `/api/v1/*` and a health check at `/healthz`. It doesn't serve the web UI.
+- Runs the database migrations at startup, as the owner role, and creates the first local Admin on first start.
+- Holds the agents' WebSocket connections.
+- Turns every app, link and route into a signed bundle for the cluster's agent.
+- Runs background work: builds, scans, rollouts, Git polling and webhooks, auto-deploy, registry credential refresh, PR environments, and audit log sealing and upkeep.
+- Runs `trivy` locally to match image package lists against the vulnerability database.
+
+### Running several replicas
+
+Every replica runs the same code and the same background loops. They coordinate through PostgreSQL:
+
+| What | How replicas share it |
+| --- | --- |
+| Requests | Any replica serves any request. Sessions live in the database. |
+| Agent events | A deploy handled by one replica reaches an agent connected to another through `LISTEN`/`NOTIFY`. Events are sent only when the transaction commits. |
+| Builds, scans, webhook deliveries, PR environment checks | Claimed from queues with `FOR UPDATE SKIP LOCKED`, so one replica takes each item. |
+| Audit log sealing | One replica at a time, under an advisory lock. |
+| **Live logs** | **Not shared.** Log lines reach only the replica that holds that cluster's agent connection. A viewer whose request lands on another replica sees no lines. |
+
+<Aside type="caution">
+Until live logs are shared, run one replica if people rely on the logs drawer. With several replicas, logs work only when the viewer's request happens to reach the replica holding the agent's connection.
+</Aside>
+
+Because `LISTEN`/`NOTIFY` and advisory locks need a real session, point the backend straight at PostgreSQL, or at a pooler in session mode, not transaction mode.
+
+## PostgreSQL
+
+All state lives in one database: users, teams, projects, app revisions, bundles, builds, scan results, encrypted secrets and the audit log. Development uses PostgreSQL 18.
+
+The backend connects with two roles. `aduana_owner` owns the schema and runs migrations. `aduana_app` serves requests and can only add to the audit log, never change it. See [Data, keys and secrets](/docs/operator/architecture/data-and-secrets/).
+
+## Agent
+
+`aduana-agent` runs in each cluster, in the `aduana-system` namespace, as a single non-root replica with a read-only root filesystem. It:
+
+- Dials the backend and keeps one WebSocket open.
+- Fetches signed bundles, checks them and applies them.
+- Starts build and scan Jobs in `aduana-builds` when the backend asks.
+- Reports workload status, metrics, volume usage, observed NetworkPolicies and cluster capacity.
+- Streams logs on request.
+
+It has no flags and no config file: two environment variables from its install manifest are all it reads. See [Agent protocol](/docs/operator/architecture/agent-protocol/).
+
+### What the agent creates in a cluster
+
+| Namespace | Contents | Created by |
+| --- | --- | --- |
+| `aduana-system` | The agent, its identity Secret `aduana-agent-identity` and its state ConfigMap `aduana-agent-state` | The install manifest |
+| `aduana-builds` | Build and scan Jobs, the `trivy-cache` claim | The install manifest |
+| `aduana-gateway` | The shared Gateway `aduana` | The agent, from the cluster bundle |
+| `<project slug>-<environment>` | Apps, their Services, Secrets, ConfigMaps, routes, policies | The agent, from that environment's bundle |
+
+aduana doesn't create or upgrade clusters, install their prerequisites, or install CRDs. It doesn't correct drift: an object someone edits by hand stays edited until the next deploy of that environment.

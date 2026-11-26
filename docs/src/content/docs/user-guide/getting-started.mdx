@@ -1,0 +1,103 @@
+---
+title: Getting started
+description: Create a project and an environment, and ship your first app.
+sidebar:
+  order: 1
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+This guide takes you from an empty project to an app answering on a public URL. It takes about ten minutes. You don't need to know the infrastructure behind it.
+
+Before you start, your platform team must have registered at least one cluster and offered your projects a domain.
+
+## Create a project
+
+<Steps>
+
+1. On **Projects**, choose **New project**.
+
+2. Enter a **Project name**.
+
+3. Under **Team**, keep **Just me for now**, or pick a team so its members can work on it too. You can add teams later.
+
+4. Choose **Create project**.
+
+</Steps>
+
+You need the `project:create` permission. Everyone with the default **User** role has it. As the project's creator, you hold every permission inside it.
+
+## Create an environment
+
+A new project has no environments, so the canvas asks you to create one.
+
+<Steps>
+
+1. Open the environment picker at the top of the canvas and choose **+ New environment**.
+
+2. Enter a **Name**, such as `staging`.
+
+3. Choose a **Cluster**. Clusters marked **Production** only run an environment named `prod`; pick another one for now.
+
+4. Leave **Copy from** set to **Nothing, start empty**.
+
+5. Choose **Create environment**.
+
+</Steps>
+
+## Add your first app
+
+This example runs a public nginx image that listens on port 8080 as a normal user.
+
+<Steps>
+
+1. Right-click the empty canvas, or press <kbd>N</kbd>, and choose **From an image**.
+
+2. Enter a **Name**, such as `hello`.
+
+3. For **Image**, enter `nginxinc/nginx-unprivileged:alpine`.
+
+4. Choose **Add to canvas**. The app appears with the state **Not deployed yet**.
+
+</Steps>
+
+## Give it a public address
+
+New apps start with networking off. Turn it on and add a route.
+
+<Steps>
+
+1. Click the app's card to open its panel, then open the **Settings** tab.
+
+2. In **Networking**, turn the switch on. **Application port** starts at `8080`, which is what this image listens on.
+
+3. Under **External endpoints**, choose **Add route**. The host name starts as `<app>-<environment>`, such as `hello-staging`; change it if you like and pick a base domain. Leave the path as `/` and choose **Add**.
+
+</Steps>
+
+Settings save automatically about a second after you stop typing. They are changes to apply, not live yet.
+
+## Deploy it
+
+<Steps>
+
+1. A bar at the top of the canvas reads **Apply 1 change** (or more). Choose **Details** to see what will change.
+
+2. Choose **Deploy**, or press <kbd>Shift</kbd>+<kbd>Enter</kbd>.
+
+3. Watch the card. It moves through **Deploying** to **Running** once its instance is healthy.
+
+4. Open the app's **Settings** tab and copy the address under **External endpoints**.
+
+</Steps>
+
+If the button reads **Request deploy**, the environment needs approval: someone with the `app:approve` permission must approve it. See [Approvals](/docs/user-guide/approvals/).
+
+If the route shows **Waiting for approval**, the domain's owners approve each new route first. See [Networking](/docs/user-guide/networking/#routes-that-need-approval).
+
+## Next steps
+
+- [Build an app from a Git repo](/docs/user-guide/apps-from-repos/)
+- [Connect two apps](/docs/user-guide/networking/)
+- [Add variables and secrets](/docs/user-guide/variables-and-secrets/)
+- [Roll back a deploy](/docs/user-guide/deployments/)

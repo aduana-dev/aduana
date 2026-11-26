@@ -1,0 +1,75 @@
+---
+title: PR environments
+description: Give each open pull request its own short-lived copy of an environment, with its own URLs.
+sidebar:
+  order: 13
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+A PR environment is a copy of an environment for one open pull request. The apps the pull request changes are built from its branch; everything else runs exactly what the base environment runs. Reviewers get working URLs for each pull request, and the copy disappears when the pull request is merged or closed.
+
+## Before you start
+
+- The environment must have at least one app built from a repo. Otherwise there's nothing a pull request could change.
+- The environment can't be on a production cluster.
+- Your platform team's Git connection should send pull request events by webhook, so new pull requests and commits show up at once. Without it, aduana checks for open pull requests every minute.
+
+You need `environment:manage` to turn PR environments on.
+
+## Turn on PR environments
+
+<Steps>
+
+1. On the canvas, pick the base environment, such as `staging`, and open **Environment settings** (the gear).
+
+2. Under **PR environments**, turn on **Create PR environments**.
+
+3. In **For pull requests into**, enter the target branch, such as `main`. aduana suggests the branches the environment's apps build from.
+
+4. Set **At most**: how many PR environments may exist at once, from 1 to 50. The default is 5.
+
+5. Optionally list logins under **Ignore pull requests by**, separated by commas. Bots the Git server marks as such are always ignored.
+
+6. Optionally turn on **Comment on the pull request with its URLs**.
+
+7. Choose **Save**.
+
+</Steps>
+
+The settings list which apps will be built from the pull request.
+
+## What a PR environment contains
+
+Each open pull request into the branch gets an environment named `<base>-pr-<number>`, such as `staging-pr-42`.
+
+- **Apps that build the target branch** from the pull request's repo build the pull request's branch instead.
+- **Every other app** runs exactly the image the base environment runs, without rebuilding.
+- **Apps that never ran in the base** are left out.
+- **Variables, network rules and secrets** are copied from the base.
+- **Volumes start empty.**
+- **Routes** get a `-pr-<number>` suffix on their first part: `shop.example.com` becomes `shop-pr-42.example.com`. A route that would be too long, or that another app already serves, is left out. Routes under a domain that needs approval wait for it as usual.
+- **Approval isn't required**, so each new commit on the pull request builds and deploys on its own.
+- **The security gate** is copied from the base and still applies.
+
+Drafts, pull requests from forks, and pull requests opened by bots get no environment.
+
+## Find and use them
+
+PR environments appear in the canvas's environment picker under **Pull requests**. A banner on the canvas links to the pull request. You work in them like any other environment: read logs, change settings, deploy.
+
+Each pull request shows a status in the settings: **Running**, **Waiting** (for example, when the limit is reached), **Deleted** or **Closed**.
+
+## When they go away
+
+A PR environment is deleted, with its volumes, when its pull request is merged or closed, or stops qualifying (for example, it's turned back into a draft). There is no copy to restore.
+
+If you delete a PR environment by hand, it comes back on the pull request's next commit.
+
+<Aside type="caution">
+Permissions limited to an environment also cover its PR environments: a permission for `staging` also covers `staging-pr-12`.
+</Aside>
+
+## Not in production
+
+PR environments can't be made from an environment on a production cluster, and can't run on one.
