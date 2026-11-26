@@ -1830,16 +1830,9 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
           </DialogHeader>
           {save.error && <Alert variant="destructive"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
           <div className="grid gap-2">
-            <Label htmlFor="env-name">Name</Label>
-            <Input id="env-name" required maxLength={22} value={name} readOnly={production} aria-invalid={misplaced}
-              onChange={(e) => setName(e.target.value)} className={cn(production && "bg-muted")} />
-            {production && <p className="text-muted-foreground text-xs">A production cluster only runs the {PROD} environment.</p>}
-            {misplaced && <p className="text-destructive text-xs">{PROD} is kept for production clusters. Choose one, or another name.</p>}
-          </div>
-          <div className="grid gap-2">
-            <Label>Cluster</Label>
+            <Label>Destination</Label>
             <Select value={clusterId} onValueChange={chooseCluster}>
-              <SelectTrigger aria-label="Cluster"><SelectValue placeholder="Choose a cluster" /></SelectTrigger>
+              <SelectTrigger aria-label="Destination"><SelectValue placeholder="Choose a destination" /></SelectTrigger>
               <SelectContent>
                 {clusters.data?.map((c) => (
                   <SelectItem key={c.id} value={c.id}>
@@ -1848,6 +1841,13 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
                 ))}
               </SelectContent>
             </Select>
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="env-name">Name</Label>
+            <Input id="env-name" required maxLength={22} value={name} readOnly={production} aria-invalid={misplaced}
+              onChange={(e) => setName(e.target.value)} className={cn(production && "bg-muted")} />
+            {production && <p className="text-muted-foreground text-xs">A production destination only runs the {PROD} environment.</p>}
+            {misplaced && <p className="text-destructive text-xs">{PROD} is kept for production destinations. Choose one, or another name.</p>}
           </div>
           {(envs.data?.length ?? 0) > 0 && (
             <div className="grid gap-2">
