@@ -131,6 +131,10 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Links in the docs (GitHub icon, "Edit page") point at this repository.
+          build-args: |
+            ADUANA_REPO_URL=${{ github.server_url }}/${{ github.repository }}
+            ADUANA_REPO_BRANCH=${{ github.event.repository.default_branch }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
@@ -147,6 +151,9 @@ jobs:
       - name: Package the chart
         run: |
           version="${GITHUB_REF_NAME#v}"
+          # Point the chart's default images at this repository's GHCR packages.
+          sed -i "s|^imageRegistry: \"\"|imageRegistry: ghcr.io/${GITHUB_REPOSITORY_OWNER,,}|" charts/aduana/values.yaml
+          grep -q "^imageRegistry: ghcr.io/" charts/aduana/values.yaml
           helm package charts/aduana --version "$version" --app-version "$version" --destination dist
       - name: Push the chart to GHCR
         run: |

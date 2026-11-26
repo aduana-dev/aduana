@@ -11,6 +11,7 @@ COPY frontend/ ./
 RUN pnpm build
 
 FROM node AS docs
+ARG ADUANA_REPO_URL ADUANA_REPO_BRANCH
 WORKDIR /src
 COPY docs/package.json docs/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile

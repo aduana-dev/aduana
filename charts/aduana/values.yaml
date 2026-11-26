@@ -8,6 +8,10 @@ publicUrl: ""
 imagePullSecrets: []
 #  - name: ghcr
 
+# Where the aduana images live, such as ghcr.io/acme. Each image below is
+# <imageRegistry>/<repository>. CI sets it to the publishing repository's owner.
+imageRegistry: ""
+
 nameOverride: ""
 fullnameOverride: ""
 
@@ -78,7 +82,7 @@ extraEnvFrom: []
 agent:
   # The image clusters run aduana-agent from. Install files name it.
   image:
-    repository: ghcr.io/brunocascio/aduana-agent
+    repository: aduana-agent
     # Defaults to the chart's appVersion.
     tag: ""
   # ADUANA_AGENT_URL: where agents dial. Defaults to publicUrl. Only /api/v1/agent/ needs
@@ -87,7 +91,7 @@ agent:
 
 backend:
   image:
-    repository: ghcr.io/brunocascio/aduana-backend
+    repository: aduana-backend
     tag: ""
     pullPolicy: IfNotPresent
   # Keep at 1: live logs don't cross replicas yet.
@@ -128,7 +132,7 @@ backend:
 
 web:
   image:
-    repository: ghcr.io/brunocascio/aduana-web
+    repository: aduana-web
     tag: ""
     pullPolicy: IfNotPresent
   replicaCount: 2

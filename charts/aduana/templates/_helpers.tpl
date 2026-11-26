@@ -56,5 +56,7 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- define "aduana.image" -}}
 {{- $root := index . 0 -}}
 {{- $img := index . 1 -}}
-{{- printf "%s:%s" $img.repository (default $root.Chart.AppVersion $img.tag) }}
+{{- $repo := $img.repository }}
+{{- with $root.Values.imageRegistry }}{{ $repo = printf "%s/%s" (trimSuffix "/" .) $repo }}{{ end }}
+{{- printf "%s:%s" $repo (default $root.Chart.AppVersion $img.tag) }}
 {{- end }}
