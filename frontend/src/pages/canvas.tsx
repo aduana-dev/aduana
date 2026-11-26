@@ -1741,7 +1741,9 @@ function EnvironmentSettings({ base, projectId, env, requests, canManage, canSec
             </>
           )}
         </div>
-        {!env.pullRequest && <PREnvironmentSettings base={base} projectId={projectId} canManage={canManage} />}
+        {env.production ? (
+          <p className="text-muted-foreground border-t pt-4 text-xs">PR environments aren&apos;t available here: a production cluster only runs the {PROD} environment.</p>
+        ) : !env.pullRequest && <PREnvironmentSettings base={base} projectId={projectId} canManage={canManage} />}
       </DialogContent>
     </Dialog>
   )
@@ -1769,8 +1771,10 @@ function PullRequestBanner({ env }: { env: Environment }) {
 
 const NO_COPY = "__start_empty__"
 
+const PROD = "prod" // The only environment a production cluster runs, and it runs nowhere else
+
 function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenChange }: {
-  projectId: string; onCreated: (id: string) => void; open?: boolean; onOpenChange?: (v: boolean) => void
+  projectId: string; onCreated: (env: Environment) => void; open?: boolean; onOpenChange?: (v: boolean) => void
 }) {
   const queryClient = useQueryClient()
   const [own, setOwn] = useState(false)
@@ -1781,17 +1785,24 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
   const [copyFrom, setCopyFrom] = useState(NO_COPY)
   const clusters = useQuery({
     queryKey: ["environment-clusters", projectId], enabled: open,
-    queryFn: () => api.get<{ clusters: Pick<Cluster, "id" | "name">[] }>(`/projects/${projectId}/clusters`).then((r) => r.clusters),
+    queryFn: () => api.get<{ clusters: Pick<Cluster, "id" | "name" | "production">[] }>(`/projects/${projectId}/clusters`).then((r) => r.clusters),
   })
   const envs = useQuery({
     queryKey: ["environments", projectId], enabled: open,
     queryFn: () => api.get<{ environments: Environment[] }>(`/projects/${projectId}/environments`).then((r) => r.environments),
   })
+  const production = !!clusters.data?.find((c) => c.id === clusterId)?.production
+  const misplaced = !production && name.trim() === PROD
+  function chooseCluster(id: string) {
+    setClusterId(id)
+    if (clusters.data?.find((c) => c.id === id)?.production) setName(PROD)
+    else if (name === PROD) setName("")
+  }
   function chooseBase(id: string) {
     setCopyFrom(id)
     // Start on the base environment's cluster; it can still be changed.
     const base = envs.data?.find((e) => e.id === id)
-    if (base && !clusterId) setClusterId(base.clusterId)
+    if (base && !clusterId) chooseCluster(base.clusterId)
   }
   const save = useMutation({
     mutationFn: () => api.post<Environment>(`/projects/${projectId}/environments`,
@@ -1801,7 +1812,7 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
       setName("")
       setCopyFrom(NO_COPY)
       await queryClient.invalidateQueries({ queryKey: ["environments", projectId] })
-      onCreated(e.id)
+      onCreated(e)
     },
   })
   function submit(e: FormEvent) {
@@ -1820,14 +1831,21 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
           {save.error && <Alert variant="destructive"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
           <div className="grid gap-2">
             <Label htmlFor="env-name">Name</Label>
-            <Input id="env-name" required maxLength={22} value={name} onChange={(e) => setName(e.target.value)} />
+            <Input id="env-name" required maxLength={22} value={name} readOnly={production} aria-invalid={misplaced}
+              onChange={(e) => setName(e.target.value)} className={cn(production && "bg-muted")} />
+            {production && <p className="text-muted-foreground text-xs">A production cluster only runs the {PROD} environment.</p>}
+            {misplaced && <p className="text-destructive text-xs">{PROD} is kept for production clusters. Choose one, or another name.</p>}
           </div>
           <div className="grid gap-2">
             <Label>Cluster</Label>
-            <Select value={clusterId} onValueChange={setClusterId}>
+            <Select value={clusterId} onValueChange={chooseCluster}>
               <SelectTrigger aria-label="Cluster"><SelectValue placeholder="Choose a cluster" /></SelectTrigger>
               <SelectContent>
-                {clusters.data?.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+                {clusters.data?.map((c) => (
+                  <SelectItem key={c.id} value={c.id}>
+                    {c.name}{c.production && <Badge variant="destructive" className="ml-1 px-1.5 py-0 text-[10px]">Production</Badge>}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>
@@ -1849,7 +1867,7 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
               )}
             </div>
           )}
-          <DialogFooter><Button type="submit" disabled={save.isPending || !clusterId}>Create environment</Button></DialogFooter>
+          <DialogFooter><Button type="submit" disabled={save.isPending || !clusterId || misplaced}>Create environment</Button></DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
@@ -1879,7 +1897,14 @@ export function CanvasPage({ me }: { me: Me }) {
   const { projectId = "" } = useParams()
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
-  const [chosen, setChosen] = useState<string | null>(() => searchParams.get("env")) // Set by the projects page
+  // The environment lives in the URL by name, so a refresh keeps it. Links from other pages
+  // may use its ID; it's swapped for the name once the environments load.
+  const envParam = searchParams.get("env")
+  const chooseEnv = useCallback((name: string | null) => setSearchParams((p) => {
+    if (name) p.set("env", name)
+    else p.delete("env")
+    return p
+  }, { replace: true }), [setSearchParams])
   const [creating, setCreating] = useState(false)
   const [creatingEnv, setCreatingEnv] = useState(false)
   const [createStep, setCreateStep] = useState<CreateStep>("source")
@@ -1893,14 +1918,17 @@ export function CanvasPage({ me }: { me: Me }) {
     queryFn: () => api.get<{ projects: Project[] }>("/projects").then((r) => r.projects),
   })
   // Same page instance serves every project, so drop per-project state when jumping
-  const leaveProject = useCallback(() => { setChosen(null); setSelectedId(null) }, [])
+  const leaveProject = useCallback(() => setSelectedId(null), [])
   const envs = useQuery({
     queryKey: ["environments", projectId],
     queryFn: () => api.get<{ environments: Environment[] }>(`/projects/${projectId}/environments`).then((r) => r.environments),
     refetchInterval: 15_000,
   })
   const project = projects.data?.find((p) => p.id === projectId)
-  const env = envs.data?.find((e) => e.id === chosen) ?? envs.data?.[0]
+  const env = envs.data?.find((e) => e.name === envParam || e.id === envParam) ?? envs.data?.[0]
+  useEffect(() => {
+    if (env && envParam !== env.name) chooseEnv(env.name)
+  }, [env, envParam, chooseEnv])
   const canEnv = can(me, "environment:manage", projectId)
   const canWrite = can(me, "app:write", projectId, env?.name)
   const apps = useApps(projectId, env?.id)
@@ -1929,13 +1957,13 @@ export function CanvasPage({ me }: { me: Me }) {
   useEffect(() => {
     if (!project) return
     const prev = document.title
-    document.title = `${project.name}${env ? ` (${env.name})` : ""} | Aduana`
+    document.title = `${env?.production ? "PRODUCTION · " : ""}${project.name}${env ? ` (${env.name})` : ""} | Aduana`
     return () => { document.title = prev }
   }, [project, env])
 
   async function deleteEnvironment() {
     await api.delete(`/projects/${projectId}/environments/${env?.id}`)
-    setChosen(null)
+    chooseEnv(null)
     await queryClient.invalidateQueries({ queryKey: ["environments", projectId] })
   }
 
@@ -1964,7 +1992,7 @@ export function CanvasPage({ me }: { me: Me }) {
         {envs.data && envs.data.length > 0 && (
           <>
             <ChevronRight aria-hidden className="text-muted-foreground size-3.5" />
-            <Select value={env?.id ?? ""} onValueChange={(v) => (v === NEW_ENV ? setCreatingEnv(true) : setChosen(v))}>
+            <Select value={env?.id ?? ""} onValueChange={(v) => (v === NEW_ENV ? setCreatingEnv(true) : chooseEnv(envs.data?.find((e) => e.id === v)?.name ?? null))}>
               <SelectTrigger size="sm" className="w-auto min-w-28 border-transparent bg-transparent shadow-none hover:bg-accent dark:bg-transparent" aria-label="Environment"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
@@ -2021,7 +2049,7 @@ export function CanvasPage({ me }: { me: Me }) {
         {env && !env.connected && <Badge variant="destructive">Unreachable, deploys will wait</Badge>}
 
         <div className="ml-auto flex items-center gap-1">
-          {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={setChosen} open={creatingEnv} onOpenChange={setCreatingEnv} />}
+          {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={(e) => chooseEnv(e.name)} open={creatingEnv} onOpenChange={setCreatingEnv} />}
           <ProjectAccessDialog me={me} projectId={projectId} projectName={project?.name} />
           {can(me, "project:webhooks", projectId) && <ProjectWebhooksDialog projectId={projectId} projectName={project?.name} />}
           <SpotlightButton onClick={() => setPalette(true)} />
@@ -2048,7 +2076,7 @@ export function CanvasPage({ me }: { me: Me }) {
           <EmptyState
             title="No environments yet"
             body={canEnv ? "Create an environment to start adding apps." : "Ask your Platform team to create an environment for this project."}
-            action={canEnv ? <NewEnvironmentDialog projectId={projectId} onCreated={setChosen} /> : undefined}
+            action={canEnv ? <NewEnvironmentDialog projectId={projectId} onCreated={(e) => chooseEnv(e.name)} /> : undefined}
           />
         </div>
       )}
@@ -2070,7 +2098,7 @@ export function CanvasPage({ me }: { me: Me }) {
             <Canvas me={me} projectId={projectId} env={env} onCreate={startCreate} onTemplate={(at) => { setTemplateAt(at); setPicking(true) }} freeSpot={freeSpot} onUpgrade={setUpgrading}
               selectedId={selectedId} setSelectedId={setSelectedId} />
           </ReactFlowProvider>
-          <ChangesBar base={`/projects/${projectId}/environments/${env.id}`} changes={changes.data} canDeploy={canDeploy} canWrite={canWrite}
+          <ChangesBar base={`/projects/${projectId}/environments/${env.id}`} changes={changes.data} canDeploy={canDeploy} canWrite={canWrite} production={env.production}
             requireApproval={!!requests.data?.requireApproval} requested={!!requests.data?.requested} onDetails={() => setReviewing(true)}
             hidden={reviewing || creating || palette} onAction={() => setSelectedId(null)} onGated={setSelectedId}
             onChanged={() => Promise.all([
@@ -2113,7 +2141,7 @@ export function CanvasPage({ me }: { me: Me }) {
       {env && (
         <ChangesDialog
           open={reviewing} onOpenChange={setReviewing} changes={changes.data} base={`/projects/${projectId}/environments/${env.id}`}
-          me={me} canDeploy={canDeploy} canWrite={canWrite} canApprove={can(me, "app:approve", projectId, env?.name)} requests={requests.data}
+          me={me} canDeploy={canDeploy} canWrite={canWrite} canApprove={can(me, "app:approve", projectId, env?.name)} requests={requests.data} production={env.production}
           onChanged={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })}
           onAction={() => setSelectedId(null)} onGated={setSelectedId}
         />

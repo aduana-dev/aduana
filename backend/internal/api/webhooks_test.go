@@ -386,7 +386,7 @@ func TestDeployWebhooksSupersedeFailAndFilter(t *testing.T) {
 	var prod struct {
 		ID uuid.UUID `json:"id"`
 	}
-	h.admin.must(201, "POST", "/projects/"+h.c.Project.ID.String()+"/environments", createEnvironmentRequest{Name: "prod", ClusterID: h.c.ID}).json(t, &prod)
+	h.admin.must(201, "POST", "/projects/"+h.c.Project.ID.String()+"/environments", createEnvironmentRequest{Name: "qa", ClusterID: h.c.ID}).json(t, &prod)
 	h.admin.must(201, "POST", h.hooksPath(), webhookRequest{Name: "prod only", URL: h.rc.URL + "/prod", Events: webhookEvents, EnvironmentIDs: []uuid.UUID{prod.ID}})
 	off := false
 	h.admin.must(201, "POST", h.hooksPath(), webhookRequest{Name: "off", URL: h.rc.URL + "/off", Events: webhookEvents, Enabled: &off})

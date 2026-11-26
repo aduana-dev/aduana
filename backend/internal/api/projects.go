@@ -68,7 +68,7 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 	for _, row := range overview {
 		e := byID[row.EnvironmentID]
 		if e == nil {
-			e = &projectEnvironment{ID: row.EnvironmentID, Name: row.EnvironmentName, Apps: []projectApp{}}
+			e = &projectEnvironment{ID: row.EnvironmentID, Name: row.EnvironmentName, Production: row.Production, Apps: []projectApp{}}
 			byID[row.EnvironmentID] = e
 			envs[row.ProjectID] = append(envs[row.ProjectID], e)
 		}
@@ -110,10 +110,12 @@ type projectView struct {
 }
 
 type projectEnvironment struct {
-	ID     uuid.UUID    `json:"id"`
-	Name   string       `json:"name"`
-	Online int          `json:"online"`
-	Apps   []projectApp `json:"apps"`
+	ID     uuid.UUID `json:"id"`
+	Name   string    `json:"name"`
+	Online int       `json:"online"`
+	// Production is set on the environment that runs on a production cluster.
+	Production bool         `json:"production"`
+	Apps       []projectApp `json:"apps"`
 }
 
 type projectApp struct {

@@ -30,7 +30,7 @@ func TestNewEnvironmentCopiesSettingsAndApps(t *testing.T) {
 
 	var copied store.Environment
 	admin.must(201, "POST", "/projects/"+c.Project.ID.String()+"/environments",
-		createEnvironmentRequest{Name: "prod", ClusterID: c.ID, CopyFrom: &c.Env.ID}).json(t, &copied)
+		createEnvironmentRequest{Name: "qa", ClusterID: c.ID, CopyFrom: &c.Env.ID}).json(t, &copied)
 	if !copied.RequireApproval || !copied.AllowSelfApproval {
 		t.Fatalf("approval settings not copied: %+v", copied)
 	}
@@ -85,7 +85,7 @@ func TestCopyingFromAnotherProjectsEnvironmentFails(t *testing.T) {
 	// The other environment's ID is the last path segment.
 	otherID := uuid.MustParse(other[len(other)-36:])
 	r := admin.do("POST", "/projects/"+c.Project.ID.String()+"/environments",
-		createEnvironmentRequest{Name: "prod", ClusterID: c.ID, CopyFrom: &otherID})
+		createEnvironmentRequest{Name: "qa", ClusterID: c.ID, CopyFrom: &otherID})
 	if r.Status != 400 {
 		t.Fatalf("copied across projects: %d %s", r.Status, r.Body)
 	}

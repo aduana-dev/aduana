@@ -103,7 +103,7 @@ func (q *Queries) CountClusterEnvironments(ctx context.Context, clusterID uuid.U
 }
 
 const createCluster = `-- name: CreateCluster :one
-INSERT INTO clusters (name, gateway_class, gateway_namespace, cluster_issuer, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at
+INSERT INTO clusters (name, gateway_class, gateway_namespace, cluster_issuer, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production
 `
 
 type CreateClusterParams struct {
@@ -143,6 +143,7 @@ func (q *Queries) CreateCluster(ctx context.Context, arg CreateClusterParams) (C
 		&i.CreatedBy,
 		&i.Usage,
 		&i.UsageAt,
+		&i.Production,
 	)
 	return i, err
 }
@@ -214,7 +215,7 @@ func (q *Queries) ExpireEnrollmentTokens(ctx context.Context, clusterID uuid.UUI
 }
 
 const getCluster = `-- name: GetCluster :one
-SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at FROM clusters WHERE id = $1
+SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production FROM clusters WHERE id = $1
 `
 
 func (q *Queries) GetCluster(ctx context.Context, id uuid.UUID) (Cluster, error) {
@@ -240,6 +241,7 @@ func (q *Queries) GetCluster(ctx context.Context, id uuid.UUID) (Cluster, error)
 		&i.CreatedBy,
 		&i.Usage,
 		&i.UsageAt,
+		&i.Production,
 	)
 	return i, err
 }
@@ -266,7 +268,7 @@ func (q *Queries) GetClusterDomain(ctx context.Context, arg GetClusterDomainPara
 }
 
 const getClusterForUpdate = `-- name: GetClusterForUpdate :one
-SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at FROM clusters WHERE id = $1 FOR UPDATE
+SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production FROM clusters WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetClusterForUpdate(ctx context.Context, id uuid.UUID) (Cluster, error) {
@@ -292,6 +294,7 @@ func (q *Queries) GetClusterForUpdate(ctx context.Context, id uuid.UUID) (Cluste
 		&i.CreatedBy,
 		&i.Usage,
 		&i.UsageAt,
+		&i.Production,
 	)
 	return i, err
 }
@@ -339,12 +342,13 @@ func (q *Queries) ListAllClusterDomains(ctx context.Context) ([]ListAllClusterDo
 }
 
 const listAppClusters = `-- name: ListAppClusters :many
-SELECT id, name FROM clusters WHERE role = 'apps' ORDER BY lower(name)
+SELECT id, name, production FROM clusters WHERE role = 'apps' ORDER BY lower(name)
 `
 
 type ListAppClustersRow struct {
-	ID   uuid.UUID `json:"id"`
-	Name string    `json:"name"`
+	ID         uuid.UUID `json:"id"`
+	Name       string    `json:"name"`
+	Production bool      `json:"production"`
 }
 
 func (q *Queries) ListAppClusters(ctx context.Context) ([]ListAppClustersRow, error) {
@@ -356,7 +360,7 @@ func (q *Queries) ListAppClusters(ctx context.Context) ([]ListAppClustersRow, er
 	items := []ListAppClustersRow{}
 	for rows.Next() {
 		var i ListAppClustersRow
-		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+		if err := rows.Scan(&i.ID, &i.Name, &i.Production); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -444,7 +448,7 @@ func (q *Queries) ListClusterEnvironments(ctx context.Context, clusterID uuid.UU
 }
 
 const listClusters = `-- name: ListClusters :many
-SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at FROM clusters ORDER BY lower(name)
+SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production FROM clusters ORDER BY lower(name)
 `
 
 func (q *Queries) ListClusters(ctx context.Context) ([]Cluster, error) {
@@ -476,6 +480,7 @@ func (q *Queries) ListClusters(ctx context.Context) ([]Cluster, error) {
 			&i.CreatedBy,
 			&i.Usage,
 			&i.UsageAt,
+			&i.Production,
 		); err != nil {
 			return nil, err
 		}
@@ -551,6 +556,20 @@ type SetClusterGatewayNamespaceParams struct {
 
 func (q *Queries) SetClusterGatewayNamespace(ctx context.Context, arg SetClusterGatewayNamespaceParams) error {
 	_, err := q.db.Exec(ctx, setClusterGatewayNamespace, arg.ID, arg.GatewayNamespace)
+	return err
+}
+
+const setClusterProduction = `-- name: SetClusterProduction :exec
+UPDATE clusters SET production = $2, updated_at = now() WHERE id = $1
+`
+
+type SetClusterProductionParams struct {
+	ID         uuid.UUID `json:"id"`
+	Production bool      `json:"production"`
+}
+
+func (q *Queries) SetClusterProduction(ctx context.Context, arg SetClusterProductionParams) error {
+	_, err := q.db.Exec(ctx, setClusterProduction, arg.ID, arg.Production)
 	return err
 }
 

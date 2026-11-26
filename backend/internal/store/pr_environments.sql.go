@@ -54,6 +54,19 @@ func (q *Queries) ClaimDuePRRules(ctx context.Context, intervalSeconds int32) ([
 	return items, nil
 }
 
+const clusterHasPRRules = `-- name: ClusterHasPRRules :one
+SELECT EXISTS (SELECT 1 FROM pr_environment_rules r JOIN environments e ON e.id = r.environment_id
+               WHERE e.cluster_id = $1 AND r.enabled)::boolean
+`
+
+// Whether an environment on the cluster makes PR environments.
+func (q *Queries) ClusterHasPRRules(ctx context.Context, clusterID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, clusterHasPRRules, clusterID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countBasePREnvironments = `-- name: CountBasePREnvironments :one
 SELECT count(*) FROM pr_environments WHERE base_environment_id = $1 AND environment_id IS NOT NULL
 `

@@ -11,7 +11,7 @@ SELECT * FROM environments WHERE id = $1 AND project_id = $2 FOR UPDATE;
 SELECT * FROM environments WHERE id = $1;
 
 -- name: ListEnvironments :many
-SELECT e.*, c.name AS cluster_name, c.last_seen_at AS cluster_last_seen_at
+SELECT e.*, c.name AS cluster_name, c.last_seen_at AS cluster_last_seen_at, c.production
 FROM environments e JOIN clusters c ON c.id = e.cluster_id
 WHERE e.project_id = $1 ORDER BY e.created_at;
 

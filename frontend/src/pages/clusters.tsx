@@ -189,6 +189,31 @@ function GatewaySetting({ cluster, manage }: { cluster: Cluster; manage: boolean
   )
 }
 
+// ProductionSetting marks the cluster that runs each project's prod environment. It only
+// runs prod, and the server refuses the switch while it runs anything else.
+function ProductionSetting({ cluster, manage }: { cluster: Cluster; manage: boolean }) {
+  const queryClient = useQueryClient()
+  const save = useMutation({
+    mutationFn: (production: boolean) => api.patch(`/clusters/${cluster.id}`, { gatewayNamespace: cluster.gatewayNamespace, production }),
+    onSuccess: (_, production) => {
+      toast.success(production ? `${cluster.name} is a production cluster` : `${cluster.name} is no longer a production cluster`)
+      return queryClient.invalidateQueries({ queryKey: ["clusters"] })
+    },
+    onError: (e) => toast.error(e.message),
+  })
+  return (
+    <div className="grid max-w-sm gap-2">
+      <div className="flex items-center gap-2">
+        <Switch id={`prod-${cluster.id}`} checked={cluster.production} disabled={!manage || save.isPending} onCheckedChange={(v) => save.mutate(v)} />
+        <Label htmlFor={`prod-${cluster.id}`} className="font-normal">Production cluster</Label>
+      </div>
+      <p className="text-muted-foreground text-xs">
+        A production cluster only runs the prod environment, and prod only runs on one. People see a production notice while they work there.
+      </p>
+    </div>
+  )
+}
+
 const noCluster = "00000000-0000-0000-0000-000000000000"
 
 function BuildSettings({ cluster, all, registry, manage, canRegistry }: {
@@ -323,6 +348,7 @@ function ClusterCard({ c, manage, onEdit, onUpgrade }: { c: Cluster; manage: boo
         <CardTitle className="flex min-w-0 items-center gap-2">
           {h && <span className={`size-2 shrink-0 rounded-full ${levelBar[h]}`} title={{ ok: "Healthy", warn: "Getting full", bad: "Nearly full or nodes down" }[h]} />}
           <span className="truncate">{c.name}</span>
+          {c.production && <Badge variant="destructive">Production</Badge>}
         </CardTitle>
         <CardDescription className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
           {agentState(c)}
@@ -380,7 +406,7 @@ function EditSheet({ c, all, me, registry, onClose, onManifest }: {
         {c && (
           <>
             <SheetHeader>
-              <SheetTitle className="flex items-center gap-2">{c.name} {agentState(c)}</SheetTitle>
+              <SheetTitle className="flex items-center gap-2">{c.name} {c.production && <Badge variant="destructive">Production</Badge>} {agentState(c)}</SheetTitle>
               <SheetDescription>
                 {c.kubernetesVersion ? `Kubernetes ${c.kubernetesVersion}, agent ${c.agentVersion}` : `Gateway class ${c.gatewayClass}`}
               </SheetDescription>
@@ -393,6 +419,10 @@ function EditSheet({ c, all, me, registry, onClose, onManifest }: {
                   </AlertDescription>
                 </Alert>
               )}
+              <section className="grid gap-2">
+                <h3 className="text-sm font-medium">Production</h3>
+                <ProductionSetting key={c.id} cluster={c} manage={manage} />
+              </section>
               <section className="grid gap-2">
                 <h3 className="text-sm font-medium">Domains</h3>
                 <Domains cluster={c} manage={manage} />

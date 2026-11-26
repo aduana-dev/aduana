@@ -123,3 +123,8 @@ ORDER BY a.name;
 -- name: PendingEndpointHosts :many
 SELECT e.host, e.path FROM endpoints e JOIN apps a ON a.id = e.app_id
 WHERE a.environment_id = $1 AND e.status <> 'approved' ORDER BY e.host;
+
+-- name: ClusterHasPRRules :one
+-- Whether an environment on the cluster makes PR environments.
+SELECT EXISTS (SELECT 1 FROM pr_environment_rules r JOIN environments e ON e.id = r.environment_id
+               WHERE e.cluster_id = $1 AND r.enabled)::boolean;

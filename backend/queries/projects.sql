@@ -29,11 +29,12 @@ FROM projects p;
 
 -- Every environment's apps, for the project cards.
 -- name: ProjectsOverview :many
-SELECT e.project_id, e.id AS environment_id, e.name AS environment_name,
+SELECT e.project_id, e.id AS environment_id, e.name AS environment_name, c.production,
        a.id AS app_id, a.name AS app_name, COALESCE(r.spec->>'image', '')::text AS image,
        (l.app_id IS NOT NULL)::boolean AS from_repo, a.deployed_revision, s.phase,
        COALESCE(d.status, '')::text AS deploy_status
 FROM environments e
+JOIN clusters c ON c.id = e.cluster_id
 LEFT JOIN apps a ON a.environment_id = e.id
 LEFT JOIN app_revisions r ON r.app_id = a.id AND r.number = a.latest_revision
 LEFT JOIN repo_links l ON l.app_id = a.id

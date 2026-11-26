@@ -117,6 +117,7 @@ export interface ProjectEnvironment {
   id: string
   name: string
   online: number
+  production: boolean // Runs on a production cluster: the project's prod environment
   apps: ProjectApp[]
 }
 
@@ -287,6 +288,7 @@ export interface Cluster {
   connected: boolean
   enrolled: boolean
   buildClusterId: string | null
+  production: boolean // Runs only the prod environment
   outdated: boolean
   domains: ClusterDomain[] | null
   usage: ClusterUsage | null // Null before agent 0.9.0 reports, or when its report is stale
@@ -313,6 +315,7 @@ export interface Environment {
   namespace: string // The Kubernetes namespace its apps run in
   clusterId: string
   clusterName: string
+  production: boolean // On a production cluster
   domains: string[] // The ones on the cluster that this project may use
   defaultDomain: string
   approvalDomains?: string[] // Endpoints under these wait for someone to approve them

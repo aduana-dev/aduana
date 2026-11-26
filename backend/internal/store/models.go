@@ -171,6 +171,7 @@ type Cluster struct {
 	CreatedBy         *uuid.UUID `json:"createdBy"`
 	Usage             []byte     `json:"usage"`
 	UsageAt           *time.Time `json:"usageAt"`
+	Production        bool       `json:"production"`
 }
 
 type ClusterDomain struct {

@@ -70,7 +70,7 @@ UPDATE clusters SET gateway_namespace = $2, updated_at = now() WHERE id = $1;
 SELECT * FROM environments WHERE cluster_id = $1 ORDER BY created_at FOR UPDATE;
 
 -- name: ListAppClusters :many
-SELECT id, name FROM clusters WHERE role = 'apps' ORDER BY lower(name);
+SELECT id, name, production FROM clusters WHERE role = 'apps' ORDER BY lower(name);
 
 -- name: SetClusterUsage :exec
 UPDATE clusters SET usage = $2, usage_at = now() WHERE id = $1;
@@ -85,3 +85,6 @@ JOIN apps a ON a.id = s.app_id
 JOIN environments e ON e.id = a.environment_id
 CROSS JOIN LATERAL jsonb_array_elements(s.volumes) v
 GROUP BY e.cluster_id;
+
+-- name: SetClusterProduction :exec
+UPDATE clusters SET production = $2, updated_at = now() WHERE id = $1;

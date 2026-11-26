@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Box, Braces, Check, ChevronDown, CircleAlert, CircleCheck, CircleX, KeyRound, LoaderCircle, MoreVertical, Network, Settings2, Undo2, X } from "lucide-react"
+import { Box, Braces, Check, ChevronDown, CircleAlert, CircleCheck, CircleX, KeyRound, LoaderCircle, MoreVertical, Network, Settings2, TriangleAlert, Undo2, X } from "lucide-react"
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { toast } from "@yusufceng1z/ding-react"
 
@@ -146,8 +146,9 @@ export function useGateNotice(appId: string) {
 }
 
 // ChangesBar floats over the canvas while there are changes that aren't live.
-export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval, requested, onDetails, onChanged, onAction, onGated, hidden }: {
+export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval, requested, onDetails, onChanged, onAction, onGated, hidden, production }: {
   hidden?: boolean // While a dialog is open, so the bar doesn't float over it
+  production?: boolean // Deploying here goes through the review first
   base: string
   changes: Changes | undefined
   canDeploy: boolean
@@ -178,11 +179,12 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
       const t = e.target as HTMLElement
       if (e.key !== "Enter" || !e.shiftKey || t.closest("input, textarea, select, [contenteditable], [role=dialog]")) return
       e.preventDefault()
-      if (!deploy.isPending) deploy.mutate("")
+      if (production) onDetails()
+      else if (!deploy.isPending) deploy.mutate("")
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [canDeploy, total, requested, deploy])
+  }, [canDeploy, total, requested, deploy, production, onDetails])
 
   // The bar outlives the last change for a moment, so the outcome shows where the action happened.
   const visible = !((total === 0 && !status) || hidden)
@@ -213,8 +215,9 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
         requested ? (
           <Button size="sm" className="bg-violet-600 text-white hover:bg-violet-700" disabled>Waiting for approval</Button>
         ) : (
-          <Button size="sm" className="bg-violet-600 text-white hover:bg-violet-700" disabled={deploy.isPending} onClick={() => deploy.mutate("")}>
-            {requireApproval ? "Request deploy" : "Deploy"} <kbd className="ml-1 text-[10px] opacity-75">⇧+Enter</kbd>
+          <Button size="sm" className={production ? "bg-red-600 text-white hover:bg-red-700" : "bg-violet-600 text-white hover:bg-violet-700"}
+            disabled={deploy.isPending} onClick={() => (production ? onDetails() : deploy.mutate(""))}>
+            {production ? "Review production deploy" : requireApproval ? "Request deploy" : "Deploy"} <kbd className="ml-1 text-[10px] opacity-75">⇧+Enter</kbd>
           </Button>
         )
       )}
@@ -333,8 +336,9 @@ function AppSection({ base, app, canWrite, onChanged }: { base: string; app: App
 }
 
 // ChangesDialog lists every change that isn't live, by app, for one deploy.
-export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy, canWrite, canApprove, requests, onChanged, onAction, onGated }: {
+export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy, canWrite, canApprove, requests, onChanged, onAction, onGated, production }: {
   open: boolean
+  production?: boolean // The environment is prod: say so before anything deploys
   onOpenChange: (v: boolean) => void
   base: string
   changes: Changes | undefined
@@ -371,6 +375,12 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
           <DialogTitle>{total ? `${plural(total, "change")} to apply` : "No changes to apply"}</DialogTitle>
           <DialogDescription className="sr-only">Review changes, discard any of them, and deploy them together.</DialogDescription>
         </DialogHeader>
+        {production && total > 0 && (
+          <div role="note" className="flex items-center gap-2 border-b border-red-500/30 bg-red-500/10 px-6 py-2 text-sm text-red-700 dark:text-red-300">
+            <TriangleAlert className="size-4 shrink-0" />
+            <span><span className="font-semibold">These changes deploy to production.</span> Check they were meant for prod and not another environment.</span>
+          </div>
+        )}
         {canDeploy && total > 0 && (
           <div className="flex items-center gap-3 border-b px-6 py-3">
             <span aria-hidden className="bg-muted flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-medium">{initials}</span>
@@ -409,8 +419,11 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
               <span className="truncate"><span className="text-foreground font-medium">{redeploy.join(", ")}</span> will redeploy</span>
             </span>
             {canDeploy && (
-              <Button className="bg-violet-600 text-white hover:bg-violet-700" disabled={deploy.isPending || !!requests?.requested} onClick={() => deploy.mutate(message)}>
-                <Check /> {requests?.requested ? "Waiting for approval" : requests?.requireApproval ? "Request deploy" : "Deploy changes"}
+              <Button className={production ? "bg-red-600 text-white hover:bg-red-700" : "bg-violet-600 text-white hover:bg-violet-700"}
+                disabled={deploy.isPending || !!requests?.requested} onClick={() => deploy.mutate(message)}>
+                <Check /> {requests?.requested ? "Waiting for approval" : requests?.requireApproval
+                  ? (production ? "Request production deploy" : "Request deploy")
+                  : (production ? "Deploy to production" : "Deploy changes")}
               </Button>
             )}
           </footer>

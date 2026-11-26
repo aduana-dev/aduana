@@ -305,7 +305,7 @@ func TestPREnvironmentsFollowTheirBasesPermissions(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	s := e.setupPREnvironments(admin)
-	admin.must(201, "POST", "/projects/"+s.Project.ID.String()+"/environments", createEnvironmentRequest{Name: "prod", ClusterID: s.ID})
+	admin.must(201, "POST", "/projects/"+s.Project.ID.String()+"/environments", createEnvironmentRequest{Name: "qa", ClusterID: s.ID})
 	admin.must(200, "PUT", s.envPath()+"/pr-environments", prRuleRequest{Enabled: true, TargetBranch: "main"})
 	s.openPRs(fakePR{number: 3, branch: "feature", sha: strings.Repeat("3", 40)})
 	s.check(e)
@@ -316,8 +316,8 @@ func TestPREnvironmentsFollowTheirBasesPermissions(t *testing.T) {
 	if _, ok := envs["staging-pr-3"]; !ok {
 		t.Fatalf("staging's PR environment isn't visible: %v", envs)
 	}
-	if _, ok := envs["prod"]; ok {
-		t.Fatal("prod is visible")
+	if _, ok := envs["qa"]; ok {
+		t.Fatal("qa is visible")
 	}
 	pr := envs["staging-pr-3"]
 	dev.must(200, "GET", "/projects/"+s.Project.ID.String()+"/environments/"+pr.ID.String()+"/apps", nil)

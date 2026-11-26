@@ -179,6 +179,13 @@ func (s *Server) setPRRule(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if req.Enabled {
+			cluster, err := q.GetCluster(ctx, env.ClusterID)
+			if err != nil {
+				return err
+			}
+			if cluster.Production {
+				return badRequest("PR environments can't be made from an environment on a production cluster")
+			}
 			triggers, err := q.PRTriggerApps(ctx, store.PRTriggerAppsParams{EnvironmentID: env.ID, Branch: req.TargetBranch})
 			if err != nil {
 				return err
@@ -464,6 +471,13 @@ func (s *Server) createPREnvironment(ctx context.Context, base store.Environment
 		taken := map[string]bool{}
 		for _, e := range existing {
 			taken[e.Name] = true
+		}
+		cluster, err := q.GetCluster(ctx, base.ClusterID)
+		if err != nil {
+			return err
+		}
+		if cluster.Production {
+			return badRequest("PR environments can't run on a production cluster")
 		}
 		name := prEnvironmentName(base.Name, row.Number, taken)
 		if err := render.ValidName(name, 63); err != nil {

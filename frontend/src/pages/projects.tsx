@@ -94,8 +94,8 @@ function AppTile({ app, small }: { app: ProjectApp; small?: boolean }) {
 }
 
 // AppTiles lays the apps out like a small canvas: up to two rows of four, then a count.
-function AppTiles({ apps }: { apps: ProjectApp[] }) {
-  if (!apps.length) return <span className="text-muted-foreground text-xs">No apps yet</span>
+function AppTiles({ apps, empty = "No apps yet" }: { apps: ProjectApp[]; empty?: string }) {
+  if (!apps.length) return <span className="text-muted-foreground text-xs">{empty}</span>
   const shown = apps.length > 8 ? apps.slice(0, 7) : apps
   const more = apps.length - shown.length
   return (
@@ -130,12 +130,14 @@ function DeleteButton({ project, onDeleted }: { project: Project; onDeleted: () 
 }
 
 // EnvPicker chooses which environment a card shows, when the project has more than one.
+// Without a choice it shows prod, and offers the others when there's no prod yet.
 function EnvPicker({ envs, env, onChange }: { envs: ProjectEnvironment[]; env: ProjectEnvironment | undefined; onChange: (id: string) => void }) {
-  if (envs.length < 2) return <span>{env?.name ?? "No environments"}</span>
+  const label = env?.name ?? (envs.length ? "No production" : "No environments")
+  if (envs.length < 2 && (env || !envs.length)) return <span>{label}</span>
   return (
     <DropdownMenu>
       <DropdownMenuTrigger className="hover:text-foreground pointer-events-auto relative z-10 flex items-center gap-1 rounded outline-none focus-visible:ring-2">
-        {env?.name} <ChevronDown className="size-3" />
+        {label} <ChevronDown className="size-3" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
         {envs.map((e) => (
@@ -156,16 +158,23 @@ interface ItemProps {
   onDeleted: () => unknown
 }
 
+const NO_PRODUCTION = "There's no production environment just yet"
+
+// Cards show the production environment unless someone picks another. While prod is
+// missing or has no apps, they say so instead.
 function useEnvChoice(project: Project) {
   const [envId, setEnvId] = useState<string>()
-  const env = project.environments.find((e) => e.id === envId) ?? project.environments[0]
-  const href = `/projects/${project.id}${env ? `?env=${env.id}` : ""}`
-  return { env, setEnvId, href }
+  const picked = project.environments.find((e) => e.id === envId)
+  const prod = project.environments.find((e) => e.production)
+  const env = picked ?? prod
+  const noProduction = !picked && !prod?.apps.length
+  const href = `/projects/${project.id}${env ? `?env=${encodeURIComponent(env.name)}` : ""}`
+  return { env, noProduction, setEnvId, href }
 }
 
 // The whole card opens the project. Its buttons sit above the link so they stay clickable.
 function ProjectCard({ project, canDelete, onFavorite, onDeleted }: ItemProps) {
-  const { env, setEnvId, href } = useEnvChoice(project)
+  const { env, noProduction, setEnvId, href } = useEnvChoice(project)
   return (
     <article className="group bg-card hover:border-foreground/20 relative flex flex-col rounded-xl border transition-colors">
       <Link to={href} className="focus-visible:ring-ring/50 absolute inset-0 rounded-xl outline-none focus-visible:ring-3" aria-label={`Open ${project.name}`} />
@@ -178,7 +187,7 @@ function ProjectCard({ project, canDelete, onFavorite, onDeleted }: ItemProps) {
       </header>
       <div className="bg-muted/30 pointer-events-none mx-2 mb-2 flex flex-col rounded-lg border"
         style={{ backgroundImage: "radial-gradient(circle, var(--border) 1px, transparent 1px)", backgroundSize: "14px 14px" }}>
-        <div className="flex h-44 items-center justify-center p-4"><AppTiles apps={env?.apps ?? []} /></div>
+        <div className="flex h-44 items-center justify-center p-4"><AppTiles apps={noProduction ? [] : env?.apps ?? []} empty={noProduction ? NO_PRODUCTION : undefined} /></div>
         <footer className="text-muted-foreground flex items-center gap-2 px-3 pb-2.5 text-xs">
           <span className={cn("size-2 rounded-full", envDot(env))} />
           <EnvPicker envs={project.environments} env={env} onChange={setEnvId} />
@@ -190,8 +199,8 @@ function ProjectCard({ project, canDelete, onFavorite, onDeleted }: ItemProps) {
 }
 
 function ProjectRow({ project, canDelete, onFavorite, onDeleted }: ItemProps) {
-  const { env, setEnvId, href } = useEnvChoice(project)
-  const apps = env?.apps ?? []
+  const { env, noProduction, setEnvId, href } = useEnvChoice(project)
+  const apps = noProduction ? [] : env?.apps ?? []
   return (
     <div className="group hover:bg-muted/40 relative grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_7rem_4.5rem] items-center gap-4 px-4 py-2.5 text-sm">
       <Link to={href} className="focus-visible:ring-ring/50 absolute inset-0 outline-none focus-visible:ring-3" aria-label={`Open ${project.name}`} />
@@ -202,6 +211,7 @@ function ProjectRow({ project, canDelete, onFavorite, onDeleted }: ItemProps) {
         {env && <span className="truncate">· {onlineText(env)}</span>}
       </span>
       <span className="flex items-center gap-1.5">
+        {noProduction && <span className="text-muted-foreground truncate text-xs">{NO_PRODUCTION}</span>}
         {apps.slice(0, 5).map((a) => <AppTile key={a.id} app={a} small />)}
         {apps.length > 5 && <span className="text-muted-foreground text-xs">+{apps.length - 5}</span>}
       </span>

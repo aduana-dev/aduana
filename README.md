@@ -59,6 +59,23 @@ kubectl --context aduana-dev apply -f aduana-agent.yaml
 
 The cluster shows as Connected within a few seconds. Open a project, create an environment, and add an app from an image. The image must run as a normal user, such as `nginxinc/nginx-unprivileged:alpine` on port 8080.
 
+### Add a production cluster
+
+A second cluster, `aduana-prod`, stands in for production. Creating it leaves kubectl on `aduana-dev`. `make agent-image` loads the agent into both clusters once this one is running.
+
+```bash
+make cluster-prod
+make agent-image
+```
+
+Register it as above, with a different base domain, such as `apps.aduana-prod.test`. Use the same gateway class, proxy namespace and certificate issuer. Then apply its install file:
+
+```bash
+kubectl --context aduana-prod apply -f aduana-agent.yaml
+```
+
+On the Clusters page, open it and turn on Production cluster. It then runs each project's `prod` environment, and only that one. For builds, run `make registry-prod`. For Public URLs, run `make tunnel-prod`. Both tunnels bind `127.0.0.1`, so stop `make tunnel` first.
+
 ### Open a Public URL in a browser
 
 Without a load balancer the Gateway's address stays `<pending>`. `minikube tunnel` gives it one on `127.0.0.1`. It asks for your password to bind port 443, so leave it running:

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -293,6 +294,7 @@ type updateClusterRequest struct {
 	GatewayClass     string     `json:"gatewayClass,omitempty"`   // Omitted keeps it
 	Role             string     `json:"role,omitempty"`           // apps or builds
 	BuildClusterID   *uuid.UUID `json:"buildClusterId,omitempty"` // Omitted keeps it; the zero UUID builds locally
+	Production       *bool      `json:"production,omitempty"`     // Omitted keeps it
 }
 
 // updateCluster changes where traffic from the Gateway is allowed to come from. Every
@@ -364,6 +366,15 @@ func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if req.Production != nil && *req.Production != c.Production {
+			if err := checkProductionChange(ctx, q, c, envs, *req.Production); err != nil {
+				return err
+			}
+			changes["production"] = map[string]bool{"before": c.Production, "after": *req.Production}
+			if err := q.SetClusterProduction(ctx, store.SetClusterProductionParams{ID: id, Production: *req.Production}); err != nil {
+				return err
+			}
+		}
 		for _, env := range envs {
 			project, err := q.GetProject(ctx, env.ProjectID)
 			if err != nil {
@@ -380,6 +391,35 @@ func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// checkProductionChange refuses to mark a cluster as production while it runs anything
+// but prod, or makes PR environments, and to unmark it while it runs prod.
+func checkProductionChange(ctx context.Context, q *store.Queries, c store.Cluster, envs []store.Environment, production bool) error {
+	var others []string
+	for _, e := range envs {
+		if production && e.Name != productionEnvironment {
+			others = append(others, e.Name)
+		}
+		if !production && e.Name == productionEnvironment {
+			return badRequest(c.Name + " runs the " + productionEnvironment + " environment, which needs a production cluster")
+		}
+	}
+	if len(others) > 0 {
+		slices.Sort(others)
+		others = slices.Compact(others)
+		return badRequest("a production cluster only runs the " + productionEnvironment + " environment. " + c.Name + " also runs " + strings.Join(others, ", "))
+	}
+	if production {
+		hasRules, err := q.ClusterHasPRRules(ctx, c.ID)
+		if err != nil {
+			return err
+		}
+		if hasRules {
+			return badRequest("turn off PR environments on " + c.Name + " first. A production cluster can't run them")
+		}
+	}
+	return nil
 }
 
 type domainRequest struct {
