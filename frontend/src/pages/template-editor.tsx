@@ -200,17 +200,19 @@ function AddServiceDialog({ adding, onClose, onAdd }: {
             <DialogTitle>{repo ? "Add a service from a repo" : "Add a service from an image"}</DialogTitle>
             <DialogDescription>{repo ? "It's built in the cluster when the template is deployed." : "Any image that runs as a normal user."}</DialogDescription>
           </DialogHeader>
-          <div className="grid gap-2">
-            <Label htmlFor="svc-source">{repo ? "Clone URL" : "Image"}</Label>
-            <Input id="svc-source" autoFocus value={source} onChange={(e) => setSource(e.target.value)}
-              placeholder={repo ? "https://git.example.com/acme/worker.git" : "rabbitmq:4-management"} />
-          </div>
-          {repo && (
+          <div className={repo ? "grid grid-cols-[1fr_9rem] gap-3" : "grid"}>
             <div className="grid gap-2">
-              <Label htmlFor="svc-branch">Branch</Label>
-              <Input id="svc-branch" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="Empty: asked when deploying" />
+              <Label htmlFor="svc-source">{repo ? "Clone URL" : "Image"}</Label>
+              <Input id="svc-source" autoFocus value={source} onChange={(e) => setSource(e.target.value)}
+                placeholder={repo ? "https://git.example.com/acme/worker.git" : "rabbitmq:4-management"} />
             </div>
-          )}
+            {repo && (
+              <div className="grid gap-2">
+                <Label htmlFor="svc-branch">Branch</Label>
+                <Input id="svc-branch" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="Asked at deploy" />
+              </div>
+            )}
+          </div>
           <div className="grid gap-2">
             <Label htmlFor="svc-name">Service name</Label>
             <Input id="svc-name" value={name} onChange={(e) => setName(e.target.value)} placeholder={source ? nameFromSource(source) : "rabbitmq"} />

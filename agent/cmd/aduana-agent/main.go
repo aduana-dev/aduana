@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	version    = "0.9.0"
+	version    = "0.10.0"
 	maxMessage = 32 << 20
 	maxBackoff = 60 * time.Second
 	// An unreachable registry must not hold up the rest of a bundle for long.

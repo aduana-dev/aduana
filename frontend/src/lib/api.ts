@@ -819,6 +819,9 @@ export interface RepoSource {
   dockerfile: string
   // Each new commit waits for its CI checks to pass before it builds.
   waitForCi: boolean
+  context?: string // The build context, relative to the repo root; "." is the root
+  target?: string // The Dockerfile stage to build; empty builds the last one
+  buildArgs?: Record<string, string> // The app's own build args, besides GIT_* and E_*
 }
 
 export interface LatestBuild {
@@ -1143,7 +1146,8 @@ export interface TemplateService {
   source: "image" | "repo"
   image?: string
   tagInput?: boolean // People choose the image's tag when they deploy
-  repo?: { url: string; branch: string; dockerfile: string } // An empty branch is asked for at deploy
+  // An empty branch is asked for at deploy. The build options are checked then too.
+  repo?: { url: string; branch: string; dockerfile: string; context?: string; target?: string; buildArgs?: Record<string, string> }
   spec: AppSpec // Its image, variables and routes aren't used
   variables: TemplateVariable[]
   position: { x: number; y: number }

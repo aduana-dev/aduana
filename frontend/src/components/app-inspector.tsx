@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
 import { AutoDeploySettings } from "@/components/auto-deploy-settings"
+import { AdvancedBuildSettings, sameBuildOptions, type BuildOptions } from "@/components/build-options"
 import { RegistryMatch } from "@/components/registry-match"
 import { AvailabilitySettings } from "@/components/availability-settings"
 import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
@@ -403,10 +404,10 @@ export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, aut
 
   const sections: SettingsSection[] = [
     {
-      id: "source", title: "Source", icon: Code, keywords: "repository repo branch dockerfile image auto deploy update upgrade version tag semver",
+      id: "source", title: "Source", icon: Code, keywords: "repository repo branch dockerfile context target build args advanced image auto deploy update upgrade version tag semver",
       content: (
         <>
-          {source ? (
+          {source ? (!repoSettings &&
             <SettingItem title="Repository">
               <div className="bg-muted/50 flex items-center gap-3 rounded-md border px-3 py-2.5">
                 <GitBranch className="text-muted-foreground size-4 shrink-0" />
@@ -1586,15 +1587,18 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
   )
 }
 
-// RepoSettings saves when a field loses focus or on Enter, not while typing: saving checks
-// the Dockerfile exists in the repo. Wait for CI saves as soon as it's switched.
+// RepoSettings saves when focus leaves its fields or on Enter, not while typing: saving
+// checks the Dockerfile exists in the repo. Wait for CI saves as soon as it's switched.
 function RepoSettings({ base, repo, canEdit, onSaved }: { base: string; repo: RepoSource; canEdit: boolean; onSaved: () => void }) {
-  const [branch, setBranch] = useState(repo.branch)
-  const [dockerfile, setDockerfile] = useState(repo.dockerfile)
+  const saved = { branch: repo.branch, dockerfile: repo.dockerfile, context: repo.context || ".", target: repo.target ?? "", buildArgs: repo.buildArgs ?? {} }
+  const [branch, setBranch] = useState(saved.branch)
+  const [dockerfile, setDockerfile] = useState(saved.dockerfile)
+  const [build, setBuild] = useState<BuildOptions>({ context: saved.context, target: saved.target, buildArgs: saved.buildArgs })
   const [waitForCi, setWaitForCi] = useState(repo.waitForCi)
-  const dirty = branch !== repo.branch || dockerfile !== repo.dockerfile
+  const fields = useRef<HTMLDivElement>(null)
+  const dirty = branch !== saved.branch || dockerfile !== saved.dockerfile || !sameBuildOptions(build, saved)
   const save = useMutation({
-    mutationFn: (wait: boolean) => api.put(`${base}/repo`, { branch: repo.branch, dockerfile: repo.dockerfile, ...(dirty ? { branch, dockerfile } : {}), waitForCi: wait }),
+    mutationFn: (wait: boolean) => api.put(`${base}/repo`, { ...(dirty ? { branch, dockerfile, ...build } : saved), waitForCi: wait }),
     onSuccess: (_, wait) => {
       if (wait !== repo.waitForCi) toast.success(wait ? "New commits now wait for CI." : "New commits build without waiting for CI.")
       else toast.success("Saved. The next build uses these settings.")
@@ -1604,23 +1608,39 @@ function RepoSettings({ base, repo, canEdit, onSaved }: { base: string; repo: Re
   })
   const toggleWait = (on: boolean) => { setWaitForCi(on); save.mutate(on) }
   const commit = () => { if (canEdit && dirty && !save.isPending) save.mutate(waitForCi) }
-  const onKeyDown = (e: React.KeyboardEvent) => { if (e.key === "Enter") commit() }
+  const onKeyDown = (e: React.KeyboardEvent) => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) { e.preventDefault(); commit() } }
+  // Removing a build arg saves once the row is gone, since its button's focus goes with it.
+  const [removed, setRemoved] = useState(0)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (removed) commit() }, [removed])
+  // Moving between fields doesn't save; leaving them all does.
+  const onBlur = (e: React.FocusEvent) => { if (!fields.current?.contains(e.relatedTarget as Node | null)) commit() }
   return (
     <fieldset disabled={!canEdit} className="grid gap-4 rounded-md border p-4">
-      <div className="grid grid-cols-2 gap-4">
-        <div className="grid gap-2">
-          <Label htmlFor="repo-branch">Branch</Label>
-          <Input id="repo-branch" value={branch} onChange={(e) => setBranch(e.target.value)} onBlur={commit} onKeyDown={onKeyDown} />
+      <div ref={fields} className="grid gap-4" onBlur={onBlur} onKeyDown={onKeyDown}>
+        <div className="grid grid-cols-[1fr_10rem] gap-4">
+          <div className="grid min-w-0 gap-2">
+            <Label>Repository</Label>
+            <div className="bg-muted/50 flex h-8 items-center gap-2 rounded-md border px-2.5">
+              <GitBranch className="text-muted-foreground size-4 shrink-0" />
+              <span className="min-w-0 truncate font-mono text-xs" title={repo.url}>{repo.url}</span>
+            </div>
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="repo-branch">Branch</Label>
+            <Input id="repo-branch" value={branch} onChange={(e) => setBranch(e.target.value)} />
+          </div>
         </div>
         <div className="grid gap-2">
           <Label htmlFor="repo-dockerfile">Dockerfile path</Label>
-          <Input id="repo-dockerfile" placeholder="Dockerfile" value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} onBlur={commit} onKeyDown={onKeyDown} />
+          <Input id="repo-dockerfile" placeholder="Dockerfile" value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />
+          <p className="text-muted-foreground text-xs leading-relaxed">
+            Relative to the repo root, such as docker/api.Dockerfile.
+            {save.isPending && " Saving…"}
+          </p>
         </div>
+        <AdvancedBuildSettings value={build} onChange={setBuild} disabled={!canEdit} onRowRemoved={() => setRemoved((n) => n + 1)} />
       </div>
-      <p className="text-muted-foreground -mt-1 text-xs leading-relaxed">
-        Relative to the repo root, such as docker/api.Dockerfile. The build context stays the repo root.
-        {save.isPending && " Saving…"}
-      </p>
       <div className="flex items-start gap-3 border-t pt-4">
         <Switch id="repo-wait-for-ci" checked={waitForCi} disabled={save.isPending} onCheckedChange={toggleWait} className="mt-0.5" />
         <Label htmlFor="repo-wait-for-ci" className="grid gap-1 font-normal">
@@ -2053,7 +2073,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
                 internal={<InternalEndpoint app={app} />}
                 availability={<AvailabilitySettings spec={spec} setSpec={setSpec} canWrite={canWrite} status={app.status} deployed={app.deployedRevision !== null} />}
                 deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite={canWrite} base={base} savedWorkload={app.spec.deploy?.workload} savedStartOrder={app.spec.deploy?.startOrder} />}
-                repoSettings={app.source && <RepoSettings key={`${app.source.branch}|${app.source.dockerfile}|${app.source.waitForCi}`} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
+                repoSettings={app.source && <RepoSettings key={JSON.stringify(app.source)} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
                 autoDeploy={!app.fromRepo && <AutoDeploySettings key={app.id} base={base} status={app.autoDeploy} canWrite={canWrite} canDeploy={can(me, "app:deploy", projectId, env?.name)} onSaved={onChanged} />}
                 danger={can(me, "app:delete", projectId, env?.name) && (
                   <div className="border-destructive/30 flex items-center justify-between gap-4 rounded-lg border p-4">

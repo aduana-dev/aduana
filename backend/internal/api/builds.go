@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"path"
 	"regexp"
@@ -484,12 +485,80 @@ type repoRequest struct {
 	Branch       string    `json:"branch"`
 	Dockerfile   string    `json:"dockerfile"`
 	WaitForCI    bool      `json:"waitForCi"` // Build each commit only once its CI checks pass
+	buildOptions
+}
+
+// buildOptions are a repo app's docker build settings besides its Dockerfile.
+type buildOptions struct {
+	Context   string            `json:"context"`   // A folder relative to the repo root; "." is the root
+	Target    string            `json:"target"`    // The Dockerfile stage to build; empty builds the last one
+	BuildArgs map[string]string `json:"buildArgs"` // On top of the GIT_* and E_* ones the platform adds
+}
+
+const maxBuildArgs = 50
+
+var (
+	buildArgName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	stageName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+)
+
+// clean checks the options and fills their defaults.
+func (o *buildOptions) clean() error {
+	c := strings.TrimPrefix(strings.TrimSpace(o.Context), "./")
+	if c == "" || c == "." {
+		o.Context = "."
+	} else {
+		clean := path.Clean(c)
+		if strings.HasPrefix(c, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
+			return badRequest("enter the build context as a folder relative to the repo root, such as services/api")
+		}
+		o.Context = clean
+	}
+	if o.Target = strings.TrimSpace(o.Target); o.Target != "" && !stageName.MatchString(o.Target) {
+		return badRequest("enter the target as the name of a stage in the Dockerfile, such as runtime")
+	}
+	if len(o.BuildArgs) > maxBuildArgs {
+		return badRequest(fmt.Sprintf("a build takes at most %d build args", maxBuildArgs))
+	}
+	args := make(map[string]string, len(o.BuildArgs))
+	for name, value := range o.BuildArgs {
+		name = strings.TrimSpace(name)
+		switch {
+		case !buildArgName.MatchString(name):
+			return badRequest(fmt.Sprintf("%q isn't a valid build arg name. Use letters, digits and _, not starting with a digit", name))
+		case strings.HasPrefix(name, "GIT_"):
+			return badRequest(fmt.Sprintf("%s is set by each build. Build args can't start with GIT_", name))
+		case len(value) > 4096:
+			return badRequest(fmt.Sprintf("the value of %s is too long", name))
+		}
+		args[name] = value
+	}
+	o.BuildArgs = args
+	return nil
+}
+
+func (o buildOptions) argsJSON() []byte {
+	raw, _ := json.Marshal(o.BuildArgs)
+	return raw
+}
+
+// linkOptions reads the build options stored on a repo link.
+func linkOptions(dir, target string, args []byte) buildOptions {
+	o := buildOptions{Context: dir, Target: target, BuildArgs: map[string]string{}}
+	_ = json.Unmarshal(args, &o.BuildArgs)
+	if o.Context == "" {
+		o.Context = "."
+	}
+	return o
 }
 
 // linkRepo connects a new app to its repo. Its first Deploy queues the first build.
 func (s *Server) linkRepo(ctx context.Context, q *store.Queries, env store.Environment, app store.App, req *repoRequest) error {
 	var err error
 	if req.Dockerfile, err = cleanDockerfile(req.Dockerfile); err != nil {
+		return err
+	}
+	if err := req.buildOptions.clean(); err != nil {
 		return err
 	}
 	c, provider, info, err := s.resolveRepo(ctx, q, req)
@@ -511,6 +580,7 @@ func (s *Server) linkRepo(ctx context.Context, q *store.Queries, env store.Envir
 	}
 	return q.CreateRepoLink(ctx, store.CreateRepoLinkParams{
 		AppID: app.ID, GitConnectionID: c.ID, Repo: req.Repo, Branch: req.Branch, DockerfilePath: req.Dockerfile, WaitForCi: req.WaitForCI,
+		BuildContext: req.Context, BuildTarget: req.Target, BuildArgs: req.argsJSON(),
 	})
 }
 
@@ -788,13 +858,26 @@ func (s *Server) dispatchBuilds(ctx context.Context) {
 			}
 			if err := s.sendBuild(ctx, id, b); err != nil {
 				slog.Error("builds: sending", "build", b.ID, "error", err)
-				if err := s.q.FinishBuild(ctx, store.FinishBuildParams{ID: b.ID, Status: "failed", Message: "The build couldn't be started."}); err != nil {
+				message := "The build couldn't be started."
+				var refused buildRefused
+				if errors.As(err, &refused) {
+					message = string(refused)
+				}
+				if err := s.q.FinishBuild(ctx, store.FinishBuildParams{ID: b.ID, Status: "failed", Message: message}); err != nil {
 					slog.Error("builds: failing", "error", err)
 				}
 			}
 		}
 	}
 }
+
+// minBuildOptionsAgent is the first agent that builds from a context folder or a target stage.
+const minBuildOptionsAgent = "0.10.0"
+
+// buildRefused is why a build can't start, said to the people who own the app.
+type buildRefused string
+
+func (e buildRefused) Error() string { return string(e) }
 
 func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Build) error {
 	link, err := s.q.GetRepoLink(ctx, b.AppID)
@@ -846,6 +929,15 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 	payload.RepoOwner, payload.RepoName, _ = strings.Cut(link.Repo, "/")
 	if payload.BuildArgs, err = s.systemBuildArgs(ctx, env, b.AppID); err != nil {
 		return err
+	}
+	// The app's own build args win over the E_* ones; the agent keeps GIT_* to itself.
+	opts := linkOptions(link.BuildContext, link.BuildTarget, link.BuildArgs)
+	for k, v := range opts.BuildArgs {
+		payload.BuildArgs[k] = v
+	}
+	payload.BuildContext, payload.Target = opts.Context, opts.Target
+	if (opts.Context != "." || opts.Target != "") && !agentAtLeast(cluster.AgentVersion, minBuildOptionsAgent) {
+		return buildRefused(fmt.Sprintf("a build context or target needs the build cluster's agent at version %s or later. Ask an admin to upgrade %s", minBuildOptionsAgent, cluster.Name))
 	}
 	if sc := s.cfg.Scan; sc.Enabled {
 		payload.TrivyImage, payload.ScanStorageRequest, payload.ScanStorageLimit = sc.TrivyImage, sc.StorageRequest, sc.StorageLimit
@@ -1026,7 +1118,9 @@ func (s *Server) listBuilds(w http.ResponseWriter, r *http.Request) {
 	link, err := s.q.GetRepoLink(r.Context(), app.ID)
 	var repo any
 	if err == nil {
-		repo = map[string]any{"repo": link.Repo, "branch": link.Branch, "dockerfile": link.DockerfilePath, "lastSeenCommit": link.LastSeenCommit, "waitForCi": link.WaitForCi}
+		opts := linkOptions(link.BuildContext, link.BuildTarget, link.BuildArgs)
+		repo = map[string]any{"repo": link.Repo, "branch": link.Branch, "dockerfile": link.DockerfilePath, "lastSeenCommit": link.LastSeenCommit, "waitForCi": link.WaitForCi,
+			"context": opts.Context, "target": opts.Target, "buildArgs": opts.BuildArgs}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"builds": builds, "repo": repo})
 }
@@ -1166,8 +1260,8 @@ func gitAuth(provider string) string {
 	return "basic"
 }
 
-// cleanDockerfile accepts a path relative to the repo root, such as docker/api.Dockerfile.
-// The build context stays the repo root.
+// cleanDockerfile accepts a path relative to the repo root, such as docker/api.Dockerfile,
+// wherever the build context is.
 func cleanDockerfile(p string) (string, error) {
 	p = strings.TrimPrefix(strings.TrimSpace(p), "./")
 	if p == "" {
@@ -1184,6 +1278,10 @@ type repoUpdate struct {
 	Branch     string `json:"branch"`
 	Dockerfile string `json:"dockerfile"`
 	WaitForCI  *bool  `json:"waitForCi,omitempty"` // Unset keeps it as it is
+	// Unset keeps them as they are.
+	Context   *string            `json:"context,omitempty"`
+	Target    *string            `json:"target,omitempty"`
+	BuildArgs *map[string]string `json:"buildArgs,omitempty"`
 }
 
 // updateRepo changes the branch or Dockerfile a repo app builds from, and whether it waits
@@ -1223,6 +1321,21 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 	if req.WaitForCI != nil {
 		waitForCI = *req.WaitForCI
 	}
+	before := linkOptions(link.BuildContext, link.BuildTarget, link.BuildArgs)
+	opts := before
+	if req.Context != nil {
+		opts.Context = *req.Context
+	}
+	if req.Target != nil {
+		opts.Target = *req.Target
+	}
+	if req.BuildArgs != nil {
+		opts.BuildArgs = *req.BuildArgs
+	}
+	if err := opts.clean(); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	// Only a new branch or Dockerfile needs the repo checked, so the switch works even
 	// while the Git server is slow.
 	if req.Branch != link.Branch || req.Dockerfile != link.DockerfilePath {
@@ -1245,10 +1358,15 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 		"branch":     map[string]string{"from": link.Branch, "to": req.Branch},
 		"dockerfile": map[string]string{"from": link.DockerfilePath, "to": req.Dockerfile},
 		"waitForCi":  map[string]bool{"from": link.WaitForCi, "to": waitForCI},
+		"context":    map[string]string{"from": before.Context, "to": opts.Context},
+		"target":     map[string]string{"from": before.Target, "to": opts.Target},
+		// Names only: a build arg's value can be anything, so it stays out of the audit log.
+		"buildArgs": map[string][]string{"from": slices.Sorted(maps.Keys(before.BuildArgs)), "to": slices.Sorted(maps.Keys(opts.BuildArgs))},
 	}
 	ev := audit.Event{Action: "app.repo.update", TargetType: "app", TargetID: app.ID.String(), Changes: changes}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
-		if err := q.UpdateRepoLink(ctx, store.UpdateRepoLinkParams{AppID: app.ID, Branch: req.Branch, DockerfilePath: req.Dockerfile}); err != nil {
+		if err := q.UpdateRepoLink(ctx, store.UpdateRepoLinkParams{AppID: app.ID, Branch: req.Branch, DockerfilePath: req.Dockerfile,
+			BuildContext: opts.Context, BuildTarget: opts.Target, BuildArgs: opts.argsJSON()}); err != nil {
 			return err
 		}
 		if err := q.SetWaitForCI(ctx, store.SetWaitForCIParams{AppID: app.ID, WaitForCi: waitForCI}); err != nil {

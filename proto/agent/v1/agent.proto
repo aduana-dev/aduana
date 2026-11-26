@@ -269,6 +269,11 @@ message BuildPayload {
   string repo_name = 17;
   // More build args, such as the app's E_* system variables. Agents before 0.8.0 ignore them.
   map<string, string> build_args = 18;
+  // The build context, a folder relative to the repo root; empty or "." is the root. The
+  // Dockerfile path stays relative to the repo root. Agents before 0.10.0 ignore it.
+  string build_context = 19;
+  // The Dockerfile stage to build; empty builds the last one. Agents before 0.10.0 ignore it.
+  string target = 20;
 }
 
 message BuildUpdate {

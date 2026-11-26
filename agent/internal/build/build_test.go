@@ -156,3 +156,48 @@ func TestCloneRecordsTheCommitForTheBuild(t *testing.T) {
 		t.Fatal("the clone doesn't record the author")
 	}
 }
+
+// The build context and target reach buildctl; the Dockerfile stays relative to the repo root.
+func TestBuildUsesContextAndTarget(t *testing.T) {
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "buildctl-daemonless.sh")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(env ...string) map[string]bool {
+		cmd := exec.Command("sh", "-c", buildScript, "build")
+		cmd.Env = append([]string{"PATH=" + dir + ":/usr/bin:/bin", "DOCKERFILE=docker/api.Dockerfile", "IMAGE=r/x:1", "INSECURE=false"}, env...)
+		out, _ := cmd.Output()
+		args := map[string]bool{}
+		for _, a := range strings.Split(string(out), "\x00") {
+			args[a] = true
+		}
+		return args
+	}
+	args := run("CONTEXT=services/api", "TARGET=runtime")
+	for _, want := range []string{"context=/workspace/services/api", "dockerfile=/workspace/docker", "filename=api.Dockerfile", "target=runtime"} {
+		if !args[want] {
+			t.Errorf("missing %q in %v", want, args)
+		}
+	}
+	args = run("CONTEXT=.", "TARGET=")
+	if !args["context=/workspace/."] {
+		t.Errorf("the default context isn't the repo root: %v", args)
+	}
+	for a := range args {
+		if strings.HasPrefix(a, "target=") {
+			t.Errorf("an empty target is passed: %v", args)
+		}
+	}
+}
+
+func TestBuildContextStaysInTheClone(t *testing.T) {
+	for in, want := range map[string]string{"": ".", ".": ".", "services/api": "services/api", "./a/": "a", "../../etc": "etc", "/abs": "abs"} {
+		if got := buildContext(in); got != want {
+			t.Errorf("buildContext(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if target("bad stage; rm") != "" || target("runtime") != "runtime" {
+		t.Error("target doesn't keep only stage names")
+	}
+}

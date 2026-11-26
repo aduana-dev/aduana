@@ -117,6 +117,7 @@ func (s *Server) copyApp(ctx context.Context, q *store.Queries, eff *authz.Effec
 	if fromRepo {
 		err = q.CreateRepoLink(ctx, store.CreateRepoLinkParams{
 			AppID: created.ID, GitConnectionID: link.GitConnectionID, Repo: link.Repo, Branch: link.Branch, DockerfilePath: link.DockerfilePath, WaitForCi: link.WaitForCi,
+			BuildContext: link.BuildContext, BuildTarget: link.BuildTarget, BuildArgs: link.BuildArgs,
 		})
 		return created, err
 	}

@@ -605,10 +605,12 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		Branch     string `json:"branch"`
 		Dockerfile string `json:"dockerfile"`
 		WaitForCI  bool   `json:"waitForCi"`
+		buildOptions
 	}
 	sources := map[string]repoSource{}
 	for _, row := range srcRows {
-		sources[row.AppID.String()] = repoSource{URL: gitprovider.WebURL(row.Provider, row.BaseUrl, row.Repo), Branch: row.Branch, Dockerfile: row.DockerfilePath, WaitForCI: row.WaitForCi}
+		sources[row.AppID.String()] = repoSource{URL: gitprovider.WebURL(row.Provider, row.BaseUrl, row.Repo), Branch: row.Branch, Dockerfile: row.DockerfilePath, WaitForCI: row.WaitForCi,
+			buildOptions: linkOptions(row.BuildContext, row.BuildTarget, row.BuildArgs)}
 	}
 	names, err := s.q.EnvironmentSecretNames(ctx, env.ID)
 	if err != nil {

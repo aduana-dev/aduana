@@ -183,7 +183,8 @@ func (q *Queries) CreateGitConnection(ctx context.Context, arg CreateGitConnecti
 }
 
 const createRepoLink = `-- name: CreateRepoLink :exec
-INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path, wait_for_ci) VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path, wait_for_ci, build_context, build_target, build_args)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 `
 
 type CreateRepoLinkParams struct {
@@ -193,6 +194,9 @@ type CreateRepoLinkParams struct {
 	Branch          string    `json:"branch"`
 	DockerfilePath  string    `json:"dockerfilePath"`
 	WaitForCi       bool      `json:"waitForCi"`
+	BuildContext    string    `json:"buildContext"`
+	BuildTarget     string    `json:"buildTarget"`
+	BuildArgs       []byte    `json:"buildArgs"`
 }
 
 func (q *Queries) CreateRepoLink(ctx context.Context, arg CreateRepoLinkParams) error {
@@ -203,6 +207,9 @@ func (q *Queries) CreateRepoLink(ctx context.Context, arg CreateRepoLinkParams) 
 		arg.Branch,
 		arg.DockerfilePath,
 		arg.WaitForCi,
+		arg.BuildContext,
+		arg.BuildTarget,
+		arg.BuildArgs,
 	)
 	return err
 }
@@ -217,7 +224,7 @@ func (q *Queries) DeleteGitConnection(ctx context.Context, id uuid.UUID) error {
 }
 
 const dueRepoLinks = `-- name: DueRepoLinks :many
-SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, l.wait_for_ci, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
+SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, l.wait_for_ci, l.build_context, l.build_target, l.build_args, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
 FROM repo_links l JOIN git_connections c ON c.id = l.git_connection_id
 WHERE l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds)
 `
@@ -231,6 +238,9 @@ type DueRepoLinksRow struct {
 	LastSeenCommit  *string    `json:"lastSeenCommit"`
 	LastPolledAt    *time.Time `json:"lastPolledAt"`
 	WaitForCi       bool       `json:"waitForCi"`
+	BuildContext    string     `json:"buildContext"`
+	BuildTarget     string     `json:"buildTarget"`
+	BuildArgs       []byte     `json:"buildArgs"`
 	Provider        string     `json:"provider"`
 	BaseUrl         string     `json:"baseUrl"`
 	TokenCipher     []byte     `json:"tokenCipher"`
@@ -256,6 +266,9 @@ func (q *Queries) DueRepoLinks(ctx context.Context) ([]DueRepoLinksRow, error) {
 			&i.LastSeenCommit,
 			&i.LastPolledAt,
 			&i.WaitForCi,
+			&i.BuildContext,
+			&i.BuildTarget,
+			&i.BuildArgs,
 			&i.Provider,
 			&i.BaseUrl,
 			&i.TokenCipher,
@@ -338,7 +351,7 @@ func (q *Queries) EnvironmentRepoApps(ctx context.Context, environmentID uuid.UU
 }
 
 const environmentRepoSources = `-- name: EnvironmentRepoSources :many
-SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, l.wait_for_ci, c.provider, c.base_url
+SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, l.wait_for_ci, l.build_context, l.build_target, l.build_args, c.provider, c.base_url
 FROM repo_links l JOIN apps a ON a.id = l.app_id JOIN git_connections c ON c.id = l.git_connection_id
 WHERE a.environment_id = $1
 `
@@ -349,6 +362,9 @@ type EnvironmentRepoSourcesRow struct {
 	Branch         string    `json:"branch"`
 	DockerfilePath string    `json:"dockerfilePath"`
 	WaitForCi      bool      `json:"waitForCi"`
+	BuildContext   string    `json:"buildContext"`
+	BuildTarget    string    `json:"buildTarget"`
+	BuildArgs      []byte    `json:"buildArgs"`
 	Provider       string    `json:"provider"`
 	BaseUrl        string    `json:"baseUrl"`
 }
@@ -368,6 +384,9 @@ func (q *Queries) EnvironmentRepoSources(ctx context.Context, environmentID uuid
 			&i.Branch,
 			&i.DockerfilePath,
 			&i.WaitForCi,
+			&i.BuildContext,
+			&i.BuildTarget,
+			&i.BuildArgs,
 			&i.Provider,
 			&i.BaseUrl,
 		); err != nil {
@@ -569,7 +588,7 @@ func (q *Queries) GetRegistry(ctx context.Context, clusterID uuid.UUID) (Registr
 }
 
 const getRepoLink = `-- name: GetRepoLink :one
-SELECT app_id, git_connection_id, repo, branch, dockerfile_path, last_seen_commit, last_polled_at, wait_for_ci FROM repo_links WHERE app_id = $1
+SELECT app_id, git_connection_id, repo, branch, dockerfile_path, last_seen_commit, last_polled_at, wait_for_ci, build_context, build_target, build_args FROM repo_links WHERE app_id = $1
 `
 
 func (q *Queries) GetRepoLink(ctx context.Context, appID uuid.UUID) (RepoLink, error) {
@@ -584,6 +603,9 @@ func (q *Queries) GetRepoLink(ctx context.Context, appID uuid.UUID) (RepoLink, e
 		&i.LastSeenCommit,
 		&i.LastPolledAt,
 		&i.WaitForCi,
+		&i.BuildContext,
+		&i.BuildTarget,
+		&i.BuildArgs,
 	)
 	return i, err
 }
@@ -1004,7 +1026,7 @@ func (q *Queries) UpdateGitConnection(ctx context.Context, arg UpdateGitConnecti
 }
 
 const updateRepoLink = `-- name: UpdateRepoLink :exec
-UPDATE repo_links SET dockerfile_path = $3,
+UPDATE repo_links SET dockerfile_path = $3, build_context = $4, build_target = $5, build_args = $6,
   last_seen_commit = CASE WHEN branch = $2 THEN last_seen_commit ELSE NULL END,
   branch = $2
 WHERE app_id = $1
@@ -1014,11 +1036,21 @@ type UpdateRepoLinkParams struct {
 	AppID          uuid.UUID `json:"appId"`
 	Branch         string    `json:"branch"`
 	DockerfilePath string    `json:"dockerfilePath"`
+	BuildContext   string    `json:"buildContext"`
+	BuildTarget    string    `json:"buildTarget"`
+	BuildArgs      []byte    `json:"buildArgs"`
 }
 
 // A new branch starts fresh, so the poller builds its latest commit.
 func (q *Queries) UpdateRepoLink(ctx context.Context, arg UpdateRepoLinkParams) error {
-	_, err := q.db.Exec(ctx, updateRepoLink, arg.AppID, arg.Branch, arg.DockerfilePath)
+	_, err := q.db.Exec(ctx, updateRepoLink,
+		arg.AppID,
+		arg.Branch,
+		arg.DockerfilePath,
+		arg.BuildContext,
+		arg.BuildTarget,
+		arg.BuildArgs,
+	)
 	return err
 }
 

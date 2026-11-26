@@ -459,6 +459,9 @@ type RepoLink struct {
 	LastSeenCommit  *string    `json:"lastSeenCommit"`
 	LastPolledAt    *time.Time `json:"lastPolledAt"`
 	WaitForCi       bool       `json:"waitForCi"`
+	BuildContext    string     `json:"buildContext"`
+	BuildTarget     string     `json:"buildTarget"`
+	BuildArgs       []byte     `json:"buildArgs"`
 }
 
 type Role struct {

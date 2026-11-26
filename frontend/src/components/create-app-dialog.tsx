@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { AutoDeployFields } from "@/components/auto-deploy-settings"
+import { AdvancedBuildSettings, defaultBuildOptions, type BuildOptions } from "@/components/build-options"
 import { RegistryMatch } from "@/components/registry-match"
 import { api, defaultAutoDeploy, type AutoDeployPolicy, type Environment } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -50,13 +51,14 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
   const [repo, setRepo] = useState("")
   const [branch, setBranch] = useState("")
   const [dockerfile, setDockerfile] = useState("Dockerfile")
+  const [build, setBuild] = useState<BuildOptions>(defaultBuildOptions)
   const [name, setName] = useState("")
   const [image, setImage] = useState("")
   // Image apps only: repo apps deploy on every push already.
   const [autoDeploy, setAutoDeploy] = useState(false)
   const [policy, setPolicy] = useState<AutoDeployPolicy>(defaultAutoDeploy)
   // Repo apps only: build each commit once its CI checks pass.
-  const [waitForCi, setWaitForCi] = useState(false)
+  const [waitForCi, setWaitForCi] = useState(true)
 
   function reset() {
     setStep("source")
@@ -64,7 +66,8 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
     setImage("")
     setAutoDeploy(false)
     setPolicy(defaultAutoDeploy)
-    setWaitForCi(false)
+    setWaitForCi(true)
+    setBuild(defaultBuildOptions)
     create.reset()
   }
   // Networking starts off. Ports and routes are set up later in the app's settings.
@@ -72,7 +75,7 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
     mutationFn: () => api.post<{ id: string }>(`/projects/${projectId}/environments/${env.id}/apps`, {
       name,
       spec: { image, port: 0, routes: [] },
-      ...(step === "repo" ? { repo: { repo, branch, dockerfile, waitForCi } } : {}),
+      ...(step === "repo" ? { repo: { repo, branch, dockerfile, waitForCi, ...build } } : {}),
       ...(step === "image" && autoDeploy ? { autoDeploy: { enabled: true, ...policy } } : {}),
     }),
     onSuccess: (app) => {
@@ -123,21 +126,24 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
             ) : (
               <>
                 <div className="grid gap-2">
-                  <Label htmlFor="app-repo">Clone URL</Label>
-                  <Input id="app-repo" required placeholder="https://bitbucket.example.com/scm/PROJECT/checkout.git" value={repo} onChange={(e) => setRepo(e.target.value)} />
+                  <div className="grid grid-cols-[1fr_9rem] gap-3">
+                    <div className="grid gap-2">
+                      <Label htmlFor="app-repo">Clone URL</Label>
+                      <Input id="app-repo" required placeholder="https://bitbucket.example.com/scm/PROJECT/checkout.git" value={repo} onChange={(e) => setRepo(e.target.value)} />
+                    </div>
+                    <div className="grid gap-2">
+                      <Label htmlFor="app-branch">Branch</Label>
+                      <Input id="app-branch" placeholder="Default branch" value={branch} onChange={(e) => setBranch(e.target.value)} />
+                    </div>
+                  </div>
                   <p className="text-muted-foreground text-xs">Copy it from the repo's Clone button. HTTP and SSH both work. We find the matching Git server for you.</p>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="grid gap-2">
-                    <Label htmlFor="app-branch">Branch</Label>
-                    <Input id="app-branch" placeholder="Default branch" value={branch} onChange={(e) => setBranch(e.target.value)} />
-                  </div>
-                  <div className="grid gap-2">
-                    <Label htmlFor="app-dockerfile">Dockerfile path</Label>
-                    <Input id="app-dockerfile" required value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />
-                  </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="app-dockerfile">Dockerfile path</Label>
+                  <Input id="app-dockerfile" required value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />
+                  <p className="text-muted-foreground text-xs">Relative to the repo root. The built image must run as a normal user, not as root.</p>
                 </div>
-                <p className="text-muted-foreground text-xs">The built image must run as a normal user, not as root.</p>
+                <AdvancedBuildSettings value={build} onChange={setBuild} />
                 <div className="flex items-start gap-3 rounded-lg border p-3">
                   <Switch id="app-wait-for-ci" checked={waitForCi} onCheckedChange={setWaitForCi} className="mt-0.5" />
                   <Label htmlFor="app-wait-for-ci" className="grid gap-1 font-normal">

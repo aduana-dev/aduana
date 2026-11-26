@@ -23,7 +23,8 @@ SELECT * FROM registries WHERE cluster_id = $1;
 SELECT cluster_id, host, username, insecure FROM registries;
 
 -- name: CreateRepoLink :exec
-INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path, wait_for_ci) VALUES ($1, $2, $3, $4, $5, $6);
+INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path, wait_for_ci, build_context, build_target, build_args)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
 
 -- name: GetRepoLink :one
 SELECT * FROM repo_links WHERE app_id = $1;
@@ -93,13 +94,13 @@ UPDATE git_connections SET name = $2, provider = $3, base_url = $4, token_cipher
 WHERE id = $1;
 
 -- name: EnvironmentRepoSources :many
-SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, l.wait_for_ci, c.provider, c.base_url
+SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, l.wait_for_ci, l.build_context, l.build_target, l.build_args, c.provider, c.base_url
 FROM repo_links l JOIN apps a ON a.id = l.app_id JOIN git_connections c ON c.id = l.git_connection_id
 WHERE a.environment_id = $1;
 
 -- name: UpdateRepoLink :exec
 -- A new branch starts fresh, so the poller builds its latest commit.
-UPDATE repo_links SET dockerfile_path = $3,
+UPDATE repo_links SET dockerfile_path = $3, build_context = $4, build_target = $5, build_args = $6,
   last_seen_commit = CASE WHEN branch = $2 THEN last_seen_commit ELSE NULL END,
   branch = $2
 WHERE app_id = $1;

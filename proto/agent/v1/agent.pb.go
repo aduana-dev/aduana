@@ -2151,7 +2151,12 @@ type BuildPayload struct {
 	RepoOwner string `protobuf:"bytes,16,opt,name=repo_owner,json=repoOwner,proto3" json:"repo_owner,omitempty"`
 	RepoName  string `protobuf:"bytes,17,opt,name=repo_name,json=repoName,proto3" json:"repo_name,omitempty"`
 	// More build args, such as the app's E_* system variables. Agents before 0.8.0 ignore them.
-	BuildArgs     map[string]string `protobuf:"bytes,18,rep,name=build_args,json=buildArgs,proto3" json:"build_args,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	BuildArgs map[string]string `protobuf:"bytes,18,rep,name=build_args,json=buildArgs,proto3" json:"build_args,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// The build context, a folder relative to the repo root; empty or "." is the root. The
+	// Dockerfile path stays relative to the repo root. Agents before 0.10.0 ignore it.
+	BuildContext string `protobuf:"bytes,19,opt,name=build_context,json=buildContext,proto3" json:"build_context,omitempty"`
+	// The Dockerfile stage to build; empty builds the last one. Agents before 0.10.0 ignore it.
+	Target        string `protobuf:"bytes,20,opt,name=target,proto3" json:"target,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2310,6 +2315,20 @@ func (x *BuildPayload) GetBuildArgs() map[string]string {
 		return x.BuildArgs
 	}
 	return nil
+}
+
+func (x *BuildPayload) GetBuildContext() string {
+	if x != nil {
+		return x.BuildContext
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetTarget() string {
+	if x != nil {
+		return x.Target
+	}
+	return ""
 }
 
 type BuildUpdate struct {
@@ -3099,7 +3118,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"StartBuild\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x128\n" +
-	"\asecrets\x18\x03 \x01(\v2\x1e.aduana.agent.v1.SealedSecretsR\asecrets\"\xc9\x05\n" +
+	"\asecrets\x18\x03 \x01(\v2\x1e.aduana.agent.v1.SealedSecretsR\asecrets\"\x86\x06\n" +
 	"\fBuildPayload\x12\x19\n" +
 	"\bbuild_id\x18\x01 \x01(\tR\abuildId\x12\x1d\n" +
 	"\n" +
@@ -3125,7 +3144,9 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"repo_owner\x18\x10 \x01(\tR\trepoOwner\x12\x1b\n" +
 	"\trepo_name\x18\x11 \x01(\tR\brepoName\x12K\n" +
 	"\n" +
-	"build_args\x18\x12 \x03(\v2,.aduana.agent.v1.BuildPayload.BuildArgsEntryR\tbuildArgs\x1a<\n" +
+	"build_args\x18\x12 \x03(\v2,.aduana.agent.v1.BuildPayload.BuildArgsEntryR\tbuildArgs\x12#\n" +
+	"\rbuild_context\x18\x13 \x01(\tR\fbuildContext\x12\x16\n" +
+	"\x06target\x18\x14 \x01(\tR\x06target\x1a<\n" +
 	"\x0eBuildArgsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x82\x01\n" +

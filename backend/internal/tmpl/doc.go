@@ -52,6 +52,11 @@ type Repo struct {
 	URL        string `json:"url"`
 	Branch     string `json:"branch"`
 	Dockerfile string `json:"dockerfile"`
+	// Build options, checked when the template is deployed. Context "." is the repo root,
+	// an empty target builds the last stage, and the GIT_* and E_* build args are added.
+	Context   string            `json:"context,omitempty"`
+	Target    string            `json:"target,omitempty"`
+	BuildArgs map[string]string `json:"buildArgs,omitempty"`
 }
 
 // Variable is one variable of a service. A value can be text, references to other
@@ -132,6 +137,8 @@ func (d *Doc) Normalize() {
 			if s.Repo.Dockerfile = strings.TrimSpace(s.Repo.Dockerfile); s.Repo.Dockerfile == "" {
 				s.Repo.Dockerfile = "Dockerfile"
 			}
+			s.Repo.Context = strings.TrimSpace(s.Repo.Context)
+			s.Repo.Target = strings.TrimSpace(s.Repo.Target)
 		} else {
 			s.Repo = nil
 		}

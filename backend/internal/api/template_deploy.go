@@ -227,7 +227,8 @@ func (s *Server) createTemplateApp(ctx context.Context, q *store.Queries, env st
 			return store.App{}, badRequest("this cluster needs a registry before it can build apps. Ask your Platform team")
 		}
 		spec.Image = reg.Host + "/building/" + svc.Name + ":first-build"
-		repo = &repoRequest{Repo: svc.Repo.URL, Branch: res.Branch, Dockerfile: svc.Repo.Dockerfile}
+		repo = &repoRequest{Repo: svc.Repo.URL, Branch: res.Branch, Dockerfile: svc.Repo.Dockerfile,
+			buildOptions: buildOptions{Context: svc.Repo.Context, Target: svc.Repo.Target, BuildArgs: svc.Repo.BuildArgs}}
 	}
 	spec.Network.EgressRestricted = true
 	if err := s.checkSpec(ctx, q, env, uuid.Nil, &spec); err != nil {

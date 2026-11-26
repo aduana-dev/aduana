@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -55,8 +56,10 @@ fi
 
 // buildScript passes the payload's build args, given as its arguments, and the GIT_*
 // variables as build args, so a Dockerfile reads them with ARG. The clone step's files win
-// over the variables, which only know the payload.
+// over the variables, which only know the payload. CONTEXT is a folder of the repo, and the
+// Dockerfile path stays relative to the repo root. TARGET, when set, picks the stage.
 const buildScript = `set -e
+if [ -n "${TARGET:-}" ]; then set -- "$@" --opt "target=$TARGET"; fi
 # The arguments are the --opt build-arg pairs the payload names; the GIT_* ones follow.
 for name in ` + gitArgs + `; do
   value=$(printenv "$name" || true)
@@ -64,7 +67,7 @@ for name in ` + gitArgs + `; do
   set -- "$@" --opt "build-arg:$name=$value"
 done
 buildctl-daemonless.sh build --frontend dockerfile.v0 \
-  --local context=/workspace --local dockerfile="/workspace/$(dirname "$DOCKERFILE")" --opt filename="$(basename "$DOCKERFILE")" \
+  --local context="/workspace/${CONTEXT:-.}" --local dockerfile="/workspace/$(dirname "$DOCKERFILE")" --opt filename="$(basename "$DOCKERFILE")" \
   --output "type=image,name=$IMAGE,push=true,registry.insecure=$INSECURE" --metadata-file /tmp/meta.json "$@"
 grep -o '"containerimage.digest": *"sha256:[0-9a-f]\{64\}"' /tmp/meta.json | grep -o 'sha256:[0-9a-f]\{64\}' > /tmp/digest
 cat /tmp/digest > /dev/termination-log
@@ -223,6 +226,7 @@ func job(name string, p *agentv1.BuildPayload, cached bool) *batchv1.Job {
 					Containers: []corev1.Container{{
 						Name: "build", Image: buildImage, Command: append([]string{"sh", "-c", buildScript, "build"}, buildArgs(p)...),
 						Env: []corev1.EnvVar{{Name: "IMAGE", Value: p.Image}, {Name: "DOCKERFILE", Value: p.Dockerfile}, {Name: "INSECURE", Value: insecure},
+							{Name: "CONTEXT", Value: buildContext(p.BuildContext)}, {Name: "TARGET", Value: target(p.Target)},
 							{Name: "DOCKER_CONFIG", Value: "/docker"}, {Name: "BUILDKITD_FLAGS", Value: "--oci-worker-no-process-sandbox"},
 							{Name: "GIT_COMMIT_SHA", Value: p.Commit}, {Name: "GIT_BRANCH", Value: p.Branch},
 							{Name: "GIT_REPO_OWNER", Value: p.RepoOwner}, {Name: "GIT_REPO_NAME", Value: p.RepoName}},
@@ -280,6 +284,25 @@ func buildArgs(p *agentv1.BuildPayload) []string {
 		out = append(out, "--opt", "build-arg:"+k+"="+p.BuildArgs[k])
 	}
 	return out
+}
+
+// buildContext keeps the context inside the clone; anything else builds from its root.
+func buildContext(dir string) string {
+	clean := path.Clean("/" + strings.TrimSpace(dir))
+	if clean == "/" {
+		return "."
+	}
+	return strings.TrimPrefix(clean, "/")
+}
+
+var stageName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+
+// target passes a valid stage name and drops anything else.
+func target(name string) string {
+	if stageName.MatchString(name) {
+		return name
+	}
+	return ""
 }
 
 func repository(image string) string {
