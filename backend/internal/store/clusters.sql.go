@@ -53,6 +53,44 @@ func (q *Queries) ClearAgentKeys(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const clusterVolumeTotals = `-- name: ClusterVolumeTotals :many
+SELECT e.cluster_id,
+       COALESCE(SUM((v->>'usedBytes')::bigint), 0)::bigint AS used_bytes,
+       COALESCE(SUM((v->>'capacityBytes')::bigint), 0)::bigint AS capacity_bytes
+FROM workload_status s
+JOIN apps a ON a.id = s.app_id
+JOIN environments e ON e.id = a.environment_id
+CROSS JOIN LATERAL jsonb_array_elements(s.volumes) v
+GROUP BY e.cluster_id
+`
+
+type ClusterVolumeTotalsRow struct {
+	ClusterID     uuid.UUID `json:"clusterId"`
+	UsedBytes     int64     `json:"usedBytes"`
+	CapacityBytes int64     `json:"capacityBytes"`
+}
+
+// Volume space across each cluster's apps, from the last status each reported.
+func (q *Queries) ClusterVolumeTotals(ctx context.Context) ([]ClusterVolumeTotalsRow, error) {
+	rows, err := q.db.Query(ctx, clusterVolumeTotals)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClusterVolumeTotalsRow{}
+	for rows.Next() {
+		var i ClusterVolumeTotalsRow
+		if err := rows.Scan(&i.ClusterID, &i.UsedBytes, &i.CapacityBytes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countClusterEnvironments = `-- name: CountClusterEnvironments :one
 SELECT count(*) FROM environments WHERE cluster_id = $1
 `

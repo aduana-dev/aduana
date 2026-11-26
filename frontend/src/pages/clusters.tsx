@@ -352,6 +352,10 @@ function ClusterCard({ c, manage, onEdit, onUpgrade }: { c: Cluster; manage: boo
                 detail={(v) => `${gib(v)} of ${gib(u.memoryAllocatable)} requested, ${gib(Math.max(u.memoryAllocatable - v, 0))} free`} />
               <Meter label="CPU used" value={u.cpuUsed} whole={u.cpuAllocatable} detail={(v) => `${cores(v)} of ${cores(u.cpuAllocatable)} cores in use`} />
               <Meter label="Memory used" value={u.memoryUsed} whole={u.memoryAllocatable} detail={(v) => `${gib(v)} of ${gib(u.memoryAllocatable)} in use`} />
+              {c.storage && (
+                <Meter label="Storage used" value={c.storage.usedBytes} whole={c.storage.capacityBytes}
+                  detail={(v) => `${gib(v)} of ${gib(c.storage!.capacityBytes)} of app volumes in use`} />
+              )}
             </div>
           </>
         ) : (

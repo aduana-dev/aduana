@@ -33,6 +33,13 @@ type clusterView struct {
 	// later reports, and when the last report is too old to trust.
 	Usage   *clusterUsage `json:"usage"`
 	UsageAt *time.Time    `json:"usageAt,omitempty"`
+	// Storage is the space the cluster's app volumes use. Nil when it has none.
+	Storage *clusterStorage `json:"storage"`
+}
+
+type clusterStorage struct {
+	UsedBytes     int64 `json:"usedBytes"`
+	CapacityBytes int64 `json:"capacityBytes"`
 }
 
 // clusterUsage is what agents report in ClusterUsage.
@@ -82,9 +89,21 @@ func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
 	for _, d := range domains {
 		byCluster[d.ClusterID] = append(byCluster[d.ClusterID], d)
 	}
+	totals, err := s.q.ClusterVolumeTotals(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	storage := map[uuid.UUID]*clusterStorage{}
+	for _, t := range totals {
+		if t.CapacityBytes > 0 {
+			storage[t.ClusterID] = &clusterStorage{UsedBytes: t.UsedBytes, CapacityBytes: t.CapacityBytes}
+		}
+	}
 	out := make([]clusterView, len(rows))
 	for i, c := range rows {
 		out[i] = toClusterView(c, byCluster[c.ID])
+		out[i].Storage = storage[c.ID]
 		out[i].Outdated = c.AgentVersion != "" && c.AgentVersion != s.cfg.AgentVersion
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"clusters": out})

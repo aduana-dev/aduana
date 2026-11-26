@@ -74,3 +74,14 @@ SELECT id, name FROM clusters WHERE role = 'apps' ORDER BY lower(name);
 
 -- name: SetClusterUsage :exec
 UPDATE clusters SET usage = $2, usage_at = now() WHERE id = $1;
+
+-- name: ClusterVolumeTotals :many
+-- Volume space across each cluster's apps, from the last status each reported.
+SELECT e.cluster_id,
+       COALESCE(SUM((v->>'usedBytes')::bigint), 0)::bigint AS used_bytes,
+       COALESCE(SUM((v->>'capacityBytes')::bigint), 0)::bigint AS capacity_bytes
+FROM workload_status s
+JOIN apps a ON a.id = s.app_id
+JOIN environments e ON e.id = a.environment_id
+CROSS JOIN LATERAL jsonb_array_elements(s.volumes) v
+GROUP BY e.cluster_id;

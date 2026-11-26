@@ -290,6 +290,7 @@ export interface Cluster {
   outdated: boolean
   domains: ClusterDomain[] | null
   usage: ClusterUsage | null // Null before agent 0.9.0 reports, or when its report is stale
+  storage: { usedBytes: number; capacityBytes: number } | null // App volumes; null when the cluster has none
 }
 
 // ClusterUsage covers every node and pod in the cluster, not only aduana's.
