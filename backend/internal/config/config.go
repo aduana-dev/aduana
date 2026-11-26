@@ -3,6 +3,7 @@ package config
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -47,6 +48,7 @@ type Config struct {
 	PublicURL            string
 	AgentURL             string // Where agents dial; defaults to PublicURL
 	AgentImage           string
+	AgentPullSecret      string // A .dockerconfigjson for pulling AgentImage, or empty
 	AgentVersion         string // What agents should be running
 	SecretStore          string // builtin or vault
 	Vault                Vault
@@ -85,6 +87,7 @@ func Load() (Config, error) {
 		PublicURL:          strings.TrimRight(os.Getenv("ADUANA_PUBLIC_URL"), "/"),
 		AgentURL:           strings.TrimRight(os.Getenv("ADUANA_AGENT_URL"), "/"),
 		AgentImage:         env("ADUANA_AGENT_IMAGE", "aduana-agent:dev"),
+		AgentPullSecret:    os.Getenv("ADUANA_AGENT_PULL_SECRET"),
 		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.10.0"),
 		SecretStore:        env("ADUANA_SECRET_STORE", "builtin"),
 		Vault: Vault{
@@ -116,6 +119,9 @@ func Load() (Config, error) {
 		c.AgentURL = c.PublicURL
 	}
 	var errs []error
+	if c.AgentPullSecret != "" && !json.Valid([]byte(c.AgentPullSecret)) {
+		errs = append(errs, errors.New("ADUANA_AGENT_PULL_SECRET must be a .dockerconfigjson document"))
+	}
 	if c.DatabaseURL == "" {
 		errs = append(errs, errors.New("ADUANA_DATABASE_URL is required"))
 	}

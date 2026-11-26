@@ -1,0 +1,19 @@
+aduana {{ .Chart.AppVersion }} is installed.
+
+Open {{ include "aduana.publicUrl" . }}
+{{- if not (or .Values.ingress.enabled .Values.httpRoute.enabled) }}
+
+No ingress or HTTPRoute is enabled. To try it from your machine:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "aduana.fullname" . }}-web 8080:{{ .Values.web.service.port }}
+{{- end }}
+
+Watch the backend start (it runs database migrations first):
+  kubectl -n {{ .Release.Namespace }} logs -f deploy/{{ include "aduana.fullname" . }}-backend
+
+Sign in with the local Admin {{ .Values.config.adminEmail | default "(config.adminEmail)" }} and the temporary
+password, then set a new one. After that, remove the admin password from your values.
+
+Clusters you register pull the agent from {{ include "aduana.image" (list . .Values.agent.image) }}.
+{{- if and (not .Values.secrets.agentPullSecret) (not .Values.secrets.existingSecret) }}
+If that image is private, set secrets.agentPullSecret so install files can pull it.
+{{- end }}

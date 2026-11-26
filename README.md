@@ -181,6 +181,16 @@ Choose this before anyone saves a secret. Moving between stores isn't supported 
 
 This covers app secrets. Git tokens and registry passwords stay encrypted in Postgres.
 
+## Deploy
+
+CI (`.github/workflows/ci.yml`) tests every pull request. Pushes to `master` and `v*` tags publish `aduana-backend`, `aduana-web` and `aduana-agent` to `ghcr.io/brunocascio`, for amd64 and arm64. A `v1.2.3` tag also publishes the Helm chart to `oci://ghcr.io/brunocascio/charts/aduana` at version `1.2.3`, and a GitHub release with the chart attached.
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+The chart lives in `charts/aduana`. See the docs' Install with Helm page.
+
 ## Layout
 
 | Path | Contents |
@@ -192,6 +202,8 @@ This covers app secrets. Git tokens and registry passwords stay encrypted in Pos
 | `backend/queries/` | SQL for sqlc; run `make generate` after changing it |
 | `frontend/` | React, Vite, shadcn |
 | `deploy/dev/` | Dex, Postgres, and local cluster setup for development |
+| `deploy/web/` | The production web image: nginx with the UI and docs |
+| `charts/aduana/` | The Helm chart |
 
 ## Tests
 

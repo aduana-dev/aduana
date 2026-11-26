@@ -1,0 +1,167 @@
+{{- $b := .Values.backend }}
+{{- $c := .Values.config }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aduana.fullname" . }}-backend
+  labels:
+    {{- include "aduana.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  replicas: {{ $b.replicaCount }}
+  {{- if and $b.persistence.enabled (eq $b.persistence.accessMode "ReadWriteOnce") }}
+  # The Trivy cache volume attaches to one node at a time.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "aduana.selectorLabels" (list . "backend") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aduana.labels" . | nindent 8 }}
+        {{- include "aduana.selectorLabels" (list . "backend") | nindent 8 }}
+        {{- with $b.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        {{- if not .Values.secrets.existingSecret }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with $b.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "aduana.serviceAccountName" . }}
+      # Only Vault's Kubernetes auth needs the token.
+      automountServiceAccountToken: {{ and (eq $c.secretStore "vault") (eq $c.vault.auth "kubernetes") }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $b.podSecurityContext | nindent 8 }}
+      # Graceful shutdown takes up to 15 seconds.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: backend
+          image: {{ include "aduana.image" (list . $b.image) }}
+          imagePullPolicy: {{ $b.image.pullPolicy }}
+          securityContext:
+            {{- toYaml $b.securityContext | nindent 12 }}
+          env:
+            - name: ADUANA_HTTP_ADDR
+              value: "0.0.0.0:8080"
+            - name: ADUANA_PUBLIC_URL
+              value: {{ include "aduana.publicUrl" . | quote }}
+            {{- with .Values.agent.url }}
+            - name: ADUANA_AGENT_URL
+              value: {{ . | trimSuffix "/" | quote }}
+            {{- end }}
+            - name: ADUANA_AGENT_IMAGE
+              value: {{ include "aduana.image" (list . .Values.agent.image) | quote }}
+            - name: ADUANA_TRUST_PROXY_HEADERS
+              value: {{ $c.trustProxyHeaders | quote }}
+            {{- with $c.adminEmail }}
+            - name: ADUANA_ADMIN_EMAIL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: ADUANA_SECRET_STORE
+              value: {{ $c.secretStore | quote }}
+            {{- if eq $c.secretStore "vault" }}
+            - name: ADUANA_VAULT_ADDR
+              value: {{ required "config.vault.addr is required with secretStore vault" $c.vault.addr | quote }}
+            - name: ADUANA_VAULT_MOUNT
+              value: {{ $c.vault.mount | quote }}
+            - name: ADUANA_VAULT_AUTH
+              value: {{ $c.vault.auth | quote }}
+            - name: ADUANA_VAULT_ROLE
+              value: {{ $c.vault.role | quote }}
+            {{- end }}
+            {{- if $c.oidc.issuer }}
+            - name: ADUANA_OIDC_ISSUER
+              value: {{ $c.oidc.issuer | quote }}
+            - name: ADUANA_OIDC_CLIENT_ID
+              value: {{ required "config.oidc.clientId is required with config.oidc.issuer" $c.oidc.clientId | quote }}
+            - name: ADUANA_OIDC_GROUPS_CLAIM
+              value: {{ $c.oidc.groupsClaim | quote }}
+            - name: ADUANA_OIDC_LABEL
+              value: {{ $c.oidc.label | quote }}
+            {{- end }}
+            {{- if $c.scanning.enabled }}
+            - name: ADUANA_TRIVY_IMAGE
+              value: {{ $c.scanning.trivyImage | quote }}
+            - name: ADUANA_TRIVY_CACHE_DIR
+              value: /var/cache/aduana-trivy
+            {{- with $c.scanning.trivyDbRepository }}
+            - name: ADUANA_TRIVY_DB_REPOSITORY
+              value: {{ . | quote }}
+            {{- end }}
+            - name: ADUANA_SCAN_STORAGE_REQUEST
+              value: {{ $c.scanning.storageRequest | quote }}
+            - name: ADUANA_SCAN_STORAGE_LIMIT
+              value: {{ $c.scanning.storageLimit | quote }}
+            {{- else }}
+            - name: ADUANA_SCANNING
+              value: "off"
+            {{- end }}
+            {{- with $c.auditRetentionMonths }}
+            - name: ADUANA_AUDIT_RETENTION_MONTHS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          envFrom:
+            - secretRef:
+                name: {{ include "aduana.secretName" . }}
+            {{- with .Values.extraEnvFrom }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          startupProbe:
+            # Migrations run before the server listens.
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml $b.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: trivy-cache
+              mountPath: /var/cache/aduana-trivy
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: trivy-cache
+          {{- if $b.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-trivy-cache" (include "aduana.fullname" .)) $b.persistence.existingClaim }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+      {{- with $b.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $b.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $b.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

@@ -1,0 +1,21 @@
+publicUrl: https://aduana.example.com:8443/
+imagePullSecrets: [{name: ghcr}]
+secrets:
+  existingSecret: aduana-env
+config:
+  secretStore: vault
+  vault: {addr: https://vault.example.com, role: aduana}
+  oidc: {issuer: https://idp.example.com, clientId: aduana}
+  scanning: {enabled: false}
+  auditRetentionMonths: 24
+agent:
+  url: https://aduana-agents.internal.example.com
+backend:
+  persistence: {enabled: false}
+ingress:
+  enabled: true
+  className: nginx
+  tls: [{secretName: aduana-tls, hosts: [aduana.example.com]}]
+httpRoute:
+  enabled: true
+  parentRefs: [{name: gw, namespace: gateway-system}]

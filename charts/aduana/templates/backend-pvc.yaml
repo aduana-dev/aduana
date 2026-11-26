@@ -1,0 +1,19 @@
+{{- with .Values.backend.persistence }}
+{{- if and .enabled (not .existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "aduana.fullname" $ }}-trivy-cache
+  labels:
+    {{- include "aduana.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  accessModes: [{{ .accessMode }}]
+  {{- with .storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .size }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,7 @@
+# Replaces the root .dockerignore, which leaves out frontend/, for this image only.
+.git
+.env
+.claude
+**/node_modules
+**/dist
+**/.astro

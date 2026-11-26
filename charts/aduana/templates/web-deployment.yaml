@@ -1,0 +1,77 @@
+{{- $w := .Values.web }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aduana.fullname" . }}-web
+  labels:
+    {{- include "aduana.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  replicas: {{ $w.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "aduana.selectorLabels" (list . "web") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aduana.labels" . | nindent 8 }}
+        {{- include "aduana.selectorLabels" (list . "web") | nindent 8 }}
+        {{- with $w.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $w.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $w.podSecurityContext | nindent 8 }}
+      containers:
+        - name: web
+          image: {{ include "aduana.image" (list . $w.image) }}
+          imagePullPolicy: {{ $w.image.pullPolicy }}
+          securityContext:
+            {{- toYaml $w.securityContext | nindent 12 }}
+          env:
+            - name: ADUANA_BACKEND_URL
+              value: {{ printf "http://%s-backend:%v" (include "aduana.fullname" .) .Values.backend.service.port | quote }}
+            - name: ADUANA_PUBLIC_URL
+              value: {{ include "aduana.publicUrl" . | quote }}
+          ports:
+            - name: http
+              containerPort: 8080
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+          volumeMounts:
+            # nginx writes its config from a template at start, and its pid and temp files.
+            - name: conf
+              mountPath: /etc/nginx/conf.d
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: conf
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+      {{- with $w.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $w.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $w.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

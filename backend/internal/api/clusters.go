@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -629,6 +630,17 @@ subjects:
     name: aduana-agent
     namespace: aduana-system
 ---
+{{- if .PullSecret}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aduana-agent-pull
+  namespace: aduana-system
+type: kubernetes.io/dockerconfigjson
+data:
+  .dockerconfigjson: {{.PullSecret}}
+---
+{{- end}}
 {{- if .Token}}
 apiVersion: v1
 kind: Secret
@@ -659,6 +671,10 @@ spec:
         aduana.io/agent-version: "{{.Version}}"
     spec:
       serviceAccountName: aduana-agent
+{{- if .PullSecret}}
+      imagePullSecrets:
+        - name: aduana-agent-pull
+{{- end}}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -691,6 +707,10 @@ spec:
 
 func (s *Server) installManifest(token string) (string, error) {
 	var b bytes.Buffer
-	err := installTemplate.Execute(&b, map[string]string{"Token": token, "Image": s.cfg.AgentImage, "URL": s.cfg.AgentURL, "Version": s.cfg.AgentVersion})
+	pull := ""
+	if s.cfg.AgentPullSecret != "" {
+		pull = base64.StdEncoding.EncodeToString([]byte(s.cfg.AgentPullSecret))
+	}
+	err := installTemplate.Execute(&b, map[string]string{"Token": token, "Image": s.cfg.AgentImage, "URL": s.cfg.AgentURL, "Version": s.cfg.AgentVersion, "PullSecret": pull})
 	return b.String(), err
 }

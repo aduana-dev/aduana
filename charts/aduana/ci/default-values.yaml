@@ -1,0 +1,9 @@
+# Values CI renders and lints the chart with.
+publicUrl: https://aduana.example.com
+secrets:
+  masterKey: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+  databaseUrl: postgres://aduana_app:app@postgres:5432/aduana
+  migrateDatabaseUrl: postgres://aduana_owner:owner@postgres:5432/aduana
+  adminPassword: change-me-at-first-sign-in
+config:
+  adminEmail: admin@example.com

@@ -1,0 +1,14 @@
+apiVersion: v2
+name: aduana
+description: aduana, an internal developer platform. Runs the backend API and the web UI with its docs.
+type: application
+# CI sets both from the release tag (v1.2.3 → 1.2.3) when it publishes the chart.
+version: 0.0.0-dev
+appVersion: "0.0.0-dev"
+home: https://github.com/brunocascio/aduana
+sources:
+  - https://github.com/brunocascio/aduana
+keywords:
+  - platform
+  - developer-portal
+  - kubernetes

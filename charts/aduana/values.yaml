@@ -1,0 +1,186 @@
+# Public address of aduana, without a trailing slash. Required.
+# Sign-in redirects, Git webhook URLs and the docs' links are built from it.
+publicUrl: ""
+
+# Pull secrets for the aduana images, when they're in a private registry.
+# For a private GHCR package: kubectl create secret docker-registry ghcr \
+#   --docker-server=ghcr.io --docker-username=<user> --docker-password=<token with read:packages>
+imagePullSecrets: []
+#  - name: ghcr
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  # Defaults to the release's full name.
+  name: ""
+  # For example, a workload identity binding, or the role Vault's Kubernetes auth expects.
+  annotations: {}
+
+# Secret settings, passed to the backend as environment variables.
+secrets:
+  # Use a Secret you manage instead. Its keys are the variable names below, such as
+  # ADUANA_MASTER_KEY and ADUANA_DATABASE_URL. Everything else in this block is then ignored.
+  existingSecret: ""
+  # ADUANA_MASTER_KEY: `openssl rand -base64 32`. Must never change for the life of the install.
+  masterKey: ""
+  # ADUANA_DATABASE_URL: the aduana_app role, which serves requests.
+  databaseUrl: ""
+  # ADUANA_MIGRATE_DATABASE_URL: the aduana_owner role, which runs migrations at startup.
+  migrateDatabaseUrl: ""
+  # ADUANA_ADMIN_PASSWORD: only read on the very first start, to create the local Admin.
+  adminPassword: ""
+  # ADUANA_OIDC_CLIENT_SECRET
+  oidcClientSecret: ""
+  # ADUANA_VAULT_SECRET_ID, for Vault's AppRole auth.
+  vaultSecretId: ""
+  # ADUANA_AGENT_PULL_SECRET: a .dockerconfigjson document. When set, cluster install files
+  # carry it, so clusters can pull a private agent image. See agent.image below.
+  agentPullSecret: ""
+
+# Plain settings. See the Configuration reference in the docs for each one.
+config:
+  # ADUANA_ADMIN_EMAIL: the local Admin created on the very first start.
+  adminEmail: ""
+  # ADUANA_TRUST_PROXY_HEADERS: take the client address from X-Forwarded-For. The backend
+  # is only reachable through the web pods, so this is safe in this chart.
+  trustProxyHeaders: true
+  # ADUANA_SECRET_STORE: builtin or vault. Choose before anyone saves a secret.
+  secretStore: builtin
+  vault:
+    addr: ""
+    mount: secret
+    # kubernetes or approle
+    auth: kubernetes
+    role: ""
+  oidc:
+    issuer: ""
+    clientId: ""
+    groupsClaim: groups
+    label: Single sign-on
+  scanning:
+    enabled: true
+    # The scanner image clusters run. Keep it at or below the backend image's Trivy version.
+    trivyImage: aquasec/trivy:0.76.2
+    # A mirror of the vulnerability database, when ghcr.io isn't reachable.
+    trivyDbRepository: ""
+    storageRequest: 2Gi
+    storageLimit: 10Gi
+  auditRetentionMonths: ""
+
+# Any other environment variables for the backend.
+extraEnv: []
+#  - name: ADUANA_AUDIT_RETENTION_MONTHS
+#    value: "24"
+extraEnvFrom: []
+
+agent:
+  # The image clusters run aduana-agent from. Install files name it.
+  image:
+    repository: ghcr.io/brunocascio/aduana-agent
+    # Defaults to the chart's appVersion.
+    tag: ""
+  # ADUANA_AGENT_URL: where agents dial. Defaults to publicUrl. Only /api/v1/agent/ needs
+  # to be reachable there, with WebSocket upgrades.
+  url: ""
+
+backend:
+  image:
+    repository: ghcr.io/brunocascio/aduana-backend
+    tag: ""
+    pullPolicy: IfNotPresent
+  # Keep at 1: live logs don't cross replicas yet.
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  # Trivy's vulnerability database (about 1 GiB). Without it, each restart downloads it again.
+  persistence:
+    enabled: true
+    storageClass: ""
+    accessMode: ReadWriteOnce
+    size: 5Gi
+    existingClaim: ""
+  podAnnotations: {}
+  podLabels: {}
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  service:
+    type: ClusterIP
+    port: 8080
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+web:
+  image:
+    repository: ghcr.io/brunocascio/aduana-web
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+  podAnnotations: {}
+  podLabels: {}
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 101
+    runAsGroup: 101
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  service:
+    type: ClusterIP
+    port: 80
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Routes the public URL's host to the web pods, which serve the UI and docs and forward /api.
+# The agents' WebSocket and the UI's event streams stay open for long, so raise the
+# controller's timeouts. For ingress-nginx:
+#   nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+#   nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+#   nginx.ingress.kubernetes.io/proxy-body-size: 2m
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # Defaults to publicUrl's host.
+  host: ""
+  tls: []
+  #  - secretName: aduana-tls
+  #    hosts: [aduana.example.com]
+
+# The same, with the Gateway API.
+httpRoute:
+  enabled: false
+  annotations: {}
+  parentRefs: []
+  #  - name: shared-gateway
+  #    namespace: gateway-system
+  #    sectionName: https
+  # Defaults to publicUrl's host.
+  hostnames: []
