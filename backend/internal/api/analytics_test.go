@@ -18,7 +18,8 @@ func TestAnalytics(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	c := e.setupCluster(admin)
-	web := e.createApp(admin, c, "web", render.AppSpec{Image: "reg.test/web@sha256:aaa"})
+	e.allowRegistry(admin, "reg.test")
+	web := e.createApp(admin, c, "web", render.AppSpec{Image: "reg.test/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
 	api := e.createApp(admin, c, "api", render.AppSpec{Image: "nginx:1"})
 	otherEnv := e.createProjectEnv(admin, c, "Other")
 	var hidden store.App
@@ -40,7 +41,7 @@ func TestAnalytics(t *testing.T) {
 	exec(`UPDATE deployments SET status = 'applied', created_at = now() - interval '100 seconds', finished_at = now() - interval '90 seconds'`)
 	exec(`UPDATE apps SET deployed_revision = 1 WHERE id <> $1`, never.ID)
 	exec(`INSERT INTO builds (app_id, cluster_id, commit_sha, status, image, image_digest, created_at, dispatched_at, finished_at)
-		VALUES ($1, $2, 'abc', 'succeeded', 'reg.test/web', 'sha256:aaa', now() - interval '300 seconds', now() - interval '200 seconds', now() - interval '150 seconds')`, web.ID, c.ID)
+		VALUES ($1, $2, 'abc', 'succeeded', 'reg.test/web', 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', now() - interval '300 seconds', now() - interval '200 seconds', now() - interval '150 seconds')`, web.ID, c.ID)
 	exec(`INSERT INTO builds (app_id, cluster_id, commit_sha, status, image, finished_at) VALUES
 		($1, $2, 'def', 'failed', 'reg.test/web', now()), ($1, $2, 'ghi', 'skipped', 'reg.test/web', now()),
 		($3, $2, 'jkl', 'succeeded', 'reg.test/hidden', now())`, web.ID, c.ID, hidden.ID)
@@ -131,6 +132,7 @@ func TestSecurityAnalytics(t *testing.T) {
 	admin, _ := e.signInAdmin()
 	c := e.setupCluster(admin)
 	d := func(ch string) string { return "sha256:" + strings.Repeat(ch, 64) }
+	e.allowRegistry(admin, "reg.test")
 	web := e.createApp(admin, c, "web", render.AppSpec{Image: "reg.test/shop@" + d("1")})
 	api := e.createApp(admin, c, "api", render.AppSpec{Image: "reg.test/shop@" + d("1")}) // Same image as web
 	worker := e.createApp(admin, c, "worker", render.AppSpec{Image: "reg.test/worker@" + d("2")})

@@ -345,6 +345,15 @@ type ImageSecretScan struct {
 	ScannedAt time.Time `json:"scannedAt"`
 }
 
+type ImageSize struct {
+	Image     string    `json:"image"`
+	SizeBytes *int64    `json:"sizeBytes"`
+	Layers    int32     `json:"layers"`
+	Platform  string    `json:"platform"`
+	Error     string    `json:"error"`
+	CheckedAt time.Time `json:"checkedAt"`
+}
+
 type NetworkDestination struct {
 	ID            uuid.UUID  `json:"id"`
 	Name          string     `json:"name"`

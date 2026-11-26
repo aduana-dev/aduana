@@ -74,6 +74,11 @@ func (s *Server) shipApp(ctx context.Context, q *store.Queries, env store.Enviro
 
 // shipAppAs is shipApp for a deploy of a given kind, such as a rollback or a build's deploy.
 func (s *Server) shipAppAs(ctx context.Context, q *store.Queries, env store.Environment, app store.App, by *uuid.UUID, message string, opts runOpts) (store.Bundle, error) {
+	// The registry allowlist holds for rollbacks too: an image whose registry left the list
+	// doesn't come back that way.
+	if err := s.allowDeploy(ctx, q, []store.App{app}); err != nil {
+		return store.Bundle{}, err
+	}
 	// A rollback is the way out of a bad deploy, so the security gate lets it through.
 	gate := ""
 	if opts.kind != kindRollback {
@@ -191,6 +196,9 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 	}
 	if len(changed) == 0 && egress == nil {
 		return none, out, nil
+	}
+	if err := s.allowDeploy(ctx, q, changedApps(apps)); err != nil {
+		return none, out, err
 	}
 	gates, err := s.gateDeploy(ctx, q, env, apps)
 	if err != nil {
@@ -341,8 +349,11 @@ func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if locked.RequireApproval {
-			// The security gate is checked now too, so nobody is asked to approve an image
-			// it would refuse.
+			// The registry allowlist and the security gate are checked now too, so nobody is
+			// asked to approve an image they would refuse.
+			if err := s.allowDeploy(ctx, q, []store.App{app}); err != nil {
+				return err
+			}
 			if _, err := s.gateDeploy(ctx, q, locked, []store.App{app}); err != nil {
 				return err
 			}
@@ -417,6 +428,9 @@ func (s *Server) deployEnvironment(w http.ResponseWriter, r *http.Request) {
 			}
 			apps, err := q.EnvironmentAppsForUpdate(ctx, env.ID)
 			if err != nil {
+				return err
+			}
+			if err := s.allowDeploy(ctx, q, changedApps(apps)); err != nil {
 				return err
 			}
 			if _, err := s.gateDeploy(ctx, q, locked, apps); err != nil {
@@ -679,6 +693,9 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		app.LatestRevision = number
 		ev.Changes = map[string]any{"app": app.Name, "toRevision": req.Revision, "newRevision": number}
 		if locked.RequireApproval {
+			if err := s.allowDeploy(ctx, q, []store.App{app}); err != nil {
+				return err
+			}
 			result.Status = "requested"
 			return requestApp(ctx, q, locked, app, fmt.Sprintf("Roll %s back to revision %d", app.Name, req.Revision), &by)
 		}

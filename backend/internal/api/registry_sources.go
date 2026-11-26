@@ -23,11 +23,12 @@ import (
 	"aduana/backend/internal/store"
 )
 
-// Registry sources sign in to container registries for every image under their address,
-// like Git servers do for repos. People with registry:manage create them; developers
-// only type an image, and a matching source is used without them seeing it:
-//   - The app's namespace gets a pull secret for it, and the app's pods use it.
-//   - Auto-deploy lists the image's tags with it.
+// Registry sources are the registries apps may run images from, and how to sign in to
+// each. People with registry:manage list them; developers only type an image:
+//   - An image no source covers can't be deployed (registry_allow.go).
+//   - A source with credentials gives the app's namespace a pull secret, which the app's
+//     pods use, and auto-deploy lists the image's tags with it.
+//   - A source without credentials allows public images, which are pulled anonymously.
 //
 // ECR has no fixed password, so an ECR source holds an AWS access key and aduana gets
 // tokens itself. Tokens last 12 hours, so pull secrets are re-issued every few hours.
@@ -42,8 +43,8 @@ const (
 )
 
 var registryProviders = map[string]bool{
-	"dockerhub": true, "ghcr": true, "ecr": true, "gar": true, "acr": true, "gitlab": true,
-	"quay": true, "nexus": true, "harbor": true, "artifactory": true, "generic": true,
+	"dockerhub": true, "ghcr": true, "ecr": true, "gar": true, "gcr": true, "acr": true, "mcr": true,
+	"gitlab": true, "quay": true, "nexus": true, "harbor": true, "artifactory": true, "generic": true,
 }
 
 type registrySourceRequest struct {
@@ -53,7 +54,13 @@ type registrySourceRequest struct {
 	Username string `json:"username"` // For ECR, the access key ID
 	Secret   string `json:"secret"`   // Password or token; for ECR, the secret access key. Empty keeps the saved one on edits
 	Insecure bool   `json:"insecure"`
+	// Anonymous lists the registry without credentials: its public images are allowed and
+	// pulled without signing in. Username and secret are then dropped.
+	Anonymous bool `json:"anonymous"`
 }
+
+// anonymousSource tells whether a source only allows a registry, without signing in.
+func anonymousSource(src store.RegistrySource) bool { return src.Username == "" }
 
 // registrySourceView never holds the secret.
 type registrySourceView struct {
@@ -63,17 +70,18 @@ type registrySourceView struct {
 	Address   string    `json:"address"`
 	Username  string    `json:"username"`
 	Insecure  bool      `json:"insecure"`
+	Anonymous bool      `json:"anonymous"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 func viewRegistrySource(r store.RegistrySource) registrySourceView {
 	return registrySourceView{ID: r.ID, Name: r.Name, Provider: r.Provider, Address: r.Address, Username: r.Username,
-		Insecure: r.Insecure, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+		Insecure: r.Insecure, Anonymous: anonymousSource(r), CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 }
 
 func (r registrySourceRequest) audited() map[string]any {
-	return map[string]any{"name": r.Name, "provider": r.Provider, "address": r.Address, "username": r.Username, "insecure": r.Insecure}
+	return map[string]any{"name": r.Name, "provider": r.Provider, "address": r.Address, "username": r.Username, "insecure": r.Insecure, "anonymous": r.Anonymous}
 }
 
 func sourceAAD(id uuid.UUID) []byte { return aad("registry-source", id) }
@@ -97,6 +105,13 @@ func (r *registrySourceRequest) validate() error {
 			return badRequest("enter the ECR registry address, such as 123456789012.dkr.ecr.eu-west-1.amazonaws.com")
 		}
 	}
+	if r.Anonymous {
+		if r.Provider == "ecr" {
+			return badRequest("Amazon ECR has no public images under a private registry address, so it needs an access key")
+		}
+		r.Username, r.Secret = "", ""
+		return nil
+	}
 	r.Username = strings.TrimSpace(r.Username)
 	if r.Username == "" || len(r.Username) > 256 {
 		if r.Provider == "ecr" {
@@ -118,7 +133,7 @@ func checkAddressFree(ctx context.Context, q *store.Queries, address string, sel
 	}
 	for _, src := range sources {
 		if src.Address == address && src.ID != self {
-			return conflict(fmt.Sprintf("%s already signs in to %s", src.Name, address))
+			return conflict(fmt.Sprintf("%s already covers %s. Edit it instead", src.Name, address))
 		}
 	}
 	return nil
@@ -147,21 +162,24 @@ func (s *Server) createRegistrySource(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if req.Secret == "" {
+	if req.Secret == "" && !req.Anonymous {
 		s.fail(w, r, badRequest("enter the password or token"))
 		return
 	}
 	id := uuid.New()
-	cipher, dek, err := s.keys.EncryptSecret([]byte(req.Secret), sourceAAD(id))
-	if err != nil {
-		s.internal(w, r, err)
-		return
+	cipher, dek := []byte{}, []byte{}
+	if !req.Anonymous {
+		var err error
+		if cipher, dek, err = s.keys.EncryptSecret([]byte(req.Secret), sourceAAD(id)); err != nil {
+			s.internal(w, r, err)
+			return
+		}
 	}
 	ctx := r.Context()
 	by := sessionFrom(ctx).UserID
 	var created store.RegistrySource
 	ev := audit.Event{Action: "registry_source.create", TargetType: "registry_source", TargetID: id.String(), Changes: req.audited()}
-	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+	err := s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
 		if err := checkAddressFree(ctx, q, req.Address, id); err != nil {
 			return err
 		}
@@ -210,6 +228,12 @@ func (s *Server) updateRegistrySource(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		cipher, dek := src.SecretCipher, src.SecretDek
+		switch {
+		case req.Anonymous:
+			cipher, dek = []byte{}, []byte{}
+		case req.Secret == "" && anonymousSource(src):
+			return badRequest("enter the password or token")
+		}
 		if req.Secret != "" {
 			// Secrets are bound to the source's ID, so a rename keeps the saved one as it is.
 			if cipher, dek, err = s.keys.EncryptSecret([]byte(req.Secret), sourceAAD(id)); err != nil {
@@ -218,7 +242,7 @@ func (s *Server) updateRegistrySource(w http.ResponseWriter, r *http.Request) {
 		}
 		// Names, flags, and whether the secret changed. Never the secret itself.
 		ev.Changes = map[string]any{
-			"before": registrySourceRequest{Name: src.Name, Provider: src.Provider, Address: src.Address, Username: src.Username, Insecure: src.Insecure}.audited(),
+			"before": registrySourceRequest{Name: src.Name, Provider: src.Provider, Address: src.Address, Username: src.Username, Insecure: src.Insecure, Anonymous: anonymousSource(src)}.audited(),
 			"after":  req.audited(), "secretReplaced": req.Secret != "",
 		}
 		if err := q.UpdateRegistrySource(ctx, store.UpdateRegistrySourceParams{
@@ -289,7 +313,7 @@ func (s *Server) testRegistrySource(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	src := store.RegistrySource{ID: uuid.New(), Provider: req.Provider, Address: req.Address, Username: req.Username, Insecure: req.Insecure}
 	secret := req.Secret
-	if secret == "" && req.SourceID != nil {
+	if secret == "" && req.SourceID != nil && !req.Anonymous {
 		saved, err := s.q.GetRegistrySource(ctx, *req.SourceID)
 		if err != nil {
 			s.fail(w, r, errNotFound)
@@ -302,7 +326,7 @@ func (s *Server) testRegistrySource(w http.ResponseWriter, r *http.Request) {
 		}
 		secret = string(raw)
 	}
-	if secret == "" {
+	if secret == "" && !req.Anonymous {
 		s.fail(w, r, badRequest("enter the password or token"))
 		return
 	}
@@ -327,6 +351,9 @@ func (s *Server) testRegistrySource(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		res.OK, res.Message = true, fmt.Sprintf("Signed in, and found %d tags of %s.", len(tags), canonical)
+		if req.Anonymous {
+			res.Message = fmt.Sprintf("Found %d tags of %s without signing in.", len(tags), canonical)
+		}
 	case req.Provider == "ecr":
 		res.OK, res.Message = true, "AWS accepted the access key and gave a registry token."
 	default:
@@ -335,6 +362,9 @@ func (s *Server) testRegistrySource(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		res.OK, res.Message = true, "Signed in. Add an image to check it can be read too."
+		if req.Anonymous {
+			res.Message = "The registry answers. Add an image to check it can be read without signing in."
+		}
 	}
 	outcome := audit.OutcomeSuccess
 	if !res.OK {
@@ -349,22 +379,25 @@ func (s *Server) testRegistrySource(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// registrySourceMatch tells anyone signed in which source, if any, an image would use, so
-// the New app dialog can say so. It names the source, never its credentials.
+// registrySourceMatch tells anyone signed in which source, if any, an image would use, and
+// so whether it may be deployed, so the New app dialog can say so. It names the source,
+// never its credentials. An image name that can't be read yet gets no verdict.
 func (s *Server) registrySourceMatch(w http.ResponseWriter, r *http.Request) {
-	out := map[string]any{"source": nil}
+	out := map[string]any{"source": nil, "allowed": true, "registry": ""}
 	_, canonical, err := imageRepo(r.URL.Query().Get("image"))
 	if err != nil {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
+	out["registry"] = imagewatch.DisplayHost(imagewatch.AddressHost(canonical))
 	src, ok, err := s.sourceFor(r.Context(), s.q, canonical)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
+	out["allowed"] = ok
 	if ok {
-		out["source"] = map[string]string{"name": src.Name, "provider": src.Provider, "address": src.Address}
+		out["source"] = map[string]any{"name": src.Name, "provider": src.Provider, "address": src.Address, "anonymous": anonymousSource(src)}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -439,6 +472,9 @@ func (s *Server) authFor(ctx context.Context, src store.RegistrySource, secret [
 }
 
 func (s *Server) sourceAuth(ctx context.Context, src store.RegistrySource, minLeft time.Duration) (imagewatch.Auth, error) {
+	if anonymousSource(src) {
+		return imagewatch.Auth{Insecure: src.Insecure}, nil
+	}
 	secret, err := s.keys.DecryptSecret(src.SecretCipher, src.SecretDek, sourceAAD(src.ID))
 	if err != nil {
 		return imagewatch.Auth{}, err
@@ -480,13 +516,13 @@ func (s *Server) pullAuth(ctx context.Context, q *store.Queries, clusterID uuid.
 }
 
 // sourceDockerConfig is a source's pull secret, made when a bundle is sealed for an agent.
-// ok is false when the source was deleted since the bundle was rendered.
+// ok is false when the source was deleted, or stopped signing in, since the bundle was rendered.
 func (s *Server) sourceDockerConfig(ctx context.Context, id uuid.UUID) ([]byte, bool, error) {
 	src, err := s.q.GetRegistrySource(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
-	if err != nil {
+	if err != nil || anonymousSource(src) {
 		return nil, false, err
 	}
 	auth, err := s.sourceAuth(ctx, src, ecrSealLeft)
@@ -506,7 +542,8 @@ func (s *Server) sourceDockerConfig(ctx context.Context, id uuid.UUID) ([]byte, 
 }
 
 // pullSecrets decides which registry source each app pulls with. Apps built by aduana
-// already pull with the cluster's registry, so they're left out.
+// already pull with the cluster's registry, so they're left out. A source without
+// credentials has no pull secret.
 func pullSecrets(sources []store.RegistrySource, apps []render.App) []render.PullSecret {
 	used := map[uuid.UUID]bool{}
 	for i := range apps {
@@ -518,7 +555,7 @@ func pullSecrets(sources []store.RegistrySource, apps []render.App) []render.Pul
 			continue
 		}
 		src, ok := pickSource(sources, canonical)
-		if !ok {
+		if !ok || anonymousSource(src) {
 			continue
 		}
 		apps[i].PullSecrets = append(apps[i].PullSecrets, pullSecretPrefix+src.ID.String())

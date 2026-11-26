@@ -965,8 +965,40 @@ export interface RegistrySource {
   address: string
   username: string
   insecure: boolean
+  anonymous: boolean // Listed without credentials: its public images are allowed
   createdAt: string
   updatedAt: string
+}
+
+// ImageUse is one app's use of an image: what it runs, or what waits for its next deploy.
+export interface ImageUse {
+  image: string // As typed in the app's settings
+  ref: string
+  registry: string
+  repository: string
+  tag: string
+  digest: string
+  state: "running" | "stopped" | "not_deployed"
+  allowed: boolean
+  built: boolean // Built by aduana from a repo
+  sourceId: string
+  sourceName: string
+  sizeBytes: number | null // Compressed. Null until measured, or when it can't be
+  layers: number
+  platform: string
+  sizeError: string
+  appId: string
+  appName: string
+  environmentId: string
+  environmentName: string
+  projectId: string
+  projectName: string
+  clusterName: string
+}
+
+export interface RegistryAnalytics {
+  registries: RegistrySource[]
+  images: ImageUse[]
 }
 
 export interface Registry {

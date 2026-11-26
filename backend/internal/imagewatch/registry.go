@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 )
@@ -110,4 +111,83 @@ func Digest(ctx context.Context, image string, auth Auth) (string, error) {
 		return "", err
 	}
 	return desc.Digest.String(), nil
+}
+
+// Size is what an image weighs in its registry.
+type Size struct {
+	Bytes    int64  // Compressed: the config plus every layer, which is what a node downloads
+	Layers   int
+	Platform string // The platform measured, such as linux/amd64
+}
+
+// sizePlatform is the platform measured when an image is built for several.
+var sizePlatform = v1.Platform{OS: "linux", Architecture: "amd64"}
+
+// MeasureSize reads an image's manifest and adds up its config and layers. Nothing is
+// downloaded. For an image built for several platforms it measures linux/amd64, or the
+// first platform when there's no such build.
+func MeasureSize(ctx context.Context, image string, auth Auth) (Size, error) {
+	var opts []name.Option
+	if auth.Insecure {
+		opts = append(opts, name.Insecure)
+	}
+	ref, err := name.ParseReference(image, opts...)
+	if err != nil {
+		return Size{}, err
+	}
+	var a authn.Authenticator = authn.Anonymous
+	if auth.Username != "" {
+		a = authn.FromConfig(authn.AuthConfig{Username: auth.Username, Password: auth.Password})
+	}
+	ctx, cancel := context.WithTimeout(ctx, listTimeout)
+	defer cancel()
+	ropts := []remote.Option{remote.WithContext(ctx), remote.WithAuth(a)}
+	desc, err := remote.Get(ref, ropts...)
+	if err != nil {
+		return Size{}, err
+	}
+	platform := sizePlatform
+	if desc.MediaType.IsIndex() {
+		idx, err := desc.ImageIndex()
+		if err != nil {
+			return Size{}, err
+		}
+		im, err := idx.IndexManifest()
+		if err != nil {
+			return Size{}, err
+		}
+		platform = pickPlatform(im.Manifests)
+	}
+	img, err := remote.Image(ref, append(ropts, remote.WithPlatform(platform))...)
+	if err != nil {
+		return Size{}, err
+	}
+	m, err := img.Manifest()
+	if err != nil {
+		return Size{}, err
+	}
+	out := Size{Bytes: m.Config.Size, Layers: len(m.Layers), Platform: platform.OS + "/" + platform.Architecture}
+	for _, l := range m.Layers {
+		out.Bytes += l.Size
+	}
+	return out, nil
+}
+
+// pickPlatform prefers linux/amd64, then the first real platform; attestation manifests
+// name the platform "unknown".
+func pickPlatform(manifests []v1.Descriptor) v1.Platform {
+	first := sizePlatform
+	found := false
+	for _, d := range manifests {
+		if d.Platform == nil || d.Platform.OS == "unknown" || d.Platform.OS == "" {
+			continue
+		}
+		if d.Platform.OS == sizePlatform.OS && d.Platform.Architecture == sizePlatform.Architecture {
+			return sizePlatform
+		}
+		if !found {
+			first, found = v1.Platform{OS: d.Platform.OS, Architecture: d.Platform.Architecture, Variant: d.Platform.Variant}, true
+		}
+	}
+	return first
 }

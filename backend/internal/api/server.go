@@ -51,6 +51,7 @@ type Server struct {
 	lookupCNAME func(context.Context, string) (string, error)
 	listTags    func(context.Context, string, imagewatch.Auth) ([]string, error)
 	imageDigest func(context.Context, string, imagewatch.Auth) (string, error)
+	imageSize   func(context.Context, string, imagewatch.Auth) (imagewatch.Size, error)
 	checkLogin  func(context.Context, string, imagewatch.Auth) error
 	getECRToken func(ctx context.Context, host, accessKey, secretKey string) (ecr.Token, error)
 	ecr         ecrTokens
@@ -68,6 +69,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit
 	s.lookupCNAME = net.DefaultResolver.LookupCNAME
 	s.listTags = imagewatch.ListTags
 	s.imageDigest = imagewatch.Digest
+	s.imageSize = imagewatch.MeasureSize
 	s.checkLogin = imagewatch.CheckLogin
 	s.getECRToken = ecr.Client{}.GetToken
 	s.runTrivy = s.execTrivy
@@ -193,6 +195,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/registry-sources", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.createRegistrySource},
 		{Method: "POST", Path: "/registry-sources/test", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.testRegistrySource},
 		{Method: "GET", Path: "/registry-sources/match", Access: accessSelf, Handler: s.registrySourceMatch}, // Names the source an image would use, never its credentials
+		{Method: "GET", Path: "/registry-sources/analytics", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.registryAnalytics},
 		{Method: "PUT", Path: "/registry-sources/{sourceID}", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.updateRegistrySource},
 		{Method: "DELETE", Path: "/registry-sources/{sourceID}", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.deleteRegistrySource},
 		{Method: "GET", Path: "/registries", Access: accessPerm, Perm: authz.ClusterRead, Handler: s.listRegistries},
@@ -305,6 +308,7 @@ func (s *Server) Run(ctx context.Context) {
 	go s.RunWebhooks(ctx)
 	go s.RunAutoDeploy(ctx)
 	go s.RunRegistryRefresh(ctx)
+	go s.RunImageSizes(ctx)
 	go s.PurgeDeletedApps(ctx)
 	s.hub.listen(ctx, s.pool)
 	close(s.done)

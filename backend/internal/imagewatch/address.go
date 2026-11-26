@@ -86,3 +86,33 @@ func DockerConfigKeys(address string) []string {
 	}
 	return []string{"docker.io/" + path, dockerHub + "/" + path}
 }
+
+// DisplayHost is a registry host as people write it: Docker Hub is docker.io.
+func DisplayHost(host string) string {
+	if host == dockerHub {
+		return "docker.io"
+	}
+	return host
+}
+
+// Parts are the pieces of an image reference as someone typed it.
+type Parts struct {
+	Host       string // Registry host, as DisplayHost writes it
+	Repository string // Without the host, such as library/nginx
+	Tag        string // "latest" when the image names neither a tag nor a digest
+	Digest     string // sha256:… when the image is pinned
+}
+
+// Split reads an image reference into its parts.
+func Split(image string) (Parts, error) {
+	base, digest, _ := strings.Cut(strings.TrimSpace(image), "@")
+	t, err := name.NewTag(base)
+	if err != nil {
+		return Parts{}, err
+	}
+	p := Parts{Host: DisplayHost(strings.ToLower(t.RegistryStr())), Repository: t.RepositoryStr(), Tag: t.TagStr(), Digest: digest}
+	if digest != "" && strings.LastIndex(base, ":") <= strings.LastIndex(base, "/") {
+		p.Tag = "" // Pinned without a tag
+	}
+	return p, nil
+}

@@ -865,6 +865,11 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 		if err := s.checkSpec(ctx, q, env, uuid.Nil, &req.Spec); err != nil {
 			return err
 		}
+		if req.Repo == nil {
+			if err := s.checkImageAllowed(ctx, q, req.Name, req.Spec.Image); err != nil {
+				return err
+			}
+		}
 		if watch {
 			if _, err := checkAutoDeploy(ctx, q, env, uuid.Nil, req.Spec.Image, req.AutoDeploy); err != nil {
 				return err
@@ -939,6 +944,17 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := checkReferences(ctx, q, env, app, req.Spec); err != nil {
 			return err
+		}
+		// A new image must come from an allowed registry. Other edits still save for an app
+		// whose registry left the list; it is the deploy that is refused.
+		if req.Spec.Image != latest.Image {
+			if _, err := q.GetRepoLink(ctx, id); errors.Is(err, pgx.ErrNoRows) {
+				if err := s.checkImageAllowed(ctx, q, app.Name, req.Spec.Image); err != nil {
+					return err
+				}
+			} else if err != nil {
+				return err
+			}
 		}
 		raw, err := json.Marshal(req.Spec)
 		if err != nil {

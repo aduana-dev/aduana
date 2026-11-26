@@ -121,7 +121,7 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
                 <Label htmlFor="app-image">Image</Label>
                 <Input id="app-image" required placeholder="ghcr.io/acme/checkout:1.4.2" value={image} onChange={(e) => setImage(e.target.value)} />
                 <RegistryMatch image={image} />
-                <p className="text-muted-foreground text-xs">The image must run as a normal user, not as root. Private images work when your Platform team has added their registry.</p>
+                <p className="text-muted-foreground text-xs">The image must run as a normal user, not as root. It must come from a registry your Platform team allows.</p>
               </div>
             ) : (
               <>

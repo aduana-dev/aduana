@@ -1,6 +1,9 @@
 package imagewatch
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNormalizeAddress(t *testing.T) {
 	good := map[string]string{
@@ -49,5 +52,24 @@ func TestMatching(t *testing.T) {
 		if got := Best(addresses, canon(image)); got != want {
 			t.Errorf("Best for %s = %d, want %d", image, got, want)
 		}
+	}
+}
+
+func TestSplit(t *testing.T) {
+	d := "sha256:" + strings.Repeat("a", 64)
+	for image, want := range map[string]Parts{
+		"nginx":                        {Host: "docker.io", Repository: "library/nginx", Tag: "latest"},
+		"acme/api:1.2":                 {Host: "docker.io", Repository: "acme/api", Tag: "1.2"},
+		"GHCR.io/acme/web:v1":          {Host: "ghcr.io", Repository: "acme/web", Tag: "v1"},
+		"nexus.corp:8443/a/b@" + d:     {Host: "nexus.corp:8443", Repository: "a/b", Digest: d},
+		"nexus.corp:8443/a/b:1.0@" + d: {Host: "nexus.corp:8443", Repository: "a/b", Tag: "1.0", Digest: d},
+	} {
+		got, err := Split(image)
+		if err != nil || got != want {
+			t.Errorf("Split(%q) = %+v, %v; want %+v", image, got, err, want)
+		}
+	}
+	if _, err := Split("not an image"); err == nil {
+		t.Error("a bad name was accepted")
 	}
 }
