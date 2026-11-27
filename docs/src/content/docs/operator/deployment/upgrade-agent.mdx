@@ -7,7 +7,7 @@ sidebar:
 
 import { Aside, Steps } from "@astrojs/starlight/components"
 
-Each backend release expects one agent version, `ADUANA_AGENT_VERSION` (0.10.0 today). When a cluster's agent reports a different version, its card shows **Update available**. Features that need a newer agent are refused on that cluster with a message such as:
+Each backend release expects one agent version, `ADUANA_AGENT_VERSION` (0.11.0 today). When a cluster's agent reports a different version, its card shows **Update available**. Features that need a newer agent are refused on that cluster with a message such as:
 
 > volumes need the cluster agent at version 0.7.0 or later. Ask an admin to upgrade eu-prod-1
 
@@ -18,8 +18,8 @@ Each backend release expects one agent version, `ADUANA_AGENT_VERSION` (0.10.0 t
 1. Build and push the new agent image under a new tag, and point the backend at it:
 
    ```sh
-   docker build -f agent/Dockerfile -t registry.example.com/aduana/aduana-agent:0.10.0 .
-   docker push registry.example.com/aduana/aduana-agent:0.10.0
+   docker build -f agent/Dockerfile -t registry.example.com/aduana/aduana-agent:0.11.0 .
+   docker push registry.example.com/aduana/aduana-agent:0.11.0
    ```
 
    Set `ADUANA_AGENT_IMAGE` to that tag and `ADUANA_AGENT_VERSION` to the version in `agent/cmd/aduana-agent/main.go`, then restart the backend. Normally you upgrade the backend and the agent image from the same checkout, and the default `ADUANA_AGENT_VERSION` already matches.
@@ -32,7 +32,7 @@ Each backend release expects one agent version, `ADUANA_AGENT_VERSION` (0.10.0 t
 
 </Steps>
 
-The update manifest carries no token, so the agent keeps its identity and doesn't enroll again. Running apps aren't affected. The Deployment uses the `Recreate` strategy, so the agent is briefly offline. Deploys to the cluster wait during that time.
+The update manifest carries no token, so the agent keeps its identity and doesn't enroll again. Running apps aren't affected. The agent's two pods are replaced one at a time, so the cluster is offline only for the moment leadership moves to a new pod. Deploys to the cluster wait during that time. Upgrading from a version before 0.11.0, the old pod and the first new one may take turns on the connection for a few seconds until the old one stops.
 
 <Aside type="caution">
 Always apply the full manifest from **Update agent**, not just a new image with `kubectl set image`. Some versions need new permissions, and the manifest is the only place they come from.
@@ -55,6 +55,7 @@ Keep the Secret `aduana-system/aduana-agent-enrollment`. The Deployment reads it
 | 0.8.1 | Start order for stateful apps (replaces a StatefulSet whose start order changed, keeping its pods) | |
 | 0.9.0 | Cluster capacity: nodes, pods, allocatable, requested and used CPU and memory | Yes. Adds `nodes` and `metrics.k8s.io` nodes. |
 | 0.10.0 | Build context folder and target stage for repo apps | |
+| 0.11.0 | Two replicas with leader election, so losing a pod or node doesn't take the cluster offline | Yes. Adds the `aduana-agent-leader` Role for Leases, the second replica and a PodDisruptionBudget. Without it, 0.11.0 runs as a single unelected pod. |
 
 If you skip versions, apply the manifest of the newest one. It includes every earlier permission.
 

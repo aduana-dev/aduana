@@ -64,7 +64,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
   ```
 - **ESLint** fails to load its configuration, which is an existing problem. Rely on `tsc -b` for checks.
 - **Verifying in a browser:** use a throwaway minikube profile called `aduana-verify`. `aduana-dev` is the user's.
-- **Agent version:** bump it when agent behaviour changes, in two places: `agent/cmd/aduana-agent/main.go` and the `ADUANA_AGENT_VERSION` default in `backend/internal/config/config.go`. It's currently 0.10.0 (0.10.0 builds from a context folder and a target stage; 0.9.0 reports cluster capacity — nodes, pods, allocatable/requested/used CPU and memory — and needs the install manifest applied again for `nodes` and `metrics.k8s.io/nodes`; 0.4.0 added the scan-image step to build Jobs; 0.5.0 runs scans the platform sends; 0.6.0 added the secret search; 0.6.1 fixed its output template; 0.7.0 grows, replaces and prunes volume claims and reports volume usage; 0.8.0 is the build-time env vars; 0.8.1 replaces a StatefulSet whose start order changed, keeping its pods). 0.7.0 also needs the install manifest applied again, for its new permissions on claims and `nodes/stats`. The user then runs `make agent-image` and clicks Update agent.
+- **Agent version:** bump it when agent behaviour changes, in two places: `agent/cmd/aduana-agent/main.go` and the `ADUANA_AGENT_VERSION` default in `backend/internal/config/config.go`. It's currently 0.11.0 (0.11.0 runs two replicas with Lease leader election and needs the install manifest applied again for the Lease Role; 0.10.0 builds from a context folder and a target stage; 0.9.0 reports cluster capacity — nodes, pods, allocatable/requested/used CPU and memory — and needs the install manifest applied again for `nodes` and `metrics.k8s.io/nodes`; 0.4.0 added the scan-image step to build Jobs; 0.5.0 runs scans the platform sends; 0.6.0 added the secret search; 0.6.1 fixed its output template; 0.7.0 grows, replaces and prunes volume claims and reports volume usage; 0.8.0 is the build-time env vars; 0.8.1 replaces a StatefulSet whose start order changed, keeping its pods). 0.7.0 also needs the install manifest applied again, for its new permissions on claims and `nodes/stats`. The user then runs `make agent-image` and clicks Update agent.
 - **Git:** commit only when asked. `master` was created at `bb1f66f` (phases 0 to 4). The phase branches are `foundation-phases-0-2`, `phase-3-repo-builds` and `phase-4-operate`.
 
 ## What's built
@@ -243,7 +243,9 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - Real Bitbucket and GitHub are untested. Only the stand-in at `deploy/dev/fake-bitbucket.py` was used.
 - Build network access isn't restricted.
 - The agent can read Secrets across the whole cluster.
-- Live logs assume a single backend replica.
+- Live logs are forwarded between backend replicas over the peer port 8091 (`agent_owners`, `backend/internal/api/peer.go`).
+- Backend replicas that start at the same moment can deadlock running migrations (seen on 2026-11-27: `deadlock detected` on migration 50). Migrations need a lock, such as a Postgres advisory lock, before rolling out several replicas at once.
+- An agent's first connection is sometimes refused with "expected hello": a status update can be written to the WebSocket before the Hello. It retries and connects within a second.
 - Vault covers app secrets only, not Git or registry credentials.
 - Canvas features not built yet: ⌘Z undo, automatic layout (ELK), and nodes for external services.
 - A new app isn't placed where you right-clicked; it lands in the default layout spot.

@@ -103,7 +103,8 @@ backend:
     repository: aduana-backend
     tag: ""
     pullPolicy: IfNotPresent
-  # Keep at 1: live logs don't cross replicas yet.
+  # Replicas forward live logs to each other on port 8091, pod to pod. If a NetworkPolicy
+  # restricts the backend, allow that port between backend pods.
   replicaCount: 1
   resources:
     requests:

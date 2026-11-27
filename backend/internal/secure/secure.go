@@ -18,6 +18,7 @@ import (
 type Keys struct {
 	seal    cipher.AEAD
 	csrf    []byte
+	peer    []byte
 	signing ed25519.PrivateKey
 }
 
@@ -30,7 +31,7 @@ func NewKeys(master []byte) (*Keys, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Keys{seal: aead, csrf: derive(master, "csrf"), signing: ed25519.NewKeyFromSeed(derive(master, "bundle-signing"))}, nil
+	return &Keys{seal: aead, csrf: derive(master, "csrf"), peer: derive(master, "peer"), signing: ed25519.NewKeyFromSeed(derive(master, "bundle-signing"))}, nil
 }
 
 func derive(master []byte, purpose string) []byte {

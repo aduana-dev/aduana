@@ -617,6 +617,31 @@ subjects:
     name: aduana-agent
     namespace: aduana-system
 ---
+# Replicas elect one leader through a Lease; only the leader connects and applies.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aduana-agent-leader
+  namespace: aduana-system
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aduana-agent-leader
+  namespace: aduana-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aduana-agent-leader
+subjects:
+  - kind: ServiceAccount
+    name: aduana-agent
+    namespace: aduana-system
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -657,9 +682,14 @@ metadata:
   name: aduana-agent
   namespace: aduana-system
 spec:
-  replicas: 1
+  # Two replicas so a lost pod or node doesn't take the cluster offline. One leads; the
+  # other takes over within about 15 seconds.
+  replicas: 2
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app: aduana-agent
@@ -675,6 +705,15 @@ spec:
       imagePullSecrets:
         - name: aduana-agent-pull
 {{- end}}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: aduana-agent
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -687,6 +726,10 @@ spec:
           env:
             - name: ADUANA_PLATFORM_URL
               value: {{.URL}}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             - name: ADUANA_ENROLLMENT_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -703,6 +746,17 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: aduana-agent
+  namespace: aduana-system
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: aduana-agent
 `))
 
 func (s *Server) installManifest(token string) (string, error) {

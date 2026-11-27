@@ -163,6 +163,6 @@ This runs sqlc v1.31.1, which reads the schema from `backend/migrations` and wri
 
 ## Background loops
 
-The backend runs its own loops for builds, scans, rollouts, webhooks, auto-deploy, registry refresh and PR environments. `main.go` starts them through `srv.Run(ctx)`. Several replicas can run at once: agent events pass between them through Postgres `LISTEN`/`NOTIFY` (`backend/internal/api/hub.go`). Live logs still assume one replica.
+The backend runs its own loops for builds, scans, rollouts, webhooks, auto-deploy, registry refresh and PR environments. `main.go` starts them through `srv.Run(ctx)`. Several replicas can run at once: agent events pass between them through Postgres `LISTEN`/`NOTIFY` (`backend/internal/api/hub.go`). Live logs are forwarded: `agent_owners` records which replica holds each agent, and `backend/internal/api/peer.go` streams from it to the viewer's replica.
 
 Loops record their changes in the audit log too, with the `audit.System` actor instead of a user.

@@ -59,8 +59,10 @@ You need the `cluster:manage` permission to register and change clusters, and `r
 | ClusterRole and ClusterRoleBinding `aduana-agent` | Full access to the kinds aduana renders (namespaces, services, service accounts, config maps, secrets, resource quotas, limit ranges, deployments, stateful sets, autoscalers, disruption budgets, network policies, gateways, HTTP routes). Read access to pods, logs, events and replica sets. Get, list, watch, patch and delete on volume claims. Nodes, node stats and metrics read-only. No RBAC or CRD permissions. |
 | Namespace `aduana-builds` | Pod Security level `privileged`, for rootless BuildKit. A NetworkPolicy denies all ingress. |
 | Role and RoleBinding `aduana-agent-builds` | Jobs, pods and logs, creating and deleting Secrets, and volume claims, in `aduana-builds` only |
+| Role and RoleBinding `aduana-agent-leader` | Get, create and update Leases in `aduana-system`, for leader election |
 | Secret `aduana-agent-enrollment` | The token. Only in manifests that carry one. |
-| Deployment `aduana-agent` | One replica, `Recreate` strategy, user 65532, read-only root filesystem, all capabilities dropped. Requests 50m CPU and 64Mi memory, limited to 256Mi. Environment: `ADUANA_PLATFORM_URL` (your `ADUANA_AGENT_URL`) and `ADUANA_ENROLLMENT_TOKEN` from the Secret. |
+| Deployment `aduana-agent` | Two replicas, spread across nodes when possible, rolling updates one pod at a time. Only the Lease holder connects and applies. User 65532, read-only root filesystem, all capabilities dropped. Requests 50m CPU and 64Mi memory, limited to 256Mi. Environment: `ADUANA_PLATFORM_URL` (your `ADUANA_AGENT_URL`), `POD_NAME`, and `ADUANA_ENROLLMENT_TOKEN` from the Secret. |
+| PodDisruptionBudget `aduana-agent` | At most one agent pod down at a time during node drains |
 
 It installs no CRDs. The agent can read Secrets in every namespace, which is a known gap.
 

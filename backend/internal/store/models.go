@@ -10,6 +10,13 @@ import (
 	"github.com/google/uuid"
 )
 
+type AgentOwner struct {
+	ClusterID uuid.UUID `json:"clusterId"`
+	PeerUrl   string    `json:"peerUrl"`
+	ConnID    uuid.UUID `json:"connId"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 type App struct {
 	ID                 uuid.UUID  `json:"id"`
 	EnvironmentID      uuid.UUID  `json:"environmentId"`

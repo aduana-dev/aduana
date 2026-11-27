@@ -48,7 +48,7 @@ Leave room on each cluster for what aduana runs besides your apps.
 
 | Component | Namespace | CPU request | Memory request | Memory limit | Storage |
 | --- | --- | --- | --- | --- | --- |
-| Agent (one pod) | `aduana-system` | 50m | 64Mi | 256Mi | None |
+| Agent (two pods, one active) | `aduana-system` | 50m | 64Mi | 256Mi | None |
 | Build Job (one per running build) | `aduana-builds` | Not set | Not set | Not set | Node disk for BuildKit's layers |
 | Scan Job (one per running scan) | `aduana-builds` | Not set | Not set | Not set | Ephemeral storage: 2Gi request, 10Gi limit (`ADUANA_SCAN_STORAGE_REQUEST`, `ADUANA_SCAN_STORAGE_LIMIT`) |
 | Scanner cache | `aduana-builds` | — | — | — | 10Gi claim `trivy-cache`, if there is a default StorageClass |

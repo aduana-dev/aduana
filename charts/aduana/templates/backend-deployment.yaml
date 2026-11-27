@@ -48,6 +48,11 @@ spec:
           env:
             - name: ADUANA_HTTP_ADDR
               value: "0.0.0.0:8080"
+            # Replicas forward live logs to whichever one holds a cluster's agent, by pod IP.
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
             - name: ADUANA_PUBLIC_URL
               value: {{ include "aduana.publicUrl" . | quote }}
             {{- with .Values.agent.url }}
@@ -117,6 +122,8 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            - name: peer
+              containerPort: 8091
           startupProbe:
             # Migrations run before the server listens.
             httpGet: { path: /healthz, port: http }

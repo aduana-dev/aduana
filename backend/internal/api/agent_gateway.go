@@ -115,8 +115,11 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx = audit.WithActor(ctx, agentActor(cluster.ID, cluster.Name))
 	conn := &agentConn{ws: ws, cancel: cancel}
+	connID := uuid.New()
 	s.hub.register(cluster.ID, conn)
 	defer s.hub.unregister(cluster.ID, conn)
+	s.claimAgent(ctx, cluster.ID, connID)
+	defer s.releaseAgent(ctx, cluster.ID, connID)
 
 	capabilities := hello.GetCapabilities()
 	ev := audit.Event{Action: "agent.connect", TargetType: "cluster", TargetID: cluster.ID.String(),

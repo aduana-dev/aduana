@@ -48,6 +48,11 @@ func Load(ctx context.Context, cs kubernetes.Interface, platformURL, token, vers
 	if err != nil && !apierrors.IsNotFound(err) {
 		return nil, err
 	}
+	// The token is single-use: once the platform accepts it, the identity must be stored
+	// even if this pod is told to stop (it lost the leader lease, or is being replaced).
+	// Otherwise the token is spent, nothing holds the keys, and every pod after this one
+	// is refused with 401.
+	ctx = context.WithoutCancel(ctx)
 	id, data, err := enroll(ctx, platformURL, token, version)
 	if err != nil {
 		return nil, err

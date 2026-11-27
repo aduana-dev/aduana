@@ -49,7 +49,7 @@ These are the defaults in the Helm chart (`charts/aduana/values.yaml`). Raise th
 | PostgreSQL | 1 | Not set by aduana | Not set by aduana | Not set by aduana | Grows with the audit log, build and scan history |
 
 - No CPU limits are set, so the backend can burst while matching scans.
-- Keep the backend at one replica. Live logs don't cross replicas yet.
+- One backend replica is enough; add more for availability. Replicas forward live logs to each other on port 8091.
 - Trivy runs inside the backend's container, so its memory use counts against the backend's 1Gi limit. Leave headroom if you scan large images.
 - aduana doesn't size PostgreSQL for you. A small instance (1 vCPU, 1–2 GiB of memory) is a reasonable starting point; watch disk use and the number of connections.
 

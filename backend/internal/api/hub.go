@@ -86,8 +86,8 @@ func (h *hub) register(id uuid.UUID, c *agentConn) {
 	}
 }
 
-// openLogs registers a viewer. Agents stream to the replica that holds their connection,
-// so with several replicas a viewer must land on that one; see the design doc.
+// openLogs registers a viewer. Agents stream to the replica that holds their connection;
+// viewers on other replicas reach it through watchPeerLogs.
 func (h *hub) openLogs(id string) (<-chan *agentv1.LogChunk, func()) {
 	ch := make(chan *agentv1.LogChunk, 256)
 	h.mu.Lock()
@@ -108,6 +108,13 @@ func (h *hub) deliverLogs(c *agentv1.LogChunk) {
 	case h.logs[c.StreamId] <- c:
 	default:
 	}
+}
+
+// holds reports whether the cluster's agent is connected to this replica.
+func (h *hub) holds(id uuid.UUID) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.conns[id] != nil
 }
 
 func (h *hub) connected() []uuid.UUID {

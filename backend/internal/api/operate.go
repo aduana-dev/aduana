@@ -18,7 +18,6 @@ import (
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/render"
 	"aduana/backend/internal/store"
-	agentv1 "aduana/proto/agent/v1"
 )
 
 const maxCustomDomains = 50 // A Gateway allows 64 listeners, and base domains need some.
@@ -948,18 +947,15 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	stream := uuid.NewString()
-	chunks, cancel := s.hub.openLogs(stream)
-	defer cancel()
-	start := &agentv1.ServerMessage{Message: &agentv1.ServerMessage_StreamLogs{StreamLogs: &agentv1.StreamLogs{StreamId: stream, AppId: app.ID.String(), TailLines: 200}}}
-	if err := s.hub.send(ctx, env.ClusterID, start); err != nil {
-		writeError(w, http.StatusServiceUnavailable, "unreachable", "this environment's cluster isn't connected right now")
+	lines, err := s.watchLogs(ctx, env.ClusterID, app.ID)
+	if errors.Is(err, errUnreachable) {
+		writeError(w, http.StatusServiceUnavailable, "unreachable", errUnreachable.Error())
 		return
 	}
-	defer func() {
-		stop := &agentv1.ServerMessage{Message: &agentv1.ServerMessage_StopLogs{StopLogs: &agentv1.StopLogs{StreamId: stream}}}
-		_ = s.hub.send(context.WithoutCancel(ctx), env.ClusterID, stop) // Gone already means stopped.
-	}()
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
@@ -971,8 +967,11 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-s.done:
 			return
-		case c := <-chunks:
-			raw, err := json.Marshal(map[string]string{"instance": c.Instance, "text": c.Text, "time": c.Time})
+		case l, ok := <-lines:
+			if !ok {
+				return
+			}
+			raw, err := json.Marshal(l)
 			if err != nil {
 				return
 			}

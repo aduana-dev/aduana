@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	version    = "0.10.0"
+	version    = "0.11.0"
 	maxMessage = 32 << 20
 	maxBackoff = 60 * time.Second
 	// An unreachable registry must not hold up the rest of a bundle for long.
@@ -60,6 +60,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Several replicas may run for availability; only the lease holder does anything.
+	return lead(ctx, k.Typed, func(ctx context.Context) error { return serve(ctx, platform, k) })
+}
+
+// serve is the agent's work while it leads: enroll if needed, then stay connected.
+func serve(ctx context.Context, platform string, k *kube.Client) error {
 	var id *bundle.Identity
 	retry(ctx, func() error {
 		var err error

@@ -73,6 +73,14 @@ func run() error {
 		slog.Info("listening", "addr", cfg.HTTPAddr)
 		errs <- httpServer.ListenAndServe()
 	}()
+	var peerServer *http.Server
+	if cfg.PeerAddr != "" {
+		peerServer = &http.Server{Addr: cfg.PeerAddr, Handler: srv.PeerHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+		go func() {
+			slog.Info("listening for replicas", "addr", cfg.PeerAddr, "advertised", cfg.PeerURL)
+			errs <- peerServer.ListenAndServe()
+		}()
+	}
 	select {
 	case err := <-errs:
 		return err
@@ -80,6 +88,9 @@ func run() error {
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	if peerServer != nil {
+		_ = peerServer.Shutdown(shutdown) // Forwarded streams end with their viewers' anyway.
+	}
 	if err := httpServer.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

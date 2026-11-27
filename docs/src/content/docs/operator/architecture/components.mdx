@@ -33,9 +33,9 @@ The backend never connects into a cluster. Each agent opens the connection, and 
 | Component | Several replicas? | How |
 | --- | --- | --- |
 | Frontend | Yes, any number | Static files with no state. Serve them from as many places as you like. |
-| Backend | Yes, with one exception | Replicas share all state through PostgreSQL. Work queues are claimed so each job runs once. Live logs only reach viewers on the replica that holds the cluster's agent connection. |
+| Backend | Yes, any number | Replicas share all state through PostgreSQL. Work queues are claimed so each job runs once. Live logs are forwarded to the viewer's replica from the one holding the cluster's agent connection. |
 | PostgreSQL | One writable primary | The backend needs a single read-write endpoint. Use your provider's high availability (failover to a standby). Read replicas aren't used. |
-| Agent | No, exactly one per cluster | The install runs one replica with the `Recreate` strategy. A second copy would share the same identity and replace the first one's connection. |
+| Agent | Yes, one active per cluster | The install runs two replicas. They elect a leader through a Kubernetes Lease, and only the leader connects and applies. The other takes over within about 15 seconds if the leader's pod or node is lost. |
 
 ## Frontend
 
@@ -67,10 +67,10 @@ Every replica runs the same code and the same background loops. They coordinate 
 | Agent events | A deploy handled by one replica reaches an agent connected to another through `LISTEN`/`NOTIFY`. Events are sent only when the transaction commits. |
 | Builds, scans, webhook deliveries, PR environment checks | Claimed from queues with `FOR UPDATE SKIP LOCKED`, so one replica takes each item. |
 | Audit log sealing | One replica at a time, under an advisory lock. |
-| **Live logs** | **Not shared.** Log lines reach only the replica that holds that cluster's agent connection. A viewer whose request lands on another replica sees no lines. |
+| Live logs | Forwarded. An agent streams log lines to the replica holding its connection, recorded in the `agent_owners` table. A viewer on another replica is served by that replica asking the holder for the lines over the peer port (8091), with requests signed by a key derived from `ADUANA_MASTER_KEY`. |
 
-<Aside type="caution">
-Until live logs are shared, run one replica if people rely on the logs drawer. With several replicas, logs work only when the viewer's request happens to reach the replica holding the agent's connection.
+<Aside>
+Replicas must reach each other's pod IPs on port 8091. If a NetworkPolicy restricts the backend, allow that port between backend pods.
 </Aside>
 
 Because `LISTEN`/`NOTIFY` and advisory locks need a real session, point the backend straight at PostgreSQL, or at a pooler in session mode, not transaction mode.

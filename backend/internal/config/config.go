@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -117,6 +118,8 @@ type Config struct {
 	TrustProxyHeaders    bool
 	AuditRetentionMonths int
 	Scan                 Scan
+	PeerAddr             string // Where other replicas reach this one, for forwarded logs; empty listens nowhere
+	PeerURL              string // How other replicas address this one; empty turns forwarding off
 }
 
 // SecureCookies is true unless the platform is served over plain HTTP in development.
@@ -131,7 +134,7 @@ func Load() (Config, error) {
 		AgentURL:           strings.TrimRight(os.Getenv("ADUANA_AGENT_URL"), "/"),
 		AgentImage:         env("ADUANA_AGENT_IMAGE", "aduana-agent:dev"),
 		AgentPullSecret:    os.Getenv("ADUANA_AGENT_PULL_SECRET"),
-		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.10.0"),
+		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.11.0"),
 		SecretStore:        env("ADUANA_SECRET_STORE", "builtin"),
 		Vault: Vault{
 			Addr: os.Getenv("ADUANA_VAULT_ADDR"), Mount: env("ADUANA_VAULT_MOUNT", "secret"), Auth: env("ADUANA_VAULT_AUTH", "kubernetes"),
@@ -160,6 +163,7 @@ func Load() (Config, error) {
 	if c.AgentURL == "" {
 		c.AgentURL = c.PublicURL
 	}
+	c.PeerAddr, c.PeerURL = peer(os.Getenv("ADUANA_PEER_ADDR"), os.Getenv("ADUANA_PEER_URL"), os.Getenv("POD_IP"))
 	var errs []error
 	if c.AgentPullSecret != "" && !json.Valid([]byte(c.AgentPullSecret)) {
 		errs = append(errs, errors.New("ADUANA_AGENT_PULL_SECRET must be a .dockerconfigjson document"))
@@ -203,6 +207,21 @@ func Load() (Config, error) {
 	}
 	c.AuditRetentionMonths = months
 	return c, errors.Join(errs...)
+}
+
+// peer works out the replica-to-replica listener. In Kubernetes, POD_IP is enough: the
+// listener defaults to :8091 and is addressed by the pod's IP.
+func peer(addr, advertised, podIP string) (string, string) {
+	if addr == "" && (advertised != "" || podIP != "") {
+		addr = ":8091"
+	}
+	if advertised == "" && podIP != "" && addr != "" {
+		_, port, err := net.SplitHostPort(addr)
+		if err == nil {
+			advertised = "http://" + net.JoinHostPort(podIP, port)
+		}
+	}
+	return addr, strings.TrimRight(advertised, "/")
 }
 
 func env(key, fallback string) string {

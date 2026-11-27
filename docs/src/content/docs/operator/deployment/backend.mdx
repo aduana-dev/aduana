@@ -134,7 +134,15 @@ It also stops if a migration fails.
 
 Replicas coordinate through Postgres. Agent events cross replicas with `LISTEN`/`NOTIFY`, audit sealing takes an advisory lock, and builds, scans and PR environment checks are claimed so that only one replica handles each.
 
-Live logs don't cross replicas yet. An agent streams log lines to the replica holding its connection, so a viewer on another replica sees an empty log. Run a single replica until this changes, or route log requests to the replica that holds the cluster's agent.
+Live logs are forwarded between replicas. An agent streams log lines to the replica holding its connection, and a viewer on another replica gets them through that replica. For this, each replica listens on a second, internal port and tells the others how to reach it:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `POD_IP` | | The pod's IP. In Kubernetes this alone turns forwarding on, with the defaults below. The Helm chart sets it. |
+| `ADUANA_PEER_ADDR` | `:8091` when forwarding is on | Where this replica listens for other replicas. Don't expose it publicly; requests to it are signed with a key derived from `ADUANA_MASTER_KEY`. |
+| `ADUANA_PEER_URL` | `http://$POD_IP:8091` | How other replicas reach this one. Set it when not running in Kubernetes. |
+
+With none of them set, forwarding is off, which is fine for a single replica.
 
 The backend shuts down gracefully on `SIGTERM`, within 15 seconds. Agents reconnect on their own, with backoff.
 

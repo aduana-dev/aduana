@@ -53,3 +53,18 @@ func TestLoadNeedsOIDCAndAdminGroup(t *testing.T) {
 		t.Fatalf("%v", c.OIDC.RoleGroups)
 	}
 }
+
+func TestPeerDefaults(t *testing.T) {
+	cases := []struct{ addr, url, ip, wantAddr, wantURL string }{
+		{"", "", "", "", ""},
+		{"", "", "10.0.0.7", ":8091", "http://10.0.0.7:8091"},
+		{":9000", "", "10.0.0.7", ":9000", "http://10.0.0.7:9000"},
+		{"", "http://b:1/", "", ":8091", "http://b:1"},
+	}
+	for _, c := range cases {
+		addr, u := peer(c.addr, c.url, c.ip)
+		if addr != c.wantAddr || u != c.wantURL {
+			t.Errorf("peer(%q, %q, %q) = %q, %q", c.addr, c.url, c.ip, addr, u)
+		}
+	}
+}

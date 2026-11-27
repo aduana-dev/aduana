@@ -74,7 +74,7 @@ Yes. CI publishes images for the backend, the web UI and docs, and the agent to 
 
 ### Can I run more than one backend replica?
 
-Yes, with one limit. Replicas pass agent events to each other through Postgres `LISTEN`/`NOTIFY`. Live logs still assume a single replica.
+Yes. Replicas pass agent events to each other through Postgres `LISTEN`/`NOTIFY`, and forward live logs to each other over an internal port. See [Running more than one replica](/docs/operator/deployment/backend/#running-more-than-one-replica).
 
 ### Can one install serve several organizations?
 
