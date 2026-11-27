@@ -18,7 +18,7 @@ import (
 )
 
 func withScanning(c *config.Config) {
-	c.Scan = config.Scan{Enabled: true, TrivyImage: "aquasec/trivy:test", TrivyPath: "trivy", CacheDir: "/tmp/trivy-test",
+	c.Scan = config.Scan{Enabled: true, TrivyImage: "aquasec/trivy:test", TrivyPath: "trivy", ServerURL: "http://trivy:4954",
 		StorageRequest: "2Gi", StorageLimit: "10Gi"}
 }
 
@@ -607,7 +607,7 @@ func TestScanProgressRefreshesCanvases(t *testing.T) {
 
 func TestScansMatchOnATrivyServer(t *testing.T) {
 	e := newEnv(t, withScanning, func(c *config.Config) {
-		c.Scan.ServerURL, c.Scan.DBRepository = "http://trivy:4954", "registry.local/trivy-db"
+		c.Scan.ServerURL = "http://trivy:4954"
 	})
 	admin, _ := e.signInAdmin()
 	s, buildID := builtAndScanned(t, e, admin)
@@ -624,7 +624,7 @@ func TestScansMatchOnATrivyServer(t *testing.T) {
 	e.waitFor("the scan", "SELECT count(*) FROM scans WHERE status = 'pending'")
 	e.srv.matchScans(context.Background())
 
-	// The server keeps the database, so the mirror is its business, not the client's.
+	// The server keeps the database, so the client never downloads one.
 	if len(calls) == 0 || !strings.Contains(calls[0], "--server http://trivy:4954") || strings.Contains(calls[0], "--db-repository") {
 		t.Fatalf("trivy calls: %v", calls)
 	}

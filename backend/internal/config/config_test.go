@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -45,12 +46,33 @@ func TestLoadNeedsOIDCAndAdminGroup(t *testing.T) {
 		t.Fatal("loaded without ADUANA_ROLE_ADMIN_SG")
 	}
 	t.Setenv("ADUANA_ROLE_ADMIN_SG", "SG-Aduana-Admin")
+	t.Setenv("ADUANA_TRIVY_SERVER", "http://trivy:4954/")
 	c, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
+	if c.Scan.ServerURL != "http://trivy:4954" {
+		t.Fatalf("server URL: %q", c.Scan.ServerURL)
+	}
 	if c.OIDC.RoleGroups["admin"][0] != "SG-Aduana-Admin" {
 		t.Fatalf("%v", c.OIDC.RoleGroups)
+	}
+}
+
+func TestScanningNeedsATrivyServer(t *testing.T) {
+	t.Setenv("ADUANA_DATABASE_URL", "postgres://x")
+	t.Setenv("ADUANA_MIGRATE_DATABASE_URL", "postgres://x")
+	t.Setenv("ADUANA_PUBLIC_URL", "https://aduana.example")
+	t.Setenv("ADUANA_MASTER_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	t.Setenv("ADUANA_OIDC_ISSUER", "https://idp.example")
+	t.Setenv("ADUANA_OIDC_CLIENT_ID", "aduana")
+	t.Setenv("ADUANA_ROLE_ADMIN_SG", "SG-Aduana-Admin")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ADUANA_TRIVY_SERVER") {
+		t.Fatalf("loaded with scanning on and no Trivy server: %v", err)
+	}
+	t.Setenv("ADUANA_SCANNING", "off")
+	if _, err := Load(); err != nil {
+		t.Fatalf("scanning off should need no server: %v", err)
 	}
 }
 

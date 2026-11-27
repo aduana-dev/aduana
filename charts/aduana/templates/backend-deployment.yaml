@@ -93,9 +93,7 @@ spec:
             {{- if $c.scanning.enabled }}
             - name: ADUANA_TRIVY_IMAGE
               value: {{ $c.scanning.trivyImage | quote }}
-            - name: ADUANA_TRIVY_CACHE_DIR
-              value: /var/cache/aduana-trivy
-            # The Trivy server keeps the vulnerability database; ADUANA_TRIVY_SERVER_TOKEN comes from the secret.
+            # The Trivy server keeps the vulnerability database and does the matching; ADUANA_TRIVY_SERVER_TOKEN comes from the secret.
             - name: ADUANA_TRIVY_SERVER
               value: {{ printf "http://%s-trivy:4954" (include "aduana.fullname" .) | quote }}
             - name: ADUANA_SCAN_STORAGE_REQUEST
@@ -143,13 +141,8 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            - name: trivy-cache
-              mountPath: /var/cache/aduana-trivy
       volumes:
         - name: tmp
-          emptyDir: {}
-        # Only the Trivy client's small cache; the server keeps the database.
-        - name: trivy-cache
           emptyDir: {}
       {{- with $b.nodeSelector }}
       nodeSelector:

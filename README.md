@@ -155,14 +155,14 @@ Each environment has a security gate, on by default. With it on, an image that i
 
 Anyone who can see an environment can read its gate, from the environment settings. Changing it needs the `environment:security` permission. Without scanning on the platform (`ADUANA_SCANNING=off`) no gate applies. Blocking secrets needs agent 0.6.0 or later on the app's cluster; with an older agent such deploys are refused until it's updated.
 
-The backend's Trivy must be the same version as the scanner image, or newer: an older Trivy can't read the SBOMs a newer one writes. After changing the version, rebuild the backend image with `docker compose up -d --build backend`; `make watch` doesn't rebuild it for `Dockerfile.dev` changes. If you run the backend on your machine, install Trivy, or set `ADUANA_TRIVY_PATH`. Compose runs a Trivy server (`trivy` service, `127.0.0.1:4954`) that keeps the database, and the backend matches against it with `ADUANA_TRIVY_SERVER`. Its first start downloads the database, so the backend waits for it once. Change its image tag together with `Dockerfile.dev`. A backend on your machine can use it too: `docker compose up -d trivy`, then set `ADUANA_TRIVY_SERVER=http://127.0.0.1:4954` and `ADUANA_TRIVY_SERVER_TOKEN=trivy_dev`. Without a server, the backend's Trivy downloads the database itself on the first match, so it needs outbound HTTPS access to `ghcr.io`, or a mirror in `ADUANA_TRIVY_DB_REPOSITORY`.
+The backend's Trivy client must be the same version as the scanner image, or newer: an older Trivy can't read the SBOMs a newer one writes. After changing the version, rebuild the backend image with `docker compose up -d --build backend`; `make watch` doesn't rebuild it for `Dockerfile.dev` changes. The backend never keeps a vulnerability database: it needs a Trivy server and refuses to start with scanning on and no `ADUANA_TRIVY_SERVER`. Compose runs one (`trivy` service, `127.0.0.1:4954`) that keeps the database, and the backend matches against it. Its first start downloads the database, so the backend waits for it once. Change its image tag together with `Dockerfile.dev`. A backend on your machine needs the `trivy` client installed, or `ADUANA_TRIVY_PATH`, and can use the same server: `docker compose up -d trivy`, then set `ADUANA_TRIVY_SERVER=http://127.0.0.1:4954` and `ADUANA_TRIVY_SERVER_TOKEN=trivy_dev`.
 
 | Setting | Default |
 | --- | --- |
 | `ADUANA_SCANNING` | On. Set `off` to stop scanning |
 | `ADUANA_TRIVY_IMAGE` | `aquasec/trivy:0.76.2`, the scanner image clusters use |
-| `ADUANA_TRIVY_PATH` | `trivy`, the backend's binary |
-| `ADUANA_TRIVY_CACHE_DIR` | A temporary folder; Compose keeps it in a volume |
+| `ADUANA_TRIVY_PATH` | `trivy`, the backend's client binary |
+| `ADUANA_TRIVY_SERVER`, `ADUANA_TRIVY_SERVER_TOKEN` | The Trivy server that matches scans (required while scanning is on), and its token |
 | `ADUANA_SCAN_STORAGE_REQUEST`, `ADUANA_SCAN_STORAGE_LIMIT` | `2Gi` and `10Gi` of ephemeral storage for each scan |
 
 ## Upgrade an agent

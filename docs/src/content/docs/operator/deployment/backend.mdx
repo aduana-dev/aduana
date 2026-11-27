@@ -48,11 +48,11 @@ The backend is one Go binary. It needs PostgreSQL, a master key, a public URL, t
    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o aduana-backend ./cmd/aduana-backend
    ```
 
-4. **Install Trivy next to it.**
+4. **Install the Trivy client next to it, and run a Trivy server.**
 
-   The backend runs `trivy` to match scans. Install the same version as the scanner image clusters use (`ADUANA_TRIVY_IMAGE`, default `aquasec/trivy:0.76.2`), or newer. Put it on the `PATH`, or set `ADUANA_TRIVY_PATH`. Give it a writable cache directory in `ADUANA_TRIVY_CACHE_DIR`, ideally on a persistent disk.
+   The backend runs the `trivy` client to match scans on a Trivy server (`trivy server --listen 0.0.0.0:4954`), which keeps the vulnerability database. Install the client at the same version as the scanner image clusters use (`ADUANA_TRIVY_IMAGE`, default `aquasec/trivy:0.76.2`), or newer. Put it on the `PATH`, or set `ADUANA_TRIVY_PATH`. Point the backend at the server with `ADUANA_TRIVY_SERVER`, and set `ADUANA_TRIVY_SERVER_TOKEN` if the server has a token. The backend keeps no database, and refuses to start without a server.
 
-   If you turn scanning off with `ADUANA_SCANNING=off`, you can skip Trivy.
+   If you turn scanning off with `ADUANA_SCANNING=off`, you can skip both.
 
 5. **Build and publish the agent image.**
 
@@ -75,7 +75,7 @@ The backend is one Go binary. It needs PostgreSQL, a master key, a public URL, t
    ADUANA_MASTER_KEY=<output of openssl rand -base64 32>
    ADUANA_AGENT_IMAGE=registry.example.com/aduana/aduana-agent:0.10.0
    ADUANA_TRUST_PROXY_HEADERS=true
-   ADUANA_TRIVY_CACHE_DIR=/var/cache/aduana-trivy
+   ADUANA_TRIVY_SERVER=http://trivy.internal:4954
    ADUANA_OIDC_ISSUER=https://idp.example.com
    ADUANA_OIDC_CLIENT_ID=aduana
    ADUANA_OIDC_CLIENT_SECRET=<client secret>
@@ -108,13 +108,13 @@ The backend is one Go binary. It needs PostgreSQL, a master key, a public URL, t
 
 ## A container image
 
-CI publishes `ghcr.io/<owner>/aduana-backend` for every push to `master` and every release tag. It's built from `backend/Dockerfile`, runs as user 65532 and bundles a matching Trivy. To build it yourself, run this from the repository root:
+CI publishes `ghcr.io/<owner>/aduana-backend` for every push to `master` and every release tag. It's built from `backend/Dockerfile`, runs as user 65532 and bundles a matching Trivy client. To build it yourself, run this from the repository root:
 
 ```sh
 docker build -f backend/Dockerfile -t aduana-backend .
 ```
 
-Mount a volume at `/var/cache/aduana-trivy` so the vulnerability database survives restarts. When you change `ADUANA_TRIVY_IMAGE`, rebuild the image with the same Trivy version.
+The image needs no volume: the Trivy server keeps the vulnerability database. When you change `ADUANA_TRIVY_IMAGE`, rebuild the image with the same Trivy version.
 
 ## Startup failures
 

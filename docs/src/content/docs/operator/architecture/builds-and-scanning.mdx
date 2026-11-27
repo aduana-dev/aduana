@@ -47,7 +47,7 @@ Every image an app runs gets scanned, whether aduana built it or not. Scanning h
 | Step | Where | What |
 | --- | --- | --- |
 | List the packages | In a cluster, with the Trivy image (`ADUANA_TRIVY_IMAGE`, default `aquasec/trivy:0.76.2`) | Produces a CycloneDX SBOM. Also searches for secrets in the image's files. |
-| Match vulnerabilities | On the platform, with the local `trivy` binary (`ADUANA_TRIVY_PATH`), optionally as a client of a Trivy server (`ADUANA_TRIVY_SERVER`) | Matches the SBOM against Trivy's vulnerability database |
+| Match vulnerabilities | On the platform, with the `trivy` client binary (`ADUANA_TRIVY_PATH`), as a client of a Trivy server (`ADUANA_TRIVY_SERVER`) | Matches the SBOM against Trivy's vulnerability database |
 
 Only the package list and secret findings leave the cluster. For secrets, that's the rule, the file and the line, never the matched value.
 
@@ -57,7 +57,7 @@ flowchart LR
     job["Scan Job (Trivy image)<br/>trivy image → CycloneDX SBOM<br/>trivy image --scanners secret"]
   end
   subgraph platform ["Platform"]
-    match["trivy sbom --scanners vuln<br/>against the vulnerability DB<br/>(cached in ADUANA_TRIVY_CACHE_DIR)"]
+    match["trivy sbom --scanners vuln<br/>--server ADUANA_TRIVY_SERVER<br/>against the server's vulnerability DB"]
     out["Findings per image digest<br/>security gate, canvas flags"]
   end
   job -- "SBOM + secret findings" --> match --> out
@@ -80,9 +80,7 @@ The backend's `trivy` binary isn't bundled. You install it next to the backend. 
 
 ### The vulnerability database
 
-The backend's Trivy downloads its database into `ADUANA_TRIVY_CACHE_DIR` on the first match, which can take a while; a match may run for 15 minutes. It needs outbound access to Trivy's default database location, or to a mirror you name in `ADUANA_TRIVY_DB_REPOSITORY`.
-
-With `ADUANA_TRIVY_SERVER`, a Trivy server keeps the database instead. The backend sends it the SBOM's package list and gets the matches back, so backend replicas stay stateless and only the server needs outbound access. The Helm chart runs this server for you.
+A Trivy server (`ADUANA_TRIVY_SERVER`) keeps the database. The backend sends it the SBOM's package list and gets the matches back, so backend replicas stay stateless and only the server needs outbound access, to Trivy's default database location or to a mirror. The server downloads the database on its first start, which can take a while; a match may run for 15 minutes. The backend runs only the Trivy client and has no way to match on its own, so it refuses to start with scanning on and no server. The Helm chart runs the server for you.
 
 Scan pods in clusters need Trivy's Java index (about 1 GB) to name libraries inside jars. The agent keeps one shared copy in a 10 GiB claim, `trivy-cache`, in `aduana-builds`. It needs a default StorageClass. Without one, each scan downloads its own copy. Scan pods need outbound access to download it.
 

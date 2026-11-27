@@ -375,13 +375,10 @@ func (s *Server) matchScan(ctx context.Context, sc store.Scan) (string, error) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		return "", err
 	}
-	args := []string{"sbom", "--quiet", "--format", "json", "--scanners", "vuln", "--cache-dir", s.cfg.Scan.CacheDir}
-	if srv := s.cfg.Scan.ServerURL; srv != "" {
-		// The server keeps the database; the token goes in the environment, not the arguments.
-		args = append(args, "--server", srv)
-	} else if repo := s.cfg.Scan.DBRepository; repo != "" {
-		args = append(args, "--db-repository", repo)
-	}
+	// The server keeps the database and does the matching; the token goes in the
+	// environment, not the arguments. The client's cache holds only scratch files.
+	args := []string{"sbom", "--quiet", "--format", "json", "--scanners", "vuln",
+		"--cache-dir", filepath.Join(os.TempDir(), "aduana-trivy"), "--server", s.cfg.Scan.ServerURL}
 	ctx, cancel := context.WithTimeout(ctx, matchTimeout)
 	defer cancel()
 	out, err := s.runTrivy(ctx, append(args, path)...)
@@ -443,7 +440,7 @@ func (s *Server) trivyVersion(ctx context.Context) string {
 	return s.trivy.version
 }
 
-// execTrivy runs the backend's Trivy and returns what it printed.
+// execTrivy runs the backend's Trivy client and returns what it printed.
 func (s *Server) execTrivy(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, s.cfg.Scan.TrivyPath, args...)
 	if tok := s.cfg.Scan.ServerToken; tok != "" {

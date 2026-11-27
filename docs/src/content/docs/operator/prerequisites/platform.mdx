@@ -36,7 +36,7 @@ You only need these if you build aduana yourself instead of using the published 
 
 ## Host
 
-The backend is a single Go process. Any Linux host, VM or container that can run it, plus the `trivy` binary, will do. Give it a writable directory for Trivy's database cache (`ADUANA_TRIVY_CACHE_DIR`). The vulnerability database is a few hundred megabytes, so keep that directory on a persistent disk if you can, or the first match after each restart downloads it again.
+The backend is a single Go process. Any Linux host, VM or container that can run it, plus the `trivy` client binary, will do. It needs no persistent disk: a Trivy server (`ADUANA_TRIVY_SERVER`) keeps the vulnerability database.
 
 ## Resource requirements
 
@@ -91,7 +91,8 @@ The backend only needs inbound traffic through your reverse proxy. Clusters neve
 | Backend | PostgreSQL | All state |
 | Backend | Your Git servers' HTTPS APIs | Commit polling, build statuses, pull requests |
 | Backend | Image registries over HTTPS | Listing tags every 30 seconds for apps that follow new versions, image digests and sizes, ECR tokens |
-| Backend | Trivy's vulnerability database (or your mirror, `ADUANA_TRIVY_DB_REPOSITORY`) | Matching scans |
+| Backend | Your Trivy server (`ADUANA_TRIVY_SERVER`) | Matching scans |
+| Trivy server | Trivy's vulnerability database (or your mirror) | Downloading the database |
 | Backend | Your OIDC issuer (required) | Sign-in |
 | Backend | Vault | Only with `ADUANA_SECRET_STORE=vault` |
 | Backend | Endpoints of project webhooks | Outgoing event deliveries |

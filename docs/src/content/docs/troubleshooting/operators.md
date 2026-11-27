@@ -102,9 +102,9 @@ Running apps keep running while the agent is away. Deploys wait and go out when 
 
 **Symptom:** Scans fail with `The platform's Trivy (<version>) can't read the package list the cluster's scanner (<image>) wrote. Run the same Trivy version in both: rebuild the backend image, or change ADUANA_TRIVY_IMAGE.`
 
-**Cause:** The backend's `trivy` is older than the scanner image clusters use.
+**Cause:** The backend's `trivy` client is older than the scanner image clusters use.
 
-**Fix:** Install a `trivy` at least as new as `ADUANA_TRIVY_IMAGE` next to the backend. With Compose, run `docker compose up -d --build backend`. The first match downloads the database, so the backend needs outbound HTTPS to `ghcr.io`, or a mirror in `ADUANA_TRIVY_DB_REPOSITORY`.
+**Fix:** Install a `trivy` at least as new as `ADUANA_TRIVY_IMAGE` next to the backend. With Compose, run `docker compose up -d --build backend`. Run the Trivy server at that version too.
 
 ## Volumes
 

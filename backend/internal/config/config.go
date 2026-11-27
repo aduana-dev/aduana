@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -83,16 +82,14 @@ func roleGroups(environ []string) (map[string][]string, []error) {
 }
 
 // Scan configures security scanning. Clusters run TrivyImage to list an image's packages;
-// the backend runs TrivyPath to match those lists against the vulnerability database, on
-// its own or as a client of a Trivy server (ServerURL) that keeps the database.
+// the backend runs TrivyPath as a client of a Trivy server (ServerURL) that keeps the
+// vulnerability database and does the matching. The backend never keeps a database.
 type Scan struct {
-	Enabled      bool
-	TrivyImage   string // Scanner image for scan steps in clusters
-	TrivyPath    string // Trivy binary the backend runs
-	CacheDir     string // Where the backend's Trivy keeps its vulnerability database
-	DBRepository string // Optional mirror of the vulnerability database
-	ServerURL    string // Optional Trivy server; when set, the backend keeps no database
-	ServerToken  string // Token the Trivy server expects, if any
+	Enabled     bool
+	TrivyImage  string // Scanner image for scan steps in clusters
+	TrivyPath   string // Trivy client binary the backend runs
+	ServerURL   string // Trivy server that matches SBOMs; required while scanning is on
+	ServerToken string // Token the Trivy server expects, if any
 	// Ephemeral storage for scan steps, as Kubernetes quantities.
 	StorageRequest, StorageLimit string
 }
@@ -151,8 +148,6 @@ func Load() (Config, error) {
 			Enabled:        os.Getenv("ADUANA_SCANNING") != "off",
 			TrivyImage:     env("ADUANA_TRIVY_IMAGE", "aquasec/trivy:0.76.2"),
 			TrivyPath:      env("ADUANA_TRIVY_PATH", "trivy"),
-			CacheDir:       env("ADUANA_TRIVY_CACHE_DIR", filepath.Join(os.TempDir(), "aduana-trivy")),
-			DBRepository:   os.Getenv("ADUANA_TRIVY_DB_REPOSITORY"),
 			ServerURL:      strings.TrimSuffix(os.Getenv("ADUANA_TRIVY_SERVER"), "/"),
 			ServerToken:    os.Getenv("ADUANA_TRIVY_SERVER_TOKEN"),
 			StorageRequest: env("ADUANA_SCAN_STORAGE_REQUEST", "2Gi"),
@@ -200,6 +195,9 @@ func Load() (Config, error) {
 	}
 	if c.SecretStore == "vault" && c.Vault.Addr == "" {
 		errs = append(errs, errors.New("ADUANA_VAULT_ADDR is required when the secret store is vault"))
+	}
+	if c.Scan.Enabled && c.Scan.ServerURL == "" {
+		errs = append(errs, errors.New("ADUANA_TRIVY_SERVER is required while scanning is on: the backend matches scans on a Trivy server. Set ADUANA_SCANNING=off to disable scanning"))
 	}
 	months, err := strconv.Atoi(env("ADUANA_AUDIT_RETENTION_MONTHS", "12"))
 	if err != nil || months < 1 {
