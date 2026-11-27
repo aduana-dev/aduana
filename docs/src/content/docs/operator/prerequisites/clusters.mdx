@@ -40,6 +40,26 @@ If you run an admission policy engine such as Kyverno or Gatekeeper, let `aduana
 
 aduana refuses to take over a namespace that exists but wasn't created by aduana, and names starting with `kube-` or `aduana-` are reserved.
 
+## Resource requirements
+
+Leave room on each cluster for what aduana runs besides your apps.
+
+| Component | Namespace | CPU request | Memory request | Memory limit | Storage |
+| --- | --- | --- | --- | --- | --- |
+| Agent (one pod) | `aduana-system` | 50m | 64Mi | 256Mi | None |
+| Build Job (one per running build) | `aduana-builds` | Not set | Not set | Not set | Node disk for BuildKit's layers |
+| Scan Job (one per running scan) | `aduana-builds` | Not set | Not set | Not set | Ephemeral storage: 2Gi request, 10Gi limit (`ADUANA_SCAN_STORAGE_REQUEST`, `ADUANA_SCAN_STORAGE_LIMIT`) |
+| Scanner cache | `aduana-builds` | — | — | — | 10Gi claim `trivy-cache`, if there is a default StorageClass |
+
+Build and scan pods have no CPU or memory requests, so the scheduler doesn't reserve room for them. Builds of large images can use several CPUs and gigabytes of memory while they run. Keep spare capacity on the nodes, or expect builds to slow down or be evicted under pressure.
+
+Each environment's namespace also gets:
+
+- A ResourceQuota of 8 CPUs, 16Gi of memory (requests) and 100 pods.
+- A LimitRange that gives containers without their own settings a 100m CPU and 256Mi memory request and a 256Mi memory limit.
+
+Apps default to 100m CPU and 256Mi memory. Users can pick from 50m to 4 CPUs and 64Mi to 8Gi per app.
+
 ## NetworkPolicy enforcement
 
 Every environment gets NetworkPolicies that only let in what the canvas allows. Traffic from the internet is allowed only from the **Gateway proxy namespace** you set on the cluster. If your CNI doesn't enforce NetworkPolicy, apps can reach each other freely and the canvas is misleading.

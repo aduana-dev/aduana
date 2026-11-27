@@ -86,6 +86,6 @@ aduana is one repository with three Go modules, a React app and this docs site. 
 | A page or dialog | `frontend/src/pages` or `frontend/src/components`. See [Frontend](/docs/contributing/frontend/) |
 | Local clusters, Dex or Postgres roles | `deploy/dev` |
 
-## What isn't here
+## Images and the Helm chart
 
-There is no Helm chart, no production backend image and no production frontend image. `backend/Dockerfile.dev`, `frontend/Dockerfile.dev` and `docs/Dockerfile.dev` are for `make watch` only. `agent/Dockerfile` is the one production-style image.
+The production images are built from `backend/Dockerfile` (backend with Trivy), `deploy/web/Dockerfile` (nginx serving the UI and docs) and `agent/Dockerfile`. The Helm chart is in `charts/aduana`. `backend/Dockerfile.dev`, `frontend/Dockerfile.dev` and `docs/Dockerfile.dev` are for `make watch` only.

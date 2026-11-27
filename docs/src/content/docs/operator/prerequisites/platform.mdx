@@ -9,8 +9,8 @@ import { Aside } from "@astrojs/starlight/components"
 
 This page lists what the aduana platform itself needs: the backend, its database, the web UI and the services around them. What each Kubernetes cluster needs is on [Cluster prerequisites](/docs/operator/prerequisites/clusters/).
 
-<Aside type="caution" title="No packaged release yet">
-aduana has no Helm chart, no production backend image and no production way to serve the frontend. You build the backend binary and the static UI yourself and put them behind a reverse proxy. [Deploy the backend](/docs/operator/deployment/backend/) and [Serve the UI and docs](/docs/operator/deployment/frontend-and-docs/) give a recommended setup.
+<Aside type="tip" title="Packaged release">
+The easiest way to run aduana is the Helm chart, which runs the backend (with Trivy) and the web UI and docs from published images. See [Install with Helm](/docs/operator/deployment/helm/). You still provide PostgreSQL. To run without Kubernetes, build the pieces yourself as [Deploy the backend](/docs/operator/deployment/backend/) and [Serve the UI and docs](/docs/operator/deployment/frontend-and-docs/) describe.
 </Aside>
 
 ## What you run
@@ -26,7 +26,7 @@ aduana has no Helm chart, no production backend image and no production way to s
 
 ## Build tools
 
-You build every piece from a checkout of the repository.
+You only need these if you build aduana yourself instead of using the published images.
 
 | To build | You need |
 | --- | --- |
@@ -36,6 +36,23 @@ You build every piece from a checkout of the repository.
 ## Host
 
 The backend is a single Go process. Any Linux host, VM or container that can run it, plus the `trivy` binary, will do. Give it a writable directory for Trivy's database cache (`ADUANA_TRIVY_CACHE_DIR`). The vulnerability database is a few hundred megabytes, so keep that directory on a persistent disk if you can, or the first match after each restart downloads it again.
+
+## Resource requirements
+
+These are the defaults in the Helm chart (`charts/aduana/values.yaml`). Raise them if you see throttling or out-of-memory restarts.
+
+| Component | Replicas | CPU request | Memory request | Memory limit | Storage |
+| --- | --- | --- | --- | --- | --- |
+| `aduana-backend` (with Trivy) | 1 | 100m | 256Mi | 1Gi | 5Gi persistent volume for Trivy's database cache (the database is about 1 GiB) |
+| Web UI | 2 | 20m | 32Mi | 128Mi | None |
+| PostgreSQL | 1 | Not set by aduana | Not set by aduana | Not set by aduana | Grows with the audit log, build and scan history |
+
+- No CPU limits are set, so the backend can burst while matching scans.
+- Keep the backend at one replica. Live logs don't cross replicas yet.
+- Trivy runs inside the backend's container, so its memory use counts against the backend's 1Gi limit. Leave headroom if you scan large images.
+- aduana doesn't size PostgreSQL for you. A small instance (1 vCPU, 1–2 GiB of memory) is a reasonable starting point; watch disk use and the number of connections.
+
+What runs inside each cluster (the agent, builds and scans) is on [Cluster prerequisites](/docs/operator/prerequisites/clusters/#resource-requirements).
 
 To use Vault with Kubernetes auth, the backend must run as a pod, because it signs in with its service account token. See [Use Vault for secrets](/docs/operator/deployment/vault/).
 

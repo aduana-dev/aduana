@@ -70,7 +70,7 @@ Not safely. Every key aduana uses is derived from it. Changing it makes every en
 
 ### Is there a Helm chart or a production image?
 
-Not yet. The agent has a production-style image (`agent/Dockerfile`). For the backend, build the binary and put `trivy` next to it. Serve the frontend and the docs from a reverse proxy on the same origin as the API. See [Backend](/docs/operator/deployment/backend/) and [Frontend and docs](/docs/operator/deployment/frontend-and-docs/).
+Yes. CI publishes images for the backend, the web UI and docs, and the agent to GHCR, plus a Helm chart (`charts/aduana`) that runs the backend and the web UI. PostgreSQL isn't included. See [Install with Helm](/docs/operator/deployment/helm/). To run without Kubernetes, see [Backend](/docs/operator/deployment/backend/) and [Frontend and docs](/docs/operator/deployment/frontend-and-docs/).
 
 ### Can I run more than one backend replica?
 
