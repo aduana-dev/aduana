@@ -119,6 +119,27 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+      # Scan the image before anything is published. The multi-platform build below reuses
+      # this build's cache, and the platforms share their dependencies, so amd64 stands in.
+      - name: Build the image to scan it
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          tags: scan/${{ matrix.name }}:ci
+          build-args: |
+            ADUANA_REPO_URL=${{ github.server_url }}/${{ github.repository }}
+            ADUANA_REPO_BRANCH=${{ github.event.repository.default_branch }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+      - uses: aquasecurity/setup-trivy@v0.2.3
+        with:
+          version: v0.76.2
+          cache: true
+      - name: Fail on HIGH or CRITICAL vulnerabilities
+        run: trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress scan/${{ matrix.name }}:ci
       - uses: docker/build-push-action@v6
         with:
           context: .
