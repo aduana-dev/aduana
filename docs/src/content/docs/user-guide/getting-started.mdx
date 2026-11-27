@@ -25,8 +25,6 @@ Before you start, your platform team must have registered at least one cluster a
 
 </Steps>
 
-You need the `project:create` permission. Everyone with the default **User** role has it. As the project's creator, you hold every permission inside it.
-
 ## Create an environment
 
 A new project has no environments, so the canvas asks you to create one.
@@ -35,9 +33,9 @@ A new project has no environments, so the canvas asks you to create one.
 
 1. Open the environment picker at the top of the canvas and choose **+ New environment**.
 
-2. Enter a **Name**, such as `staging`.
+2. Choose a **Destination**. Destination marked **Production** only run an environment named `prod`.
 
-3. Choose a **Cluster**. Clusters marked **Production** only run an environment named `prod`; pick another one for now.
+3. Enter a **Name**, such as `dev`.
 
 4. Leave **Copy from** set to **Nothing, start empty**.
 
@@ -53,9 +51,9 @@ This example runs a public nginx image that listens on port 8080 as a normal use
 
 1. Right-click the empty canvas, or press <kbd>N</kbd>, and choose **From an image**.
 
-2. Enter a **Name**, such as `hello`.
+2. Enter a **Name**, such as `my-webserver`.
 
-3. For **Image**, enter `nginxinc/nginx-unprivileged:alpine`.
+3. For **Image**, enter `nginxinc/nginx-unprivileged:1.31`.
 
 4. Choose **Add to canvas**. The app appears with the state **Not deployed yet**.
 
@@ -71,7 +69,7 @@ New apps start with networking off. Turn it on and add a route.
 
 2. In **Networking**, turn the switch on. **Application port** starts at `8080`, which is what this image listens on.
 
-3. Under **External endpoints**, choose **Add route**. The host name starts as `<app>-<environment>`, such as `hello-staging`; change it if you like and pick a base domain. Leave the path as `/` and choose **Add**.
+3. Under **External endpoints**, choose **Add route**. The host name starts as `<app>-<environment>`, such as `my-webserver-dev`; change it if you like and pick a base domain. Leave the path as `/` and choose **Add**.
 
 </Steps>
 
