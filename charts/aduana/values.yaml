@@ -33,8 +33,6 @@ secrets:
   databaseUrl: ""
   # ADUANA_MIGRATE_DATABASE_URL: the aduana_owner role, which runs migrations at startup.
   migrateDatabaseUrl: ""
-  # ADUANA_ADMIN_PASSWORD: only read on the very first start, to create the local Admin.
-  adminPassword: ""
   # ADUANA_OIDC_CLIENT_SECRET
   oidcClientSecret: ""
   # ADUANA_VAULT_SECRET_ID, for Vault's AppRole auth.
@@ -49,8 +47,6 @@ secrets:
 
 # Plain settings. See the Configuration reference in the docs for each one.
 config:
-  # ADUANA_ADMIN_EMAIL: the local Admin created on the very first start.
-  adminEmail: ""
   # ADUANA_TRUST_PROXY_HEADERS: take the client address from X-Forwarded-For. The backend
   # is only reachable through the web pods, so this is safe in this chart.
   trustProxyHeaders: true
@@ -62,11 +58,20 @@ config:
     # kubernetes or approle
     auth: kubernetes
     role: ""
+  # People sign in only through your OIDC identity provider. Required.
   oidc:
     issuer: ""
     clientId: ""
     groupsClaim: groups
     label: Single sign-on
+  # The IdP groups that grant each role, by role name: one group or a list. Each becomes
+  # ADUANA_ROLE_<ROLE>_SG, such as ADUANA_ROLE_ADMIN_SG. admin is required. Someone in
+  # several gets the most powerful role; someone in none can't sign in. A custom role
+  # created in the UI is listed by its name, such as release-manager.
+  roleGroups:
+    admin: ""
+    # platform: SG-Aduana-Platform
+    # user: [SG-Aduana-Developers, SG-Aduana-Contractors]
   scanning:
     enabled: true
     # The scanner image clusters run. Keep it at or below the backend image's Trivy version.

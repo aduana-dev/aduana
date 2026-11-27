@@ -1,20 +1,26 @@
 package api
 
 import (
+	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/authz"
+	"aduana/backend/internal/config"
 	"aduana/backend/internal/store"
 )
 
 // Admins define roles: each is a set of global permissions, plus whether it reaches every
-// project. Admin itself is fixed, and user can't be deleted since everyone starts with it.
+// project. Admin itself is fixed, and admin and user can't be deleted. Who holds a role
+// comes from the IdP groups named in ADUANA_ROLE_<ROLE>_SG, shown here as Groups.
 
 type roleView struct {
 	Name        string             `json:"name"`
@@ -25,10 +31,17 @@ type roleView struct {
 	UserCount   int32              `json:"userCount"`
 	Locked      bool               `json:"locked"`    // Admin: can't be changed
 	Permanent   bool               `json:"permanent"` // Admin and user: can't be deleted
+	EnvVar      string             `json:"envVar"`    // Names the IdP groups that grant the role
+	Groups      []string           `json:"groups"`    // From EnvVar; empty when nobody can get the role
 }
 
-func viewRole(r store.Role, users int32) roleView {
+func (s *Server) viewRole(r store.Role, users int32) roleView {
+	groups := s.cfg.OIDC.RoleGroups[r.Name]
+	if groups == nil {
+		groups = []string{}
+	}
 	return roleView{
+		EnvVar: config.RoleEnv(r.Name), Groups: groups,
 		Name: r.Name, Label: r.Label, Description: r.Description,
 		Permissions: authz.RolePermissions(r), AllProjects: authz.RoleReachesAll(r), UserCount: users,
 		Locked:    authz.Role(r.Name) == authz.RoleAdmin,
@@ -44,7 +57,7 @@ func (s *Server) listRoles(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]roleView, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, viewRole(store.Role{Name: row.Name, Label: row.Label, Description: row.Description,
+		out = append(out, s.viewRole(store.Role{Name: row.Name, Label: row.Label, Description: row.Description,
 			Permissions: row.Permissions, AllProjects: row.AllProjects}, row.UserCount))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"roles": out})
@@ -127,7 +140,7 @@ func (s *Server) createRole(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, viewRole(row, 0))
+	writeJSON(w, http.StatusCreated, s.viewRole(row, 0))
 }
 
 func (s *Server) updateRole(w http.ResponseWriter, r *http.Request) {
@@ -171,12 +184,12 @@ func (s *Server) updateRole(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	users, err := s.q.CountRoleUsers(ctx, name)
+	users, err := s.q.CountRoleUsers(ctx, &name)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, viewRole(row, int32(users)))
+	writeJSON(w, http.StatusOK, s.viewRole(row, int32(users)))
 }
 
 func (s *Server) deleteRole(w http.ResponseWriter, r *http.Request) {
@@ -192,15 +205,18 @@ func (s *Server) deleteRole(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		users, err := q.CountRoleUsers(ctx, name)
+		users, err := q.CountRoleUsers(ctx, &name)
 		if err != nil {
 			return err
 		}
-		if users > 0 {
-			return conflict("people still hold this role. Give them another role first")
+		// Holders are left with no role, so they're signed out until their groups map
+		// to another one.
+		if err := q.DeleteRoleSessions(ctx, &name); err != nil {
+			return err
 		}
-		ev.Changes = map[string]any{"label": row.Label, "permissions": authz.RolePermissions(row), "allProjects": row.AllProjects}
-		_, err = q.DeleteRole(ctx, name) // Its IdP mappings go with it
+		ev.Changes = map[string]any{"label": row.Label, "permissions": authz.RolePermissions(row), "allProjects": row.AllProjects,
+			"holders": users}
+		_, err = q.DeleteRole(ctx, name)
 		return err
 	})
 	if err != nil {
@@ -208,4 +224,17 @@ func (s *Server) deleteRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// CheckRoleGroups warns about ADUANA_ROLE_<ROLE>_SG variables naming a role that doesn't
+// exist. Sign-in ignores them, and the role can still be created later.
+func (s *Server) CheckRoleGroups(ctx context.Context) {
+	for name := range s.cfg.OIDC.RoleGroups {
+		if _, err := s.q.GetRole(ctx, name); errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("no such role; its groups grant nothing until it's created", "variable", config.RoleEnv(name), "role", name)
+		} else if err != nil {
+			slog.Error("checking role groups", "error", err)
+			return
+		}
+	}
 }

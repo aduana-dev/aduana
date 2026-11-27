@@ -18,7 +18,6 @@ import (
 	"golang.org/x/oauth2"
 
 	"aduana/backend/internal/audit"
-	"aduana/backend/internal/authz"
 	"aduana/backend/internal/config"
 	"aduana/backend/internal/secure"
 	"aduana/backend/internal/store"
@@ -73,10 +72,6 @@ func (s *Server) oidcFail(w http.ResponseWriter, r *http.Request, code string) {
 }
 
 func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
-	if s.oidc == nil {
-		writeError(w, http.StatusNotFound, "not_found", "single sign-on is not configured")
-		return
-	}
 	oauth, _, err := s.oidc.ready(r.Context())
 	if err != nil {
 		slog.Error("oidc: discovery failed", "error", err)
@@ -128,10 +123,6 @@ func (s *Server) readOIDCState(r *http.Request) (*oidcState, error) {
 }
 
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
-	if s.oidc == nil {
-		writeError(w, http.StatusNotFound, "not_found", "single sign-on is not configured")
-		return
-	}
 	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Path: "/api/v1/auth/oidc", MaxAge: -1, HttpOnly: true, Secure: s.cfg.SecureCookies(), SameSite: http.SameSiteLaxMode})
 	ctx := r.Context()
 	ev := audit.Event{Action: "auth.login", TargetType: "user", TargetID: "unknown", Changes: map[string]any{"method": "oidc"}}
@@ -189,9 +180,8 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	groups := stringList(claims[s.cfg.OIDC.GroupsClaim])
 
-	// Identity is the issuer and subject. An email match never links to an existing
-	// account, so an IdP user can't take over the local Admin.
-	user, err := s.q.GetOIDCUser(ctx, store.GetOIDCUserParams{OidcIssuer: &idToken.Issuer, OidcSubject: &idToken.Subject})
+	// Identity is the issuer and subject. An email match never links to another account.
+	user, err := s.q.GetOIDCUser(ctx, store.GetOIDCUserParams{OidcIssuer: idToken.Issuer, OidcSubject: idToken.Subject})
 	known := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		reject("internal", err)
@@ -208,30 +198,66 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		ctx = audit.WithActor(ctx, audit.Actor{Type: "anonymous", Label: fmt.Sprintf("%s <%s>", name, email)})
 	}
 
+	// The role comes from the groups alone. Someone whose groups map to no role doesn't
+	// get in, and loses any role and session they had.
+	role, err := s.q.StrongestRole(ctx, s.cfg.OIDC.RolesFor(groups))
+	if errors.Is(err, pgx.ErrNoRows) {
+		if known {
+			ev.Outcome = audit.OutcomeFailed
+			ev.Changes = map[string]any{"method": "oidc", "reason": "no_role", "groups": groups}
+			err := s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+				if err := q.SetUserRole(ctx, store.SetUserRoleParams{ID: user.ID, Role: nil}); err != nil {
+					return err
+				}
+				return q.DeleteUserSessions(ctx, user.ID)
+			})
+			if err != nil {
+				slog.Error("oidc: removing role", "error", err)
+			}
+			slog.Warn("oidc: sign-in rejected", "reason", "no_role", "groups", groups)
+			s.oidcFail(w, r, "no_role")
+			return
+		}
+		reject("no_role", fmt.Errorf("groups %v map to no role", groups))
+		return
+	}
+	if err != nil {
+		reject("internal", err)
+		return
+	}
+
 	var token string
 	var expires time.Time
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		changes := map[string]any{"method": "oidc", "created": !known}
 		if known {
-			if err := q.UpdateOIDCUserProfile(ctx, store.UpdateOIDCUserProfileParams{ID: user.ID, Email: email, DisplayName: name}); err != nil {
+			if err := q.UpdateOIDCUserProfile(ctx, store.UpdateOIDCUserProfileParams{ID: user.ID, Email: email, DisplayName: name, IdpGroups: groups}); err != nil {
 				return err
+			}
+			if user.Role == nil || *user.Role != role {
+				if err := q.SetUserRole(ctx, store.SetUserRoleParams{ID: user.ID, Role: &role}); err != nil {
+					return err
+				}
+				changes["role"] = map[string]any{"before": user.Role, "after": role}
 			}
 		} else {
 			u, err := q.CreateOIDCUser(ctx, store.CreateOIDCUserParams{
-				Email: email, DisplayName: name, OidcIssuer: &idToken.Issuer, OidcSubject: &idToken.Subject,
+				Email: email, DisplayName: name, OidcIssuer: idToken.Issuer, OidcSubject: idToken.Subject, Role: &role, IdpGroups: groups,
 			})
 			if err != nil {
 				return err
 			}
 			user = u
 			ev.TargetID = u.ID.String()
+			changes["role"] = map[string]any{"before": nil, "after": role}
 		}
-		changes, err := syncOIDC(ctx, q, user, groups)
+		added, removed, err := syncOIDCTeams(ctx, q, user, groups)
 		if err != nil {
 			return err
 		}
-		changes["method"], changes["created"] = "oidc", !known
+		changes["teamsAdded"], changes["teamsRemoved"] = added, removed
 		ev.Changes = changes
-		token, expires, err = newSession(ctx, q, user, stageFull)
+		token, expires, err = newSession(ctx, q, user)
 		return err
 	})
 	if err != nil {
@@ -243,45 +269,16 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, s.cfg.PublicURL+"/", http.StatusFound)
 }
 
-// syncOIDC applies the IdP's groups to the user's role and teams. It only changes a role
-// that came from the IdP and memberships that came from it, so nothing set by hand is
-// undone by a sign-in.
-func syncOIDC(ctx context.Context, q *store.Queries, user store.User, claims []string) (map[string]any, error) {
-	changes := map[string]any{}
-	roles, err := q.RolesForClaims(ctx, claims)
-	if err != nil {
-		return nil, err
-	}
-	// A role set by hand stays. Otherwise the best mapped role applies, and someone the
-	// IdP no longer maps goes back to user.
-	role := authz.RoleUser
-	if len(roles) > 0 {
-		role = authz.Role(roles[0]) // Most powerful first
-	}
-	manual := user.RoleSource == "manual" && user.Role != string(authz.RoleUser)
-	if !manual && (string(role) != user.Role || (user.RoleSource != "oidc" && len(roles) > 0)) {
-		allowed := true
-		if user.Role == string(authz.RoleAdmin) {
-			// Keep the last admin rather than lock everyone out.
-			allowed = ensureAdminRemains(ctx, q, user.ID) == nil
-		}
-		if allowed {
-			if err := q.SetUserRole(ctx, store.SetUserRoleParams{ID: user.ID, Role: string(role), RoleSource: "oidc"}); err != nil {
-				return nil, err
-			}
-			if string(role) != user.Role {
-				changes["role"] = map[string]any{"before": user.Role, "after": role}
-			}
-		}
-	}
-
+// syncOIDCTeams applies the IdP's groups to the user's teams. It only changes memberships
+// that came from the IdP, so nothing set by hand is undone by a sign-in.
+func syncOIDCTeams(ctx context.Context, q *store.Queries, user store.User, claims []string) ([]uuid.UUID, []uuid.UUID, error) {
 	want, err := q.TeamsForClaims(ctx, claims)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	have, err := q.UserOIDCTeams(ctx, user.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	wanted := map[uuid.UUID]bool{}
 	for _, id := range want {
@@ -294,25 +291,24 @@ func syncOIDC(ctx context.Context, q *store.Queries, user store.User, claims []s
 			continue
 		}
 		if _, err := q.RemoveTeamMember(ctx, store.RemoveTeamMemberParams{TeamID: id, UserID: user.ID}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		removed = append(removed, id)
 	}
 	for id := range wanted {
 		n, err := q.AddOIDCTeamMember(ctx, store.AddOIDCTeamMemberParams{TeamID: id, UserID: user.ID})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if n == 0 {
 			continue // Already a member by hand.
 		}
 		if err := q.SeedMemberPermissions(ctx, store.SeedMemberPermissionsParams{UserID: user.ID, TeamID: id}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		added = append(added, id)
 	}
-	changes["teamsAdded"], changes["teamsRemoved"] = added, removed
-	return changes, nil
+	return added, removed, nil
 }
 
 func stringList(v any) []string {

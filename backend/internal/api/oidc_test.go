@@ -103,7 +103,7 @@ func (f *fakeIdP) sign() string {
 
 func withIdP(f *fakeIdP) func(*config.Config) {
 	return func(c *config.Config) {
-		c.OIDC = config.OIDC{Issuer: f.srv.URL, ClientID: "aduana", ClientSecret: "s", GroupsClaim: "groups", Label: "SSO"}
+		c.OIDC.Issuer, c.OIDC.ClientID, c.OIDC.ClientSecret = f.srv.URL, "aduana", "s"
 	}
 }
 
@@ -141,6 +141,19 @@ func (f *fakeIdP) callback(c *client, state string) string {
 	return res.Header.Get("Location")
 }
 
+// roleOf reads a user's role by email; "" is no role.
+func (e *env) roleOf(email string) string {
+	e.t.Helper()
+	var role *string
+	if err := e.app.QueryRow(context.Background(), "SELECT role FROM users WHERE email = $1", email).Scan(&role); err != nil {
+		e.t.Fatal(err)
+	}
+	if role == nil {
+		return ""
+	}
+	return *role
+}
+
 func TestOIDCSignInMapsRolesAndTeams(t *testing.T) {
 	idp := newIdP(t)
 	e := newEnv(t, withIdP(idp))
@@ -152,11 +165,8 @@ func TestOIDCSignInMapsRolesAndTeams(t *testing.T) {
 	admin.must(201, "POST", "/teams", createTeamRequest{Name: "Ops"}).json(t, &ops)
 	admin.must(204, "POST", "/projects/"+shop.ID.String()+"/teams", projectTeamRequest{TeamID: team.ID})
 	admin.must(201, "POST", "/oidc-mappings/teams", teamMappingRequest{"engineers", team.ID})
-	admin.must(201, "POST", "/oidc-mappings/roles", roleMappingRequest{"sre", "platform"})
-	if r := admin.do("POST", "/oidc-mappings/roles", roleMappingRequest{"devs", "user"}); r.Status != 400 {
-		t.Fatalf("mapped the user role: %d", r.Status)
-	}
 
+	// sre maps to platform in the environment (see testRoleGroups).
 	c := e.client()
 	loc := idp.signIn(c, map[string]any{"sub": "u1", "email": "ada@corp.test", "name": "Ada", "groups": []string{"engineers", "sre", "unmapped"}})
 	if loc != "http://aduana.test/" {
@@ -169,6 +179,29 @@ func TestOIDCSignInMapsRolesAndTeams(t *testing.T) {
 		t.Fatalf("mapped member sees %+v", list.Projects)
 	}
 	c.must(200, "GET", "/audit", nil) // Platform
+
+	// The profile shows the IdP's groups and what each grants, and can't be edited.
+	var prof struct {
+		Email  string            `json:"email"`
+		Role   map[string]string `json:"role"`
+		Groups []profileGroup    `json:"groups"`
+		Teams  []store.ProfileTeamsRow
+	}
+	c.must(200, "GET", "/auth/profile", nil).json(t, &prof)
+	grants := map[string]profileGroup{}
+	for _, g := range prof.Groups {
+		grants[g.Name] = g
+	}
+	if prof.Email != "ada@corp.test" || prof.Role["label"] != "Platform" || len(prof.Groups) != 3 ||
+		len(grants["sre"].Roles) != 1 || len(grants["engineers"].Teams) != 1 || len(grants["unmapped"].Roles) != 0 ||
+		len(prof.Teams) != 1 || prof.Teams[0].Source != "oidc" {
+		t.Fatalf("profile: %+v", prof)
+	}
+	for _, m := range []string{"PUT", "PATCH", "POST"} {
+		if r := c.do(m, "/auth/profile", map[string]any{"displayName": "x"}); r.Status != 405 && r.Status != 404 {
+			t.Fatalf("%s /auth/profile: %d", m, r.Status)
+		}
+	}
 	var userID uuid.UUID
 	if err := e.app.QueryRow(context.Background(), "SELECT id FROM users WHERE email = 'ada@corp.test'").Scan(&userID); err != nil {
 		t.Fatal(err)
@@ -183,16 +216,11 @@ func TestOIDCSignInMapsRolesAndTeams(t *testing.T) {
 
 	// Leaving the IdP groups takes effect at next sign-in, but a manual membership stays.
 	admin.must(204, "POST", "/teams/"+ops.ID.String()+"/members", memberRequest{UserID: userID})
-	c2 := e.client()
-	idp.signIn(c2, map[string]any{"sub": "u1", "email": "ada@corp.test", "name": "Ada Lovelace", "groups": []string{}})
-	var role string
-	var members int
-	if err := e.app.QueryRow(context.Background(), `SELECT role FROM users WHERE id = $1`, userID).Scan(&role); err != nil {
-		t.Fatal(err)
-	}
-	if role != "user" {
+	idp.signIn(e.client(), map[string]any{"sub": "u1", "email": "ada@corp.test", "name": "Ada Lovelace", "groups": []string{"everyone"}})
+	if role := e.roleOf("ada@corp.test"); role != "user" {
 		t.Fatalf("IdP role survived leaving the group: %s", role)
 	}
+	var members int
 	if err := e.app.QueryRow(context.Background(), `SELECT count(*) FROM team_members WHERE user_id = $1 AND team_id = $2`, userID, team.ID).Scan(&members); err != nil {
 		t.Fatal(err)
 	}
@@ -204,16 +232,6 @@ func TestOIDCSignInMapsRolesAndTeams(t *testing.T) {
 	}
 	if members != 1 {
 		t.Fatal("sign-in removed a manual membership")
-	}
-
-	// A role set by hand is never changed by a sign-in.
-	admin.must(204, "PATCH", "/users/"+userID.String(), updateUserRequest{Role: ptr("admin")})
-	idp.signIn(e.client(), map[string]any{"sub": "u1", "email": "ada@corp.test", "name": "Ada", "groups": []string{"sre"}})
-	if err := e.app.QueryRow(context.Background(), `SELECT role FROM users WHERE id = $1`, userID).Scan(&role); err != nil {
-		t.Fatal(err)
-	}
-	if role != "admin" {
-		t.Fatalf("sign-in changed a manual role to %s", role)
 	}
 
 	logins := admin.audit("&action=auth.login&outcome=success")
@@ -228,15 +246,97 @@ func TestOIDCSignInMapsRolesAndTeams(t *testing.T) {
 	}
 }
 
-func TestOIDCCannotTakeOverLocalAdmin(t *testing.T) {
+// Groups that map to no role keep someone out, and take away what they had.
+func TestOIDCWithoutMappedGroupIsRefused(t *testing.T) {
+	idp := newIdP(t)
+	e := newEnv(t, withIdP(idp))
+	admin, _ := e.signInAdmin()
+
+	c := e.client()
+	if loc := idp.signIn(c, map[string]any{"sub": "u1", "email": "new@corp.test", "groups": []string{"unmapped"}}); !strings.Contains(loc, "error=no_role") {
+		t.Fatalf("unmapped newcomer redirected to %s", loc)
+	}
+	if r := c.do("GET", "/auth/me", nil); r.Status != 401 {
+		t.Fatal("unmapped newcomer got a session")
+	}
+	var n int
+	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM users WHERE email = 'new@corp.test'").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatal("an account was created for an unmapped newcomer")
+	}
+
+	// Someone who had a role loses it, and their open session, once the IdP drops them.
+	claims := map[string]any{"sub": "u2", "email": "old@corp.test", "groups": []string{"admins"}}
+	first := e.client()
+	idp.signIn(first, claims)
+	first.refresh()
+	first.must(200, "GET", "/users", nil)
+	claims["groups"] = []string{}
+	if loc := idp.signIn(e.client(), claims); !strings.Contains(loc, "error=no_role") {
+		t.Fatalf("dropped user redirected to %s", loc)
+	}
+	if role := e.roleOf("old@corp.test"); role != "" {
+		t.Fatalf("dropped user kept role %s", role)
+	}
+	if r := first.do("GET", "/users", nil); r.Status != 401 {
+		t.Fatalf("dropped user's session survived: %d", r.Status)
+	}
+	if !hasEvent(admin.audit("&action=auth.login"), "auth.login", "failed") {
+		t.Fatal("refused sign-in was not audited")
+	}
+}
+
+// With several mapped roles, sign-in picks the most powerful.
+func TestOIDCPicksStrongestMappedRole(t *testing.T) {
+	idp := newIdP(t)
+	e := newEnv(t, withIdP(idp), func(c *config.Config) {
+		c.OIDC.RoleGroups = map[string][]string{"admin": {"admins"}, "platform": {"sre"}, "viewer": {"viewers"}, "ghost": {"ghosts"}}
+	})
+	admin, _ := e.signInAdmin()
+	admin.must(201, "POST", "/roles", roleRequest{Label: "Viewer", Permissions: []string{"audit:read"}})
+	idp.signIn(e.client(), map[string]any{"sub": "u1", "email": "ada@corp.test", "groups": []string{"viewers", "sre"}})
+	if role := e.roleOf("ada@corp.test"); role != "platform" {
+		t.Fatalf("got role %s, want platform", role)
+	}
+	idp.signIn(e.client(), map[string]any{"sub": "u1", "email": "ada@corp.test", "groups": []string{"viewers", "ghosts"}})
+	if role := e.roleOf("ada@corp.test"); role != "viewer" {
+		t.Fatalf("got role %s, want viewer (ghost doesn't exist)", role)
+	}
+
+	// The role page shows where each role's holders come from.
+	var out struct{ Roles []roleView }
+	admin.must(200, "GET", "/roles", nil).json(t, &out)
+	for _, r := range out.Roles {
+		if r.Name == "viewer" && (r.EnvVar != "ADUANA_ROLE_VIEWER_SG" || len(r.Groups) != 1 || r.Groups[0] != "viewers") {
+			t.Fatalf("viewer shows %+v", r)
+		}
+	}
+
+	// Deleting a role signs its holders out, with no role until a group maps again.
+	c := e.client()
+	idp.signIn(c, map[string]any{"sub": "u1", "email": "ada@corp.test", "groups": []string{"viewers"}})
+	c.refresh()
+	admin.must(204, "DELETE", "/roles/viewer", nil)
+	if r := c.do("GET", "/auth/me", nil); r.Status != 401 {
+		t.Fatalf("holder of a deleted role still signed in: %d", r.Status)
+	}
+	if role := e.roleOf("ada@corp.test"); role != "" {
+		t.Fatalf("holder of a deleted role has %s", role)
+	}
+}
+
+// An email match never links to an existing account, so an IdP user can't take one over.
+func TestOIDCCannotTakeOverByEmail(t *testing.T) {
 	idp := newIdP(t)
 	e := newEnv(t, withIdP(idp))
 	e.signInAdmin()
 	c := e.client()
-	idp.signIn(c, map[string]any{"sub": "evil", "email": adminEmail, "name": "Evil", "groups": []string{}})
+	idp.signIn(c, map[string]any{"sub": "evil", "email": adminEmail, "name": "Evil", "groups": []string{"everyone"}})
 	c.refresh()
 	if r := c.do("GET", "/users", nil); r.Status != 403 {
-		t.Fatalf("OIDC user with the Admin's email gained access: %d", r.Status)
+		t.Fatalf("IdP user with the Admin's email gained access: %d", r.Status)
 	}
 }
 
@@ -281,7 +381,7 @@ func TestDisabledOIDCUserCannotSignIn(t *testing.T) {
 	idp := newIdP(t)
 	e := newEnv(t, withIdP(idp))
 	admin, _ := e.signInAdmin()
-	claims := map[string]any{"sub": "u1", "email": "a@corp.test", "groups": []string{}}
+	claims := map[string]any{"sub": "u1", "email": "a@corp.test", "groups": []string{"everyone"}}
 	idp.signIn(e.client(), claims)
 	var id string
 	if err := e.app.QueryRow(context.Background(), "SELECT id FROM users WHERE email = 'a@corp.test'").Scan(&id); err != nil {

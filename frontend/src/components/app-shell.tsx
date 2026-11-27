@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { BookOpen, Boxes, ChartLine, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, KeyRound, LogOut, Moon, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
-import { NavLink, Outlet, useLocation } from "react-router-dom"
+import { BookOpen, Boxes, ChartLine, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, KeyRound, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
 
 import { Brand } from "@/components/brand"
 import { useTheme } from "@/components/theme"
@@ -149,6 +149,9 @@ export function AppShell({ me }: { me: Me }) {
                 <DropdownMenuContent side="top" align="start" className="w-56">
                   <DropdownMenuLabel className="truncate">{me.user.email}</DropdownMenuLabel>
                   <DropdownMenuSeparator />
+                  <DropdownMenuItem asChild>
+                    <Link to="/profile"><UserRound /> Profile</Link>
+                  </DropdownMenuItem>
                   <DropdownMenuItem onSelect={(e) => { e.preventDefault(); toggle() }}>
                     {theme === "dark" ? <Sun /> : <Moon />}
                     {theme === "dark" ? "Light theme" : "Dark theme"}

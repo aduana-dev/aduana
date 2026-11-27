@@ -131,9 +131,19 @@ Running apps keep running while the agent is away. Deploys wait and go out when 
 **Symptom:** The backend exits at startup with a message such as:
 
 - `ADUANA_MASTER_KEY must be 32 bytes, base64-encoded`
-- `ADUANA_DEV_ADMIN_LOGIN is only allowed when ADUANA_PUBLIC_URL is http://localhost`
+- `ADUANA_OIDC_ISSUER is required: people sign in through your IdP`
+- `ADUANA_OIDC_CLIENT_ID is required`
+- `ADUANA_ROLE_ADMIN_SG is required: name the IdP group whose members are Admins`
+- `<VAR> must name at least one IdP group`
+- `<VAR> doesn't name a role: use ADUANA_ROLE_<ROLE>_SG, such as ADUANA_ROLE_ADMIN_SG`
 
-**Fix:** For the key, generate one with `openssl rand -base64 32`. `make watch` does this for you when it creates `.env`. For dev sign-in, turn `ADUANA_DEV_ADMIN_LOGIN` off for anything other than localhost.
+**Fix:** For the key, generate one with `openssl rand -base64 32`. `make watch` does this for you when it creates `.env`. For sign-in, set the OIDC issuer and client ID, and `ADUANA_ROLE_ADMIN_SG` to your Admins' group. A role variable needs at least one group, and its name must end in `_SG`. See [Set up sign-in](/docs/operator/deployment/identity/).
+
+### Someone can't sign in: "None of your identity provider groups gives access to Aduana"
+
+**Cause:** None of the person's groups is in an `ADUANA_ROLE_<ROLE>_SG` variable, or the names don't match the groups claim exactly. With Entra ID, the claim holds group object IDs unless you configure it otherwise.
+
+**Fix:** Add the person to a mapped group, or add their group to a variable and restart the backend. The audit log records the failed sign-in with reason `no_role`. See [Roles from IdP groups](/docs/operator/deployment/identity/#roles-from-idp-groups).
 
 ### Backend tests pass but didn't run
 

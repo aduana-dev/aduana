@@ -22,6 +22,7 @@ The easiest way to run aduana is the Helm chart, which runs the backend (with Tr
 | PostgreSQL | One database, two roles | Holds all state, including the audit log and, by default, app secrets. |
 | Web UI | Static files from `frontend/dist` | Must be served on the same origin as `/api`. |
 | Docs (optional) | Static files from `docs/dist` | Served at `/docs/`. The UI's **Documentation** link points there. |
+| OIDC identity provider | Keycloak, Entra ID, Okta, Dex or similar | Everyone signs in through it. Its groups give people their roles. |
 | Reverse proxy | Caddy, nginx or similar | Terminates TLS, serves the static files and forwards `/api` to the backend, including WebSocket upgrades. |
 
 ## Build tools
@@ -76,7 +77,7 @@ aduana derives every key it uses from one 32-byte master key (`ADUANA_MASTER_KEY
 
 ## Sign-in
 
-The backend creates one local Admin account at first start, from `ADUANA_ADMIN_EMAIL` and `ADUANA_ADMIN_PASSWORD`. It is the only local account aduana ever creates. Everyone else signs in through an OpenID Connect provider. For more than one person, plan for an identity provider. See [Set up sign-in](/docs/operator/deployment/identity/).
+Everyone signs in through an OpenID Connect provider. aduana has no local accounts, and the backend won't start without a provider. Roles come from the provider's groups, so you need at least one group for Admins. See [Set up sign-in](/docs/operator/deployment/identity/).
 
 ## Network
 
@@ -91,7 +92,7 @@ The backend only needs inbound traffic through your reverse proxy. Clusters neve
 | Backend | Your Git servers' HTTPS APIs | Commit polling, build statuses, pull requests |
 | Backend | Image registries over HTTPS | Listing tags every 30 seconds for apps that follow new versions, image digests and sizes, ECR tokens |
 | Backend | Trivy's vulnerability database (or your mirror, `ADUANA_TRIVY_DB_REPOSITORY`) | Matching scans |
-| Backend | Your OIDC issuer | Sign-in |
+| Backend | Your OIDC issuer (required) | Sign-in |
 | Backend | Vault | Only with `ADUANA_SECRET_STORE=vault` |
 | Backend | Endpoints of project webhooks | Outgoing event deliveries |
 
@@ -99,7 +100,6 @@ The backend only needs inbound traffic through your reverse proxy. Clusters neve
 
 | Service | Needed for |
 | --- | --- |
-| An OIDC identity provider | Anyone besides the local Admin. Team and role mapping from groups. |
 | HashiCorp Vault (KV v2) | Keeping app secrets outside Postgres |
 | Bitbucket Data Center 9.x or GitHub | Apps built from a repo, PR environments |
 | A container registry per cluster | Images that aduana builds from repos |

@@ -76,12 +76,13 @@ The backend is one Go binary. It needs PostgreSQL, a master key, a public URL, t
    ADUANA_AGENT_IMAGE=registry.example.com/aduana/aduana-agent:0.10.0
    ADUANA_TRUST_PROXY_HEADERS=true
    ADUANA_TRIVY_CACHE_DIR=/var/cache/aduana-trivy
-   # Read only on the very first start, to create the local Admin.
-   ADUANA_ADMIN_EMAIL=admin@example.com
-   ADUANA_ADMIN_PASSWORD=<a temporary password>
+   ADUANA_OIDC_ISSUER=https://idp.example.com
+   ADUANA_OIDC_CLIENT_ID=aduana
+   ADUANA_OIDC_CLIENT_SECRET=<client secret>
+   ADUANA_ROLE_ADMIN_SG=SG-Aduana-Admin
    ```
 
-   Add [sign-in](/docs/operator/deployment/identity/) and, if you use it, [Vault](/docs/operator/deployment/vault/) settings. Every variable is listed in the [Configuration reference](/docs/operator/configuration/). Set `ADUANA_TRUST_PROXY_HEADERS=true` only when the backend is reachable through your proxy alone.
+   See [Set up sign-in](/docs/operator/deployment/identity/) for the other sign-in settings. Add, if you use it, [Vault](/docs/operator/deployment/vault/) settings. Every variable is listed in the [Configuration reference](/docs/operator/configuration/). Set `ADUANA_TRUST_PROXY_HEADERS=true` only when the backend is reachable through your proxy alone.
 
 7. **Start it and check its health.**
 
@@ -90,7 +91,7 @@ The backend is one Go binary. It needs PostgreSQL, a master key, a public URL, t
    ./aduana-backend
    ```
 
-   At startup it checks the settings, runs migrations as `aduana_owner`, creates the local Admin if there are no local users yet, and starts listening. Check it with:
+   At startup it checks the settings, runs migrations as `aduana_owner` and starts listening. Check it with:
 
    ```sh
    curl -s http://127.0.0.1:8080/healthz
@@ -99,9 +100,9 @@ The backend is one Go binary. It needs PostgreSQL, a master key, a public URL, t
 
    `/healthz` pings the database. It returns `503` with `database is unreachable` when Postgres is down. Use it for liveness and readiness checks.
 
-8. **Sign in as the local Admin.**
+8. **Sign in.**
 
-   Once the UI is served, sign in with `ADUANA_ADMIN_EMAIL` and `ADUANA_ADMIN_PASSWORD`. aduana asks you to choose a new password of at least 12 characters, set up two-step sign-in and save recovery codes. You can then remove `ADUANA_ADMIN_PASSWORD` from the environment. It's only read when no local user exists.
+   Once the UI is served, choose **Continue with &lt;label&gt;** and sign in as a member of a group in `ADUANA_ROLE_ADMIN_SG`.
 
 </Steps>
 
@@ -122,12 +123,12 @@ Mount a volume at `/var/cache/aduana-trivy` so the vulnerability database surviv
 - `ADUANA_DATABASE_URL` or `ADUANA_MIGRATE_DATABASE_URL` is missing.
 - `ADUANA_PUBLIC_URL` isn't an absolute URL.
 - `ADUANA_MASTER_KEY` isn't 32 bytes, base64-encoded.
-- `ADUANA_OIDC_ISSUER` is set without `ADUANA_OIDC_CLIENT_ID`.
+- `ADUANA_OIDC_ISSUER`, `ADUANA_OIDC_CLIENT_ID` or `ADUANA_ROLE_ADMIN_SG` is missing.
+- An `ADUANA_ROLE_<ROLE>_SG` variable names no group, or its name doesn't fit the pattern.
 - `ADUANA_SECRET_STORE` is neither `builtin` nor `vault`, or is `vault` without `ADUANA_VAULT_ADDR`.
 - `ADUANA_AUDIT_RETENTION_MONTHS` isn't a positive number.
-- `ADUANA_DEV_ADMIN_LOGIN` is on outside `http://localhost`.
 
-It also stops if a migration fails, or if there are no local users and `ADUANA_ADMIN_EMAIL` or `ADUANA_ADMIN_PASSWORD` is missing.
+It also stops if a migration fails.
 
 ## Running more than one replica
 

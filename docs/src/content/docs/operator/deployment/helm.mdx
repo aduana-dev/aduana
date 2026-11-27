@@ -58,11 +58,17 @@ While these packages are private, both your Helm client and your clusters need c
      masterKey: <output of openssl rand -base64 32>
      databaseUrl: postgres://aduana_app:change-me-app@db.internal:5432/aduana?sslmode=require
      migrateDatabaseUrl: postgres://aduana_owner:change-me-owner@db.internal:5432/aduana?sslmode=require
-     adminPassword: <a temporary password>
+     oidcClientSecret: <client secret>
      # Lets registered clusters pull the private agent image. See step 4.
      agentPullSecret: '{"auths":{"ghcr.io":{"auth":"<base64 of user:token>"}}}'
    config:
-     adminEmail: admin@example.com
+     oidc:
+       issuer: https://idp.example.com
+       clientId: aduana
+     # IdP groups per role: one group or a list. admin is required.
+     roleGroups:
+       admin: SG-Aduana-Admin
+       platform: [SG-Aduana-Platform, SG-SRE]
    ingress:
      enabled: true
      className: nginx
@@ -100,7 +106,7 @@ While these packages are private, both your Helm client and your clusters need c
    curl -s https://aduana.example.com/api/v1/auth/config
    ```
 
-   Then sign in as the local Admin, set a new password, and remove `secrets.adminPassword`.
+   Then sign in with your identity provider as a member of an Admin group. See [Set up sign-in](/docs/operator/deployment/identity/).
 
 </Steps>
 
@@ -111,7 +117,11 @@ helm upgrade aduana oci://ghcr.io/<owner>/charts/aduana --version <new version> 
   --namespace aduana -f aduana-values.yaml
 ```
 
-The backend migrates the database when it starts. A new release can also bring a new agent; the Clusters page then shows **Update available**. See [Upgrade an agent](/docs/operator/deployment/upgrade-agent/).
+The backend migrates the database when it starts.
+
+When upgrading from a version with a local Admin, set `config.oidc.issuer`, `config.oidc.clientId` and `config.roleGroups` first, and remove `secrets.adminPassword` and `config.adminEmail`. Role mappings in the database aren't carried over. See [Upgrading from a version with local sign-in](/docs/operator/deployment/identity/#upgrading-from-a-version-with-local-sign-in).
+
+A new release can also bring a new agent; the Clusters page then shows **Update available**. See [Upgrade an agent](/docs/operator/deployment/upgrade-agent/).
 
 ## Long-lived connections
 

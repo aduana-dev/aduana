@@ -347,7 +347,7 @@ func TestDeployReachesAgentAndSecretsStaySealed(t *testing.T) {
 
 	// The apply is traced to the person who deployed.
 	var localID string
-	if err := e.app.QueryRow(ctx, "SELECT id FROM users WHERE is_local").Scan(&localID); err != nil {
+	if err := e.app.QueryRow(ctx, "SELECT id FROM users WHERE email = 'admin@test.local'").Scan(&localID); err != nil {
 		t.Fatal(err)
 	}
 	found := false

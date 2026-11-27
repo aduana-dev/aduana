@@ -6,6 +6,10 @@ config:
   secretStore: vault
   vault: {addr: https://vault.example.com, role: aduana}
   oidc: {issuer: https://idp.example.com, clientId: aduana}
+  roleGroups:
+    admin: SG-Aduana-Admin
+    platform: [SG-Aduana-Platform, SG-SRE]
+    release-manager: SG-Release
   scanning: {enabled: false}
   auditRetentionMonths: 24
 agent:

@@ -108,7 +108,7 @@ type Role string
 const (
 	// RoleAdmin holds every permission and reaches every project, whatever its row says.
 	RoleAdmin Role = "admin"
-	// RoleUser is the role everyone starts with, and the one an IdP falls back to.
+	// RoleUser is the base role: own projects and their teams' projects.
 	RoleUser Role = "user"
 )
 
@@ -253,12 +253,19 @@ func Load(ctx context.Context, q *store.Queries, userID uuid.UUID) (*Effective, 
 	if err != nil {
 		return nil, err
 	}
-	roleRow, err := q.GetRole(ctx, u.Role)
+	e := &Effective{
+		global: map[Permission]bool{}, owned: map[uuid.UUID]bool{}, member: map[uuid.UUID]bool{},
+		grants: map[uuid.UUID]map[Permission]*envSet{}, teams: map[uuid.UUID]bool{},
+	}
+	if u.Role == nil {
+		return e, nil // No role, no access: the IdP maps none of their groups
+	}
+	roleRow, err := q.GetRole(ctx, *u.Role)
 	if err != nil {
 		return nil, err
 	}
-	e := &Effective{
-		role: Role(u.Role), global: map[Permission]bool{}, owned: map[uuid.UUID]bool{}, member: map[uuid.UUID]bool{},
+	e = &Effective{
+		role: Role(*u.Role), global: map[Permission]bool{}, owned: map[uuid.UUID]bool{}, member: map[uuid.UUID]bool{},
 		grants: map[uuid.UUID]map[Permission]*envSet{}, teams: map[uuid.UUID]bool{},
 		external: RoleReachesAll(roleRow),
 	}

@@ -76,15 +76,16 @@ Vite proxies `/api` to `ADUANA_API_URL` (default `http://127.0.0.1:8080`) and `/
 
 ## Sign in
 
-`.env.example` turns on `ADUANA_DEV_ADMIN_LOGIN`. The login page then shows **Continue as local Admin (dev)**, which signs you in as the first Admin with no password or MFA. The backend refuses to start with this setting unless `ADUANA_PUBLIC_URL` is `http://localhost`.
+Sign-in always goes through an identity provider. In development that's Dex, on `localhost:5556`. After **Continue with Dev SSO**, sign in to Dex with either user, by username or email:
 
-To sign in the normal way, choose **Sign in with the local Admin account** and use `ADUANA_ADMIN_EMAIL` and `ADUANA_ADMIN_PASSWORD` from `.env`. You then choose a new password and enrol an authenticator app.
+| Login | Password | IdP group | Role |
+| --- | --- | --- | --- |
+| `user` or `user@aduana.local` | `user` | `authors` | User |
+| `admin` or `admin@aduana.local` | `admin` | `aduana-admins` | Admin |
 
-### Single sign-on with Dex
+Both are Dex static password users in `deploy/dev/dex.yaml`. Dex looks passwords up only by what you type, so each user is listed twice, once per login, with the same user ID. Either login is the same Aduana account, but Dex sends what you typed as the email, so the account's email follows your last sign-in.
 
-Dex runs on `localhost:5556` with a mock connector. **Continue with Dev SSO** signs in a fixed user, Kilgore Trout, who is in the IdP group `authors`. New SSO users get the User role.
-
-To make that user an Admin, sign in as the local Admin, open **Users**, and under **Roles from single sign-on** map the **Identity provider group** `authors` to Admin. The role applies at the next sign-in.
+`.env.example` sets `ADUANA_ROLE_ADMIN_SG=aduana-admins` and `ADUANA_ROLE_USER_SG=authors`. To try another role as `user`, point its variable at `authors` instead, such as `ADUANA_ROLE_PLATFORM_SG=authors`, and restart the backend.
 
 The backend container forwards `localhost:5556` to Dex, so the issuer URL is the same for the browser and the backend.
 
@@ -212,7 +213,6 @@ These only matter in development:
 
 | Variable | Used by |
 | --- | --- |
-| `ADUANA_DEV_ADMIN_LOGIN` | Backend. One-click Admin sign-in |
 | `ADUANA_TEST_ADMIN_URL` | Backend tests. See [Testing](/docs/contributing/testing/) |
 | `ADUANA_CLUSTER_NAME`, `ADUANA_K8S_VERSION` | `deploy/dev/minikube.sh` and `registry.sh` |
 | `ADUANA_API_URL`, `ADUANA_DOCS_URL` | The Vite dev proxy |

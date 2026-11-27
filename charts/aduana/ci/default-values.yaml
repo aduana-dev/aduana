@@ -4,6 +4,7 @@ secrets:
   masterKey: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
   databaseUrl: postgres://aduana_app:app@postgres:5432/aduana
   migrateDatabaseUrl: postgres://aduana_owner:owner@postgres:5432/aduana
-  adminPassword: change-me-at-first-sign-in
+  oidcClientSecret: s3cret
 config:
-  adminEmail: admin@example.com
+  oidc: {issuer: https://idp.example.com, clientId: aduana}
+  roleGroups: {admin: SG-Aduana-Admin}

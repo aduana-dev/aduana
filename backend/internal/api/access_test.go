@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"aduana/backend/internal/authz"
 	"aduana/backend/internal/render"
@@ -17,30 +19,45 @@ import (
 var developerPermissions = []string{"app:read", "app:write", "app:delete", "app:deploy", "app:logs",
 	"secret:write", "domain:custom"}
 
-// addUser creates an OIDC-style user with a live full session. "Admin" and "Platform"
-// set the role. "Developer" keeps the user role and joins a Developers team that works
-// on every project existing now, with developerPermissions.
+// addUser creates an IdP user with a live full session. "Admin" and "Platform" set the
+// role, which is otherwise user. "Developer" keeps the user role and joins a Developers
+// team that works on every project existing now, with developerPermissions.
 func (e *env) addUser(email string, roles ...string) (*client, uuid.UUID) {
 	e.t.Helper()
-	ctx := context.Background()
-	issuer, sub := "http://idp.test", email
-	u, err := e.srv.q.CreateOIDCUser(ctx, store.CreateOIDCUserParams{Email: email, DisplayName: email, OidcIssuer: &issuer, OidcSubject: &sub})
-	if err != nil {
-		e.t.Fatal(err)
-	}
+	role := "user"
+	developer := false
 	for _, r := range roles {
 		switch r {
 		case "Admin", "Platform":
-			if _, err := e.app.Exec(ctx, `UPDATE users SET role = lower($2) WHERE id = $1`, u.ID, r); err != nil {
-				e.t.Fatal(err)
-			}
+			role = strings.ToLower(r)
 		case "Developer":
-			e.joinDevelopers(u.ID)
+			developer = true
 		default:
 			e.t.Fatalf("unknown role %q", r)
 		}
 	}
-	token, expires, err := newSession(ctx, e.srv.q, u, stageFull)
+	c, id := e.signIn(email, role)
+	if developer {
+		e.joinDevelopers(id)
+	}
+	return c, id
+}
+
+// signIn gives the user with this email a new full session, creating them with the role
+// if they don't exist yet.
+func (e *env) signIn(email, role string) (*client, uuid.UUID) {
+	e.t.Helper()
+	ctx := context.Background()
+	issuer := "http://idp.test"
+	u, err := e.srv.q.GetOIDCUser(ctx, store.GetOIDCUserParams{OidcIssuer: issuer, OidcSubject: email})
+	if errors.Is(err, pgx.ErrNoRows) {
+		u, err = e.srv.q.CreateOIDCUser(ctx, store.CreateOIDCUserParams{Email: email, DisplayName: email,
+			OidcIssuer: issuer, OidcSubject: email, Role: &role, IdpGroups: []string{}})
+	}
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	token, expires, err := newSession(ctx, e.srv.q, u)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -266,41 +283,34 @@ func TestTeamMaintainers(t *testing.T) {
 
 func TestRolesAndLockoutGuards(t *testing.T) {
 	e := newEnv(t)
-	admin, _ := e.signInAdmin()
-	var localID uuid.UUID
-	if err := e.app.QueryRow(context.Background(), "SELECT id FROM users WHERE is_local").Scan(&localID); err != nil {
-		t.Fatal(err)
-	}
-	userPath := "/users/" + localID.String()
+	admin, adminID := e.signIn(adminEmail, "admin")
+	userPath := "/users/" + adminID.String()
 
 	if r := admin.do("PATCH", userPath, updateUserRequest{Disabled: ptr(true)}); r.Status != 409 {
 		t.Fatalf("self-disable accepted: %d", r.Status)
 	}
-	if r := admin.do("PATCH", userPath, updateUserRequest{Role: ptr("platform")}); r.Status != 409 {
-		t.Fatalf("last admin demoted: %d", r.Status)
-	}
-	if r := admin.do("PATCH", userPath, updateUserRequest{Role: ptr("owner")}); r.Status != 400 {
-		t.Fatalf("unknown role accepted: %d", r.Status)
+	// Roles come from IdP groups, so the API can't set one.
+	if r := admin.do("PATCH", userPath, map[string]any{"role": "platform"}); r.Status != 400 {
+		t.Fatalf("role set by hand: %d", r.Status)
 	}
 
-	// Platform does everything but change roles.
-	platform, platformID := e.addUser("platform@test.local", "Platform")
+	// Platform does everything but define roles.
+	platform, _ := e.addUser("platform@test.local", "Platform")
 	platform.must(200, "GET", "/users", nil)
 	platform.must(200, "GET", "/audit", nil)
 	platform.must(200, "GET", "/oidc-mappings/teams", nil)
-	if r := platform.do("PATCH", "/users/"+platformID.String(), updateUserRequest{Role: ptr("admin")}); r.Status != 403 {
-		t.Fatalf("platform changed a role: %d", r.Status)
-	}
-	if r := platform.do("GET", "/oidc-mappings/roles", nil); r.Status != 403 {
-		t.Fatalf("platform read role mappings: %d", r.Status)
+	if r := platform.do("POST", "/roles", roleRequest{Label: "Mine"}); r.Status != 403 {
+		t.Fatalf("platform defined a role: %d", r.Status)
 	}
 
-	// With a second admin, the first can be demoted, then the second is the last.
-	second, secondID := e.addUser("second@test.local")
-	admin.must(204, "PATCH", "/users/"+secondID.String(), updateUserRequest{Role: ptr("admin")})
-	second.must(204, "PATCH", userPath, updateUserRequest{Role: ptr("user")})
-	if r := second.do("PATCH", "/users/"+secondID.String(), updateUserRequest{Role: ptr("user")}); r.Status != 409 {
-		t.Fatalf("last admin demoted: %d", r.Status)
+	// The last active admin can't be disabled, even by someone allowed to disable users.
+	if r := platform.do("PATCH", userPath, updateUserRequest{Disabled: ptr(true)}); r.Status != 409 {
+		t.Fatalf("last admin disabled: %d", r.Status)
+	}
+	_, secondID := e.addUser("second@test.local", "Admin")
+	platform.must(204, "PATCH", userPath, updateUserRequest{Disabled: ptr(true)})
+	if r := platform.do("PATCH", "/users/"+secondID.String(), updateUserRequest{Disabled: ptr(true)}); r.Status != 409 {
+		t.Fatalf("last admin disabled: %d", r.Status)
 	}
 }
 
@@ -342,7 +352,7 @@ func TestUserListNeverExposesCredentials(t *testing.T) {
 	if err := json.Unmarshal(r.Body, &raw); err != nil {
 		t.Fatal(err)
 	}
-	if containsAny(string(r.Body), "passwordHash", "totpSecret", "argon2id") {
+	if containsAny(string(r.Body), "oidcSubject", "tokenHash") {
 		t.Fatalf("users response leaks credentials: %s", r.Body)
 	}
 }

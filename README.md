@@ -27,8 +27,7 @@ To run the apps on your machine instead, you need Go 1.26, Node 24, and pnpm. Ru
 
 Open http://localhost:5173.
 
-- **First Admin:** choose "Sign in with the local Admin account" and use `ADUANA_ADMIN_EMAIL` and `ADUANA_ADMIN_PASSWORD`. You then set a new password and enrol an authenticator app.
-- **Single sign-on:** Dex signs in a fixed user, Kilgore Trout, in the IdP group `authors`. To make them an Admin, open Users, then **Roles from single sign-on**, and map the group `authors` to Admin.
+Choose **Continue with Dev SSO** and sign in to Dex as `user` / `user` (the User role) or `admin` / `admin` (the Admin role). The email addresses `user@aduana.local` and `admin@aduana.local` work too. Both users are defined in `deploy/dev/dex.yaml`.
 
 ## Documentation
 

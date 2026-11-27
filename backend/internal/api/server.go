@@ -30,10 +30,9 @@ import (
 )
 
 const (
-	sessionCookie  = "aduana_session"
-	maxBodyBytes   = 1 << 20
-	partialSession = 15 * time.Minute
-	fullSession    = 12 * time.Hour
+	sessionCookie = "aduana_session"
+	maxBodyBytes  = 1 << 20
+	sessionTTL    = 12 * time.Hour
 )
 
 type Server struct {
@@ -78,9 +77,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit
 		v := cfg.Vault
 		s.secrets = secretstore.NewVault(secretstore.VaultConfig{Addr: v.Addr, Mount: v.Mount, Auth: v.Auth, Role: v.Role, SecretID: v.SecretID, Token: v.Token})
 	}
-	if cfg.OIDC.Enabled() {
-		s.oidc = newOIDCClient(cfg)
-	}
+	s.oidc = newOIDCClient(cfg)
 	return s
 }
 
@@ -90,7 +87,6 @@ type access int
 const (
 	accessUnset   access = iota
 	accessPublic         // No session needed
-	accessPartial        // Any session, including one mid-setup
 	accessSelf           // A full session; the handler limits results to what the caller may see
 	accessPerm           // A full session holding Route.Perm
 	accessProject        // A full session that can see Route.Project
@@ -115,22 +111,17 @@ const (
 func (s *Server) Routes() []Route {
 	return []Route{
 		{Method: "GET", Path: "/auth/config", Access: accessPublic, Handler: s.authConfig},
-		{Method: "POST", Path: "/auth/login", Access: accessPublic, Handler: s.login},
-		{Method: "POST", Path: "/auth/dev-admin", Access: accessPublic, Handler: s.devAdminLogin},
 		{Method: "GET", Path: "/auth/oidc/start", Access: accessPublic, Handler: s.oidcStart},
 		{Method: "GET", Path: "/auth/oidc/callback", Access: accessPublic, Handler: s.oidcCallback},
 
-		{Method: "GET", Path: "/auth/me", Access: accessPartial, Handler: s.me},
-		{Method: "POST", Path: "/auth/logout", Access: accessPartial, Handler: s.logout},
-		{Method: "POST", Path: "/auth/password", Access: accessPartial, Handler: s.changePassword},
-		{Method: "POST", Path: "/auth/mfa/enroll", Access: accessPartial, Handler: s.mfaEnroll},
-		{Method: "POST", Path: "/auth/mfa/confirm", Access: accessPartial, Handler: s.mfaConfirm},
-		{Method: "POST", Path: "/auth/mfa/verify", Access: accessPartial, Handler: s.mfaVerify},
+		{Method: "GET", Path: "/auth/me", Access: accessSelf, Handler: s.me},
+		{Method: "POST", Path: "/auth/logout", Access: accessSelf, Handler: s.logout},
+		{Method: "GET", Path: "/auth/profile", Access: accessSelf, Handler: s.profile},
 
 		{Method: "GET", Path: "/permissions", Access: accessSelf, Handler: s.listPermissions},
 
 		{Method: "GET", Path: "/users", Access: accessPerm, Perm: authz.UserManage, Handler: s.listUsers},
-		{Method: "PATCH", Path: "/users/{userID}", Access: accessPerm, Perm: authz.UserManage, Handler: s.updateUser}, // Roles also need role:manage
+		{Method: "PATCH", Path: "/users/{userID}", Access: accessPerm, Perm: authz.UserManage, Handler: s.updateUser},
 		{Method: "GET", Path: "/templates", Access: accessSelf, Handler: s.listTemplates},                             // The ones the caller may use
 		{Method: "POST", Path: "/templates", Access: accessPerm, Perm: authz.TemplateCreate, Handler: s.createTemplate},
 		{Method: "GET", Path: "/templates/{templateID}", Access: accessSelf, Handler: s.getTemplate},                             // The draft only for managers
@@ -160,9 +151,6 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: "/roles/{roleName}", Access: accessPerm, Perm: authz.RoleManage, Handler: s.updateRole},
 		{Method: "DELETE", Path: "/roles/{roleName}", Access: accessPerm, Perm: authz.RoleManage, Handler: s.deleteRole},
 
-		{Method: "GET", Path: "/oidc-mappings/roles", Access: accessPerm, Perm: authz.RoleManage, Handler: s.listOIDCRoleMappings},
-		{Method: "POST", Path: "/oidc-mappings/roles", Access: accessPerm, Perm: authz.RoleManage, Handler: s.createOIDCRoleMapping},
-		{Method: "DELETE", Path: "/oidc-mappings/roles/{mappingID}", Access: accessPerm, Perm: authz.RoleManage, Handler: s.deleteOIDCRoleMapping},
 		{Method: "GET", Path: "/oidc-mappings/teams", Access: accessPerm, Perm: authz.TeamManage, Handler: s.listOIDCTeamMappings},
 		{Method: "POST", Path: "/oidc-mappings/teams", Access: accessPerm, Perm: authz.TeamManage, Handler: s.createOIDCTeamMapping},
 		{Method: "DELETE", Path: "/oidc-mappings/teams/{mappingID}", Access: accessPerm, Perm: authz.TeamManage, Handler: s.deleteOIDCTeamMapping},
@@ -399,8 +387,8 @@ func (s *Server) loadSession(r *http.Request) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if u.DisabledAt != nil {
-		return nil, nil
+	if u.DisabledAt != nil || u.Role == nil {
+		return nil, nil // Disabled, or no role since the IdP stopped mapping one
 	}
 	return &session{Session: row, Token: c.Value, User: u}, nil
 }
@@ -430,10 +418,6 @@ func (s *Server) guard(rt Route) http.Handler {
 		r = r.WithContext(ctx)
 		if mutating && !s.keys.CheckCSRF(sess.Token, r.Header.Get("X-CSRF-Token")) {
 			writeError(w, http.StatusForbidden, "csrf", "missing or invalid CSRF token")
-			return
-		}
-		if rt.Access != accessPartial && sess.Stage != stageFull {
-			writeError(w, http.StatusForbidden, "setup_required", "finish signing in first")
 			return
 		}
 		if (rt.Access == accessPerm || rt.Access == accessProject) && !s.permitted(w, r, rt, sess) {

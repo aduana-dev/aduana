@@ -53,7 +53,6 @@ export const api = {
   delete: <T>(path: string) => request<T>("DELETE", path),
 }
 
-export type Next = "" | "change_password" | "enroll_mfa" | "verify_mfa"
 
 // A role's name. Admins define roles; "admin" and "user" always exist.
 export type Role = string
@@ -67,6 +66,8 @@ export interface RoleDef {
   userCount: number
   locked: boolean // Admin: always holds everything
   permanent: boolean // Admin and user: can't be deleted
+  envVar: string // The variable naming the IdP groups that grant it
+  groups: string[] // From envVar; empty when nobody can get the role
 }
 
 export interface ProjectGrant {
@@ -90,17 +91,26 @@ export interface Access {
 }
 
 export interface Me {
-  user: { id: string; email: string; displayName: string; isLocal: boolean }
-  stage: "setup" | "mfa" | "full"
-  next: Next
+  user: { id: string; email: string; displayName: string }
   csrfToken: string
   access: Access
 }
 
+export interface Profile {
+  id: string
+  email: string
+  displayName: string
+  issuer: string
+  subject: string
+  role: { name: string; label: string } // Empty when no group maps to a role
+  groups: { name: string; roles: string[]; teams: string[] }[] // From the last sign-in, with what each gives
+  teams: { id: string; name: string; maintainer: boolean; source: "manual" | "oidc" }[]
+  lastLoginAt: string | null
+  createdAt: string
+}
+
 export interface AuthConfig {
-  oidcEnabled: boolean
   oidcLabel: string
-  devAdminLogin: boolean
 }
 
 export interface Project {
@@ -133,9 +143,7 @@ export interface User {
   id: string
   email: string
   displayName: string
-  isLocal: boolean
-  role: Role
-  roleSource: "manual" | "oidc"
+  role: Role | null // From IdP groups at sign-in; null when none map to a role
   disabledAt: string | null
   lastLoginAt: string | null
   teamNames: string[]
@@ -228,12 +236,6 @@ export interface PermissionDef {
   scope: "project" | "global"
   envScoped: boolean
   description: string
-}
-
-export interface OIDCRoleMapping {
-  id: string
-  claimValue: string
-  role: Role
 }
 
 export interface OIDCTeamMapping {

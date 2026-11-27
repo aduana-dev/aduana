@@ -1,0 +1,55 @@
+package config
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestRoleGroups(t *testing.T) {
+	got, errs := roleGroups([]string{
+		"ADUANA_ROLE_ADMIN_SG=SG-Aduana-Admin",
+		"ADUANA_ROLE_RELEASE_MANAGER_SG= releases , SG-Release,releases",
+		"ADUANA_ROLE_SOMETHING=ignored",
+		"ADUANA_OIDC_ISSUER=http://idp",
+	})
+	want := map[string][]string{"admin": {"SG-Aduana-Admin"}, "release-manager": {"releases", "SG-Release"}}
+	if len(errs) != 0 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v %v", got, errs)
+	}
+	if _, errs := roleGroups([]string{"ADUANA_ROLE_ADMIN_SG= , "}); len(errs) != 1 {
+		t.Fatal("empty group list accepted")
+	}
+	if _, errs := roleGroups([]string{"ADUANA_ROLE__SG=x"}); len(errs) != 1 {
+		t.Fatal("unnamed role accepted")
+	}
+	if RoleEnv("release-manager") != "ADUANA_ROLE_RELEASE_MANAGER_SG" {
+		t.Fatal(RoleEnv("release-manager"))
+	}
+	o := OIDC{RoleGroups: want}
+	if r := o.RolesFor([]string{"SG-Release", "SG-Aduana-Admin", "other"}); !reflect.DeepEqual(r, []string{"admin", "release-manager"}) {
+		t.Fatalf("RolesFor: %v", r)
+	}
+}
+
+func TestLoadNeedsOIDCAndAdminGroup(t *testing.T) {
+	t.Setenv("ADUANA_DATABASE_URL", "postgres://x")
+	t.Setenv("ADUANA_MIGRATE_DATABASE_URL", "postgres://x")
+	t.Setenv("ADUANA_PUBLIC_URL", "https://aduana.example")
+	t.Setenv("ADUANA_MASTER_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	if _, err := Load(); err == nil {
+		t.Fatal("loaded without an IdP")
+	}
+	t.Setenv("ADUANA_OIDC_ISSUER", "https://idp.example")
+	t.Setenv("ADUANA_OIDC_CLIENT_ID", "aduana")
+	if _, err := Load(); err == nil {
+		t.Fatal("loaded without ADUANA_ROLE_ADMIN_SG")
+	}
+	t.Setenv("ADUANA_ROLE_ADMIN_SG", "SG-Aduana-Admin")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.OIDC.RoleGroups["admin"][0] != "SG-Aduana-Admin" {
+		t.Fatalf("%v", c.OIDC.RoleGroups)
+	}
+}

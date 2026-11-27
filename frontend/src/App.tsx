@@ -17,7 +17,7 @@ import { GitPage } from "@/pages/git"
 import { RegistriesPage } from "@/pages/registries"
 import { LoginPage } from "@/pages/login"
 import { ProjectsPage } from "@/pages/projects"
-import { SetupPage } from "@/pages/setup"
+import { ProfilePage } from "@/pages/profile"
 import { TeamDetailPage, TeamsPage } from "@/pages/teams"
 import { RolesPage } from "@/pages/roles"
 import { UsersPage } from "@/pages/users"
@@ -36,23 +36,14 @@ export default function App() {
       </Routes>
     )
   }
-  if (user.stage !== "full") {
-    return (
-      <Routes>
-        <Route path="/setup" element={<SetupPage me={user} />} />
-        <Route path="*" element={<Navigate to="/setup" replace />} />
-      </Routes>
-    )
-  }
   return (
     <Routes>
-      {/* /setup stays mounted so recovery codes survive the session reaching full access. */}
-      <Route path="/setup" element={<SetupPage me={user} />} />
       <Route path="/login" element={<Navigate to="/" replace />} />
       <Route element={<AppShell me={user} />}>
         <Route index element={<Navigate to="/projects" replace />} />
         <Route path="/projects" element={<ProjectsPage me={user} />} />
         <Route path="/projects/:projectId" element={<CanvasPage me={user} />} />
+        <Route path="/profile" element={<ProfilePage />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
         <Route path="/templates" element={<TemplatesPage me={user} />} />
         <Route path="/templates/:id" element={<TemplatePage me={user} />} />

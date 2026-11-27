@@ -58,10 +58,6 @@ spec:
               value: {{ include "aduana.image" (list . .Values.agent.image) | quote }}
             - name: ADUANA_TRUST_PROXY_HEADERS
               value: {{ $c.trustProxyHeaders | quote }}
-            {{- with $c.adminEmail }}
-            - name: ADUANA_ADMIN_EMAIL
-              value: {{ . | quote }}
-            {{- end }}
             - name: ADUANA_SECRET_STORE
               value: {{ $c.secretStore | quote }}
             {{- if eq $c.secretStore "vault" }}
@@ -74,15 +70,20 @@ spec:
             - name: ADUANA_VAULT_ROLE
               value: {{ $c.vault.role | quote }}
             {{- end }}
-            {{- if $c.oidc.issuer }}
             - name: ADUANA_OIDC_ISSUER
-              value: {{ $c.oidc.issuer | quote }}
+              value: {{ required "config.oidc.issuer is required: people sign in through your IdP" $c.oidc.issuer | quote }}
             - name: ADUANA_OIDC_CLIENT_ID
-              value: {{ required "config.oidc.clientId is required with config.oidc.issuer" $c.oidc.clientId | quote }}
+              value: {{ required "config.oidc.clientId is required" $c.oidc.clientId | quote }}
             - name: ADUANA_OIDC_GROUPS_CLAIM
               value: {{ $c.oidc.groupsClaim | quote }}
             - name: ADUANA_OIDC_LABEL
               value: {{ $c.oidc.label | quote }}
+            {{- $_ := required "config.roleGroups.admin is required: the IdP group whose members are Admins" ($c.roleGroups | default dict).admin }}
+            {{- range $role, $groups := $c.roleGroups }}
+            {{- if $groups }}
+            - name: {{ printf "ADUANA_ROLE_%s_SG" ($role | upper | replace "-" "_") }}
+              value: {{ (kindIs "slice" $groups | ternary (join "," $groups) (toString $groups)) | quote }}
+            {{- end }}
             {{- end }}
             {{- if $c.scanning.enabled }}
             - name: ADUANA_TRIVY_IMAGE

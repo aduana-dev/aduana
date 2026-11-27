@@ -20,8 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/pquerna/otp"
-	"github.com/pquerna/otp/totp"
 	"github.com/pressly/goose/v3"
 
 	"aduana/backend/internal/audit"
@@ -30,23 +28,21 @@ import (
 	"aduana/backend/migrations"
 )
 
-const (
-	adminEmail    = "admin@test.local"
-	adminPassword = "bootstrap-password"
-	newPassword   = "a-much-better-password"
-)
+const adminEmail = "admin@test.local"
+
+// testRoleGroups is the role mapping every test server starts with.
+var testRoleGroups = map[string][]string{"admin": {"admins"}, "platform": {"sre"}, "user": {"everyone"}}
 
 type env struct {
-	t        *testing.T
-	srv      *Server
-	http     *httptest.Server
-	rec      *audit.Recorder
-	jobs     *audit.Jobs
-	app      *pgxpool.Pool
-	owner    *pgxpool.Pool
-	super    *pgx.Conn
-	dbName   string
-	totpSeed string
+	t      *testing.T
+	srv    *Server
+	http   *httptest.Server
+	rec    *audit.Recorder
+	jobs   *audit.Jobs
+	app    *pgxpool.Pool
+	owner  *pgxpool.Pool
+	super  *pgx.Conn
+	dbName string
 }
 
 // newEnv creates a private database, migrates it as the owner role, and connects as the
@@ -116,16 +112,14 @@ func newEnv(t *testing.T, mutate ...func(*config.Config)) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Config{PublicURL: "http://aduana.test", AdminEmail: adminEmail, AdminPassword: adminPassword, AuditRetentionMonths: 12}
+	cfg := config.Config{PublicURL: "http://aduana.test", AuditRetentionMonths: 12,
+		OIDC: config.OIDC{Issuer: "http://idp.invalid", ClientID: "aduana", GroupsClaim: "groups", Label: "SSO", RoleGroups: testRoleGroups}}
 	for _, m := range mutate {
 		m(&cfg)
 	}
 	rec := audit.NewRecorder(app)
 	jobs := &audit.Jobs{Recorder: rec, Owner: owner, RetentionMonths: cfg.AuditRetentionMonths}
 	srv := New(cfg, app, rec, jobs, keys)
-	if err := srv.Bootstrap(ctx); err != nil {
-		t.Fatal(err)
-	}
 	runCtx, stopRun := context.WithCancel(ctx)
 	go srv.hub.listen(runCtx, app)
 	ts := httptest.NewServer(srv.Handler())
@@ -225,33 +219,12 @@ func (c *client) must(status int, method, path string, body any) resp {
 	return r
 }
 
-func code(t *testing.T, seed string, at time.Time) string {
-	t.Helper()
-	c, err := totp.GenerateCodeCustom(seed, at, totp.ValidateOpts{Period: totpPeriod, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
-}
-
-// signInAdmin completes first-run setup and returns a full Admin session.
+// signInAdmin returns a full session for the Admin, created on first use. The second
+// result is unused and kept so callers read the same.
 func (e *env) signInAdmin() (*client, []string) {
 	e.t.Helper()
-	c := e.client()
-	c.must(200, "POST", "/auth/login", loginRequest{adminEmail, adminPassword})
-	c.refresh()
-	c.must(200, "POST", "/auth/password", passwordRequest{adminPassword, newPassword})
-	var enroll struct {
-		Secret string `json:"secret"`
-	}
-	c.must(200, "POST", "/auth/mfa/enroll", map[string]any{}).json(e.t, &enroll)
-	e.totpSeed = enroll.Secret
-	var done struct {
-		RecoveryCodes []string `json:"recoveryCodes"`
-	}
-	c.must(200, "POST", "/auth/mfa/confirm", codeRequest{code(e.t, enroll.Secret, time.Now())}).json(e.t, &done)
-	c.refresh()
-	return c, done.RecoveryCodes
+	c, _ := e.signIn(adminEmail, "admin")
+	return c, nil
 }
 
 type auditEntry struct {

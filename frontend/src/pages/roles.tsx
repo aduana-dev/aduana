@@ -121,7 +121,7 @@ export function RolesPage() {
   return (
     <Page
       title="Roles"
-      description="A role decides what someone may do in Aduana itself, such as managing clusters. Admin always holds everything, and User is what everyone starts with."
+      description="A role decides what someone may do in Aduana itself, such as managing clusters. Admin always holds everything. People get a role from their identity provider groups when they sign in: each role's groups are set with its environment variable, and someone in several gets the most powerful. Without a group, they can't sign in."
       action={<Button onClick={() => setEditing("new")}><Plus /> New role</Button>}
     >
       {roles.isPending && <Skeleton className="h-40" />}
@@ -134,6 +134,7 @@ export function RolesPage() {
                 <TableHead>Role</TableHead>
                 <TableHead>Permissions</TableHead>
                 <TableHead>Projects</TableHead>
+                <TableHead>Identity provider groups</TableHead>
                 <TableHead className="text-right">People</TableHead>
                 <TableHead><span className="sr-only">Actions</span></TableHead>
               </TableRow>
@@ -156,6 +157,13 @@ export function RolesPage() {
                   </TableCell>
                   <TableCell className="text-sm whitespace-nowrap">
                     {r.allProjects ? "Every project" : "Own and teams'"}
+                  </TableCell>
+                  <TableCell className="min-w-48">
+                    <div className="flex flex-wrap gap-1">
+                      {r.groups.length === 0 && <span className="text-muted-foreground text-xs">None, so nobody gets it</span>}
+                      {r.groups.map((g) => <Badge key={g} variant="outline">{g}</Badge>)}
+                    </div>
+                    <code className="text-muted-foreground text-[11px]">{r.envVar}</code>
                   </TableCell>
                   <TableCell className="text-right">{r.userCount}</TableCell>
                   <TableCell className="text-right whitespace-nowrap">
@@ -185,8 +193,8 @@ export function RolesPage() {
           open onOpenChange={(v) => { if (!v) setDeleting(null) }}
           title={`Delete ${deleting.label}?`}
           description={deleting.userCount > 0
-            ? `${deleting.userCount === 1 ? "One person holds" : `${deleting.userCount} people hold`} this role. Give them another role on the Users page first.`
-            : "Single sign-on mappings to this role are removed too."}
+            ? `${deleting.userCount === 1 ? "One person holds" : `${deleting.userCount} people hold`} this role. They're signed out and left without a role until their groups map to another one.`
+            : `Remove ${deleting.envVar} from the backend's environment too.`}
           confirmLabel="Delete role"
           onConfirm={async () => {
             await api.delete(`/roles/${deleting.name}`)

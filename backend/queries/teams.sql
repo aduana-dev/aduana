@@ -97,15 +97,6 @@ WHERE p.user_id = $1;
 -- name: ProjectsCreatedBy :many
 SELECT id FROM projects WHERE created_by = $1;
 
--- name: ListOIDCRoleMappings :many
-SELECT * FROM oidc_role_mappings ORDER BY claim_value, role;
-
--- name: CreateOIDCRoleMapping :one
-INSERT INTO oidc_role_mappings (claim_value, role) VALUES ($1, $2) RETURNING *;
-
--- name: DeleteOIDCRoleMapping :execrows
-DELETE FROM oidc_role_mappings WHERE id = $1;
-
 -- name: ListOIDCTeamMappings :many
 SELECT m.id, m.claim_value, m.team_id, t.name AS team_name
 FROM oidc_team_mappings m JOIN teams t ON t.id = m.team_id
@@ -117,11 +108,12 @@ INSERT INTO oidc_team_mappings (claim_value, team_id) VALUES ($1, $2) RETURNING 
 -- name: DeleteOIDCTeamMapping :execrows
 DELETE FROM oidc_team_mappings WHERE id = $1;
 
--- name: RolesForClaims :many
--- The roles the claims map to, most powerful first (see roles.sql).
+-- name: StrongestRole :one
+-- The most powerful of the named roles that exist (see roles.sql).
 SELECT r.name FROM roles r
-WHERE r.name IN (SELECT role FROM oidc_role_mappings WHERE claim_value = ANY(@claims::text[]))
-ORDER BY r.name = 'admin' DESC, r.all_projects DESC, cardinality(r.permissions) DESC, r.name;
+WHERE r.name = ANY(@names::text[])
+ORDER BY r.name = 'admin' DESC, r.all_projects DESC, cardinality(r.permissions) DESC, r.name
+LIMIT 1;
 
 -- name: TeamsForClaims :many
 SELECT DISTINCT team_id FROM oidc_team_mappings WHERE claim_value = ANY(@claims::text[]);

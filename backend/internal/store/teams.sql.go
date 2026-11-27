@@ -108,22 +108,6 @@ func (q *Queries) ClearMemberPermissions(ctx context.Context, arg ClearMemberPer
 	return err
 }
 
-const createOIDCRoleMapping = `-- name: CreateOIDCRoleMapping :one
-INSERT INTO oidc_role_mappings (claim_value, role) VALUES ($1, $2) RETURNING id, claim_value, role
-`
-
-type CreateOIDCRoleMappingParams struct {
-	ClaimValue string `json:"claimValue"`
-	Role       string `json:"role"`
-}
-
-func (q *Queries) CreateOIDCRoleMapping(ctx context.Context, arg CreateOIDCRoleMappingParams) (OidcRoleMapping, error) {
-	row := q.db.QueryRow(ctx, createOIDCRoleMapping, arg.ClaimValue, arg.Role)
-	var i OidcRoleMapping
-	err := row.Scan(&i.ID, &i.ClaimValue, &i.Role)
-	return i, err
-}
-
 const createOIDCTeamMapping = `-- name: CreateOIDCTeamMapping :one
 INSERT INTO oidc_team_mappings (claim_value, team_id) VALUES ($1, $2) RETURNING id, claim_value, team_id
 `
@@ -162,18 +146,6 @@ func (q *Queries) CreateTeam(ctx context.Context, arg CreateTeamParams) (Team, e
 		&i.CreatedBy,
 	)
 	return i, err
-}
-
-const deleteOIDCRoleMapping = `-- name: DeleteOIDCRoleMapping :execrows
-DELETE FROM oidc_role_mappings WHERE id = $1
-`
-
-func (q *Queries) DeleteOIDCRoleMapping(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteOIDCRoleMapping, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const deleteOIDCTeamMapping = `-- name: DeleteOIDCTeamMapping :execrows
@@ -252,30 +224,6 @@ func (q *Queries) GetTeamMember(ctx context.Context, arg GetTeamMemberParams) (T
 		&i.Maintainer,
 	)
 	return i, err
-}
-
-const listOIDCRoleMappings = `-- name: ListOIDCRoleMappings :many
-SELECT id, claim_value, role FROM oidc_role_mappings ORDER BY claim_value, role
-`
-
-func (q *Queries) ListOIDCRoleMappings(ctx context.Context) ([]OidcRoleMapping, error) {
-	rows, err := q.db.Query(ctx, listOIDCRoleMappings)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []OidcRoleMapping{}
-	for rows.Next() {
-		var i OidcRoleMapping
-		if err := rows.Scan(&i.ID, &i.ClaimValue, &i.Role); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listOIDCTeamMappings = `-- name: ListOIDCTeamMappings :many
@@ -619,33 +567,6 @@ func (q *Queries) RenameTeam(ctx context.Context, arg RenameTeamParams) error {
 	return err
 }
 
-const rolesForClaims = `-- name: RolesForClaims :many
-SELECT r.name FROM roles r
-WHERE r.name IN (SELECT role FROM oidc_role_mappings WHERE claim_value = ANY($1::text[]))
-ORDER BY r.name = 'admin' DESC, r.all_projects DESC, cardinality(r.permissions) DESC, r.name
-`
-
-// The roles the claims map to, most powerful first (see roles.sql).
-func (q *Queries) RolesForClaims(ctx context.Context, claims []string) ([]string, error) {
-	rows, err := q.db.Query(ctx, rolesForClaims, claims)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		items = append(items, name)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const seedMemberPermissions = `-- name: SeedMemberPermissions :exec
 INSERT INTO team_member_permissions (team_id, user_id, permission)
 SELECT t.id, $1::uuid, p FROM teams t, unnest(t.default_permissions) AS p WHERE t.id = $2::uuid
@@ -689,6 +610,21 @@ type SetTeamMaintainerParams struct {
 func (q *Queries) SetTeamMaintainer(ctx context.Context, arg SetTeamMaintainerParams) error {
 	_, err := q.db.Exec(ctx, setTeamMaintainer, arg.TeamID, arg.UserID, arg.Maintainer)
 	return err
+}
+
+const strongestRole = `-- name: StrongestRole :one
+SELECT r.name FROM roles r
+WHERE r.name = ANY($1::text[])
+ORDER BY r.name = 'admin' DESC, r.all_projects DESC, cardinality(r.permissions) DESC, r.name
+LIMIT 1
+`
+
+// The most powerful of the named roles that exist (see roles.sql).
+func (q *Queries) StrongestRole(ctx context.Context, names []string) (string, error) {
+	row := q.db.QueryRow(ctx, strongestRole, names)
+	var name string
+	err := row.Scan(&name)
+	return name, err
 }
 
 const teamsForClaims = `-- name: TeamsForClaims :many

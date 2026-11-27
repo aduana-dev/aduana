@@ -2,12 +2,10 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/authz"
@@ -24,7 +22,7 @@ func ensureAdminRemains(ctx context.Context, q *store.Queries, userID uuid.UUID)
 	if err != nil {
 		return err
 	}
-	if u.Role != string(authz.RoleAdmin) || u.DisabledAt != nil {
+	if u.Role == nil || *u.Role != string(authz.RoleAdmin) || u.DisabledAt != nil {
 		return nil
 	}
 	others, err := q.LockOtherActiveAdmins(ctx, userID)
@@ -62,9 +60,9 @@ func (s *Server) userDirectory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"users": rows})
 }
 
+// Roles aren't set here: they come from the IdP groups at each sign-in.
 type updateUserRequest struct {
-	Disabled *bool   `json:"disabled,omitempty"`
-	Role     *string `json:"role,omitempty"`
+	Disabled *bool `json:"disabled,omitempty"`
 }
 
 func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
@@ -78,12 +76,8 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if (req.Disabled == nil) == (req.Role == nil) {
-		s.fail(w, r, badRequest("change either the role or whether the account is disabled"))
-		return
-	}
-	if req.Role != nil {
-		s.setUserRole(w, r, id, *req.Role)
+	if req.Disabled == nil {
+		s.fail(w, r, badRequest("say whether the account is disabled. Roles come from IdP groups"))
 		return
 	}
 	if *req.Disabled && id == sessionFrom(r.Context()).UserID {
@@ -114,47 +108,6 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		ev.Changes = map[string]any{"email": u.Email, "disabled": *req.Disabled}
 		return q.SetUserDisabled(ctx, store.SetUserDisabledParams{ID: id, DisabledAt: at})
-	})
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// setUserRole changes a role by hand. It takes the role over from the IdP, so a later
-// sign-in leaves it alone.
-func (s *Server) setUserRole(w http.ResponseWriter, r *http.Request, id uuid.UUID, role string) {
-	ctx := r.Context()
-	eff, err := authz.Load(ctx, s.q, sessionFrom(ctx).UserID)
-	if err != nil {
-		s.internal(w, r, err)
-		return
-	}
-	if !eff.Can(authz.RoleManage, nil) {
-		s.fail(w, r, forbidden("only admins change roles"))
-		return
-	}
-	if _, err := s.q.GetRole(ctx, role); errors.Is(err, pgx.ErrNoRows) {
-		s.fail(w, r, badRequest("unknown role"))
-		return
-	} else if err != nil {
-		s.internal(w, r, err)
-		return
-	}
-	ev := audit.Event{Action: "user.role_update", TargetType: "user", TargetID: id.String()}
-	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		u, err := q.GetUser(ctx, id)
-		if err != nil {
-			return err
-		}
-		if u.Role == string(authz.RoleAdmin) && role != u.Role {
-			if err := ensureAdminRemains(ctx, q, id); err != nil {
-				return err
-			}
-		}
-		ev.Changes = map[string]any{"email": u.Email, "before": u.Role, "after": role}
-		return q.SetUserRole(ctx, store.SetUserRoleParams{ID: id, Role: role, RoleSource: "manual"})
 	})
 	if err != nil {
 		s.fail(w, r, err)

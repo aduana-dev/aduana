@@ -43,7 +43,7 @@ Most backend tests are in `backend/internal/api` and drive the real HTTP handler
 
 `newEnv` takes optional functions that change the config, for tests that need a setting such as OIDC or scanning.
 
-`e.client()` is a browser: it keeps cookies and sends the CSRF token. `e.signInAdmin()` completes first-run setup, including MFA, and returns a full Admin session. `c.do(method, path, body)` returns the response, and `c.must(status, ...)` fails the test on any other status.
+`e.client()` is a browser: it keeps cookies and sends the CSRF token. `e.signInAdmin()` creates an Admin user in the database, as if they had signed in through the IdP, and returns a client with their session. `e.signIn(email, role)` does the same for any user and role. To test the OIDC flow itself, `newIdP` and `withIdP` run a fake OIDC provider. The test server maps the groups `admins` to Admin, `sre` to Platform and `everyone` to User. `c.do(method, path, body)` returns the response, and `c.must(status, ...)` fails the test on any other status.
 
 Helpers for common setup live next to the tests that introduced them: `e.setupCluster` and `e.createApp` in `agent_test.go` (with a fake agent), `e.addUser` and `e.addTeam` in `access_test.go`, `e.setupBuilds` in `builds_test.go`. Reuse them before writing new ones.
 

@@ -376,12 +376,6 @@ type ObservedNetworkPolicy struct {
 	ObservedAt      time.Time `json:"observedAt"`
 }
 
-type OidcRoleMapping struct {
-	ID         uuid.UUID `json:"id"`
-	ClaimValue string    `json:"claimValue"`
-	Role       string    `json:"role"`
-}
-
 type OidcTeamMapping struct {
 	ID         uuid.UUID `json:"id"`
 	ClaimValue string    `json:"claimValue"`
@@ -465,13 +459,6 @@ type ProjectWebhook struct {
 	CreatedBy      *uuid.UUID  `json:"createdBy"`
 	CreatedAt      time.Time   `json:"createdAt"`
 	UpdatedAt      time.Time   `json:"updatedAt"`
-}
-
-type RecoveryCode struct {
-	ID       uuid.UUID  `json:"id"`
-	UserID   uuid.UUID  `json:"userId"`
-	CodeHash []byte     `json:"codeHash"`
-	UsedAt   *time.Time `json:"usedAt"`
 }
 
 type Registry struct {
@@ -573,7 +560,6 @@ type Session struct {
 	ID        uuid.UUID `json:"id"`
 	UserID    uuid.UUID `json:"userId"`
 	TokenHash []byte    `json:"tokenHash"`
-	Stage     string    `json:"stage"`
 	CreatedAt time.Time `json:"createdAt"`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
@@ -644,25 +630,17 @@ type TemplateVersion struct {
 }
 
 type User struct {
-	ID                 uuid.UUID  `json:"id"`
-	Email              string     `json:"email"`
-	DisplayName        string     `json:"displayName"`
-	IsLocal            bool       `json:"isLocal"`
-	PasswordHash       *string    `json:"passwordHash"`
-	MustChangePassword bool       `json:"mustChangePassword"`
-	TotpSecret         []byte     `json:"totpSecret"`
-	TotpConfirmedAt    *time.Time `json:"totpConfirmedAt"`
-	TotpLastStep       int64      `json:"totpLastStep"`
-	FailedLogins       int32      `json:"failedLogins"`
-	LockedUntil        *time.Time `json:"lockedUntil"`
-	OidcIssuer         *string    `json:"oidcIssuer"`
-	OidcSubject        *string    `json:"oidcSubject"`
-	DisabledAt         *time.Time `json:"disabledAt"`
-	LastLoginAt        *time.Time `json:"lastLoginAt"`
-	CreatedAt          time.Time  `json:"createdAt"`
-	UpdatedAt          time.Time  `json:"updatedAt"`
-	Role               string     `json:"role"`
-	RoleSource         string     `json:"roleSource"`
+	ID          uuid.UUID  `json:"id"`
+	Email       string     `json:"email"`
+	DisplayName string     `json:"displayName"`
+	OidcIssuer  string     `json:"oidcIssuer"`
+	OidcSubject string     `json:"oidcSubject"`
+	DisabledAt  *time.Time `json:"disabledAt"`
+	LastLoginAt *time.Time `json:"lastLoginAt"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
+	Role        *string    `json:"role"`
+	IdpGroups   []string   `json:"idpGroups"`
 }
 
 type VolumeUsage struct {

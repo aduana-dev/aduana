@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -19,9 +21,65 @@ type OIDC struct {
 	ClientSecret string
 	GroupsClaim  string
 	Label        string
+	// RoleGroups maps a role's name to the IdP groups that grant it, from the
+	// ADUANA_ROLE_<ROLE>_SG variables. Sign-in gives the most powerful role a user's
+	// groups map to, and refuses anyone whose groups map to none.
+	RoleGroups map[string][]string
 }
 
-func (o OIDC) Enabled() bool { return o.Issuer != "" }
+// RolesFor is the roles that the groups map to, in name order.
+func (o OIDC) RolesFor(groups []string) []string {
+	out := []string{}
+	for role, mapped := range o.RoleGroups {
+		if slices.ContainsFunc(groups, func(g string) bool { return slices.Contains(mapped, g) }) {
+			out = append(out, role)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// RoleEnv is the variable that names a role's groups: release-manager is
+// ADUANA_ROLE_RELEASE_MANAGER_SG.
+func RoleEnv(role string) string {
+	return "ADUANA_ROLE_" + strings.ToUpper(strings.ReplaceAll(role, "-", "_")) + "_SG"
+}
+
+var roleName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// roleGroups reads every ADUANA_ROLE_<ROLE>_SG variable. Each holds one group, or several
+// separated by commas.
+func roleGroups(environ []string) (map[string][]string, []error) {
+	out := map[string][]string{}
+	var errs []error
+	for _, kv := range environ {
+		key, value, _ := strings.Cut(kv, "=")
+		mid, ok := strings.CutPrefix(key, "ADUANA_ROLE_")
+		if !ok {
+			continue
+		}
+		if mid, ok = strings.CutSuffix(mid, "_SG"); !ok {
+			continue
+		}
+		role := strings.ToLower(strings.ReplaceAll(mid, "_", "-"))
+		if !roleName.MatchString(role) || len(role) > 40 {
+			errs = append(errs, fmt.Errorf("%s doesn't name a role: use ADUANA_ROLE_<ROLE>_SG, such as ADUANA_ROLE_ADMIN_SG", key))
+			continue
+		}
+		groups := []string{}
+		for _, g := range strings.Split(value, ",") {
+			if g = strings.TrimSpace(g); g != "" && !slices.Contains(groups, g) {
+				groups = append(groups, g)
+			}
+		}
+		if len(groups) == 0 {
+			errs = append(errs, fmt.Errorf("%s must name at least one IdP group", key))
+			continue
+		}
+		out[role] = groups
+	}
+	return out, errs
+}
 
 // Scan configures security scanning. Clusters run TrivyImage to list an image's packages;
 // the backend runs TrivyPath to match those lists against the vulnerability database, on
@@ -55,28 +113,10 @@ type Config struct {
 	AgentVersion         string // What agents should be running
 	SecretStore          string // builtin or vault
 	Vault                Vault
-	AdminEmail           string
-	AdminPassword        string
 	OIDC                 OIDC
 	TrustProxyHeaders    bool
 	AuditRetentionMonths int
 	Scan                 Scan
-	// DevAdminLogin lets the local Admin sign in with one click, skipping password and
-	// MFA. Load refuses it unless the platform is served over plain HTTP on localhost.
-	DevAdminLogin bool
-}
-
-// IsLocalDev is true only when the platform is served over plain HTTP on a loopback host.
-func (c Config) IsLocalDev() bool {
-	u, err := url.Parse(c.PublicURL)
-	if err != nil || u.Scheme != "http" {
-		return false
-	}
-	switch u.Hostname() {
-	case "localhost", "127.0.0.1", "::1":
-		return true
-	}
-	return false
 }
 
 // SecureCookies is true unless the platform is served over plain HTTP in development.
@@ -97,8 +137,6 @@ func Load() (Config, error) {
 			Addr: os.Getenv("ADUANA_VAULT_ADDR"), Mount: env("ADUANA_VAULT_MOUNT", "secret"), Auth: env("ADUANA_VAULT_AUTH", "kubernetes"),
 			Role: os.Getenv("ADUANA_VAULT_ROLE"), SecretID: os.Getenv("ADUANA_VAULT_SECRET_ID"), Token: os.Getenv("ADUANA_VAULT_TOKEN"),
 		},
-		AdminEmail:    os.Getenv("ADUANA_ADMIN_EMAIL"),
-		AdminPassword: os.Getenv("ADUANA_ADMIN_PASSWORD"),
 		OIDC: OIDC{
 			Issuer:       os.Getenv("ADUANA_OIDC_ISSUER"),
 			ClientID:     os.Getenv("ADUANA_OIDC_CLIENT_ID"),
@@ -118,7 +156,6 @@ func Load() (Config, error) {
 			StorageLimit:   env("ADUANA_SCAN_STORAGE_LIMIT", "10Gi"),
 		},
 		TrustProxyHeaders: os.Getenv("ADUANA_TRUST_PROXY_HEADERS") == "true",
-		DevAdminLogin:     os.Getenv("ADUANA_DEV_ADMIN_LOGIN") == "true",
 	}
 	if c.AgentURL == "" {
 		c.AgentURL = c.PublicURL
@@ -141,14 +178,18 @@ func Load() (Config, error) {
 		errs = append(errs, errors.New("ADUANA_MASTER_KEY must be 32 bytes, base64-encoded"))
 	}
 	c.MasterKey = key
-	if c.OIDC.Enabled() && c.OIDC.ClientID == "" {
-		errs = append(errs, errors.New("ADUANA_OIDC_CLIENT_ID is required when ADUANA_OIDC_ISSUER is set"))
+	// Sign-in is OIDC only, so the backend can't run without an IdP and a way to be Admin.
+	if c.OIDC.Issuer == "" {
+		errs = append(errs, errors.New("ADUANA_OIDC_ISSUER is required: people sign in through your IdP"))
 	}
-	if c.DevAdminLogin && !c.IsLocalDev() {
-		errs = append(errs, errors.New("ADUANA_DEV_ADMIN_LOGIN is only allowed when ADUANA_PUBLIC_URL is http://localhost"))
+	if c.OIDC.ClientID == "" {
+		errs = append(errs, errors.New("ADUANA_OIDC_CLIENT_ID is required"))
 	}
-	if c.DevAdminLogin && c.AdminEmail == "" {
-		errs = append(errs, errors.New("ADUANA_DEV_ADMIN_LOGIN needs ADUANA_ADMIN_EMAIL"))
+	groups, roleErrs := roleGroups(os.Environ())
+	errs = append(errs, roleErrs...)
+	c.OIDC.RoleGroups = groups
+	if _, ok := groups["admin"]; !ok && len(roleErrs) == 0 {
+		errs = append(errs, errors.New("ADUANA_ROLE_ADMIN_SG is required: name the IdP group whose members are Admins"))
 	}
 	if c.SecretStore != "builtin" && c.SecretStore != "vault" {
 		errs = append(errs, errors.New("ADUANA_SECRET_STORE must be builtin or vault"))

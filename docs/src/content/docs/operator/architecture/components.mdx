@@ -51,7 +51,7 @@ See [Frontend and docs](/docs/operator/deployment/frontend-and-docs/) for ways t
 A single Go binary, `aduana-backend`. It:
 
 - Serves the API under `/api/v1/*` and a health check at `/healthz`. It doesn't serve the web UI.
-- Runs the database migrations at startup, as the owner role, and creates the first local Admin on first start.
+- Runs the database migrations at startup, as the owner role.
 - Holds the agents' WebSocket connections.
 - Turns every app, link and route into a signed bundle for the cluster's agent.
 - Runs background work: builds, scans, rollouts, Git polling and webhooks, auto-deploy, registry credential refresh, PR environments, and audit log sealing and upkeep.

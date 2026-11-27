@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"testing"
 
 	"aduana/backend/internal/store"
@@ -30,8 +29,7 @@ func TestCustomRoles(t *testing.T) {
 	}
 
 	// Someone given the role gets exactly its permissions, and an edit applies at once.
-	c, id := e.addUser("ops@test.local")
-	admin.must(204, "PATCH", "/users/"+id.String(), updateUserRequest{Role: ptr("read-only-ops")})
+	c, _ := e.signIn("ops@test.local", "read-only-ops")
 	c.must(200, "GET", "/audit", nil)
 	c.must(200, "GET", "/clusters", nil)
 	if r := c.do("POST", "/projects", nameRequest{"Nope"}); r.Status != 403 {
@@ -52,7 +50,8 @@ func TestCustomRoles(t *testing.T) {
 		t.Fatalf("non-admin defined a role: %d", r.Status)
 	}
 
-	// Admin is fixed, admin and user can't go, and a role in use can't be deleted.
+	// Admin is fixed, and admin and user can't go. A role in use can: its holders are
+	// left without one (see TestOIDCPicksStrongestMappedRole).
 	if r := admin.do("PUT", "/roles/admin", roleRequest{Label: "Admin"}); r.Status != 409 {
 		t.Fatalf("admin role edited: %d", r.Status)
 	}
@@ -61,43 +60,8 @@ func TestCustomRoles(t *testing.T) {
 			t.Fatalf("%s role deleted: %d", name, r.Status)
 		}
 	}
-	if r := admin.do("DELETE", "/roles/read-only-ops", nil); r.Status != 409 {
-		t.Fatalf("role in use deleted: %d", r.Status)
-	}
-
-	// Mappings follow the role, and go when it's deleted.
-	admin.must(201, "POST", "/oidc-mappings/roles", roleMappingRequest{"ops", "read-only-ops"})
-	if r := admin.do("POST", "/oidc-mappings/roles", roleMappingRequest{"x", "missing"}); r.Status != 400 {
-		t.Fatalf("mapped an unknown role: %d", r.Status)
-	}
-	admin.must(204, "PATCH", "/users/"+id.String(), updateUserRequest{Role: ptr("user")})
 	admin.must(204, "DELETE", "/roles/read-only-ops", nil)
-	var mappings int
-	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM oidc_role_mappings").Scan(&mappings); err != nil {
-		t.Fatal(err)
-	}
-	if mappings != 0 {
-		t.Fatalf("%d mappings survived their role", mappings)
-	}
 	if !hasEvent(admin.audit(""), "role.delete", "success") {
 		t.Fatal("role.delete not audited")
-	}
-}
-
-// With several mapped roles, sign-in picks the most powerful.
-func TestOIDCPicksStrongestMappedRole(t *testing.T) {
-	idp := newIdP(t)
-	e := newEnv(t, withIdP(idp))
-	admin, _ := e.signInAdmin()
-	admin.must(201, "POST", "/roles", roleRequest{Label: "Viewer", Permissions: []string{"audit:read"}})
-	admin.must(201, "POST", "/oidc-mappings/roles", roleMappingRequest{"viewers", "viewer"})
-	admin.must(201, "POST", "/oidc-mappings/roles", roleMappingRequest{"sre", "platform"})
-	idp.signIn(e.client(), map[string]any{"sub": "u1", "email": "ada@corp.test", "name": "Ada", "groups": []string{"viewers", "sre"}})
-	var role string
-	if err := e.app.QueryRow(context.Background(), "SELECT role FROM users WHERE email = 'ada@corp.test'").Scan(&role); err != nil {
-		t.Fatal(err)
-	}
-	if role != "platform" {
-		t.Fatalf("got role %s, want platform", role)
 	}
 }

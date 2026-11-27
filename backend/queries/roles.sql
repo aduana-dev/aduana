@@ -22,5 +22,9 @@ RETURNING *;
 -- name: DeleteRole :execrows
 DELETE FROM roles WHERE name = $1;
 
+-- name: DeleteRoleSessions :exec
+-- Ends the sessions of the role's holders, who are left with no role when it goes.
+DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE role = $1);
+
 -- name: CountRoleUsers :one
 SELECT count(*) FROM users WHERE role = $1;

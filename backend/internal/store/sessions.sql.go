@@ -13,29 +13,22 @@ import (
 )
 
 const createSession = `-- name: CreateSession :one
-INSERT INTO sessions (user_id, token_hash, stage, expires_at) VALUES ($1, $2, $3, $4) RETURNING id, user_id, token_hash, stage, created_at, expires_at
+INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3) RETURNING id, user_id, token_hash, created_at, expires_at
 `
 
 type CreateSessionParams struct {
 	UserID    uuid.UUID `json:"userId"`
 	TokenHash []byte    `json:"tokenHash"`
-	Stage     string    `json:"stage"`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error) {
-	row := q.db.QueryRow(ctx, createSession,
-		arg.UserID,
-		arg.TokenHash,
-		arg.Stage,
-		arg.ExpiresAt,
-	)
+	row := q.db.QueryRow(ctx, createSession, arg.UserID, arg.TokenHash, arg.ExpiresAt)
 	var i Session
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
 		&i.TokenHash,
-		&i.Stage,
 		&i.CreatedAt,
 		&i.ExpiresAt,
 	)
@@ -84,7 +77,7 @@ func (q *Queries) DeleteUserSessions(ctx context.Context, userID uuid.UUID) erro
 }
 
 const getSessionByHash = `-- name: GetSessionByHash :one
-SELECT id, user_id, token_hash, stage, created_at, expires_at FROM sessions WHERE token_hash = $1 AND expires_at > now()
+SELECT id, user_id, token_hash, created_at, expires_at FROM sessions WHERE token_hash = $1 AND expires_at > now()
 `
 
 func (q *Queries) GetSessionByHash(ctx context.Context, tokenHash []byte) (Session, error) {
@@ -94,44 +87,8 @@ func (q *Queries) GetSessionByHash(ctx context.Context, tokenHash []byte) (Sessi
 		&i.ID,
 		&i.UserID,
 		&i.TokenHash,
-		&i.Stage,
 		&i.CreatedAt,
 		&i.ExpiresAt,
 	)
 	return i, err
-}
-
-const setSessionStage = `-- name: SetSessionStage :exec
-UPDATE sessions SET stage = $2 WHERE id = $1
-`
-
-type SetSessionStageParams struct {
-	ID    uuid.UUID `json:"id"`
-	Stage string    `json:"stage"`
-}
-
-func (q *Queries) SetSessionStage(ctx context.Context, arg SetSessionStageParams) error {
-	_, err := q.db.Exec(ctx, setSessionStage, arg.ID, arg.Stage)
-	return err
-}
-
-const upgradeSession = `-- name: UpgradeSession :exec
-UPDATE sessions SET token_hash = $2, stage = $3, expires_at = $4 WHERE id = $1
-`
-
-type UpgradeSessionParams struct {
-	ID        uuid.UUID `json:"id"`
-	TokenHash []byte    `json:"tokenHash"`
-	Stage     string    `json:"stage"`
-	ExpiresAt time.Time `json:"expiresAt"`
-}
-
-func (q *Queries) UpgradeSession(ctx context.Context, arg UpgradeSessionParams) error {
-	_, err := q.db.Exec(ctx, upgradeSession,
-		arg.ID,
-		arg.TokenHash,
-		arg.Stage,
-		arg.ExpiresAt,
-	)
-	return err
 }

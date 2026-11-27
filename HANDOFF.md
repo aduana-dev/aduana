@@ -10,7 +10,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - **The platform never calls a cluster's API server.** An agent runs in each cluster, enrolled with a token the platform mints, and connects out to the platform over one WebSocket.
 - **Only built-in Kubernetes object types.** Custom resources come later.
 - **Sources:** an app comes from a Docker image or a Git repo. Repo apps are built inside the cluster (rootless BuildKit Jobs), with an optional separate build cluster. Bitbucket Data Center 9.x is supported first, then GitHub.
-- **Groups:** Developer, Platform and Admin, with fine-grained permissions. Admins can add groups. Only the first Admin is a local account, with MFA required after first sign-in. Everyone else signs in through OIDC.
+- **Groups:** Developer, Platform and Admin, with fine-grained permissions. Admins can add groups. Everyone signs in through OIDC; roles come only from IdP groups set in `ADUANA_ROLE_<ROLE>_SG` variables (`ADUANA_ROLE_ADMIN_SG` is required). There are no local accounts.
 - **Audit:** every action is recorded with the user who did it. The record is written in the same transaction as the change and hash-chained. Kept for 1 year, with no export.
 - **Secrets:** envelope-encrypted in Postgres by default. HashiCorp Vault is an option chosen at setup, with Kubernetes or AppRole auth.
 - **Networking:** Gateway API, not Ingress. aduana owns one shared Gateway per cluster. cert-manager is assumed, and a DNS-01 issuer is available.
@@ -53,7 +53,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 
 ## Rules for working here
 
-- **The Compose database belongs to the user.** They've completed first-run setup with their own password and MFA and created real data. Never run `docker compose down -v`, never wipe the `pgdata` volume, and never sign in to their stack with scripts. For checks against a running stack, use a separate database (for example `aduana_verify`, through a Compose override kept outside the repo) and drop it afterwards. Check the audit log before assuming the dev database is empty.
+- **The Compose database belongs to the user.** They've created real data in it. Never run `docker compose down -v`, never wipe the `pgdata` volume, and never sign in to their stack with scripts. For checks against a running stack, use a separate database (for example `aduana_verify`, through a Compose override kept outside the repo) and drop it afterwards. Check the audit log before assuming the dev database is empty.
 - **Running Go tests:** set this before running them. They then create and drop their own databases, which is safe.
   ```bash
   ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres go test ./...

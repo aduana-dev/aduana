@@ -10,8 +10,9 @@ No ingress or HTTPRoute is enabled. To try it from your machine:
 Watch the backend start (it runs database migrations first):
   kubectl -n {{ .Release.Namespace }} logs -f deploy/{{ include "aduana.fullname" . }}-backend
 
-Sign in with the local Admin {{ .Values.config.adminEmail | default "(config.adminEmail)" }} and the temporary
-password, then set a new one. After that, remove the admin password from your values.
+Sign in through {{ .Values.config.oidc.label }}. Members of {{ .Values.config.roleGroups.admin }} are Admins; someone in
+none of the groups under config.roleGroups can't sign in. Register this redirect URI with your IdP:
+  {{ include "aduana.publicUrl" . }}/api/v1/auth/oidc/callback
 
 Clusters you register pull the agent from {{ include "aduana.image" (list . .Values.agent.image) }}.
 {{- if and (not .Values.secrets.agentPullSecret) (not .Values.secrets.existingSecret) }}

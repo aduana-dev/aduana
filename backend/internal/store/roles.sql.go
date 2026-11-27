@@ -14,7 +14,7 @@ const countRoleUsers = `-- name: CountRoleUsers :one
 SELECT count(*) FROM users WHERE role = $1
 `
 
-func (q *Queries) CountRoleUsers(ctx context.Context, role string) (int64, error) {
+func (q *Queries) CountRoleUsers(ctx context.Context, role *string) (int64, error) {
 	row := q.db.QueryRow(ctx, countRoleUsers, role)
 	var count int64
 	err := row.Scan(&count)
@@ -66,6 +66,16 @@ func (q *Queries) DeleteRole(ctx context.Context, name string) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteRoleSessions = `-- name: DeleteRoleSessions :exec
+DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE role = $1)
+`
+
+// Ends the sessions of the role's holders, who are left with no role when it goes.
+func (q *Queries) DeleteRoleSessions(ctx context.Context, role *string) error {
+	_, err := q.db.Exec(ctx, deleteRoleSessions, role)
+	return err
 }
 
 const getRole = `-- name: GetRole :one

@@ -1,5 +1,9 @@
-# Development identity provider. The mock connector signs in a fixed user,
-# Kilgore Trout, who belongs to the IdP group "authors".
+# Development identity provider. Two password users, each with an email and a username
+# login (Dex only looks passwords up by the login typed, so each user is listed twice with
+# the same userID, which makes them one account in Aduana):
+# - user@aduana.local or user, password user, in the group "authors": the User role.
+# - admin@aduana.local or admin, password admin, in "aduana-admins": the Admin role.
+# .env maps the groups to roles. Hashes: htpasswd -bnBC 10 "" <password> | tr -d ':\n'
 issuer: http://localhost:5556/dex
 storage:
   type: memory
@@ -13,7 +17,17 @@ staticClients:
     secret: aduana-dev-secret
     redirectURIs:
       - http://localhost:5173/api/v1/auth/oidc/callback
-connectors:
-  - type: mockCallback
-    id: mock
-    name: Mock user
+enablePasswordDB: true
+staticPasswords:
+  - email: user
+    hash: "$2a$10$SmGOQkZmKrvIe.gCMcDxdeajHwF7HLrAj8qPSxWG59WglFjUkXMjy"
+    username: user
+    name: Aduana User
+    userID: 0-385-28089-0
+    groups: [authors]
+  - email: admin
+    hash: "$2a$10$KqUU8QvWwyhBSh6tvSAZOeiOEL/tuJ15IECKd1WQ5v9f9WdpcpiLG"
+    username: admin
+    name: Aduana Admin
+    userID: 5d3f1c1e-6c1a-4c55-9a43-3f0e7a6d2a01
+    groups: [aduana-admins]

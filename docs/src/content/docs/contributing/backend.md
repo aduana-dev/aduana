@@ -16,10 +16,9 @@ Each row must set `Access`:
 | Access | Who gets through |
 | --- | --- |
 | `accessPublic` | Anyone. No session |
-| `accessPartial` | Any session, including one still choosing a password or enrolling MFA |
-| `accessSelf` | A full session. The handler itself limits results to what the caller may see |
-| `accessPerm` | A full session holding `Perm` |
-| `accessProject` | A full session that can see the project in `Project` |
+| `accessSelf` | Any session, such as `/auth/me` and `/auth/logout`. The handler itself limits results to what the caller may see |
+| `accessPerm` | A session holding `Perm` |
+| `accessProject` | A session that can see the project in `Project` |
 
 A path with `{projectID}` must also set `Project: "projectID"`. The permission is then checked inside that project. When the path also has `{environmentID}`, a permission limited to some environments must cover that one. Someone who can't see the project gets a 404, not a 403, so project IDs don't leak.
 

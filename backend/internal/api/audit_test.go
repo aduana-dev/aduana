@@ -21,6 +21,8 @@ func (e *env) sealAll() int {
 func TestAppRoleCannotChangeHistory(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
+	admin, _ := e.signInAdmin()
+	admin.must(201, "POST", "/projects", nameRequest{"History"}) // Something for the trigger to guard
 	for _, stmt := range []string{
 		"UPDATE audit_events SET action = 'x'",
 		"DELETE FROM audit_events",
@@ -48,7 +50,9 @@ func TestChainDetectsTampering(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	admin, _ := e.signInAdmin()
-	admin.must(201, "POST", "/projects", nameRequest{"One"})
+	for _, name := range []string{"One", "Uno", "Eins", "Un", "Um"} {
+		admin.must(201, "POST", "/projects", nameRequest{name})
+	}
 	if n := e.sealAll(); n < 5 {
 		t.Fatalf("sealed only %d records", n)
 	}

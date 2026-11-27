@@ -56,13 +56,12 @@ See [Use Vault for secrets](/docs/operator/deployment/vault/).
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ADUANA_ADMIN_EMAIL` | None | Email of the local Admin. Required on the first start, when no local user exists. Ignored afterwards. |
-| `ADUANA_ADMIN_PASSWORD` | None | Temporary password of the local Admin, changed at first sign-in. Required on the first start. Ignored afterwards. |
-| `ADUANA_OIDC_ISSUER` | None | The OIDC issuer URL. Setting it turns on single sign-on. |
-| `ADUANA_OIDC_CLIENT_ID` | None | The OIDC client ID. Required when `ADUANA_OIDC_ISSUER` is set. |
+| `ADUANA_OIDC_ISSUER` | None | The OIDC issuer URL. Required. |
+| `ADUANA_OIDC_CLIENT_ID` | None | The OIDC client ID. Required. |
 | `ADUANA_OIDC_CLIENT_SECRET` | None | The OIDC client secret. |
 | `ADUANA_OIDC_GROUPS_CLAIM` | `groups` | The ID token claim that lists a person's groups. Also requested as a scope. |
 | `ADUANA_OIDC_LABEL` | `Single sign-on` | Button text on the sign-in page: **Continue with &lt;label&gt;**. |
+| `ADUANA_ROLE_<ROLE>_SG` | None | The IdP group, or comma-separated groups, whose members get the role. `<ROLE>` is the role name in upper case with dashes turned into underscores, such as `ADUANA_ROLE_RELEASE_MANAGER_SG`. `ADUANA_ROLE_ADMIN_SG` is required. |
 
 See [Set up sign-in](/docs/operator/deployment/identity/).
 
@@ -94,7 +93,6 @@ These are for development and tests. Don't set them on a real installation.
 
 | Variable | Read by | Default | Description |
 | --- | --- | --- | --- |
-| `ADUANA_DEV_ADMIN_LOGIN` | Backend | `false` | Adds a one-click **Continue as local Admin (dev)** button that skips password and two-step sign-in. Refused unless `ADUANA_PUBLIC_URL` is `http://localhost`, `http://127.0.0.1` or `http://[::1]`, and needs `ADUANA_ADMIN_EMAIL`. |
 | `ADUANA_TEST_ADMIN_URL` | Backend tests | None | A PostgreSQL superuser URL. Database tests create a private database each through it, and skip silently without it. `make test` sets it for the Compose Postgres. |
 | `ADUANA_CLUSTER_NAME` | `deploy/dev/minikube.sh`, `deploy/dev/registry.sh` | `aduana-dev` | The minikube profile to create or use. |
 | `ADUANA_K8S_VERSION` | `deploy/dev/minikube.sh` | `v1.33.1` | Kubernetes version of the local cluster. |

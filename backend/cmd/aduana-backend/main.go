@@ -60,9 +60,7 @@ func run() error {
 	rec := audit.NewRecorder(pool)
 	jobs := &audit.Jobs{Recorder: rec, Owner: owner, RetentionMonths: cfg.AuditRetentionMonths}
 	srv := api.New(cfg, pool, rec, jobs, keys)
-	if err := srv.Bootstrap(ctx); err != nil {
-		return fmt.Errorf("bootstrapping: %w", err)
-	}
+	srv.CheckRoleGroups(ctx)
 	go jobs.Run(ctx)
 	go srv.Run(ctx)
 

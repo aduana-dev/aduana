@@ -16,7 +16,7 @@ The secret store is chosen once, with `ADUANA_SECRET_STORE`. aduana can't move s
 ## What Vault holds
 
 - **App secrets only**: the values of secrets developers set on apps, including sealed and generated ones.
-- **Not** Git access tokens, registry passwords, webhook secrets or the Admin's two-step sign-in secret. Those always stay encrypted in Postgres with the master key.
+- **Not** Git access tokens, registry passwords, or webhook secrets. Those always stay encrypted in Postgres with the master key.
 
 Each secret is one Vault KV v2 entry:
 
