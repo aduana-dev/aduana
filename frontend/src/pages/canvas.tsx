@@ -1844,7 +1844,7 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
           </div>
           <div className="grid gap-2">
             <Label htmlFor="env-name">Name</Label>
-            <Input id="env-name" required maxLength={22} value={name} readOnly={production} aria-invalid={misplaced}
+            <Input id="env-name" required maxLength={22} value={name} readOnly={production} aria-invalid={misplaced} placeholder="e.g. dev"
               onChange={(e) => setName(e.target.value)} className={cn(production && "bg-muted")} />
             {production && <p className="text-muted-foreground text-xs">A production destination only runs the {PROD} environment.</p>}
             {misplaced && <p className="text-destructive text-xs">{PROD} is kept for production destinations. Choose one, or another name.</p>}
