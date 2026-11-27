@@ -1,9 +1,12 @@
-.PHONY: watch deps backend frontend docs test generate cluster cluster-prod registry registry-prod tunnel tunnel-prod agent-image clean
+.PHONY: watch deps backend frontend docs test generate cluster cluster-prod cluster-min registry registry-prod registry-min tunnel tunnel-prod tunnel-min agent-image clean
 
 # The local clusters. On the Clusters page, mark PROD_CLUSTER as a production cluster; it
 # then runs each project's prod environment.
 DEV_CLUSTER := aduana-dev
 PROD_CLUSTER := aduana-prod
+# Runs the oldest Kubernetes version aduana supports, to catch API fields newer releases added.
+MIN_CLUSTER := aduana-min
+MIN_K8S_VERSION := v1.30.14
 
 watch: .env ## Run the whole stack in Docker and reload on save
 	docker compose watch
@@ -31,11 +34,18 @@ cluster-prod: ## Create a second local cluster to stand in for production; kubec
 	ADUANA_CLUSTER_NAME=$(PROD_CLUSTER) sh deploy/dev/minikube.sh
 	-kubectl config use-context $(DEV_CLUSTER)
 
+cluster-min: ## Create a third local cluster on the minimum supported Kubernetes; kubectl stays on the dev cluster
+	ADUANA_CLUSTER_NAME=$(MIN_CLUSTER) ADUANA_K8S_VERSION=$(MIN_K8S_VERSION) sh deploy/dev/minikube.sh
+	-kubectl config use-context $(DEV_CLUSTER)
+
 registry: ## Run a local registry and let the cluster pull from it
 	ADUANA_CLUSTER_NAME=$(DEV_CLUSTER) sh deploy/dev/registry.sh
 
 registry-prod: ## Let the production cluster pull from the same local registry
 	ADUANA_CLUSTER_NAME=$(PROD_CLUSTER) sh deploy/dev/registry.sh
+
+registry-min: ## Let the minimum-version cluster pull from the same local registry
+	ADUANA_CLUSTER_NAME=$(MIN_CLUSTER) sh deploy/dev/registry.sh
 
 tunnel: ## Give the Gateway a LoadBalancer address on 127.0.0.1 (asks for sudo), for Public URLs in a browser
 	minikube tunnel -p $(DEV_CLUSTER) -c
@@ -43,17 +53,23 @@ tunnel: ## Give the Gateway a LoadBalancer address on 127.0.0.1 (asks for sudo),
 tunnel-prod: ## Same for the production cluster. Both use 127.0.0.1, so run one tunnel at a time
 	minikube tunnel -p $(PROD_CLUSTER) -c
 
+tunnel-min: ## Same for the minimum-version cluster. Run one tunnel at a time
+	minikube tunnel -p $(MIN_CLUSTER) -c
+
 clean: ## Delete the local minikube clusters and their registry
 	-docker rm -f aduana-registry
 	-minikube delete -p $(DEV_CLUSTER)
 	-minikube delete -p $(PROD_CLUSTER)
+	-minikube delete -p $(MIN_CLUSTER)
 
 agent-image: ## Build aduana-agent and load it into the local clusters that are running
 	docker build -f agent/Dockerfile -t aduana-agent:dev .
 	minikube -p $(DEV_CLUSTER) image load aduana-agent:dev
-	@if [ "$$(minikube status -p $(PROD_CLUSTER) --format '{{.Host}}' 2>/dev/null)" = "Running" ]; then \
-	  echo "Loading into $(PROD_CLUSTER)"; minikube -p $(PROD_CLUSTER) image load aduana-agent:dev; \
-	fi
+	@for c in $(PROD_CLUSTER) $(MIN_CLUSTER); do \
+	  if [ "$$(minikube status -p $$c --format '{{.Host}}' 2>/dev/null)" = "Running" ]; then \
+	    echo "Loading into $$c"; minikube -p $$c image load aduana-agent:dev; \
+	  fi; \
+	done
 
 test: ## Run backend tests against the Compose Postgres
 	cd backend && ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres go test ./...

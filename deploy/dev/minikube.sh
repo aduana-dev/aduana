@@ -6,6 +6,14 @@ set -eu
 NAME="${ADUANA_CLUSTER_NAME:-aduana-dev}"
 K8S_VERSION="${ADUANA_K8S_VERSION:-v1.33.1}"
 
+# cert-manager v1.21 supports Kubernetes 1.33+ and Envoy Gateway v1.10 officially 1.34+
+# (it runs on the default 1.33 here). Older clusters, such as make cluster-min on 1.30, get
+# the newest releases that still list them as supported.
+case "$K8S_VERSION" in
+  v1.30.*|v1.31.*|v1.32.*) EG_VERSION=v1.6.7; CM_VERSION=v1.18.6 ;;
+  *) EG_VERSION=v1.10.0; CM_VERSION=v1.21.3 ;;
+esac
+
 # Calico enforces NetworkPolicy, which minikube's default CNI does not. containerd keeps
 # the node's runtime the same as a typical managed cluster.
 # minikube status can exit 0 even when the host is missing, so check the host state itself.
@@ -15,10 +23,10 @@ if [ "$(minikube status -p "$NAME" --format '{{.Host}}' 2>/dev/null)" != "Runnin
 fi
 kubectl config use-context "$NAME"
 
-helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version v1.10.0 \
+helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version "$EG_VERSION" \
   --namespace envoy-gateway-system --create-namespace --wait --timeout 5m
 
-helm upgrade --install cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.21.3 \
+helm upgrade --install cert-manager oci://quay.io/jetstack/charts/cert-manager --version "$CM_VERSION" \
   --namespace cert-manager --create-namespace --wait --timeout 5m \
   --set crds.enabled=true --set config.enableGatewayAPI=true
 
