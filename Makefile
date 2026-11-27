@@ -1,4 +1,4 @@
-.PHONY: watch deps backend frontend docs test generate cluster cluster-prod cluster-min registry registry-prod registry-min tunnel tunnel-prod tunnel-min agent-image clean
+.PHONY: watch deps backend frontend docs test generate cluster cluster-prod cluster-min registry registry-prod registry-min tunnel tunnel-prod tunnel-min agent-image scan clean
 
 # The local clusters. On the Clusters page, mark PROD_CLUSTER as a production cluster; it
 # then runs each project's prod environment.
@@ -76,6 +76,18 @@ test: ## Run backend tests against the Compose Postgres
 	cd agent && go test ./...
 	cd frontend && pnpm build
 	cd docs && pnpm build
+
+# Same check as CI's images job: build each image for linux/amd64 and fail on fixable
+# HIGH or CRITICAL vulnerabilities. Needs Docker and trivy (brew install trivy).
+SCAN_IMAGES := aduana-backend:backend/Dockerfile aduana-web:deploy/web/Dockerfile aduana-agent:agent/Dockerfile
+
+scan: ## Build the images and scan them with Trivy, as CI does before publishing
+	@set -e; for pair in $(SCAN_IMAGES); do \
+	  name=$${pair%%:*}; file=$${pair#*:}; \
+	  echo "==> $$name"; \
+	  docker build --platform linux/amd64 -f $$file -t scan/$$name:local . ; \
+	  trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress scan/$$name:local; \
+	done
 
 generate: ## Regenerate code after changing queries or the agent protocol
 	cd backend && go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
