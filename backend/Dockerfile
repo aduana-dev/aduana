@@ -1,6 +1,6 @@
 # Production image. Build from the repository root: docker build -f backend/Dockerfile .
 # The build stage runs on the builder's own platform and cross-compiles.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27 AS build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY proto/ proto/
@@ -13,9 +13,9 @@ RUN cd backend && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 # The backend runs the Trivy client against the Trivy server. Keep this tag the same as ADUANA_TRIVY_IMAGE, or newer.
 FROM aquasec/trivy:0.76.2 AS trivy
 
-FROM alpine:3.22
-RUN apk add --no-cache ca-certificates \
- && adduser -D -H -u 65532 aduana
+# Both binaries are static, so distroless is enough: CA certificates, a writable /tmp and
+# the nonroot user (65532), with no shell or package manager.
+FROM gcr.io/distroless/static:nonroot
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 COPY --from=build /aduana-backend /usr/local/bin/aduana-backend
 ENV ADUANA_HTTP_ADDR=0.0.0.0:8080

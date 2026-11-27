@@ -1,5 +1,5 @@
 # Build from the repository root: docker build -f agent/Dockerfile .
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27 AS build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY proto/ proto/

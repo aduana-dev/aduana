@@ -1,6 +1,6 @@
 # Development image for `make watch`. Compose syncs source in and restarts the container.
-FROM golang:1.26-alpine
-RUN apk add --no-cache socat
+FROM golang:1.27
+RUN apt-get update && apt-get install -y --no-install-recommends socat && rm -rf /var/lib/apt/lists/*
 # The Trivy client the backend uses to match image SBOMs on the Trivy server.
 COPY --from=aquasec/trivy:0.76.2 /usr/local/bin/trivy /usr/local/bin/trivy
 WORKDIR /app/backend
