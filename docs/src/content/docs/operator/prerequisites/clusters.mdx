@@ -25,7 +25,9 @@ aduana never creates clusters. It attaches to clusters you already run. Each clu
 
 ## Kubernetes
 
-aduana is developed against Kubernetes 1.33. Older versions are not tested.
+aduana needs Kubernetes 1.30 or later. It is developed against 1.33 and also checked on 1.30. The build Jobs set `appArmorProfile` in their security context, a field Kubernetes added in 1.30; older versions drop it, and builds fail on nodes that enforce AppArmor.
+
+Envoy Gateway v1.10 supports Kubernetes 1.34 and later, and cert-manager v1.21 supports 1.33 and later. On 1.30 to 1.32, use Envoy Gateway v1.6 and cert-manager v1.18, as `deploy/dev/minikube.sh` does.
 
 The agent installs into its own namespaces:
 
