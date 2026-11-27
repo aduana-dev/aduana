@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, ApiError, type DeployRequest, type Me } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
@@ -270,10 +271,19 @@ export const opStyle = {
 
 export function Value({ text, kind, className }: { text: string; kind: ChangeItem["kind"]; className?: string }) {
   const masked = kind === "secret" && (text === "secret" || text === "new value")
-  return (
-    <div className={cn("bg-muted/50 min-h-8 truncate rounded px-2 py-1.5 font-mono text-xs", className)} title={masked ? undefined : text}>
+  const box = (
+    <div className={cn("bg-muted/50 min-h-8 truncate rounded px-2 py-1.5 font-mono text-xs", className)}>
       {masked ? <span className="text-muted-foreground tracking-widest">{text === "new value" ? "******* (new)" : "*******"}</span> : text}
     </div>
+  )
+  if (masked || !text) return box
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{box}</TooltipTrigger>
+      <TooltipContent side="bottom" className="max-h-80 max-w-[min(36rem,90vw)] overflow-auto font-mono break-all whitespace-pre-wrap select-text">
+        {text}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
