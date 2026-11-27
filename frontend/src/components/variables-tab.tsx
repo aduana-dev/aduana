@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Braces, ChevronRight, Copy, Eye, EyeOff, FileCode, KeyRound, Lock, MoreVertical, Pencil, Plus, Search, Trash2 } from "lucide-react"
+import { Braces, ChevronRight, Copy, Eye, EyeOff, FileCode, KeyRound, MoreVertical, Pencil, Plus, Search, Trash2 } from "lucide-react"
 import { useMemo, useState, type FormEvent } from "react"
 import { toast } from "@yusufceng1z/ding-react"
 
@@ -15,9 +15,9 @@ import { RefTextarea } from "@/components/ref-textarea"
 import { api, type AppSpec, type SecretInfo, type SystemVariable } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
-type Kind = "variable" | "secret" | "sealed"
+type Kind = "variable" | "secret"
 type Row = { name: string; kind: Kind; value?: string; updatedBy?: string | null }
-type Change = { name: string; value: string; secret: boolean; sealed?: boolean }
+type Change = { name: string; value: string; secret: boolean }
 
 const refPattern = /\$\{\{\s*[a-z]([a-z0-9-]*[a-z0-9])?\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}/
 
@@ -52,7 +52,6 @@ function formatEnv(entries: [string, string][]): string {
 }
 
 function KindIcon({ kind }: { kind: Kind }) {
-  if (kind === "sealed") return <Lock aria-label="Sealed secret" className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
   if (kind === "secret") return <KeyRound aria-label="Secret" className="text-muted-foreground size-3.5 shrink-0" />
   return <Braces aria-label="Variable" className="text-muted-foreground size-3.5 shrink-0" />
 }
@@ -69,12 +68,11 @@ function EditDialog({ open, onOpenChange, initial, canSecrets, references, onSav
   const [name, setName] = useState(initial?.name ?? "")
   const [value, setValue] = useState(initial?.value ?? "")
   const [secret, setSecret] = useState(initial ? initial.kind !== "variable" : false)
-  const [sealed, setSealed] = useState(initial?.kind === "sealed")
   const hasRef = refPattern.test(value)
   const lockedKind = initial !== null && initial.kind !== "variable" // A secret stays a secret
   function submit(e: FormEvent) {
     e.preventDefault()
-    onSave({ name: name.trim(), value, secret, sealed: secret && sealed })
+    onSave({ name: name.trim(), value, secret })
   }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -92,7 +90,7 @@ function EditDialog({ open, onOpenChange, initial, canSecrets, references, onSav
           <div className="grid gap-2">
             <Label htmlFor="var-value">Value</Label>
             <RefTextarea id="var-value" rows={3} required={secret} className="font-mono text-xs" autoFocus={!!initial} references={references}
-              placeholder={initial?.kind === "sealed" ? "Sealed. Enter a new value to replace it" : "value, or ${{ app.NAME }}"}
+              placeholder={initial?.kind === "secret" ? "Enter a new value to replace it" : "value, or ${{ app.NAME }}"}
               value={value} onValueChange={setValue} />
             <p className="text-muted-foreground text-xs">
               Type <code>{"${{"}</code> for suggestions. <code>{"${{ app.NAME }}"}</code> reads another app's variable or secret in this environment, so credentials aren't copied. <code>{"${{ secret(32) }}"}</code> is replaced by a random value when you save, the same for every instance.
@@ -101,23 +99,14 @@ function EditDialog({ open, onOpenChange, initial, canSecrets, references, onSav
           {canSecrets && (
             <div className="grid gap-3 rounded-lg border p-3">
               <div className="flex items-start gap-3">
-                <Switch id="var-secret" className="mt-0.5" checked={secret} disabled={lockedKind || hasRef} onCheckedChange={(v) => { setSecret(v); if (!v) setSealed(false) }} />
+                <Switch id="var-secret" className="mt-0.5" checked={secret} disabled={lockedKind || hasRef} onCheckedChange={setSecret} />
                 <Label htmlFor="var-secret" className="grid gap-1 font-normal">
                   <span>Secret</span>
                   <span className="text-muted-foreground text-xs">
-                    {hasRef ? "Values with references stay plain; the referenced value stays secret." : "Encrypted at rest, and showing it is recorded in the audit log."}
+                    {hasRef ? "Values with references stay plain; the referenced value stays secret." : "Encrypted, and never shown again. You can only replace or delete it."}
                   </span>
                 </Label>
               </div>
-              {secret && (
-                <div className="flex items-start gap-3">
-                  <Switch id="var-sealed" className="mt-0.5" checked={sealed} disabled={initial?.kind === "sealed"} onCheckedChange={setSealed} />
-                  <Label htmlFor="var-sealed" className="grid gap-1 font-normal">
-                    <span>Sealed</span>
-                    <span className="text-muted-foreground text-xs">Nobody can see the value again, only replace it. This can't be undone.</span>
-                  </Label>
-                </div>
-              )}
             </div>
           )}
           <DialogFooter><Button type="submit" disabled={pending || !name}>{initial ? "Save" : "Add"}</Button></DialogFooter>
@@ -127,20 +116,18 @@ function EditDialog({ open, onOpenChange, initial, canSecrets, references, onSav
   )
 }
 
-function RawEditor({ open, onOpenChange, rows, revealed, canSecrets, references, onSave, pending }: {
+function RawEditor({ open, onOpenChange, rows, canSecrets, references, onSave, pending }: {
   open: boolean
   onOpenChange: (v: boolean) => void
   rows: Row[]
-  revealed: Record<string, string>
   canSecrets: boolean
   references: string[]
   onSave: (set: Change[], del: string[]) => void
   pending: boolean
 }) {
-  // Sealed secrets, and secrets for people who can't read them, aren't in the text and
-  // aren't touched by it.
-  const editable = rows.filter((r) => r.kind === "variable" || (r.kind === "secret" && canSecrets))
-  const original = useMemo(() => new Map(editable.map((r) => [r.name, r.kind === "variable" ? r.value ?? "" : revealed[r.name] ?? ""])), [editable, revealed])
+  // Secrets can't be read back, so they aren't in the text and aren't touched by it.
+  const editable = rows.filter((r) => r.kind === "variable")
+  const original = useMemo(() => new Map(editable.map((r) => [r.name, r.value ?? ""])), [editable])
   const [text, setText] = useState(() => formatEnv([...original.entries()]))
   const [newAsSecrets, setNewAsSecrets] = useState(false)
   const hidden = rows.length - editable.length
@@ -156,7 +143,7 @@ function RawEditor({ open, onOpenChange, rows, revealed, canSecrets, references,
     for (const [k, v] of values) {
       seen.add(k)
       const kind = kinds.get(k)
-      if (kind === "sealed" || (kind === "secret" && !canSecrets)) {
+      if (kind === "secret") {
         toast.error(`${k} can't be changed here. Edit it from the list`)
         return
       }
@@ -177,7 +164,7 @@ function RawEditor({ open, onOpenChange, rows, revealed, canSecrets, references,
         <DialogHeader>
           <DialogTitle>Raw editor</DialogTitle>
           <DialogDescription>
-            Paste or edit an env file. Lines you remove are deleted.{hidden > 0 ? ` ${hidden} sealed or hidden ${hidden === 1 ? "secret isn't" : "secrets aren't"} shown and won't change.` : ""}
+            Paste or edit an env file. Lines you remove are deleted.{hidden > 0 ? ` ${hidden} ${hidden === 1 ? "secret isn't" : "secrets aren't"} shown and won't change.` : ""}
           </DialogDescription>
         </DialogHeader>
         <RefTextarea aria-label="Env file" rows={16} spellCheck={false} className="font-mono text-xs h-80 max-h-[50vh] resize-none overflow-y-auto field-sizing-fixed" references={references} value={text} onValueChange={setText} placeholder={"API_URL=https://api.example.com\nDATABASE_URL=${{ db.DATABASE_URL }}"} />
@@ -260,15 +247,15 @@ export function VariablesTab({ base, spec, systemVariables, appName, canWrite, c
   const [searching, setSearching] = useState(false)
   const [shown, setShown] = useState<Record<string, string>>({})
   const [editing, setEditing] = useState<{ name: string; value: string; kind: Kind } | null | undefined>(undefined)
-  const [raw, setRaw] = useState<Record<string, string> | null>(null)
-  const [sealing, setSealing] = useState<Row | null>(null)
+  const [raw, setRaw] = useState(false)
+  const [converting, setConverting] = useState<Row | null>(null)
   const secrets = useQuery({
     queryKey: ["secrets", base],
-    queryFn: () => api.get<{ secrets: (SecretInfo & { sealed: boolean })[] }>(`${base}/secrets`).then((r) => r.secrets),
+    queryFn: () => api.get<{ secrets: SecretInfo[] }>(`${base}/secrets`).then((r) => r.secrets),
   })
   const rows: Row[] = useMemo(() => {
     const out: Row[] = Object.entries(spec.variables).map(([name, value]) => ({ name, value, kind: "variable" as Kind }))
-    for (const s of secrets.data ?? []) out.push({ name: s.name, kind: s.sealed ? "sealed" : "secret", updatedBy: s.updatedByEmail })
+    for (const s of secrets.data ?? []) out.push({ name: s.name, kind: "secret", updatedBy: s.updatedByEmail })
     return out.sort((a, b) => a.name.localeCompare(b.name))
   }, [spec.variables, secrets.data])
   const visible = rows.filter((r) => r.name.toLowerCase().includes(query.toLowerCase()))
@@ -279,58 +266,14 @@ export function VariablesTab({ base, spec, systemVariables, appName, canWrite, c
   }
   const change = useMutation({
     mutationFn: (body: { set?: Change[]; delete?: string[] }) => api.patch(`${base}/variables`, body),
-    onSuccess: () => { setEditing(undefined); setRaw(null); toast.success("Saved. Apply it with the other changes from the canvas."); return done() },
+    onSuccess: () => { setEditing(undefined); setRaw(false); setConverting(null); toast.success("Saved. Apply it with the other changes from the canvas."); return done() },
     onError: (e) => toast.error(e.message),
   })
-  const seal = useMutation({
-    mutationFn: (name: string) => api.post(`${base}/secrets/${encodeURIComponent(name)}/seal`),
-    onSuccess: () => { setSealing(null); toast.success("Sealed"); return done() },
-    onError: (e) => toast.error(e.message),
-  })
-  async function reveal(r: Row): Promise<string | undefined> {
-    if (r.kind === "variable") return r.value
-    if (r.kind === "sealed") return undefined
-    try {
-      const res = await api.get<{ values: Record<string, string> }>(`${base}/secrets/values?name=${encodeURIComponent(r.name)}`)
-      return res.values[r.name]
-    } catch (e) {
-      toast.error((e as Error).message)
-    }
-  }
-  async function toggle(r: Row) {
+  function toggle(r: Row) {
     if (r.name in shown) {
       const { [r.name]: _, ...rest } = shown
       setShown(rest)
-      return
-    }
-    const v = await reveal(r)
-    if (v !== undefined) setShown({ ...shown, [r.name]: v })
-  }
-  async function copy(r: Row) {
-    const v = shown[r.name] ?? (await reveal(r))
-    if (v === undefined) return
-    try {
-      await navigator.clipboard.writeText(v)
-      toast.success(`Copied ${r.name}`)
-    } catch {
-      toast.error("Couldn't copy")
-    }
-  }
-  async function edit(r: Row) {
-    const v = r.kind === "sealed" ? "" : (shown[r.name] ?? (await reveal(r)) ?? "")
-    setEditing({ name: r.name, value: v, kind: r.kind })
-  }
-  async function openRaw() {
-    if (canSecrets && rows.some((r) => r.kind === "secret")) {
-      try {
-        const res = await api.get<{ values: Record<string, string> }>(`${base}/secrets/values`)
-        setRaw(res.values)
-      } catch (e) {
-        toast.error((e as Error).message)
-      }
-      return
-    }
-    setRaw({})
+    } else setShown({ ...shown, [r.name]: r.value ?? "" })
   }
   const canChange = (r: Row) => (r.kind === "variable" ? canWrite : canSecrets)
 
@@ -347,7 +290,7 @@ export function VariablesTab({ base, spec, systemVariables, appName, canWrite, c
           </>
         )}
         <div className="ml-auto flex gap-1">
-          {canWrite && <Button variant="ghost" size="sm" onClick={openRaw}><FileCode /> Raw editor</Button>}
+          {canWrite && <Button variant="ghost" size="sm" onClick={() => setRaw(true)}><FileCode /> Raw editor</Button>}
           {canWrite && <Button variant="outline" size="sm" onClick={() => setEditing(null)}><Plus /> New</Button>}
         </div>
       </div>
@@ -364,20 +307,18 @@ export function VariablesTab({ base, spec, systemVariables, appName, canWrite, c
               <KindIcon kind={r.kind} />
               <span className="truncate font-mono text-xs" title={r.name}>{r.name}</span>
               <span className="flex min-w-0 items-center gap-1">
-                {r.kind === "sealed" ? (
-                  <span className="text-muted-foreground text-xs">sealed</span>
-                ) : value !== undefined ? (
+                {value !== undefined ? (
                   <span className="truncate font-mono text-xs" title={value}>{value || <em className="text-muted-foreground">empty</em>}</span>
                 ) : (
                   <span className="text-muted-foreground font-mono text-xs tracking-widest">*******</span>
                 )}
                 {isRef && <Badge variant="secondary" className="px-1 py-0 text-[10px]">ref</Badge>}
-                {r.kind !== "sealed" && (r.kind === "variable" || canSecrets) && (
+                {r.kind === "variable" && (
                   <span className="flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                     <Button variant="ghost" size="icon" className="size-6" aria-label={value !== undefined ? `Hide ${r.name}` : `Show ${r.name}`} onClick={() => toggle(r)}>
                       {value !== undefined ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                     </Button>
-                    <Button variant="ghost" size="icon" className="size-6" aria-label={`Copy ${r.name}`} onClick={() => copy(r)}><Copy className="size-3.5" /></Button>
+                    <Button variant="ghost" size="icon" className="size-6" aria-label={`Copy ${r.name}`} onClick={() => copyText(r.name, r.value ?? "")}><Copy className="size-3.5" /></Button>
                   </span>
                 )}
               </span>
@@ -387,9 +328,9 @@ export function VariablesTab({ base, spec, systemVariables, appName, canWrite, c
                     <Button variant="ghost" size="icon" className="size-7" aria-label={`Actions for ${r.name}`}><MoreVertical /></Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem onSelect={() => void edit(r)}><Pencil /> Edit</DropdownMenuItem>
-                    {r.kind !== "sealed" && canSecrets && !isRef && (
-                      <DropdownMenuItem onSelect={() => setSealing(r)}><Lock /> Seal</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setEditing({ name: r.name, value: r.kind === "variable" ? r.value ?? "" : "", kind: r.kind })}><Pencil /> Edit</DropdownMenuItem>
+                    {r.kind === "variable" && canSecrets && !isRef && (
+                      <DropdownMenuItem onSelect={() => setConverting(r)}><KeyRound /> Make secret</DropdownMenuItem>
                     )}
                     <DropdownMenuSeparator />
                     <DropdownMenuItem variant="destructive" onSelect={() => change.mutate({ delete: [r.name] })}><Trash2 /> Delete</DropdownMenuItem>
@@ -408,26 +349,21 @@ export function VariablesTab({ base, spec, systemVariables, appName, canWrite, c
           canSecrets={canSecrets} references={references} pending={change.isPending}
           onSave={(c) => change.mutate({ set: [c] })} />
       )}
-      {raw !== null && (
-        <RawEditor open onOpenChange={(v) => !v && setRaw(null)} rows={rows} revealed={raw} canSecrets={canSecrets} references={references}
+      {raw && (
+        <RawEditor open onOpenChange={setRaw} rows={rows} canSecrets={canSecrets} references={references}
           pending={change.isPending} onSave={(set, del) => change.mutate({ set, delete: del })} />
       )}
-      <Dialog open={sealing !== null} onOpenChange={(v) => !v && setSealing(null)}>
+      <Dialog open={converting !== null} onOpenChange={(v) => !v && setConverting(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Seal {sealing?.name}?</DialogTitle>
+            <DialogTitle>Make {converting?.name} a secret?</DialogTitle>
             <DialogDescription>
               Nobody, including you, will be able to see this value again. It can still be replaced or deleted, and apps keep receiving it. This can't be undone.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setSealing(null)}>Cancel</Button>
-            <Button disabled={seal.isPending || change.isPending} onClick={() => {
-              if (!sealing) return
-              // A plain variable becomes a sealed secret with the same value.
-              if (sealing.kind === "variable") change.mutate({ set: [{ name: sealing.name, value: sealing.value ?? "", secret: true, sealed: true }] }, { onSuccess: () => setSealing(null) })
-              else seal.mutate(sealing.name)
-            }}>Seal</Button>
+            <Button variant="outline" onClick={() => setConverting(null)}>Cancel</Button>
+            <Button disabled={change.isPending} onClick={() => converting && change.mutate({ set: [{ name: converting.name, value: converting.value ?? "", secret: true }] })}>Make secret</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

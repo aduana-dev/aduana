@@ -40,7 +40,7 @@ The body describes the behaviour, as a user or operator would see it, not the co
 - **Every route declares its access** and **every mutating handler calls the audit recorder.** Tests enforce both. See [Backend](/docs/contributing/backend/).
 - **Access is checked from the URL, never from the request body.** Scope a project route with `Project: "projectID"`.
 - **Changes and their audit records share a transaction**, through `audit.Mutate`. Never write an audit record for a change that might not commit.
-- **Secret values never go into audit records, logs or API responses**, except the one response that reveals an unsealed secret to someone allowed to see it.
+- **Secret values never go into audit records, logs or API responses**. No API returns a secret value.
 - **Don't edit generated code.** `backend/internal/store` comes from sqlc and `proto/agent/v1/agent.pb.go` from buf. Run `make generate`.
 - **Gate features on the agent version** when an older agent would do the wrong thing. See [Agent and protocol](/docs/contributing/agent-and-protocol/).
 - **The agent refuses by default.** A new kind, namespace or message needs an explicit rule and a test for what it refuses.

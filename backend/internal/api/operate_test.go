@@ -2,21 +2,14 @@ package api
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"aduana/backend/internal/render"
-	"aduana/backend/internal/secretstore"
-	"aduana/backend/internal/store"
 	agentv1 "aduana/proto/agent/v1"
 )
 
@@ -390,123 +383,4 @@ func TestUpgradeManifestHasNoToken(t *testing.T) {
 	if !strings.Contains(out.Manifest, "pods/log") {
 		t.Fatal("upgrade doesn't grant log access")
 	}
-}
-
-// vaultStub keeps KV v2 versions in memory, and expires tokens on demand.
-type vaultStub struct {
-	mu       sync.Mutex
-	versions map[string][]string
-	token    string
-	logins   int
-}
-
-func newVaultStub(t *testing.T) (*vaultStub, *httptest.Server) {
-	v := &vaultStub{versions: map[string][]string{}, token: "t1"}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		if r.URL.Path == "/v1/auth/approle/login" {
-			v.logins++
-			_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]string{"client_token": v.token}})
-			return
-		}
-		if r.Header.Get("X-Vault-Token") != v.token {
-			w.WriteHeader(403)
-			return
-		}
-		key := strings.TrimPrefix(r.URL.Path, "/v1/secret/data/")
-		switch r.Method {
-		case "POST":
-			var in struct {
-				Data struct {
-					Value string `json:"value"`
-				} `json:"data"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&in)
-			v.versions[key] = append(v.versions[key], in.Data.Value)
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]int{"version": len(v.versions[key])}})
-		case "GET":
-			n := 0
-			_ = json.Unmarshal([]byte(r.URL.Query().Get("version")), &n)
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"data": map[string]string{"value": v.versions[key][n-1]}}})
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return v, srv
-}
-
-func TestVaultStoreKeepsVersionsAndReauthenticates(t *testing.T) {
-	stub, srv := newVaultStub(t)
-	v := secretstore.NewVault(secretstore.VaultConfig{Addr: srv.URL, Mount: "secret", Auth: "approle", Role: "r", SecretID: "s"})
-	ctx := context.Background()
-	id := uuid.New()
-	first, err := v.Put(ctx, id, 1, []byte("one"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := v.Put(ctx, id, 2, []byte("two"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stub.mu.Lock()
-	stub.token = "t2" // The old token expires.
-	stub.mu.Unlock()
-	got, err := v.Get(ctx, id, 1, first)
-	if err != nil || string(got) != "one" {
-		t.Fatalf("pinned version: %q %v", got, err)
-	}
-	if got, _ := v.Get(ctx, id, 2, second); string(got) != "two" {
-		t.Fatalf("second: %q", got)
-	}
-	if stub.logins != 2 {
-		t.Fatalf("logins: %d", stub.logins)
-	}
-	if first.Ciphertext != nil {
-		t.Fatal("a Vault secret left a value in Postgres")
-	}
-}
-
-func TestSecretsFlowThroughVaultWhenConfigured(t *testing.T) {
-	stub, srv := newVaultStub(t)
-	e := newEnv(t)
-	e.srv.secrets = secretstore.NewVault(secretstore.VaultConfig{Addr: srv.URL, Mount: "secret", Auth: "token", Token: "t1"})
-	admin, _ := e.signInAdmin()
-	c := e.setupCluster(admin)
-	agent := e.newAgentKeys()
-	agent.enroll(e.client(), c.Token)
-	if err := agent.connect(); err != nil {
-		t.Fatal(err)
-	}
-	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1"})
-	path := c.envPath() + "/apps/" + app.ID.String()
-	admin.must(204, "PUT", path+"/secrets/KEY", secretRequest{"vault-value"})
-	var stored []byte
-	if err := e.app.QueryRow(context.Background(), "SELECT ciphertext FROM secret_versions").Scan(&stored); err != nil {
-		t.Fatal(err)
-	}
-	if stored != nil {
-		t.Fatal("value also stored in Postgres")
-	}
-	for _, versions := range stub.versions {
-		raw, _ := base64.StdEncoding.DecodeString(versions[0])
-		if string(raw) != "vault-value" {
-			t.Fatalf("vault holds %q", raw)
-		}
-	}
-	admin.must(202, "POST", path+"/deploy", map[string]any{})
-	n := agent.mustRead().GetRevisionAvailable()
-	_, b := agent.fetch(n.Scope, n.Revision)
-	for _, v := range agent.openSecrets(b) {
-		if string(v) != "vault-value" {
-			t.Fatalf("agent got %q", v)
-		}
-	}
-	// With Vault down, delivery fails cleanly and running apps are untouched.
-	srv.Close()
-	agent.send(&agentv1.AgentMessage{Message: &agentv1.AgentMessage_FetchBundle{FetchBundle: &agentv1.FetchBundle{Scope: n.Scope, Revision: n.Revision}}})
-	if m := agent.mustRead(); m.GetFetchFailed() == nil {
-		t.Fatalf("expected a failed fetch: %v", m)
-	}
-	_ = store.App{}
-	_ = time.Second
 }

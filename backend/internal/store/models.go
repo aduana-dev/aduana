@@ -549,18 +549,15 @@ type Secret struct {
 	CurrentVersion int32      `json:"currentVersion"`
 	UpdatedAt      time.Time  `json:"updatedAt"`
 	UpdatedBy      *uuid.UUID `json:"updatedBy"`
-	Sealed         bool       `json:"sealed"`
 }
 
 type SecretVersion struct {
-	SecretID     uuid.UUID `json:"secretId"`
-	Version      int32     `json:"version"`
-	Ciphertext   []byte    `json:"ciphertext"`
-	WrappedDek   []byte    `json:"wrappedDek"`
-	KekID        string    `json:"kekId"`
-	CreatedAt    time.Time `json:"createdAt"`
-	VaultPath    *string   `json:"vaultPath"`
-	VaultVersion *int32    `json:"vaultVersion"`
+	SecretID   uuid.UUID `json:"secretId"`
+	Version    int32     `json:"version"`
+	Ciphertext []byte    `json:"ciphertext"`
+	WrappedDek []byte    `json:"wrappedDek"`
+	KekID      string    `json:"kekId"`
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
 type Session struct {

@@ -55,8 +55,6 @@ These are the defaults in the Helm chart (`charts/aduana/values.yaml`). Raise th
 
 What runs inside each cluster (the agent, builds and scans) is on [Cluster prerequisites](/docs/operator/prerequisites/clusters/#resource-requirements).
 
-To use Vault with Kubernetes auth, the backend must run as a pod, because it signs in with its service account token. See [Use Vault for secrets](/docs/operator/deployment/vault/).
-
 ## PostgreSQL
 
 - aduana is developed and tested against PostgreSQL 18.
@@ -94,13 +92,11 @@ The backend only needs inbound traffic through your reverse proxy. Clusters neve
 | Backend | Your Trivy server (`ADUANA_TRIVY_SERVER`) | Matching scans |
 | Trivy server | Trivy's vulnerability database (or your mirror) | Downloading the database |
 | Backend | Your OIDC issuer (required) | Sign-in |
-| Backend | Vault | Only with `ADUANA_SECRET_STORE=vault` |
 | Backend | Endpoints of project webhooks | Outgoing event deliveries |
 
 ## Optional services
 
 | Service | Needed for |
 | --- | --- |
-| HashiCorp Vault (KV v2) | Keeping app secrets outside Postgres |
 | Bitbucket Data Center 9.x or GitHub | Apps built from a repo, PR environments |
 | A container registry per cluster | Images that aduana builds from repos |

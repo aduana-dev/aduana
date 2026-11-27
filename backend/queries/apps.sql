@@ -72,18 +72,17 @@ WHERE r.app_id = a.id AND a.environment_id = @environment_id
   AND r.resolved_image IS NULL AND r.spec->>'image' = @image::text;
 
 -- name: UpsertSecret :one
-INSERT INTO secrets (app_id, name, updated_by, sealed) VALUES ($1, $2, $3, $4)
+INSERT INTO secrets (app_id, name, updated_by) VALUES ($1, $2, $3)
 ON CONFLICT (app_id, name) DO UPDATE
   SET current_version = (SELECT COALESCE(max(v.version), secrets.current_version) FROM secret_versions v WHERE v.secret_id = secrets.id) + 1,
-      updated_at = now(), updated_by = EXCLUDED.updated_by,
-      sealed = secrets.sealed OR EXCLUDED.sealed
+      updated_at = now(), updated_by = EXCLUDED.updated_by
 RETURNING *;
 
 -- name: InsertSecretVersion :exec
-INSERT INTO secret_versions (secret_id, version, ciphertext, wrapped_dek, kek_id, vault_path, vault_version) VALUES ($1, $2, $3, $4, $5, $6, $7);
+INSERT INTO secret_versions (secret_id, version, ciphertext, wrapped_dek, kek_id) VALUES ($1, $2, $3, $4, $5);
 
 -- name: ListAppSecrets :many
-SELECT s.id, s.name, s.current_version, s.sealed, s.updated_at, u.email AS updated_by_email
+SELECT s.id, s.name, s.current_version, s.updated_at, u.email AS updated_by_email
 FROM secrets s LEFT JOIN users u ON u.id = s.updated_by
 WHERE s.app_id = $1 ORDER BY s.name;
 
@@ -191,10 +190,6 @@ WHERE e.cluster_id = ANY (@cluster_ids::uuid[]) AND a.id <> @app_id;
 
 -- name: RevisionSpec :one
 SELECT spec FROM app_revisions WHERE app_id = $1 AND number = $2;
-
--- name: SealSecret :execrows
--- Sealing can't be undone.
-UPDATE secrets SET sealed = true, updated_at = now(), updated_by = $3 WHERE app_id = $1 AND name = $2;
 
 -- name: EnvironmentSecretNames :many
 SELECT s.app_id, s.name FROM secrets s JOIN apps a ON a.id = s.app_id WHERE a.environment_id = $1 ORDER BY s.name;

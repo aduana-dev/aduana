@@ -1193,7 +1193,6 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := q.InsertSecretVersion(ctx, store.InsertSecretVersionParams{
 			SecretID: sec.ID, Version: sec.CurrentVersion, Ciphertext: ref.Ciphertext, WrappedDek: ref.WrappedDEK, KekID: ref.KEKID,
-			VaultPath: ref.VaultPath, VaultVersion: ref.VaultVersion,
 		}); err != nil {
 			return err
 		}

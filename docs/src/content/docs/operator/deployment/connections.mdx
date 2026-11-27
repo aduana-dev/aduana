@@ -9,7 +9,7 @@ import { Aside, Steps } from "@astrojs/starlight/components"
 
 Git servers and image registries are connections shared by the whole installation. They're under **Connections** in the sidebar: **Git Sources** needs the `git:connect` permission, and **Image Registries** needs `registry:manage`.
 
-Credentials for both are always encrypted in Postgres with keys derived from the master key, even when app secrets are in Vault. They're never shown again after you save them.
+Credentials for both are always encrypted in Postgres with keys derived from the master key. They're never shown again after you save them.
 
 ## Git servers
 

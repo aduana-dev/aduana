@@ -63,18 +63,13 @@ func TestChangesAreListedAndCanBeDiscarded(t *testing.T) {
 	if len(list.Apps) != 0 {
 		t.Fatalf("after discarding all: %+v", list)
 	}
-	var revealed struct {
-		Values map[string]string `json:"values"`
-	}
-	admin.must(200, "GET", path+"/secrets/values", nil).json(t, &revealed)
-	if revealed.Values["TOKEN"] != "one" {
-		t.Fatalf("secret after discard: %v", revealed.Values)
+	if v := e.secretValues(web.ID); v["TOKEN"] != "one" {
+		t.Fatalf("secret after discard: %v", v)
 	}
 
 	// Setting the secret again after a discard doesn't reuse a discarded version.
 	admin.must(204, "PATCH", path+"/variables", variablesRequest{Set: []variableChange{{Name: "TOKEN", Value: "three", Secret: true}}})
-	admin.must(200, "GET", path+"/secrets/values", nil).json(t, &revealed)
-	if revealed.Values["TOKEN"] != "three" {
-		t.Fatalf("secret after re-set: %v", revealed.Values)
+	if v := e.secretValues(web.ID); v["TOKEN"] != "three" {
+		t.Fatalf("secret after re-set: %v", v)
 	}
 }

@@ -635,12 +635,12 @@ func (s *Server) copySecrets(ctx context.Context, q *store.Queries, from, to uui
 			return err
 		}
 		plain, err := s.secrets.Get(ctx, row.ID, v.Version, secretstore.Ref{
-			Ciphertext: v.Ciphertext, WrappedDEK: v.WrappedDek, KEKID: v.KekID, VaultPath: v.VaultPath, VaultVersion: v.VaultVersion,
+			Ciphertext: v.Ciphertext, WrappedDEK: v.WrappedDek, KEKID: v.KekID,
 		})
 		if err != nil {
 			return err
 		}
-		sec, err := q.UpsertSecret(ctx, store.UpsertSecretParams{AppID: to, Name: row.Name, Sealed: row.Sealed})
+		sec, err := q.UpsertSecret(ctx, store.UpsertSecretParams{AppID: to, Name: row.Name})
 		if err != nil {
 			return err
 		}
@@ -650,7 +650,6 @@ func (s *Server) copySecrets(ctx context.Context, q *store.Queries, from, to uui
 		}
 		if err := q.InsertSecretVersion(ctx, store.InsertSecretVersionParams{
 			SecretID: sec.ID, Version: sec.CurrentVersion, Ciphertext: ref.Ciphertext, WrappedDek: ref.WrappedDEK, KekID: ref.KEKID,
-			VaultPath: ref.VaultPath, VaultVersion: ref.VaultVersion,
 		}); err != nil {
 			return err
 		}

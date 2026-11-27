@@ -19,7 +19,7 @@ serviceAccount:
   create: true
   # Defaults to the release's full name.
   name: ""
-  # For example, a workload identity binding, or the role Vault's Kubernetes auth expects.
+  # For example, a workload identity binding.
   annotations: {}
 
 # Secret settings, passed to the backend as environment variables.
@@ -35,8 +35,6 @@ secrets:
   migrateDatabaseUrl: ""
   # ADUANA_OIDC_CLIENT_SECRET
   oidcClientSecret: ""
-  # ADUANA_VAULT_SECRET_ID, for Vault's AppRole auth.
-  vaultSecretId: ""
   # ADUANA_AGENT_PULL_SECRET: a .dockerconfigjson document. When set, cluster install files
   # carry it, so clusters can pull a private agent image. See agent.image below.
   agentPullSecret: ""
@@ -50,14 +48,6 @@ config:
   # ADUANA_TRUST_PROXY_HEADERS: take the client address from X-Forwarded-For. The backend
   # is only reachable through the web pods, so this is safe in this chart.
   trustProxyHeaders: true
-  # ADUANA_SECRET_STORE: builtin or vault. Choose before anyone saves a secret.
-  secretStore: builtin
-  vault:
-    addr: ""
-    mount: secret
-    # kubernetes or approle
-    auth: kubernetes
-    role: ""
   # People sign in only through your OIDC identity provider. Required.
   oidc:
     issuer: ""

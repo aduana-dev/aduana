@@ -29,8 +29,8 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "aduana.serviceAccountName" . }}
-      # Only Vault's Kubernetes auth needs the token.
-      automountServiceAccountToken: {{ and (eq $c.secretStore "vault") (eq $c.vault.auth "kubernetes") }}
+      # The backend doesn't call the Kubernetes API.
+      automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -63,18 +63,6 @@ spec:
               value: {{ include "aduana.image" (list . .Values.agent.image) | quote }}
             - name: ADUANA_TRUST_PROXY_HEADERS
               value: {{ $c.trustProxyHeaders | quote }}
-            - name: ADUANA_SECRET_STORE
-              value: {{ $c.secretStore | quote }}
-            {{- if eq $c.secretStore "vault" }}
-            - name: ADUANA_VAULT_ADDR
-              value: {{ required "config.vault.addr is required with secretStore vault" $c.vault.addr | quote }}
-            - name: ADUANA_VAULT_MOUNT
-              value: {{ $c.vault.mount | quote }}
-            - name: ADUANA_VAULT_AUTH
-              value: {{ $c.vault.auth | quote }}
-            - name: ADUANA_VAULT_ROLE
-              value: {{ $c.vault.role | quote }}
-            {{- end }}
             - name: ADUANA_OIDC_ISSUER
               value: {{ required "config.oidc.issuer is required: people sign in through your IdP" $c.oidc.issuer | quote }}
             - name: ADUANA_OIDC_CLIENT_ID

@@ -645,7 +645,7 @@ func (q *Queries) GetEnvironmentForUpdate(ctx context.Context, arg GetEnvironmen
 }
 
 const getSecretVersion = `-- name: GetSecretVersion :one
-SELECT secret_id, version, ciphertext, wrapped_dek, kek_id, created_at, vault_path, vault_version FROM secret_versions WHERE secret_id = $1 AND version = $2
+SELECT secret_id, version, ciphertext, wrapped_dek, kek_id, created_at FROM secret_versions WHERE secret_id = $1 AND version = $2
 `
 
 type GetSecretVersionParams struct {
@@ -663,24 +663,20 @@ func (q *Queries) GetSecretVersion(ctx context.Context, arg GetSecretVersionPara
 		&i.WrappedDek,
 		&i.KekID,
 		&i.CreatedAt,
-		&i.VaultPath,
-		&i.VaultVersion,
 	)
 	return i, err
 }
 
 const insertSecretVersion = `-- name: InsertSecretVersion :exec
-INSERT INTO secret_versions (secret_id, version, ciphertext, wrapped_dek, kek_id, vault_path, vault_version) VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO secret_versions (secret_id, version, ciphertext, wrapped_dek, kek_id) VALUES ($1, $2, $3, $4, $5)
 `
 
 type InsertSecretVersionParams struct {
-	SecretID     uuid.UUID `json:"secretId"`
-	Version      int32     `json:"version"`
-	Ciphertext   []byte    `json:"ciphertext"`
-	WrappedDek   []byte    `json:"wrappedDek"`
-	KekID        string    `json:"kekId"`
-	VaultPath    *string   `json:"vaultPath"`
-	VaultVersion *int32    `json:"vaultVersion"`
+	SecretID   uuid.UUID `json:"secretId"`
+	Version    int32     `json:"version"`
+	Ciphertext []byte    `json:"ciphertext"`
+	WrappedDek []byte    `json:"wrappedDek"`
+	KekID      string    `json:"kekId"`
 }
 
 func (q *Queries) InsertSecretVersion(ctx context.Context, arg InsertSecretVersionParams) error {
@@ -690,8 +686,6 @@ func (q *Queries) InsertSecretVersion(ctx context.Context, arg InsertSecretVersi
 		arg.Ciphertext,
 		arg.WrappedDek,
 		arg.KekID,
-		arg.VaultPath,
-		arg.VaultVersion,
 	)
 	return err
 }
@@ -742,7 +736,7 @@ func (q *Queries) LatestBundles(ctx context.Context, clusterID uuid.UUID) ([]Lat
 }
 
 const listAppSecrets = `-- name: ListAppSecrets :many
-SELECT s.id, s.name, s.current_version, s.sealed, s.updated_at, u.email AS updated_by_email
+SELECT s.id, s.name, s.current_version, s.updated_at, u.email AS updated_by_email
 FROM secrets s LEFT JOIN users u ON u.id = s.updated_by
 WHERE s.app_id = $1 ORDER BY s.name
 `
@@ -751,7 +745,6 @@ type ListAppSecretsRow struct {
 	ID             uuid.UUID `json:"id"`
 	Name           string    `json:"name"`
 	CurrentVersion int32     `json:"currentVersion"`
-	Sealed         bool      `json:"sealed"`
 	UpdatedAt      time.Time `json:"updatedAt"`
 	UpdatedByEmail *string   `json:"updatedByEmail"`
 }
@@ -769,7 +762,6 @@ func (q *Queries) ListAppSecrets(ctx context.Context, appID uuid.UUID) ([]ListAp
 			&i.ID,
 			&i.Name,
 			&i.CurrentVersion,
-			&i.Sealed,
 			&i.UpdatedAt,
 			&i.UpdatedByEmail,
 		); err != nil {
@@ -1097,25 +1089,6 @@ func (q *Queries) SaveCanvasLayout(ctx context.Context, arg SaveCanvasLayoutPara
 	return err
 }
 
-const sealSecret = `-- name: SealSecret :execrows
-UPDATE secrets SET sealed = true, updated_at = now(), updated_by = $3 WHERE app_id = $1 AND name = $2
-`
-
-type SealSecretParams struct {
-	AppID     uuid.UUID  `json:"appId"`
-	Name      string     `json:"name"`
-	UpdatedBy *uuid.UUID `json:"updatedBy"`
-}
-
-// Sealing can't be undone.
-func (q *Queries) SealSecret(ctx context.Context, arg SealSecretParams) (int64, error) {
-	result, err := q.db.Exec(ctx, sealSecret, arg.AppID, arg.Name, arg.UpdatedBy)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const setAppStopped = `-- name: SetAppStopped :exec
 UPDATE apps SET stopped_at = CASE WHEN $1::boolean THEN now() END, updated_at = now() WHERE id = $2
 `
@@ -1183,19 +1156,17 @@ func (q *Queries) SetSecretVersion(ctx context.Context, arg SetSecretVersionPara
 }
 
 const upsertSecret = `-- name: UpsertSecret :one
-INSERT INTO secrets (app_id, name, updated_by, sealed) VALUES ($1, $2, $3, $4)
+INSERT INTO secrets (app_id, name, updated_by) VALUES ($1, $2, $3)
 ON CONFLICT (app_id, name) DO UPDATE
   SET current_version = (SELECT COALESCE(max(v.version), secrets.current_version) FROM secret_versions v WHERE v.secret_id = secrets.id) + 1,
-      updated_at = now(), updated_by = EXCLUDED.updated_by,
-      sealed = secrets.sealed OR EXCLUDED.sealed
-RETURNING id, app_id, name, current_version, updated_at, updated_by, sealed
+      updated_at = now(), updated_by = EXCLUDED.updated_by
+RETURNING id, app_id, name, current_version, updated_at, updated_by
 `
 
 type UpsertSecretParams struct {
 	AppID     uuid.UUID  `json:"appId"`
 	Name      string     `json:"name"`
 	UpdatedBy *uuid.UUID `json:"updatedBy"`
-	Sealed    bool       `json:"sealed"`
 }
 
 func (q *Queries) UpsertSecret(ctx context.Context, arg UpsertSecretParams) (Secret, error) {
@@ -1203,7 +1174,6 @@ func (q *Queries) UpsertSecret(ctx context.Context, arg UpsertSecretParams) (Sec
 		arg.AppID,
 		arg.Name,
 		arg.UpdatedBy,
-		arg.Sealed,
 	)
 	var i Secret
 	err := row.Scan(
@@ -1213,7 +1183,6 @@ func (q *Queries) UpsertSecret(ctx context.Context, arg UpsertSecretParams) (Sec
 		&i.CurrentVersion,
 		&i.UpdatedAt,
 		&i.UpdatedBy,
-		&i.Sealed,
 	)
 	return i, err
 }

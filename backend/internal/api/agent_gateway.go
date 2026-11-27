@@ -322,7 +322,7 @@ func (s *Server) sealSecrets(ctx context.Context, cluster store.Cluster, digest 
 				return nil, err
 			}
 			v, err := s.secrets.Get(ctx, id, row.Version, secretstore.Ref{
-				Ciphertext: row.Ciphertext, WrappedDEK: row.WrappedDek, KEKID: row.KekID, VaultPath: row.VaultPath, VaultVersion: row.VaultVersion,
+				Ciphertext: row.Ciphertext, WrappedDEK: row.WrappedDek, KEKID: row.KekID,
 			})
 			if err != nil {
 				return nil, err

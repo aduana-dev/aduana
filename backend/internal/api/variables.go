@@ -9,25 +9,22 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/authz"
 	"aduana/backend/internal/render"
-	"aduana/backend/internal/secretstore"
 	"aduana/backend/internal/store"
 	"aduana/backend/internal/tmpl"
 )
 
 // Variables and secrets are one list to people. Plain variables live in the app's spec;
-// secrets live in the secret store. A sealed secret is never shown again.
+// secrets live in the secret store, and their values are never shown again.
 
 type variableChange struct {
 	Name   string `json:"name"`
 	Value  string `json:"value"`
 	Secret bool   `json:"secret"`
-	Sealed bool   `json:"sealed"`
 }
 
 type variablesRequest struct {
@@ -164,7 +161,7 @@ func (s *Server) changeVariables(w http.ResponseWriter, r *http.Request) {
 			}
 			// A plain variable that becomes a secret moves out of the spec.
 			delete(spec.Variables, c.Name)
-			sec, err := q.UpsertSecret(ctx, store.UpsertSecretParams{AppID: app.ID, Name: c.Name, UpdatedBy: &by, Sealed: c.Sealed})
+			sec, err := q.UpsertSecret(ctx, store.UpsertSecretParams{AppID: app.ID, Name: c.Name, UpdatedBy: &by})
 			if err != nil {
 				return err
 			}
@@ -174,7 +171,6 @@ func (s *Server) changeVariables(w http.ResponseWriter, r *http.Request) {
 			}
 			if err := q.InsertSecretVersion(ctx, store.InsertSecretVersionParams{
 				SecretID: sec.ID, Version: sec.CurrentVersion, Ciphertext: ref.Ciphertext, WrappedDek: ref.WrappedDEK, KekID: ref.KEKID,
-				VaultPath: ref.VaultPath, VaultVersion: ref.VaultVersion,
 			}); err != nil {
 				return err
 			}
@@ -278,94 +274,6 @@ func checkReferences(ctx context.Context, q *store.Queries, env store.Environmen
 }
 
 func systemMissing(string) string { return "its networking is off" }
-
-// revealSecrets returns the values of an app's secrets that aren't sealed. Each reveal
-// is audited with the names it showed.
-func (s *Server) revealSecrets(w http.ResponseWriter, r *http.Request) {
-	env, err := s.environmentFrom(r)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	app, err := s.appFrom(r)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	only := r.URL.Query().Get("name")
-	ctx := r.Context()
-	rows, err := s.q.ListAppSecrets(ctx, app.ID)
-	if err != nil {
-		s.internal(w, r, err)
-		return
-	}
-	values := map[string]string{}
-	var names []string
-	for _, row := range rows {
-		if row.Sealed || (only != "" && row.Name != only) {
-			continue
-		}
-		v, err := s.q.GetSecretVersion(ctx, store.GetSecretVersionParams{SecretID: row.ID, Version: row.CurrentVersion})
-		if err != nil {
-			s.internal(w, r, err)
-			return
-		}
-		plain, err := s.secrets.Get(ctx, row.ID, v.Version, secretstore.Ref{
-			Ciphertext: v.Ciphertext, WrappedDEK: v.WrappedDek, KEKID: v.KekID, VaultPath: v.VaultPath, VaultVersion: v.VaultVersion,
-		})
-		if err != nil {
-			s.internal(w, r, err)
-			return
-		}
-		values[row.Name] = string(plain)
-		names = append(names, row.Name)
-	}
-	if only != "" && len(names) == 0 {
-		s.fail(w, r, conflict("that secret is sealed or doesn't exist"))
-		return
-	}
-	ev := audit.Event{Action: "secret.reveal", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID,
-		Changes: map[string]any{"secrets": names}}
-	if err := s.audit.Mutate(ctx, ev, func(*store.Queries, *audit.Event) error { return nil }); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"values": values})
-}
-
-// sealSecret makes a secret write-only for good.
-func (s *Server) sealSecret(w http.ResponseWriter, r *http.Request) {
-	env, err := s.environmentFrom(r)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	app, err := s.appFrom(r)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	name := chi.URLParam(r, "name")
-	ctx := r.Context()
-	by := sessionFrom(ctx).UserID
-	ev := audit.Event{Action: "secret.seal", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID,
-		Changes: map[string]any{"secret": name}}
-	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
-		n, err := q.SealSecret(ctx, store.SealSecretParams{AppID: app.ID, Name: name, UpdatedBy: &by})
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return errNotFound
-		}
-		return nil
-	})
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
 
 // checkNotReferenced stops an app from being deleted while another app reads its
 // variables or secrets, in its latest settings or in what is running.

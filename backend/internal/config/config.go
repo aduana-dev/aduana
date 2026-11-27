@@ -94,11 +94,6 @@ type Scan struct {
 	StorageRequest, StorageLimit string
 }
 
-// Vault is used when the secret store is vault.
-type Vault struct {
-	Addr, Mount, Auth, Role, SecretID, Token string
-}
-
 type Config struct {
 	HTTPAddr             string
 	DatabaseURL          string // aduana_app: serves requests
@@ -109,8 +104,6 @@ type Config struct {
 	AgentImage           string
 	AgentPullSecret      string // A .dockerconfigjson for pulling AgentImage, or empty
 	AgentVersion         string // What agents should be running
-	SecretStore          string // builtin or vault
-	Vault                Vault
 	OIDC                 OIDC
 	TrustProxyHeaders    bool
 	AuditRetentionMonths int
@@ -132,11 +125,6 @@ func Load() (Config, error) {
 		AgentImage:         env("ADUANA_AGENT_IMAGE", "aduana-agent:dev"),
 		AgentPullSecret:    os.Getenv("ADUANA_AGENT_PULL_SECRET"),
 		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.11.0"),
-		SecretStore:        env("ADUANA_SECRET_STORE", "builtin"),
-		Vault: Vault{
-			Addr: os.Getenv("ADUANA_VAULT_ADDR"), Mount: env("ADUANA_VAULT_MOUNT", "secret"), Auth: env("ADUANA_VAULT_AUTH", "kubernetes"),
-			Role: os.Getenv("ADUANA_VAULT_ROLE"), SecretID: os.Getenv("ADUANA_VAULT_SECRET_ID"), Token: os.Getenv("ADUANA_VAULT_TOKEN"),
-		},
 		OIDC: OIDC{
 			Issuer:       os.Getenv("ADUANA_OIDC_ISSUER"),
 			ClientID:     os.Getenv("ADUANA_OIDC_CLIENT_ID"),
@@ -189,12 +177,6 @@ func Load() (Config, error) {
 	c.OIDC.RoleGroups = groups
 	if _, ok := groups["admin"]; !ok && len(roleErrs) == 0 {
 		errs = append(errs, errors.New("ADUANA_ROLE_ADMIN_SG is required: name the IdP group whose members are Admins"))
-	}
-	if c.SecretStore != "builtin" && c.SecretStore != "vault" {
-		errs = append(errs, errors.New("ADUANA_SECRET_STORE must be builtin or vault"))
-	}
-	if c.SecretStore == "vault" && c.Vault.Addr == "" {
-		errs = append(errs, errors.New("ADUANA_VAULT_ADDR is required when the secret store is vault"))
 	}
 	if c.Scan.Enabled && c.Scan.ServerURL == "" {
 		errs = append(errs, errors.New("ADUANA_TRIVY_SERVER is required while scanning is on: the backend matches scans on a Trivy server. Set ADUANA_SCANNING=off to disable scanning"))

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -51,11 +52,8 @@ func TestDeletedAppCanBeRestored(t *testing.T) {
 	if imageOf(objs["Deployment/web"]) != "nginx:1" {
 		t.Fatal("restored app not deployed again")
 	}
-	var values map[string]any
-	admin.must(200, "GET", path+"/secrets/values", nil).json(t, &values)
-	raw, _ := json.Marshal(values)
-	if !strings.Contains(string(raw), "s3cret") {
-		t.Fatalf("secret not restored: %s", raw)
+	if v := e.secretValues(app.ID); !strings.Contains(fmt.Sprint(v), "s3cret") {
+		t.Fatalf("secret not restored: %v", v)
 	}
 	var history struct {
 		Deployments []json.RawMessage `json:"deployments"`

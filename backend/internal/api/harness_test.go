@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -24,7 +25,9 @@ import (
 
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/config"
+	"aduana/backend/internal/secretstore"
 	"aduana/backend/internal/secure"
+	"aduana/backend/internal/store"
 	"aduana/backend/migrations"
 )
 
@@ -267,4 +270,29 @@ func containsAny(s string, subs ...string) bool {
 func (e *env) setCookie(c *client, token string, expires int64) {
 	u, _ := url.Parse(e.http.URL)
 	c.http.Jar.SetCookies(u, []*http.Cookie{{Name: sessionCookie, Value: token, Path: "/", Expires: time.Unix(expires, 0)}})
+}
+
+// secretValues reads an app's current secret values straight from the store. The API
+// never shows them.
+func (e *env) secretValues(appID uuid.UUID) map[string]string {
+	e.t.Helper()
+	ctx := context.Background()
+	q := store.New(e.app)
+	rows, err := q.ListAppSecrets(ctx, appID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, row := range rows {
+		v, err := q.GetSecretVersion(ctx, store.GetSecretVersionParams{SecretID: row.ID, Version: row.CurrentVersion})
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		plain, err := e.srv.secrets.Get(ctx, row.ID, v.Version, secretstore.Ref{Ciphertext: v.Ciphertext, WrappedDEK: v.WrappedDek, KEKID: v.KekID})
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		out[row.Name] = string(plain)
+	}
+	return out
 }

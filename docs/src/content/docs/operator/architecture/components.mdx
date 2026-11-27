@@ -15,7 +15,7 @@ flowchart LR
   browser -- "HTTPS /api" --> backend["Backend<br/>aduana-backend"]
   git(["Git servers"]) -- webhooks --> backend
   backend -- "SQL, LISTEN/NOTIFY" --> pg[("PostgreSQL")]
-  backend -- "Git APIs, registries,<br/>identity provider, Vault" --> ext(["Outside services"])
+  backend -- "Git APIs, registries,<br/>identity provider" --> ext(["Outside services"])
   subgraph c1 ["Cluster A"]
     agent1["Agent"]
   end

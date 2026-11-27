@@ -146,12 +146,8 @@ func TestPREnvironmentLifecycle(t *testing.T) {
 	if len(spec.Routes) != 1 || spec.Routes[0].Host != "api-pr-5.apps.test" || spec.Image != "nginx:1" {
 		t.Fatalf("api: %+v", spec)
 	}
-	var secrets struct {
-		Values map[string]string `json:"values"`
-	}
-	admin.must(200, "GET", prPath+"/apps/"+api.ID.String()+"/secrets/values", nil).json(t, &secrets)
-	if secrets.Values["TOKEN"] != "s3cret" {
-		t.Fatalf("secrets: %v", secrets.Values)
+	if v := e.secretValues(api.ID); v["TOKEN"] != "s3cret" {
+		t.Fatalf("secrets: %v", v)
 	}
 	var approval bool
 	if err := e.app.QueryRow(ctx, "SELECT require_approval FROM environments WHERE id = $1", pr.ID).Scan(&approval); err != nil || approval {

@@ -3,8 +3,6 @@ imagePullSecrets: [{name: ghcr}]
 secrets:
   existingSecret: aduana-env
 config:
-  secretStore: vault
-  vault: {addr: https://vault.example.com, role: aduana}
   oidc: {issuer: https://idp.example.com, clientId: aduana}
   roleGroups:
     admin: SG-Aduana-Admin

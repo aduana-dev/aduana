@@ -169,21 +169,6 @@ The backend's Trivy client must be the same version as the scanner image, or new
 
 Run `make agent-image`. On the Clusters page, click Update agent and apply the file. It holds no token, so the agent keeps its identity, and running apps aren't affected.
 
-## Use Vault for secrets
-
-Choose this before anyone saves a secret. Moving between stores isn't supported yet. Set these in `.env`:
-
-| Setting | Value |
-| --- | --- |
-| `ADUANA_SECRET_STORE` | `vault` |
-| `ADUANA_VAULT_ADDR` | Your Vault URL |
-| `ADUANA_VAULT_MOUNT` | KV v2 mount, `secret` by default |
-| `ADUANA_VAULT_AUTH` | `kubernetes` or `approle` |
-| `ADUANA_VAULT_ROLE` | The Kubernetes role, or the AppRole role ID |
-| `ADUANA_VAULT_SECRET_ID` | The AppRole secret ID |
-
-This covers app secrets. Git tokens and registry passwords stay encrypted in Postgres.
-
 ## Deploy
 
 CI (`.github/workflows/ci.yml`) tests every pull request. Pushes to `master` and `v*` tags publish `aduana-backend`, `aduana-web` and `aduana-agent` to `ghcr.io/<owner>`, where `<owner>` is the account or organization of the repository CI runs in, for amd64 and arm64. A `v1.2.3` tag also publishes the Helm chart to `oci://ghcr.io/<owner>/charts/aduana` at version `1.2.3`, and a GitHub release with the chart attached.

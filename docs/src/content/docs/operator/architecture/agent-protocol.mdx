@@ -67,7 +67,7 @@ sequenceDiagram
 | Server → agent | `Welcome` | The latest revision of each scope |
 | Server → agent | `RevisionAvailable` | A nudge that a scope has a new revision. A missed nudge only costs a delay, because the agent compares revisions on every connect. |
 | Server → agent | `Bundle` | The requested revision, signed |
-| Server → agent | `FetchFailed` | The bundle couldn't be built, for example because Vault is down. The agent asks again after 30 seconds. |
+| Server → agent | `FetchFailed` | The bundle couldn't be built, for example because the database is unreachable. The agent asks again after 30 seconds. |
 | Server → agent | `StartBuild` | A signed build, with the Git token and registry credentials sealed to the agent |
 | Server → agent | `StartScan` | A signed scan of one image, pinned by digest |
 | Server → agent | `StreamLogs`, `StopLogs` | Start and stop following an app's logs |

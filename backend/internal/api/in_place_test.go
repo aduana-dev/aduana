@@ -36,7 +36,9 @@ func TestOnlyPodChangesRollOut(t *testing.T) {
 	if appliesInPlace(base, bundle(func(s *render.AppSpec) { s.Image = "nginx:2" }), id) {
 		t.Fatal("a new image must roll out")
 	}
-	if appliesInPlace(base, bundle(func(s *render.AppSpec) { s.ConfigFiles = append(s.ConfigFiles, render.ConfigFile{Path: "/etc/b", Content: "x"}) }), id) {
+	if appliesInPlace(base, bundle(func(s *render.AppSpec) {
+		s.ConfigFiles = append(s.ConfigFiles, render.ConfigFile{Path: "/etc/b", Content: "x"})
+	}), id) {
 		t.Fatal("a new file changes the mounts, so it must roll out")
 	}
 	if appliesInPlace(nil, base, id) {

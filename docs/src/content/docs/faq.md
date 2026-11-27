@@ -60,10 +60,6 @@ No. You bring an existing cluster with a NetworkPolicy-enforcing CNI, metrics-se
 
 No. aduana doesn't watch for or undo changes made with `kubectl`. The next deploy of that environment applies its objects again with server-side apply, which resets the fields aduana sets.
 
-### Can I move from builtin secrets to Vault?
-
-Not yet. There's no migration between secret stores, so choose `ADUANA_SECRET_STORE` before anyone saves a secret. Vault holds app secrets only. Git tokens and registry passwords stay encrypted in Postgres either way. See [Vault](/docs/operator/deployment/vault/).
-
 ### Can I rotate `ADUANA_MASTER_KEY`?
 
 Not safely. Every key aduana uses is derived from it. Changing it makes every enrolled agent reject the platform and makes builtin secrets unreadable. Keep it backed up and don't change it.
@@ -92,7 +88,7 @@ Bitbucket Data Center 9.x and GitHub. Real Bitbucket and GitHub have had light t
 
 ### Do secret values pass through aduana?
 
-They're stored by aduana: encrypted in Postgres with the builtin store, or in Vault. When they're sent to a cluster they're sealed to that agent's key and signed for one bundle, so only that agent can open them. A reference such as `${{ app.NAME }}` to another app's secret resolves inside the cluster and never passes through aduana.
+They're stored by aduana: encrypted in Postgres. When they're sent to a cluster they're sealed to that agent's key and signed for one bundle, so only that agent can open them. A reference such as `${{ app.NAME }}` to another app's secret resolves inside the cluster and never passes through aduana.
 
 ### What can the agent do in my cluster?
 

@@ -7,7 +7,7 @@ import (
 	"aduana/backend/internal/render"
 )
 
-func TestVariablesSecretsReferencesAndSealing(t *testing.T) {
+func TestVariablesSecretsAndReferences(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	c := e.setupCluster(admin)
@@ -15,26 +15,28 @@ func TestVariablesSecretsReferencesAndSealing(t *testing.T) {
 	web := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1"})
 	pathDB, pathWeb := c.envPath()+"/apps/"+db.ID.String(), c.envPath()+"/apps/"+web.ID.String()
 
-	// One batch: a plain variable and two secrets, one sealed from the start.
+	// One batch: a plain variable and two secrets.
 	admin.must(204, "PATCH", pathDB+"/variables", variablesRequest{Set: []variableChange{
 		{Name: "PGUSER", Value: "shop"},
 		{Name: "PGPASSWORD", Value: "hunter2", Secret: true},
-		{Name: "ROOT_KEY", Value: "k", Secret: true, Sealed: true},
+		{Name: "ROOT_KEY", Value: "k", Secret: true},
 	}})
-	var revealed struct {
-		Values map[string]string `json:"values"`
+	if v := e.secretValues(db.ID); v["PGPASSWORD"] != "hunter2" || v["ROOT_KEY"] != "k" {
+		t.Fatalf("stored: %v", v)
 	}
-	admin.must(200, "GET", pathDB+"/secrets/values", nil).json(t, &revealed)
-	if revealed.Values["PGPASSWORD"] != "hunter2" {
-		t.Fatalf("reveal: %v", revealed.Values)
+	// Secret values are never shown again.
+	var listed struct {
+		Secrets []map[string]any `json:"secrets"`
 	}
-	if _, ok := revealed.Values["ROOT_KEY"]; ok {
-		t.Fatal("a sealed secret was revealed")
+	admin.must(200, "GET", pathDB+"/secrets", nil).json(t, &listed)
+	for _, s := range listed.Secrets {
+		for _, v := range s {
+			if v == "hunter2" || v == "k" {
+				t.Fatalf("a secret value was listed: %v", s)
+			}
+		}
 	}
-
-	// Sealing is one-way.
-	admin.must(204, "POST", pathDB+"/secrets/PGPASSWORD/seal", nil)
-	admin.must(409, "GET", pathDB+"/secrets/values?name=PGPASSWORD", nil)
+	admin.must(405, "GET", pathDB+"/secrets/values", nil) // There is no route to read them
 
 	// A secret can't be overwritten as a plain variable, which would expose it.
 	admin.must(400, "PATCH", pathDB+"/variables", variablesRequest{Set: []variableChange{{Name: "PGPASSWORD", Value: "x"}}})
@@ -64,11 +66,7 @@ func TestGeneratedValuesAreMadeOnceWhenSaved(t *testing.T) {
 		{Name: "TOKEN", Value: "tk-${{ secret(4, \"x\") }}"},
 	}})
 	admin.must(400, "PATCH", path+"/variables", variablesRequest{Set: []variableChange{{Name: "BIG", Value: "${{ secret(999) }}"}}})
-	var revealed struct {
-		Values map[string]string `json:"values"`
-	}
-	admin.must(200, "GET", path+"/secrets/values", nil).json(t, &revealed)
-	if v := revealed.Values["RABBITMQ_ERLANG_COOKIE"]; len(v) != 32 || strings.Contains(v, "secret") {
+	if v := e.secretValues(app.ID)["RABBITMQ_ERLANG_COOKIE"]; len(v) != 32 || strings.Contains(v, "secret") {
 		t.Fatalf("cookie: %q", v)
 	}
 	var list struct {

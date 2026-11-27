@@ -73,10 +73,6 @@ func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit
 	s.getECRToken = ecr.Client{}.GetToken
 	s.runTrivy = s.execTrivy
 	s.scanKick = make(chan struct{}, 1)
-	if cfg.SecretStore == "vault" {
-		v := cfg.Vault
-		s.secrets = secretstore.NewVault(secretstore.VaultConfig{Addr: v.Addr, Mount: v.Mount, Auth: v.Auth, Role: v.Role, SecretID: v.SecretID, Token: v.Token})
-	}
 	s.oidc = newOIDCClient(cfg)
 	return s
 }
@@ -277,8 +273,6 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: envPath + "/pr-environments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.getPRRule},
 		{Method: "PUT", Path: envPath + "/pr-environments", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.setPRRule},
 		{Method: "PATCH", Path: appPath + "/variables", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.changeVariables},
-		{Method: "GET", Path: appPath + "/secrets/values", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.revealSecrets},
-		{Method: "POST", Path: appPath + "/secrets/{name}/seal", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.sealSecret},
 		{Method: "GET", Path: appPath + "/secrets", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listSecrets},
 		{Method: "PUT", Path: appPath + "/secrets/{name}", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.putSecret},
 		{Method: "DELETE", Path: appPath + "/secrets/{name}", Access: accessPerm, Perm: authz.SecretWrite, Project: "projectID", Handler: s.deleteSecret},

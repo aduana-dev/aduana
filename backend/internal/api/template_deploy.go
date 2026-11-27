@@ -282,7 +282,6 @@ func (s *Server) storeSecret(ctx context.Context, q *store.Queries, appID uuid.U
 	}
 	return q.InsertSecretVersion(ctx, store.InsertSecretVersionParams{
 		SecretID: sec.ID, Version: sec.CurrentVersion, Ciphertext: ref.Ciphertext, WrappedDek: ref.WrappedDEK, KekID: ref.KEKID,
-		VaultPath: ref.VaultPath, VaultVersion: ref.VaultVersion,
 	})
 }
 

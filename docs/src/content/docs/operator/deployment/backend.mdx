@@ -82,7 +82,7 @@ The backend is one Go binary. It needs PostgreSQL, a master key, a public URL, t
    ADUANA_ROLE_ADMIN_SG=SG-Aduana-Admin
    ```
 
-   See [Set up sign-in](/docs/operator/deployment/identity/) for the other sign-in settings. Add, if you use it, [Vault](/docs/operator/deployment/vault/) settings. Every variable is listed in the [Configuration reference](/docs/operator/configuration/). Set `ADUANA_TRUST_PROXY_HEADERS=true` only when the backend is reachable through your proxy alone.
+   See [Set up sign-in](/docs/operator/deployment/identity/) for the other sign-in settings. Every variable is listed in the [Configuration reference](/docs/operator/configuration/). Set `ADUANA_TRUST_PROXY_HEADERS=true` only when the backend is reachable through your proxy alone.
 
 7. **Start it and check its health.**
 
@@ -125,7 +125,6 @@ The image needs no volume: the Trivy server keeps the vulnerability database. Wh
 - `ADUANA_MASTER_KEY` isn't 32 bytes, base64-encoded.
 - `ADUANA_OIDC_ISSUER`, `ADUANA_OIDC_CLIENT_ID` or `ADUANA_ROLE_ADMIN_SG` is missing.
 - An `ADUANA_ROLE_<ROLE>_SG` variable names no group, or its name doesn't fit the pattern.
-- `ADUANA_SECRET_STORE` is neither `builtin` nor `vault`, or is `vault` without `ADUANA_VAULT_ADDR`.
 - `ADUANA_AUDIT_RETENTION_MONTHS` isn't a positive number.
 
 It also stops if a migration fails.

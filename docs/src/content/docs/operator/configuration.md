@@ -38,20 +38,6 @@ The agent itself reads only these. It has no flags and no config file.
 | `ADUANA_PLATFORM_URL` | Required | aduana's address, `http` or `https`. The agent enrolls at `/api/v1/agent/enroll` and connects to `/api/v1/agent/connect` over `ws` or `wss`. Set by the install manifest. |
 | `ADUANA_ENROLLMENT_TOKEN` | None | Single-use enrollment token, read from the Secret `aduana-agent-enrollment`. Needed until the agent has enrolled. Read only at startup. |
 
-## Secrets and Vault
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `ADUANA_SECRET_STORE` | `builtin` | Where app secret values live: `builtin` (encrypted in Postgres) or `vault`. Choose before anyone saves a secret; there is no migration between them. |
-| `ADUANA_VAULT_ADDR` | None | Vault's address, such as `https://vault.example.com:8200`. Required when the store is `vault`. |
-| `ADUANA_VAULT_MOUNT` | `secret` | The KV v2 mount. Secrets go to `<mount>/data/aduana/secrets/<id>`. |
-| `ADUANA_VAULT_AUTH` | `kubernetes` | How the backend signs in: `kubernetes`, `approle` or `token`. |
-| `ADUANA_VAULT_ROLE` | None | The Kubernetes auth role, or the AppRole role ID. |
-| `ADUANA_VAULT_SECRET_ID` | None | The AppRole secret ID. |
-| `ADUANA_VAULT_TOKEN` | None | A fixed token, used with `ADUANA_VAULT_AUTH=token`. Development only. |
-
-See [Use Vault for secrets](/docs/operator/deployment/vault/).
-
 ## Sign-in
 
 | Variable | Default | Description |

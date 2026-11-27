@@ -137,7 +137,7 @@ func TestSecurityAnalytics(t *testing.T) {
 	api := e.createApp(admin, c, "api", render.AppSpec{Image: "reg.test/shop@" + d("1")}) // Same image as web
 	worker := e.createApp(admin, c, "worker", render.AppSpec{Image: "reg.test/worker@" + d("2")})
 	fresh := e.createApp(admin, c, "fresh", render.AppSpec{Image: "reg.test/fresh@" + d("4")}) // Not scanned yet
-	e.createApp(admin, c, "draft", render.AppSpec{Image: "reg.test/draft@" + d("5")})              // Never deployed
+	e.createApp(admin, c, "draft", render.AppSpec{Image: "reg.test/draft@" + d("5")})          // Never deployed
 	otherEnv := e.createProjectEnv(admin, c, "Other")
 	var hidden store.App
 	admin.must(201, "POST", otherEnv+"/apps", createAppRequest{Name: "hidden", Spec: render.AppSpec{Image: "reg.test/hidden@" + d("3")}}).json(t, &hidden)

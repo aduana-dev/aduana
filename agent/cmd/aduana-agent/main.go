@@ -243,7 +243,7 @@ func (a *agent) session(ctx context.Context) error {
 			a.handleScan(ctx, m.StartScan)
 		case *agentv1.ServerMessage_FetchFailed:
 			slog.Warn("bundle unavailable", "scope", m.FetchFailed.Scope, "reason", m.FetchFailed.Reason)
-			// A dependency such as Vault may be down. Try again rather than wait for a reconnect.
+			// The backend may be briefly unable to serve it. Try again rather than wait for a reconnect.
 			scope, revision := m.FetchFailed.Scope, m.FetchFailed.Revision
 			time.AfterFunc(fetchRetry, func() {
 				if err := a.fetch(ctx, scope, revision); err != nil {

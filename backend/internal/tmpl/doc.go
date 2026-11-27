@@ -68,8 +68,7 @@ type Variable struct {
 	Value       string `json:"value"`
 	Description string `json:"description,omitempty"`
 	Optional    bool   `json:"optional,omitempty"`
-	// Secret makes it a secret of the deployed app, so its value is never shown again
-	// unless people with access reveal it.
+	// Secret makes it a secret of the deployed app, so its value is never shown again.
 	Secret bool `json:"secret,omitempty"`
 }
 
