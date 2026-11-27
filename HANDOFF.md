@@ -28,7 +28,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 
 | Area | What | Where |
 |---|---|---|
-| Backend | Go 1.26, chi, pgx/v5, sqlc v1.31.1, goose migrations | `backend/` |
+| Backend | Go 1.27, chi, pgx/v5, sqlc v1.31.1, goose migrations | `backend/` |
 | Database | Migrations run as `aduana_owner`; the app connects as `aduana_app` | `backend/migrations/` (00001 to 00044), `backend/queries/*.sql` |
 | Agent | Go, Ed25519-signed bundles, server-side apply, pruning by the `aduana.io/scope` label | `agent/` |
 | Protocol | protobuf (buf) over one WebSocket that the agent opens | `proto/agent/v1/agent.proto` |
@@ -58,7 +58,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
   ```bash
   ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres go test ./...
   ```
-- **Node version:** the default Node on this machine is v12, which can't run the frontend tools. Put Node 24 first on the path before `npx tsc -b`:
+- **Node version:** the default Node on this machine is v12, which can't run the frontend tools. Put Node 26 first on the path before `npx tsc -b`:
   ```bash
   export PATH=/Users/bruno/.nvm/versions/node/v24.14.0/bin:$PATH
   ```

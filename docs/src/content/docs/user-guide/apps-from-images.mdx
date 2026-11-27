@@ -31,7 +31,7 @@ The app is added as a change to apply. Networking starts off: open the app's **S
 
 ## Image requirements
 
-- **It must run as a normal user, not as root.** Images that run as root fail to start. Many projects publish an unprivileged variant, such as `nginxinc/nginx-unprivileged:alpine`, which listens on 8080.
+- **It must run as a normal user, not as root.** Images that run as root fail to start. Many projects publish an unprivileged variant, such as `nginx/nginx-unprivileged:alpine`, which listens on 8080.
 - **It must come from a registry your platform team allows.** Docker Hub, `ghcr.io`, `gcr.io` and `mcr.microsoft.com` are allowed out of the box. Using another registry fails with an error until a platform engineer adds it under **Image Registries**.
 - **Private images** work when the platform team has added the registry with credentials. aduana adds the pull credentials to your environment for you.
 

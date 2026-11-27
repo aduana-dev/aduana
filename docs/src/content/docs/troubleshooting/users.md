@@ -35,7 +35,7 @@ These are problems you can fix yourself, or with someone in your team. For probl
 
 **Cause:** aduana runs every container as a non-root user.
 
-**Fix:** Use an image built to run as a normal user, such as `nginxinc/nginx-unprivileged:alpine` on port 8080, or add a `USER` line to your Dockerfile.
+**Fix:** Use an image built to run as a normal user, such as `nginx/nginx-unprivileged:alpine` on port 8080, or add a `USER` line to your Dockerfile.
 
 ### "We couldn't download this image"
 

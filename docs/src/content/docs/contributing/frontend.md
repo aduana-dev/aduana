@@ -11,7 +11,7 @@ The UI is a React single-page app in `frontend/`. It's built with Vite and serve
 
 | Part | What we use |
 | --- | --- |
-| Runtime | Node 24, pnpm 9 |
+| Runtime | Node 26, pnpm 12 |
 | Language | TypeScript 7 (`typescript ~7.0.2`) |
 | Build | Vite 8 |
 | UI | React 19, shadcn on Radix, Tailwind 4, lucide icons |

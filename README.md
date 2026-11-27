@@ -23,7 +23,7 @@ This creates `.env` on first run, starts Postgres, Dex, the backend, and the fro
 
 If the backend doesn't compile, its logs show the error and it waits for your next save.
 
-To run the apps on your machine instead, you need Go 1.26, Node 24, and pnpm. Run `make deps`, then `make backend` and `make frontend` in two terminals, after `pnpm install` in `frontend/`.
+To run the apps on your machine instead, you need Go 1.27, Node 26, and pnpm. Run `make deps`, then `make backend` and `make frontend` in two terminals, after `pnpm install` in `frontend/`.
 
 Open http://localhost:5173.
 
@@ -60,7 +60,7 @@ Save the install file and apply it:
 kubectl --context aduana-dev apply -f aduana-agent.yaml
 ```
 
-The cluster shows as Connected within a few seconds. Open a project, create an environment, and add an app from an image. The image must run as a normal user, such as `nginxinc/nginx-unprivileged:alpine` on port 8080.
+The cluster shows as Connected within a few seconds. Open a project, create an environment, and add an app from an image. The image must run as a normal user, such as `nginx/nginx-unprivileged:alpine` on port 8080.
 
 ### Add a production cluster
 

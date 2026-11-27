@@ -16,7 +16,7 @@ No. You add apps to a canvas, connect them, set variables and secrets, and deplo
 There are two common reasons:
 
 - **The registry isn't allowed.** Image apps may only use registries listed on **Image Registries**. Docker Hub, `ghcr.io`, `gcr.io` and `mcr.microsoft.com` are allowed by default. Anything else is refused with `<app> can't run <image>: <host> isn't an allowed image registry. Ask whoever manages image registries to add it`. Wildcards aren't supported, so `europe-docker.pkg.dev` or a regional `eu.gcr.io` each need their own entry.
-- **The image runs as root.** aduana only runs images as a normal user. The app shows `This image runs as root, which isn't allowed here. Use an image that runs as a normal user.` Use a non-root variant, such as `nginxinc/nginx-unprivileged:alpine` on port 8080.
+- **The image runs as root.** aduana only runs images as a normal user. The app shows `This image runs as root, which isn't allowed here. Use an image that runs as a normal user.` Use a non-root variant, such as `nginx/nginx-unprivileged:alpine` on port 8080.
 
 The security gate can also refuse an image. See [Security](/docs/user-guide/security/).
 
