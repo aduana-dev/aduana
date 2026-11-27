@@ -5,6 +5,8 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -112,7 +114,8 @@ func TestBuiltImagesAreScanned(t *testing.T) {
 	e.waitFor("the scan", "SELECT count(*) FROM scans WHERE status = 'pending'")
 	e.srv.matchScans(context.Background())
 
-	if len(calls) == 0 || !strings.HasPrefix(calls[0], "sbom ") || !strings.Contains(calls[0], "--cache-dir /tmp/trivy-test") {
+	if len(calls) == 0 || !strings.HasPrefix(calls[0], "sbom ") || !strings.Contains(calls[0], "--server http://trivy:4954") ||
+		!strings.Contains(calls[0], "--cache-dir "+filepath.Join(os.TempDir(), "aduana-trivy")) {
 		t.Fatalf("trivy calls: %v", calls)
 	}
 	var view buildsView
