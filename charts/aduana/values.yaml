@@ -42,6 +42,10 @@ secrets:
   # ADUANA_AGENT_PULL_SECRET: a .dockerconfigjson document. When set, cluster install files
   # carry it, so clusters can pull a private agent image. See agent.image below.
   agentPullSecret: ""
+  # ADUANA_TRIVY_SERVER_TOKEN: shared by the backend and the Trivy server. Generated and
+  # kept across upgrades when empty. Optional in an existingSecret; without it the server
+  # accepts any in-cluster client.
+  trivyServerToken: ""
 
 # Plain settings. See the Configuration reference in the docs for each one.
 config:
@@ -102,9 +106,44 @@ backend:
       memory: 256Mi
     limits:
       memory: 1Gi
-  # Trivy's vulnerability database (about 1 GiB). Without it, each restart downloads it again.
+  podAnnotations: {}
+  podLabels: {}
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  service:
+    type: ClusterIP
+    port: 8080
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Trivy in server mode, with config.scanning.enabled. It keeps the vulnerability database
+# and the backend matches scans against it, so the backend needs no volume.
+trivyServer:
+  # Defaults to config.scanning.trivyImage. Keep it the same version as the backend's Trivy.
+  image: ""
+  pullPolicy: IfNotPresent
+  # Each replica keeps its own copy of the database.
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 2Gi
+  # The database (about 2 GiB). With persistence off, each pod downloads it when it starts.
   persistence:
-    enabled: true
+    enabled: false
     storageClass: ""
     accessMode: ReadWriteOnce
     size: 5Gi
@@ -123,9 +162,6 @@ backend:
     readOnlyRootFilesystem: true
     capabilities:
       drop: [ALL]
-  service:
-    type: ClusterIP
-    port: 8080
   nodeSelector: {}
   tolerations: []
   affinity: {}

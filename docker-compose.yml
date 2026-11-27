@@ -24,6 +24,23 @@ services:
     volumes:
       - ./deploy/dev/dex.yaml:/etc/dex/config.yaml:ro
 
+  # Keeps Trivy's vulnerability database; the backend matches scans against it. Same
+  # version as the backend's Trivy. The first start downloads the database (about 2 GiB).
+  trivy:
+    image: aquasec/trivy:0.76.2
+    command: ["server", "--listen", "0.0.0.0:4954", "--cache-dir", "/root/.cache/trivy"]
+    environment:
+      TRIVY_TOKEN: trivy_dev
+    ports:
+      - "127.0.0.1:4954:4954"
+    volumes:
+      - trivycache:/root/.cache/trivy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4954/healthz"]
+      interval: 5s
+      timeout: 3s
+      start_period: 15m
+
   backend:
     build:
       context: .
@@ -33,17 +50,19 @@ services:
       ADUANA_HTTP_ADDR: 0.0.0.0:8080
       ADUANA_DATABASE_URL: postgres://aduana_app:aduana_app_dev@postgres:5432/aduana
       ADUANA_MIGRATE_DATABASE_URL: postgres://aduana_owner:aduana_owner_dev@postgres:5432/aduana
-      ADUANA_TRIVY_CACHE_DIR: /root/.cache/trivy
+      ADUANA_TRIVY_SERVER: http://trivy:4954
+      ADUANA_TRIVY_SERVER_TOKEN: trivy_dev
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
       - gobuild:/root/.cache/go-build
-      - trivycache:/root/.cache/trivy
     depends_on:
       postgres:
         condition: service_healthy
       dex:
         condition: service_started
+      trivy:
+        condition: service_healthy
     develop:
       watch:
         - action: sync+restart

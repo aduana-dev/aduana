@@ -55,7 +55,7 @@ A single Go binary, `aduana-backend`. It:
 - Holds the agents' WebSocket connections.
 - Turns every app, link and route into a signed bundle for the cluster's agent.
 - Runs background work: builds, scans, rollouts, Git polling and webhooks, auto-deploy, registry credential refresh, PR environments, and audit log sealing and upkeep.
-- Runs `trivy` locally to match image package lists against the vulnerability database.
+- Runs `trivy` to match image package lists against the vulnerability database, locally or as a client of a Trivy server (`ADUANA_TRIVY_SERVER`).
 
 ### Running several replicas
 

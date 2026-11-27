@@ -73,8 +73,10 @@ See [Set up sign-in](/docs/operator/deployment/identity/).
 | `ADUANA_SCANNING` | on | Set to `off` to turn off scanning. No scans run and no security gate blocks deploys. |
 | `ADUANA_TRIVY_IMAGE` | `aquasec/trivy:0.76.2` | The scanner image clusters run to list an image's packages and search for secrets. |
 | `ADUANA_TRIVY_PATH` | `trivy` | The Trivy binary the backend runs to match vulnerabilities. Must be the same version as `ADUANA_TRIVY_IMAGE`, or newer. |
-| `ADUANA_TRIVY_CACHE_DIR` | `$TMPDIR/aduana-trivy` | Where the backend's Trivy keeps its vulnerability database. Use a persistent directory. |
-| `ADUANA_TRIVY_DB_REPOSITORY` | Trivy's default | A mirror of the vulnerability database, passed to Trivy as `--db-repository`. Used by the backend only. |
+| `ADUANA_TRIVY_CACHE_DIR` | `$TMPDIR/aduana-trivy` | Where the backend's Trivy keeps its vulnerability database. Use a persistent directory. Barely used with `ADUANA_TRIVY_SERVER`. |
+| `ADUANA_TRIVY_DB_REPOSITORY` | Trivy's default | A mirror of the vulnerability database, passed to Trivy as `--db-repository`. Used by the backend only, and ignored with `ADUANA_TRIVY_SERVER`: give the mirror to the server instead. |
+| `ADUANA_TRIVY_SERVER` | Not set | A Trivy server (`trivy server`), such as `http://trivy:4954`. The backend's Trivy then matches against the server's database and keeps none of its own, so backend replicas need no volume. Run the server at the same Trivy version as the backend. The Helm chart sets this up. |
+| `ADUANA_TRIVY_SERVER_TOKEN` | Not set | The token the Trivy server expects (its `TRIVY_TOKEN`). |
 | `ADUANA_SCAN_STORAGE_REQUEST` | `2Gi` | Ephemeral storage each scan pod requests, as a Kubernetes quantity. |
 | `ADUANA_SCAN_STORAGE_LIMIT` | `10Gi` | Ephemeral storage limit of each scan pod. |
 

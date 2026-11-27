@@ -376,7 +376,10 @@ func (s *Server) matchScan(ctx context.Context, sc store.Scan) (string, error) {
 		return "", err
 	}
 	args := []string{"sbom", "--quiet", "--format", "json", "--scanners", "vuln", "--cache-dir", s.cfg.Scan.CacheDir}
-	if repo := s.cfg.Scan.DBRepository; repo != "" {
+	if srv := s.cfg.Scan.ServerURL; srv != "" {
+		// The server keeps the database; the token goes in the environment, not the arguments.
+		args = append(args, "--server", srv)
+	} else if repo := s.cfg.Scan.DBRepository; repo != "" {
 		args = append(args, "--db-repository", repo)
 	}
 	ctx, cancel := context.WithTimeout(ctx, matchTimeout)
@@ -443,6 +446,9 @@ func (s *Server) trivyVersion(ctx context.Context) string {
 // execTrivy runs the backend's Trivy and returns what it printed.
 func (s *Server) execTrivy(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, s.cfg.Scan.TrivyPath, args...)
+	if tok := s.cfg.Scan.ServerToken; tok != "" {
+		cmd.Env = append(os.Environ(), "TRIVY_TOKEN="+tok)
+	}
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

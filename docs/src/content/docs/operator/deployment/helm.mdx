@@ -9,7 +9,8 @@ import { Aside, Steps } from "@astrojs/starlight/components"
 
 The chart in `charts/aduana` runs two Deployments:
 
-- **backend**: the API, with a volume for Trivy's vulnerability database. One replica, because live logs don't cross replicas yet.
+- **backend**: the API, with no volume. One replica, because live logs don't cross replicas yet.
+- **trivy**: Trivy in server mode, with scanning on. It keeps the vulnerability database (about 2 GiB), and the backend matches scans against it. By default it downloads the database when each pod starts; set `trivyServer.persistence.enabled` to keep it on a volume. A token in the chart's Secret (`ADUANA_TRIVY_SERVER_TOKEN`) is generated for you.
 - **web**: nginx serving the UI and these docs, forwarding `/api` to the backend. Two replicas.
 
 An Ingress or an HTTPRoute sends your public host name to the web pods. PostgreSQL isn't included.

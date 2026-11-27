@@ -24,13 +24,16 @@ type OIDC struct {
 func (o OIDC) Enabled() bool { return o.Issuer != "" }
 
 // Scan configures security scanning. Clusters run TrivyImage to list an image's packages;
-// the backend runs TrivyPath to match those lists against the vulnerability database.
+// the backend runs TrivyPath to match those lists against the vulnerability database, on
+// its own or as a client of a Trivy server (ServerURL) that keeps the database.
 type Scan struct {
 	Enabled      bool
 	TrivyImage   string // Scanner image for scan steps in clusters
 	TrivyPath    string // Trivy binary the backend runs
 	CacheDir     string // Where the backend's Trivy keeps its vulnerability database
 	DBRepository string // Optional mirror of the vulnerability database
+	ServerURL    string // Optional Trivy server; when set, the backend keeps no database
+	ServerToken  string // Token the Trivy server expects, if any
 	// Ephemeral storage for scan steps, as Kubernetes quantities.
 	StorageRequest, StorageLimit string
 }
@@ -109,6 +112,8 @@ func Load() (Config, error) {
 			TrivyPath:      env("ADUANA_TRIVY_PATH", "trivy"),
 			CacheDir:       env("ADUANA_TRIVY_CACHE_DIR", filepath.Join(os.TempDir(), "aduana-trivy")),
 			DBRepository:   os.Getenv("ADUANA_TRIVY_DB_REPOSITORY"),
+			ServerURL:      strings.TrimSuffix(os.Getenv("ADUANA_TRIVY_SERVER"), "/"),
+			ServerToken:    os.Getenv("ADUANA_TRIVY_SERVER_TOKEN"),
 			StorageRequest: env("ADUANA_SCAN_STORAGE_REQUEST", "2Gi"),
 			StorageLimit:   env("ADUANA_SCAN_STORAGE_LIMIT", "10Gi"),
 		},

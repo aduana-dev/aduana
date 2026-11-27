@@ -604,3 +604,33 @@ func TestScanProgressRefreshesCanvases(t *testing.T) {
 	agent.reportScan(&agentv1.ScanResult{ScanId: p.ScanId, Kind: "image", Phase: "failed", Message: "nope"})
 	expect("the result")
 }
+
+func TestScansMatchOnATrivyServer(t *testing.T) {
+	e := newEnv(t, withScanning, func(c *config.Config) {
+		c.Scan.ServerURL, c.Scan.DBRepository = "http://trivy:4954", "registry.local/trivy-db"
+	})
+	admin, _ := e.signInAdmin()
+	s, buildID := builtAndScanned(t, e, admin)
+
+	var calls []string
+	e.srv.runTrivy = func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		if args[0] == "version" {
+			return []byte(`{"Version":"0.58.1"}`), nil
+		}
+		return []byte(testReport), nil
+	}
+	s.agent.reportScan(&agentv1.ScanResult{ScanId: buildID, Kind: "image", Phase: "succeeded", Report: gzipped(t, testSBOM)})
+	e.waitFor("the scan", "SELECT count(*) FROM scans WHERE status = 'pending'")
+	e.srv.matchScans(context.Background())
+
+	// The server keeps the database, so the mirror is its business, not the client's.
+	if len(calls) == 0 || !strings.Contains(calls[0], "--server http://trivy:4954") || strings.Contains(calls[0], "--db-repository") {
+		t.Fatalf("trivy calls: %v", calls)
+	}
+	var view buildsView
+	admin.must(200, "GET", s.appPath+"/builds", nil).json(t, &view)
+	if sc := view.Builds[0].Scan; sc == nil || sc.Status != "succeeded" || sc.Counts["critical"] != 1 {
+		t.Fatalf("scan summary: %+v", sc)
+	}
+}

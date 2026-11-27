@@ -1,0 +1,129 @@
+{{- if .Values.config.scanning.enabled }}
+{{- $t := .Values.trivyServer }}
+{{- $c := .Values.config }}
+# Trivy in server mode keeps the vulnerability database, so the backend stays stateless.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aduana.fullname" . }}-trivy
+  labels:
+    {{- include "aduana.labels" . | nindent 4 }}
+    app.kubernetes.io/component: trivy-server
+spec:
+  replicas: {{ $t.replicaCount }}
+  {{- if and $t.persistence.enabled (eq $t.persistence.accessMode "ReadWriteOnce") }}
+  # The cache volume attaches to one node at a time.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "aduana.selectorLabels" (list . "trivy-server") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aduana.labels" . | nindent 8 }}
+        {{- include "aduana.selectorLabels" (list . "trivy-server") | nindent 8 }}
+        {{- with $t.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        {{- if not .Values.secrets.existingSecret }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with $t.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $t.podSecurityContext | nindent 8 }}
+      containers:
+        - name: trivy
+          # Defaults to the scanner image clusters run, so client and server match.
+          image: {{ default $c.scanning.trivyImage $t.image | quote }}
+          imagePullPolicy: {{ $t.pullPolicy }}
+          securityContext:
+            {{- toYaml $t.securityContext | nindent 12 }}
+          args:
+            - server
+            - --listen=0.0.0.0:4954
+            - --cache-dir=/var/cache/trivy
+            {{- with $c.scanning.trivyDbRepository }}
+            - --db-repository={{ . }}
+            {{- end }}
+          env:
+            - name: TRIVY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aduana.secretName" . }}
+                  key: ADUANA_TRIVY_SERVER_TOKEN
+                  optional: true
+          ports:
+            - name: http
+              containerPort: 4954
+          startupProbe:
+            # The first start downloads the database.
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 90
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml $t.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: cache
+              mountPath: /var/cache/trivy
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: cache
+          {{- if $t.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-trivy-cache" (include "aduana.fullname" .)) $t.persistence.existingClaim }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ $t.persistence.size }}
+          {{- end }}
+      {{- with $t.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $t.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $t.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aduana.fullname" . }}-trivy
+  labels:
+    {{- include "aduana.labels" . | nindent 4 }}
+    app.kubernetes.io/component: trivy-server
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "aduana.selectorLabels" (list . "trivy-server") | nindent 4 }}
+  ports:
+    - name: http
+      port: 4954
+      targetPort: http
+{{- end }}

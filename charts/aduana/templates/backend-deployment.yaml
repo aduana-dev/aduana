@@ -9,11 +9,6 @@ metadata:
     app.kubernetes.io/component: backend
 spec:
   replicas: {{ $b.replicaCount }}
-  {{- if and $b.persistence.enabled (eq $b.persistence.accessMode "ReadWriteOnce") }}
-  # The Trivy cache volume attaches to one node at a time.
-  strategy:
-    type: Recreate
-  {{- end }}
   selector:
     matchLabels:
       {{- include "aduana.selectorLabels" (list . "backend") | nindent 6 }}
@@ -94,10 +89,9 @@ spec:
               value: {{ $c.scanning.trivyImage | quote }}
             - name: ADUANA_TRIVY_CACHE_DIR
               value: /var/cache/aduana-trivy
-            {{- with $c.scanning.trivyDbRepository }}
-            - name: ADUANA_TRIVY_DB_REPOSITORY
-              value: {{ . | quote }}
-            {{- end }}
+            # The Trivy server keeps the vulnerability database; ADUANA_TRIVY_SERVER_TOKEN comes from the secret.
+            - name: ADUANA_TRIVY_SERVER
+              value: {{ printf "http://%s-trivy:4954" (include "aduana.fullname" .) | quote }}
             - name: ADUANA_SCAN_STORAGE_REQUEST
               value: {{ $c.scanning.storageRequest | quote }}
             - name: ADUANA_SCAN_STORAGE_LIMIT
@@ -146,13 +140,9 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        # Only the Trivy client's small cache; the server keeps the database.
         - name: trivy-cache
-          {{- if $b.persistence.enabled }}
-          persistentVolumeClaim:
-            claimName: {{ default (printf "%s-trivy-cache" (include "aduana.fullname" .)) $b.persistence.existingClaim }}
-          {{- else }}
           emptyDir: {}
-          {{- end }}
       {{- with $b.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
