@@ -174,13 +174,42 @@ func TestWaitForCITimesOut(t *testing.T) {
 	s := e.setupBuilds(admin)
 	s.waitForCI(admin, true)
 	s.deploy(admin)
+	s.git.report(s.git.commit, unitRunning)
 	e.ciTick()
 	if _, err := e.app.Exec(context.Background(), "UPDATE builds SET created_at = now() - interval '3 hours'"); err != nil {
 		t.Fatal(err)
 	}
 	e.ciTick()
-	if b := e.lastBuild(s.app); b.Status != "skipped" || b.Message != "No CI checks were reported within 2 hours." {
+	if b := e.lastBuild(s.app); b.Status != "skipped" || b.Message != "CI didn't report a result within 2 hours." {
 		t.Fatalf("after the timeout: %+v", b)
+	}
+}
+
+func TestWaitForCIBuildsCommitsWithoutChecks(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	s.waitForCI(admin, true)
+	s.deploy(admin)
+	e.ciTick()
+	if b := e.lastBuild(s.app); b.Status != "waiting" {
+		t.Fatalf("before the first check is due: %+v", b)
+	}
+	// Nothing reported within a minute: the repo most likely has no CI, so it builds.
+	if _, err := e.app.Exec(context.Background(), "UPDATE builds SET created_at = now() - interval '61 seconds'"); err != nil {
+		t.Fatal(err)
+	}
+	e.ciTick()
+	p, _ := s.agent.readBuild()
+	if p.Commit != s.git.commit {
+		t.Fatalf("built %s", p.Commit)
+	}
+	found := false
+	for _, ev := range admin.audit("") {
+		found = found || ev.Action == "build.ci.none"
+	}
+	if !found {
+		t.Fatal("building without CI wasn't audited")
 	}
 }
 

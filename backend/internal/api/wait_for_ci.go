@@ -22,11 +22,15 @@ const (
 	ciCheckEvery = 15 * time.Second
 	// ciTimeout is how long a commit may wait for CI before it is skipped.
 	ciTimeout = 2 * time.Hour
+	// ciNoChecksTimeout is how long a commit waits for its first check. A repo whose CI
+	// reports nothing by then most likely has no CI, so the commit is built.
+	ciNoChecksTimeout = 60 * time.Second
 )
 
 // checkWaitingBuilds reads the commit statuses of builds waiting for CI. A commit whose
-// checks all pass is queued; one with a failed check, or still unfinished after ciTimeout,
-// is skipped. While they're pending, the checks are kept so people can see them.
+// checks all pass, or that gets no check at all within ciNoChecksTimeout, is queued; one
+// with a failed check, or still unfinished after ciTimeout, is skipped. While they're
+// pending, the checks are kept so people can see them.
 func (s *Server) checkWaitingBuilds(ctx context.Context) {
 	due, err := s.q.WaitingBuildsDue(ctx, int32(ciCheckEvery/time.Second))
 	if err != nil {
@@ -67,12 +71,15 @@ func (s *Server) settleWaitingBuild(ctx context.Context, b store.WaitingBuildsDu
 		return err
 	}
 	state := gitprovider.Summarize(checks)
-	timedOut := time.Since(b.CreatedAt) > ciTimeout
+	age := time.Since(b.CreatedAt)
+	timedOut := age > ciTimeout
+	// No CI: nothing reported on the commit within ciNoChecksTimeout.
+	noCI := readErr == nil && state == gitprovider.CINone && age > ciNoChecksTimeout
 	// A Git server that can't be reached keeps the commit waiting, until the timeout.
 	if readErr != nil && !timedOut {
 		return s.q.RecordCIChecks(ctx, store.RecordCIChecksParams{ID: b.ID, CiChecks: raw, Message: "Couldn't read CI status: " + describeGitError(readErr)})
 	}
-	if readErr == nil && !timedOut && (state == gitprovider.CIPending || state == gitprovider.CINone) {
+	if readErr == nil && !timedOut && !noCI && (state == gitprovider.CIPending || state == gitprovider.CINone) {
 		return s.q.RecordCIChecks(ctx, store.RecordCIChecksParams{ID: b.ID, CiChecks: raw, Message: ciProgress(checks)})
 	}
 	ev := audit.Event{TargetType: "build", TargetID: b.ID.String(),
@@ -81,14 +88,16 @@ func (s *Server) settleWaitingBuild(ctx context.Context, b store.WaitingBuildsDu
 	switch {
 	case readErr == nil && state == gitprovider.CISuccess:
 		ev.Action = "build.ci.passed"
+	case noCI:
+		ev.Action = "build.ci.none"
 	case readErr == nil && state == gitprovider.CIFailure:
 		ev.Action = "build.ci.failed"
 		message = "CI failed: " + strings.Join(checkNames(checks, gitprovider.CheckFailure), ", ")
 	default:
 		ev.Action = "build.ci.timeout"
 		message = fmt.Sprintf("CI didn't report a result within %s.", humanHours(ciTimeout))
-		if len(checks) == 0 {
-			message = fmt.Sprintf("No CI checks were reported within %s.", humanHours(ciTimeout))
+		if readErr != nil {
+			message = fmt.Sprintf("Couldn't read CI status within %s: %s", humanHours(ciTimeout), describeGitError(readErr))
 		}
 	}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {

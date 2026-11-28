@@ -150,7 +150,7 @@ These are problems you can fix yourself, or with someone in your team. For probl
 | Message | Cause |
 | --- | --- |
 | `CI failed: <checks>` | A check failed |
-| `No CI checks were reported within 2 hours.` | The Git server reported no checks for the commit |
+| `Couldn't read CI status within 2 hours: <error>` | aduana couldn't reach the Git server or read the commit's checks |
 | `CI didn't report a result within 2 hours.` | A check never finished |
 | `A newer commit replaced it.` | A newer commit arrived while this one waited |
 

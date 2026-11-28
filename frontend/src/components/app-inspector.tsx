@@ -1646,7 +1646,7 @@ function RepoSettings({ base, repo, canEdit, onSaved }: { base: string; repo: Re
         <Label htmlFor="repo-wait-for-ci" className="grid gap-1 font-normal">
           <span>Wait for CI</span>
           <span className="text-muted-foreground text-xs leading-relaxed">
-            Build a new commit only after its CI checks pass on the Git server. Commits whose checks fail, or that get no result within 2 hours, are skipped. Build now doesn't wait.
+            Build a new commit only after its CI checks pass on the Git server. Commits whose checks fail, or that get no result within 2 hours, are skipped. A commit with no checks after a minute is built, as the repo likely has no CI. Build now doesn't wait.
           </span>
         </Label>
       </div>

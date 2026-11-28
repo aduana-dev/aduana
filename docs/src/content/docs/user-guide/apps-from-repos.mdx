@@ -57,7 +57,7 @@ With **Wait for CI** on, aduana builds a new commit only after the CI checks the
 - A commit with a failed check is skipped.
 - A newer commit replaces one that is still waiting.
 - A commit with no result after two hours is skipped.
-- A commit with no checks at all is skipped. Turn **Wait for CI** off for repos without CI.
+- A commit with no checks at all after a minute is built: the repo most likely has no CI. If your CI takes longer than that to report its first check, the commit builds without it.
 
 aduana reads Bitbucket build statuses, and GitHub commit statuses and check runs (including GitHub Actions). It checks every 15 seconds, or at once when the Git server sends a webhook.
 

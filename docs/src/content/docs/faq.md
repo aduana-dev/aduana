@@ -40,7 +40,7 @@ Through external endpoints. Network rules on the canvas only name apps in the sa
 
 ### Why does my repo app not build on every push?
 
-If **Wait for CI** is on, a commit builds only after every check the Git server reports on it has passed. A failed check, no result within 2 hours, or a newer commit skips it. **Build now** builds without waiting. See [Apps from repos](/docs/user-guide/apps-from-repos/).
+If **Wait for CI** is on, a commit builds only after every check the Git server reports on it has passed. A failed check, no result within 2 hours, or a newer commit skips it. A commit that gets no checks at all within a minute builds, since the repo most likely has no CI. **Build now** builds without waiting. See [Apps from repos](/docs/user-guide/apps-from-repos/).
 
 ### Is there a CLI or API token?
 
