@@ -1,0 +1,31 @@
+/* The clearance stamp sits with its centre half an x-height above the text baseline, so its "a"
+   lines up with the lowercase letters of "aduana". Using ex keeps that true for whichever system
+   font the reader's OS supplies. */
+
+/* Header: Starlight's logo image beside the site title. Laid out inline rather than as flex, so
+   vertical-align can place the image against the baseline; the image is then the tallest thing on
+   the line, which keeps it centred in the header. */
+.site-title {
+  display: block;
+}
+
+.site-title img {
+  margin-inline-end: var(--sl-nav-gap);
+  vertical-align: calc(0.5ex - (var(--sl-nav-height) - 2 * var(--sl-nav-pad-y)) / 2);
+}
+
+/* Homepage: the stamp before the hero title, drawn with CSS so the title stays plain text
+   (llms.txt and the page <title> read it). Only the splash homepage has a .hero. */
+.hero h1::before {
+  content: "";
+  display: inline-block;
+  width: 1.15em;
+  height: 1.15em;
+  margin-inline-end: 0.3em;
+  vertical-align: calc(0.5ex - 0.575em);
+  background: url("../assets/brand/logo-dark.svg") center / contain no-repeat;
+}
+
+:root[data-theme="light"] .hero h1::before {
+  background-image: url("../assets/brand/logo-light.svg");
+}

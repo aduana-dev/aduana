@@ -1,12 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <!-- Simplified for 16–32px: officer + container, no clipboard -->
-  <rect width="32" height="32" rx="7" fill="#13235a"/>
-  <path d="M5 22c0-4 3-6 7-6.6L16 19l4-3.6c4 .6 7 2.6 7 6.6z" fill="#fff"/>
-  <path d="M11.5 10.5h9c0 4.5-2 7-4.5 7s-4.5-2.5-4.5-7z" fill="#fff" stroke="#13235a" stroke-width="1"/>
-  <path d="M10.2 9.5L7.6 6.2C7.4 4.6 11 2.8 16 2.8s8.6 1.8 8.4 3.4l-2.6 3.3z" fill="#fff" stroke="#13235a" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M9.2 9.3h13.6l-.6 1.6Q16 13.6 9.8 10.9z" fill="#fff" stroke="#13235a" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M3 21l4-3h22l-4 3z" fill="#6f98f4"/>
-  <path d="M25 21l4-3v8l-4 3z" fill="#2b55c6"/>
-  <rect x="3" y="21" width="22" height="8" fill="#3f72e6"/>
-  <path d="M7 22.5v5M11 22.5v5M15 22.5v5M19 22.5v5" stroke="#1f46ad" stroke-width="1.4" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 64 64">
+  <!-- Clearance stamp favicon, Catppuccin Mocha: mauve ring, dotted inner ring, text-coloured "a", tilted -10° -->
+  <rect x="-8" y="-8" width="64" height="64" rx="14" fill="#1e1e2e"/>
+  <g transform="rotate(-10 24 24)" fill="none" stroke-linecap="round">
+    <circle cx="24" cy="24" r="20.5" stroke="#cba6f7" stroke-width="3"/>
+    <circle cx="24" cy="24" r="15.5" stroke="#cba6f7" stroke-width="1.8" stroke-dasharray="0.01 3.735"/>
+    <circle cx="24" cy="24" r="6" stroke="#cdd6f4" stroke-width="3.2"/>
+    <path d="M30 18V30" stroke="#cdd6f4" stroke-width="3.2"/>
+  </g>
 </svg>

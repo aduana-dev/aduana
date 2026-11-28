@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <!-- Clearance stamp, Catppuccin Latte: mauve ring, dotted inner ring, text-coloured "a", tilted -10° -->
+  <g transform="rotate(-10 24 24)" fill="none" stroke-linecap="round">
+    <circle cx="24" cy="24" r="20.5" stroke="#8839ef" stroke-width="3"/>
+    <circle cx="24" cy="24" r="15.5" stroke="#8839ef" stroke-width="1.8" stroke-dasharray="0.01 3.735"/>
+    <circle cx="24" cy="24" r="6" stroke="#4c4f69" stroke-width="3.2"/>
+    <path d="M30 18V30" stroke="#4c4f69" stroke-width="3.2"/>
+  </g>
+</svg>

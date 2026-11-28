@@ -22,6 +22,8 @@ export default defineConfig({
     starlight({
       title: "aduana",
       description,
+      logo: { light: "./src/assets/brand/logo-light.svg", dark: "./src/assets/brand/logo-dark.svg" },
+      customCss: ["./src/styles/brand.css"],
       // The repository the docs link to, if any; CI passes the one it builds from.
       ...(repo && {
         social: [{ icon: "github", label: "GitHub", href: repo }],
