@@ -122,10 +122,18 @@ SELECT (a.deployed_revision IS NULL AND coalesce((SELECT b.status FROM builds b 
 FROM apps a WHERE a.id = $1;
 
 -- name: EnvironmentLatestBuilds :many
-SELECT DISTINCT ON (b.app_id) b.app_id, b.commit_sha, b.status, b.message, b.created_at
-FROM builds b JOIN apps a ON a.id = b.app_id
-WHERE a.environment_id = $1
-ORDER BY b.app_id, b.created_at DESC;
+-- Each app's latest build, with how the deploy of what it built went: a build can succeed
+-- and its deploy still fail, such as when the security gate refuses the image.
+SELECT b.app_id, b.commit_sha, b.status, b.message, b.created_at,
+  COALESCE(r.status, '')::text AS run_status, COALESCE(r.error, '')::text AS run_error
+FROM (
+  SELECT DISTINCT ON (lb.app_id) lb.id, lb.app_id, lb.commit_sha, lb.status, lb.message, lb.created_at
+  FROM builds lb JOIN apps a ON a.id = lb.app_id
+  WHERE a.environment_id = $1
+  ORDER BY lb.app_id, lb.created_at DESC
+) b
+LEFT JOIN LATERAL (SELECT dr.status, dr.error FROM deploy_runs dr WHERE dr.build_id = b.id ORDER BY dr.started_at DESC LIMIT 1) r ON true
+ORDER BY b.app_id;
 
 -- name: SetWaitForCI :exec
 UPDATE repo_links SET wait_for_ci = $2 WHERE app_id = $1;

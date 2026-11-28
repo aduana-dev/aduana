@@ -888,6 +888,9 @@ export interface LatestBuild {
   status: Build["status"]
   message: string
   createdAt: string
+  // How the deploy of what it built went, and why it failed; empty when no deploy started.
+  runStatus: RunStatus | ""
+  runError: string
 }
 
 // Rollout is where a blue/green app is. The active slot serves; the other runs the

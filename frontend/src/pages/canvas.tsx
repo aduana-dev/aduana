@@ -196,10 +196,13 @@ function DestinationDialog({ node, external, apps, onShowRule, onClose }: {
 const buildActive = (app: App) => !!app.build && ["waiting", "queued", "dispatched", "running"].includes(app.build.status)
 // A repo app that never ran, whose latest build failed or was skipped by CI: it waits for a
 // new commit or Build now.
-const firstBuildFailed = (app: App) => app.deployedRevision === null && (app.build?.status === "failed" || app.build?.status === "skipped")
+// firstDeployFailed: an app that never ran, whose build failed, or whose deploy of what it
+// built failed, such as when the security gate refused the image.
+const firstDeployFailed = (app: App) => app.deployedRevision === null && (app.build?.status === "failed" || app.build?.status === "skipped" || runFailed(app.build))
+const runFailed = (b?: App["build"]) => b?.status === "succeeded" && (b.runStatus === "failed" || b.runStatus === "timed_out")
 
 const ringColor = (app: App) => {
-  if (firstBuildFailed(app)) return "border-dashed border-destructive"
+  if (firstDeployFailed(app)) return "border-dashed border-destructive"
   if (app.deployedRevision === null) return "border-dashed border-muted-foreground/50"
   if (app.stoppedAt) return "border-muted-foreground/40"
   if (app.deployStatus === "failed" || app.status?.phase === "degraded") return "border-destructive"
@@ -332,6 +335,10 @@ function buildState(app: App): AppState | null {
   if (app.deployedRevision !== null) return null
   if (b.status === "failed") return { badge: "Build failed", tone: "bad", detail: b.message }
   if (b.status === "skipped") return { badge: "Skipped", tone: "muted", detail: b.message || sha }
+  // The build succeeded; what's left is how its deploy went.
+  if (runFailed(b)) return { badge: b.runStatus === "timed_out" ? "Timed out" : "Deploy failed", tone: "bad", detail: b.runError || `built ${sha}` }
+  if (b.runStatus === "awaiting_approval") return { badge: "Waiting for approval", tone: "warn", detail: `built ${sha}` }
+  if (b.runStatus === "superseded") return { badge: "Not deployed", tone: "muted", detail: "a newer build replaced it" }
   return { badge: "Deploying", tone: "progress", detail: `built ${sha}` }
 }
 

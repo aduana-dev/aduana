@@ -313,10 +313,16 @@ func (q *Queries) EnvironmentFollowingRepoApps(ctx context.Context, environmentI
 }
 
 const environmentLatestBuilds = `-- name: EnvironmentLatestBuilds :many
-SELECT DISTINCT ON (b.app_id) b.app_id, b.commit_sha, b.status, b.message, b.created_at
-FROM builds b JOIN apps a ON a.id = b.app_id
-WHERE a.environment_id = $1
-ORDER BY b.app_id, b.created_at DESC
+SELECT b.app_id, b.commit_sha, b.status, b.message, b.created_at,
+  COALESCE(r.status, '')::text AS run_status, COALESCE(r.error, '')::text AS run_error
+FROM (
+  SELECT DISTINCT ON (lb.app_id) lb.id, lb.app_id, lb.commit_sha, lb.status, lb.message, lb.created_at
+  FROM builds lb JOIN apps a ON a.id = lb.app_id
+  WHERE a.environment_id = $1
+  ORDER BY lb.app_id, lb.created_at DESC
+) b
+LEFT JOIN LATERAL (SELECT dr.status, dr.error FROM deploy_runs dr WHERE dr.build_id = b.id ORDER BY dr.started_at DESC LIMIT 1) r ON true
+ORDER BY b.app_id
 `
 
 type EnvironmentLatestBuildsRow struct {
@@ -325,8 +331,12 @@ type EnvironmentLatestBuildsRow struct {
 	Status    string    `json:"status"`
 	Message   string    `json:"message"`
 	CreatedAt time.Time `json:"createdAt"`
+	RunStatus string    `json:"runStatus"`
+	RunError  string    `json:"runError"`
 }
 
+// Each app's latest build, with how the deploy of what it built went: a build can succeed
+// and its deploy still fail, such as when the security gate refuses the image.
 func (q *Queries) EnvironmentLatestBuilds(ctx context.Context, environmentID uuid.UUID) ([]EnvironmentLatestBuildsRow, error) {
 	rows, err := q.db.Query(ctx, environmentLatestBuilds, environmentID)
 	if err != nil {
@@ -342,6 +352,8 @@ func (q *Queries) EnvironmentLatestBuilds(ctx context.Context, environmentID uui
 			&i.Status,
 			&i.Message,
 			&i.CreatedAt,
+			&i.RunStatus,
+			&i.RunError,
 		); err != nil {
 			return nil, err
 		}

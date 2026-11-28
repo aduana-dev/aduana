@@ -359,3 +359,31 @@ func TestStoppingABuildCancelsIt(t *testing.T) {
 	}
 	t.Fatal("the agent wasn't told to stop the build")
 }
+
+func TestCanvasSeesAFailedDeployOfASucceededBuild(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	s.deploy(admin)
+	e.ciTick()
+	p, _ := s.agent.readBuild()
+	// As when the security gate refuses what the build pushed.
+	ctx := context.Background()
+	if _, err := e.app.Exec(ctx, "UPDATE builds SET status = 'succeeded' WHERE id = $1", p.BuildId); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.Exec(ctx, "UPDATE deploy_runs SET status = 'failed', error = 'Refused by the gate.' WHERE build_id = $1", p.BuildId); err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Builds map[string]struct {
+			Status    string `json:"status"`
+			RunStatus string `json:"runStatus"`
+			RunError  string `json:"runError"`
+		} `json:"builds"`
+	}
+	admin.must(200, "GET", s.envPath()+"/apps", nil).json(t, &list)
+	if b := list.Builds[s.app.String()]; b.Status != "succeeded" || b.RunStatus != "failed" || b.RunError != "Refused by the gate." {
+		t.Fatalf("latest build: %+v", b)
+	}
+}
