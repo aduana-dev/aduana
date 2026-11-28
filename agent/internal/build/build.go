@@ -32,12 +32,15 @@ const (
 
 // cloneScript reads the token from a mounted file, so it never sits in the Job spec.
 // http.sslVerify=false is added only when the connection is set to skip certificate checks.
+// GIT_AUTH=none clones a public repo without credentials, for connections with no token.
 const cloneScript = `set -e
 git config --global --add safe.directory /workspace
 set --
 if [ "$SKIP_TLS_VERIFY" = "true" ]; then set -- -c http.sslVerify=false; fi
-TOKEN=$(cat /creds/git_token)
-if [ "$GIT_AUTH" = "bearer" ]; then
+if [ "$GIT_AUTH" = "none" ]; then
+  git "$@" clone -q --no-checkout --depth 50 --branch "$BRANCH" "$CLONE_URL" /workspace
+elif [ "$GIT_AUTH" = "bearer" ]; then
+  TOKEN=$(cat /creds/git_token)
   git -c "http.extraHeader=Authorization: Bearer $TOKEN" "$@" clone -q --no-checkout --depth 50 --branch "$BRANCH" "$CLONE_URL" /workspace
 else
   git -c credential.helper='!f() { echo "username=$GIT_USERNAME"; echo "password=$(cat /creds/git_token)"; }; f' "$@" \

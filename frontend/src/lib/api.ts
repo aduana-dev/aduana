@@ -1004,6 +1004,7 @@ export interface GitConnection {
   baseUrl: string
   pollSeconds: number
   skipTlsVerify: boolean
+  anonymous: boolean // No token: only public repos can be read and built
   // Projects or organizations apps may build from. Empty allows all.
   allowedOwners: string[]
 }

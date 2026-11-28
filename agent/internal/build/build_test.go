@@ -78,6 +78,16 @@ func TestBitbucketClonesWithAnAuthorizationHeader(t *testing.T) {
 	}
 }
 
+func TestAnonymousCloneSendsNoCredentials(t *testing.T) {
+	calls := runClone(t, map[string]string{"GIT_AUTH": "none", "SKIP_TLS_VERIFY": "false"})
+	if strings.Contains(calls, "Authorization") || strings.Contains(calls, "credential.helper") || strings.Contains(calls, "s3cret") {
+		t.Fatalf("credentials were sent: %s", calls)
+	}
+	if !strings.Contains(calls, "clone|-q|--no-checkout|--depth|50|--branch|main|https://bb/scm/a/b.git|") {
+		t.Fatalf("calls: %s", calls)
+	}
+}
+
 func TestSkipTLSAddsSSLVerifyFalse(t *testing.T) {
 	calls := runClone(t, map[string]string{"GIT_AUTH": "bearer", "SKIP_TLS_VERIFY": "true"})
 	if !strings.Contains(calls, "-c|http.sslVerify=false|clone|") {

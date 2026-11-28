@@ -691,7 +691,7 @@ func (q *Queries) ListBuilds(ctx context.Context, appID uuid.UUID) ([]ListBuilds
 }
 
 const listGitConnections = `-- name: ListGitConnections :many
-SELECT id, name, provider, base_url, poll_seconds, skip_tls_verify, allowed_owners, created_at FROM git_connections ORDER BY lower(name)
+SELECT id, name, provider, base_url, poll_seconds, skip_tls_verify, allowed_owners, created_at, (token_cipher IS NULL)::boolean AS anonymous FROM git_connections ORDER BY lower(name)
 `
 
 type ListGitConnectionsRow struct {
@@ -703,6 +703,7 @@ type ListGitConnectionsRow struct {
 	SkipTlsVerify bool      `json:"skipTlsVerify"`
 	AllowedOwners []string  `json:"allowedOwners"`
 	CreatedAt     time.Time `json:"createdAt"`
+	Anonymous     bool      `json:"anonymous"`
 }
 
 func (q *Queries) ListGitConnections(ctx context.Context) ([]ListGitConnectionsRow, error) {
@@ -723,6 +724,7 @@ func (q *Queries) ListGitConnections(ctx context.Context) ([]ListGitConnectionsR
 			&i.SkipTlsVerify,
 			&i.AllowedOwners,
 			&i.CreatedAt,
+			&i.Anonymous,
 		); err != nil {
 			return nil, err
 		}

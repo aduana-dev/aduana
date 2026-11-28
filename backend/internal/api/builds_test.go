@@ -37,12 +37,14 @@ type fakeBitbucket struct {
 	prFail   bool              // Listing pull requests fails
 	comments map[string]string // Comment ID to text
 	posted   int               // Comments added
+	public   bool              // Reads answer without a token, as for a public repo
 }
 
 func newBitbucket(t *testing.T) *fakeBitbucket {
 	f := &fakeBitbucket{commit: strings.Repeat("a", 40), statuses: map[string]string{}, branches: map[string]string{}, comments: map[string]string{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer git-token" {
+		anonymousRead := r.Header.Get("Authorization") == "" && r.Method == "GET" && f.isPublic()
+		if r.Header.Get("Authorization") != "Bearer git-token" && !anonymousRead {
 			w.WriteHeader(401)
 			fmt.Fprint(w, `{"errors":[{"message":"Authentication failed. Please check your credentials and try again."}]}`)
 			return
@@ -145,6 +147,12 @@ func (p fakePR) json() string {
 	return fmt.Sprintf(`{"id":%d,"title":"PR %d","draft":%t,"author":{"user":{"name":%q,"slug":%q,"type":%q}},
 		"fromRef":{"displayId":%q,"latestCommit":%q,"repository":{"slug":"web","project":{"key":%q}}},
 		"links":{"self":[{"href":"https://bb.test/pr/%d"}]}}`, p.number, p.number, p.draft, cmp.Or(p.author, "ana"), cmp.Or(p.author, "ana"), kind, p.branch, p.sha, project, p.number)
+}
+
+func (f *fakeBitbucket) isPublic() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.public
 }
 
 func (f *fakeBitbucket) push(sha string) {
@@ -689,6 +697,89 @@ func TestEditingAGitConnectionKeepsItWorking(t *testing.T) {
 	other, _ := e.addUser("nobody@test.local")
 	if r := other.do("PUT", path, updateGitConnectionRequest{gitConnectionRequest: base}); r.Status != 403 {
 		t.Fatalf("edit without permission: %d", r.Status)
+	}
+}
+
+// A connection without a token builds public repos, and never sends credentials.
+func TestAnonymousGitConnectionBuildsPublicRepos(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	s.git.mu.Lock()
+	s.git.public = true
+	s.git.mu.Unlock()
+	path := "/git-connections/" + s.connID.String()
+	base := gitConnectionRequest{Name: "bb", Provider: "bitbucket_dc", BaseURL: s.git.URL, Anonymous: true, AllowedOwners: []string{"shop"}}
+
+	// Without a token, the owners to allow must be named.
+	everyone := base
+	everyone.AllowedOwners = nil
+	if r := admin.do("PUT", path, updateGitConnectionRequest{gitConnectionRequest: everyone}); r.Status != 400 {
+		t.Fatalf("anonymous connection allowing every owner: %d %s", r.Status, r.Body)
+	}
+
+	// The token typed alongside is ignored, not stored.
+	withToken := base
+	withToken.Token = "ignored"
+	admin.must(200, "PUT", path, updateGitConnectionRequest{gitConnectionRequest: withToken})
+	s.deploy(admin)
+	e.tick()
+	p, creds := s.agent.readBuild()
+	if p.GitAuth != "none" || len(creds["git_token"]) != 0 {
+		t.Fatalf("anonymous build: auth %q, token %q", p.GitAuth, creds["git_token"])
+	}
+	var list struct {
+		Connections []struct {
+			Anonymous bool `json:"anonymous"`
+		} `json:"connections"`
+	}
+	admin.must(200, "GET", "/git-connections", nil).json(t, &list)
+	if len(list.Connections) != 1 || !list.Connections[0].Anonymous {
+		t.Fatalf("listing: %+v", list.Connections)
+	}
+	var res testResult
+	admin.must(200, "POST", "/git-connections/test", testGitConnectionRequest{gitConnectionRequest: base, Repo: s.git.URL + "/scm/shop/web.git"}).json(t, &res)
+	if !res.OK || res.Owners != nil || !strings.Contains(res.Message, "is public") {
+		t.Fatalf("anonymous test: %+v", res)
+	}
+
+	// Signing in again needs a token, as there's none to keep.
+	signIn := base
+	signIn.Anonymous = false
+	if r := admin.do("PUT", path, updateGitConnectionRequest{gitConnectionRequest: signIn}); r.Status != 400 {
+		t.Fatalf("signing in without a token: %d %s", r.Status, r.Body)
+	}
+	signIn.Token = "git-token"
+	admin.must(200, "PUT", path, updateGitConnectionRequest{gitConnectionRequest: signIn})
+	admin.must(200, "GET", "/git-connections", nil).json(t, &list)
+	if list.Connections[0].Anonymous {
+		t.Fatal("still anonymous after adding a token")
+	}
+
+	// A new connection needs a token unless it is anonymous, and then named owners.
+	// GitHub needs no address: it defaults to github.com.
+	if r := admin.do("POST", "/git-connections", gitConnectionRequest{Name: "pub", Provider: "github"}); r.Status != 400 {
+		t.Fatalf("no token accepted: %d", r.Status)
+	}
+	if r := admin.do("POST", "/git-connections", gitConnectionRequest{Name: "pub", Provider: "github", Anonymous: true}); r.Status != 400 {
+		t.Fatalf("anonymous without owners accepted: %d", r.Status)
+	}
+	admin.must(201, "POST", "/git-connections", gitConnectionRequest{Name: "pub", Provider: "github", Anonymous: true, AllowedOwners: []string{"acme"}})
+	var all struct {
+		Connections []struct {
+			Name    string `json:"name"`
+			BaseURL string `json:"baseUrl"`
+		} `json:"connections"`
+	}
+	admin.must(200, "GET", "/git-connections", nil).json(t, &all)
+	for _, c := range all.Connections {
+		if c.Name == "pub" && c.BaseURL != githubAPI {
+			t.Fatalf("github address: %q", c.BaseURL)
+		}
+	}
+	// Bitbucket still needs one.
+	if r := admin.do("POST", "/git-connections", gitConnectionRequest{Name: "bb2", Provider: "bitbucket_dc", Token: "t"}); r.Status != 400 {
+		t.Fatalf("bitbucket without an address: %d", r.Status)
 	}
 }
 

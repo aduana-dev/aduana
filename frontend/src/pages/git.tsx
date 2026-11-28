@@ -21,10 +21,12 @@ const providers: Record<string, string> = { bitbucket_dc: "Bitbucket Data Center
 
 type Hook = { url: string; secret: string }
 
-const blank = { name: "", provider: "bitbucket_dc", baseUrl: "", token: "", pollSeconds: 300, skipTlsVerify: false, allowedOwners: [] as string[] }
+const githubAPI = "https://api.github.com"
+
+const blank = { name: "", provider: "bitbucket_dc", baseUrl: "", token: "", pollSeconds: 300, skipTlsVerify: false, anonymous: false, allowedOwners: [] as string[] }
 
 // One dialog for connecting and editing. Editing never shows the stored token; leaving
-// the field empty keeps it.
+// the field empty keeps it. Without signing in, only public repos can be built.
 function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConnection; trigger: ReactNode; onWebhook: (h: Hook) => void }) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
@@ -32,17 +34,23 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
   const [form, setForm] = useState(initial)
   const [rotateWebhook, setRotateWebhook] = useState(false)
   const [testRepo, setTestRepo] = useState("")
+  const hasToken = !!existing && !existing.anonymous // An edit may keep the saved token
+  // github.com needs no address. Only GitHub Enterprise Server is typed in.
+  const isEnterprise = () => existing?.provider === "github" && existing.baseUrl !== githubAPI
+  const [enterprise, setEnterprise] = useState(isEnterprise)
+  const githubCom = form.provider === "github" && !enterprise
+  const baseUrl = githubCom ? "" : form.baseUrl
   const test = useMutation({
     mutationFn: () => api.post<{ ok: boolean; message: string; product?: string; version?: string; defaultBranch?: string; owners?: GitOwner[]; ownersError?: string }>("/git-connections/test", {
-      name: form.name || "test", provider: form.provider, baseUrl: form.baseUrl, token: form.token, pollSeconds: form.pollSeconds,
-      skipTlsVerify: form.skipTlsVerify, repo: testRepo, ...(existing ? { connectionId: existing.id } : {}),
+      name: form.name || "test", provider: form.provider, baseUrl, token: form.anonymous ? "" : form.token, pollSeconds: form.pollSeconds,
+      skipTlsVerify: form.skipTlsVerify, anonymous: form.anonymous, repo: testRepo, ...(existing ? { connectionId: existing.id } : {}),
     }),
   })
   const save = useMutation({
     mutationFn: () => {
       const body = {
-        name: form.name, provider: form.provider, baseUrl: form.baseUrl, token: form.token, pollSeconds: form.pollSeconds,
-        skipTlsVerify: form.skipTlsVerify, allowedOwners: form.allowedOwners,
+        name: form.name, provider: form.provider, baseUrl, token: form.anonymous ? "" : form.token, pollSeconds: form.pollSeconds,
+        skipTlsVerify: form.skipTlsVerify, anonymous: form.anonymous, allowedOwners: form.allowedOwners,
       }
       return existing
         ? api.put<{ webhookUrl?: string; webhookSecret?: string }>(`/git-connections/${existing.id}`, { ...body, rotateWebhook })
@@ -59,82 +67,127 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
     save.mutate()
   }
   return (
-    <Dialog open={open} onOpenChange={(v) => { setOpen(v); save.reset(); if (v) { setForm(initial()); setRotateWebhook(false); test.reset() } }}>
+    <Dialog open={open} onOpenChange={(v) => { setOpen(v); save.reset(); if (v) { setForm(initial()); setEnterprise(isEnterprise()); setRotateWebhook(false); test.reset() } }}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
-      <DialogContent className="max-h-[90svh] overflow-y-auto">
+      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-4xl">
         <form onSubmit={submit} className="grid gap-4">
           <DialogHeader>
             <DialogTitle>{existing ? `Edit ${existing.name}` : "Connect a Git server"}</DialogTitle>
             <DialogDescription>
-              {existing ? "Apps using this connection pick up the changes at their next check." : "Use a project or repository access token, not one tied to a person."}
+              {existing
+                ? "Apps using this connection pick up the changes at their next check."
+                : "Use a project or repository access token, not one tied to a person. Public repos can be built without one."}
             </DialogDescription>
           </DialogHeader>
           {save.error && <Alert variant="destructive"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
-          <div className="grid gap-2">
-            <Label htmlFor="git-name">Name</Label>
-            <Input id="git-name" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          </div>
-          <div className="grid gap-2">
-            <Label>Provider</Label>
-            <Select value={form.provider} onValueChange={(provider) => setForm({ ...form, provider })}>
-              <SelectTrigger aria-label="Provider"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {Object.entries(providers).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="git-url">Server URL</Label>
-            <Input id="git-url" required placeholder="https://bitbucket.example.com" value={form.baseUrl} onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="git-token">Access token</Label>
-            <Input id="git-token" type="password" autoComplete="off" required={!existing} value={form.token}
-              placeholder={existing ? "Leave empty to keep the saved token" : undefined}
-              onChange={(e) => setForm({ ...form, token: e.target.value })} />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="git-poll">Check for commits every (seconds)</Label>
-            <Input id="git-poll" type="number" min={5} className="w-32" value={form.pollSeconds} onChange={(e) => setForm({ ...form, pollSeconds: Number(e.target.value) })} />
-            <p className="text-muted-foreground text-xs">Webhooks are optional. Without them, aduana checks on this schedule.</p>
-          </div>
-          <div className="flex items-start gap-3 rounded-lg border p-3">
-            <Switch id="git-skip-tls" className="mt-0.5" checked={form.skipTlsVerify} onCheckedChange={(skipTlsVerify) => setForm({ ...form, skipTlsVerify })} />
-            <Label htmlFor="git-skip-tls" className="grid gap-1 font-normal">
-              <span>Skip certificate checks</span>
-              <span className="text-muted-foreground text-xs">
-                For servers with self-signed certificates. Traffic stays encrypted, but aduana can't confirm it's talking to the real server. Prefer a trusted certificate.
-              </span>
-            </Label>
-          </div>
-          <div className="grid gap-2 rounded-lg border p-3">
-            <Label htmlFor="git-test-repo">Test these settings</Label>
-            <div className="flex gap-2">
-              <Input id="git-test-repo" aria-label="Clone URL to test" placeholder="Optional clone URL to check access to a repo" value={testRepo} onChange={(e) => setTestRepo(e.target.value)} />
-              <Button type="button" variant="outline" disabled={test.isPending || !form.baseUrl} onClick={() => test.mutate()}>
-                {test.isPending ? "Testing…" : "Test"}
-              </Button>
+          <div className="grid gap-4 md:grid-cols-2 md:gap-6">
+            {/* Left: where the server is and how to sign in. Right: testing and what's allowed. */}
+            <div className="grid content-start gap-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid gap-2">
+                  <Label htmlFor="git-name">Name</Label>
+                  <Input id="git-name" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+                </div>
+                <div className="grid gap-2">
+                  <Label>Provider</Label>
+                  <Select value={form.provider} onValueChange={(provider) => { setForm({ ...form, provider }); test.reset() }}>
+                    <SelectTrigger aria-label="Provider" className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(providers).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              {githubCom ? (
+                <p className="text-muted-foreground text-xs">
+                  Connects to github.com.{" "}
+                  <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => { setEnterprise(true); test.reset() }}>
+                    Use GitHub Enterprise Server instead
+                  </Button>
+                </p>
+              ) : (
+                <div className="grid gap-2">
+                  <Label htmlFor="git-url">{form.provider === "github" ? "GitHub Enterprise Server API URL" : "Server URL"}</Label>
+                  <Input id="git-url" required placeholder={form.provider === "github" ? "https://github.example.com/api/v3" : "https://bitbucket.example.com"}
+                    value={form.baseUrl} onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} />
+                  {form.provider === "github" && (
+                    <Button type="button" variant="link" size="sm" className="h-auto justify-self-start p-0 text-xs"
+                      onClick={() => { setEnterprise(false); setForm({ ...form, baseUrl: "", skipTlsVerify: false }); test.reset() }}>
+                      Use github.com instead
+                    </Button>
+                  )}
+                </div>
+              )}
+              <div className="flex items-start gap-3 rounded-lg border p-3">
+                <Switch id="git-sign-in" className="mt-0.5" checked={!form.anonymous} onCheckedChange={(on) => { setForm({ ...form, anonymous: !on }); test.reset() }} />
+                <Label htmlFor="git-sign-in" className="grid gap-1 font-normal">
+                  <span>Sign in with an access token</span>
+                  <span className="text-muted-foreground text-xs">
+                    {form.anonymous
+                      ? "Off: only public repos can be built, and PR environments can't comment on pull requests. No token is stored."
+                      : "Needed for private repos. Turn it off to build only public repos."}
+                  </span>
+                </Label>
+              </div>
+              {!form.anonymous && (
+                <div className="grid gap-2">
+                  <Label htmlFor="git-token">Access token</Label>
+                  <Input id="git-token" type="password" autoComplete="off" required={!hasToken} value={form.token}
+                    placeholder={hasToken ? "Leave empty to keep the saved token" : undefined}
+                    onChange={(e) => setForm({ ...form, token: e.target.value })} />
+                </div>
+              )}
+              <div className="grid gap-2">
+                <Label htmlFor="git-poll">Check for commits every (seconds)</Label>
+                <Input id="git-poll" type="number" min={5} className="w-32" value={form.pollSeconds} onChange={(e) => setForm({ ...form, pollSeconds: Number(e.target.value) })} />
+                <p className="text-muted-foreground text-xs">
+                  Webhooks are optional. Without them, aduana checks on this schedule.
+                  {form.anonymous && form.provider === "github" && " Without a token, GitHub allows 60 requests an hour from aduana's address, about one per repo app per check, so check less often or add a webhook."}
+                </p>
+              </div>
+              {!githubCom && (
+                <div className="flex items-start gap-3 rounded-lg border p-3">
+                  <Switch id="git-skip-tls" className="mt-0.5" checked={form.skipTlsVerify} onCheckedChange={(skipTlsVerify) => setForm({ ...form, skipTlsVerify })} />
+                  <Label htmlFor="git-skip-tls" className="grid gap-1 font-normal">
+                    <span>Skip certificate checks</span>
+                    <span className="text-muted-foreground text-xs">
+                      For servers with self-signed certificates. Traffic stays encrypted, but aduana can't confirm it's talking to the real server. Prefer a trusted certificate.
+                    </span>
+                  </Label>
+                </div>
+              )}
             </div>
-            {test.error && <p className="text-destructive text-xs">{test.error.message}</p>}
-            {test.data && (
-              <p role="status" className={test.data.ok ? "text-xs text-success" : "text-destructive text-xs"}>
-                {test.data.message}
-                {test.data.version ? ` ${test.data.product} ${test.data.version}.` : ""}
-                {test.data.defaultBranch ? ` Default branch: ${test.data.defaultBranch}.` : ""}
-              </p>
-            )}
-          </div>
-          <OwnerPicker provider={form.provider} owners={test.data?.owners} error={test.data?.ownersError}
-            value={form.allowedOwners} onChange={(allowedOwners) => setForm({ ...form, allowedOwners })} />
-          {existing && (
-            <div className="flex items-start gap-3 rounded-lg border p-3">
-              <Switch id="git-rotate" className="mt-0.5" checked={rotateWebhook} onCheckedChange={setRotateWebhook} />
-              <Label htmlFor="git-rotate" className="grid gap-1 font-normal">
-                <span>Issue a new webhook secret</span>
-                <span className="text-muted-foreground text-xs">The old one stops working, so update the webhook on your Git server too.</span>
-              </Label>
+            <div className="grid content-start gap-4">
+              <div className="grid gap-2 rounded-lg border p-3">
+                <Label htmlFor="git-test-repo">Test these settings</Label>
+                <div className="flex gap-2">
+                  <Input id="git-test-repo" aria-label="Clone URL to test" placeholder="Optional clone URL to check access to a repo" value={testRepo} onChange={(e) => setTestRepo(e.target.value)} />
+                  <Button type="button" variant="outline" disabled={test.isPending || (!githubCom && !form.baseUrl)} onClick={() => test.mutate()}>
+                    {test.isPending ? "Testing…" : "Test"}
+                  </Button>
+                </div>
+                {test.error && <p className="text-destructive text-xs">{test.error.message}</p>}
+                {test.data && (
+                  <p role="status" className={test.data.ok ? "text-xs text-success" : "text-destructive text-xs"}>
+                    {test.data.message}
+                    {test.data.version ? ` ${test.data.product} ${test.data.version}.` : ""}
+                    {test.data.defaultBranch ? ` Default branch: ${test.data.defaultBranch}.` : ""}
+                  </p>
+                )}
+              </div>
+              <OwnerPicker provider={form.provider} anonymous={form.anonymous} owners={test.data?.owners} error={test.data?.ownersError}
+                value={form.allowedOwners} onChange={(allowedOwners) => setForm({ ...form, allowedOwners })} />
+              {existing && (
+                <div className="flex items-start gap-3 rounded-lg border p-3">
+                  <Switch id="git-rotate" className="mt-0.5" checked={rotateWebhook} onCheckedChange={setRotateWebhook} />
+                  <Label htmlFor="git-rotate" className="grid gap-1 font-normal">
+                    <span>Issue a new webhook secret</span>
+                    <span className="text-muted-foreground text-xs">The old one stops working, so update the webhook on your Git server too.</span>
+                  </Label>
+                </div>
+              )}
             </div>
-          )}
+          </div>
           <DialogFooter><Button type="submit" disabled={save.isPending}>{existing ? "Save" : "Connect"}</Button></DialogFooter>
         </form>
       </DialogContent>
@@ -142,15 +195,17 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
   )
 }
 
-const ownerWord = (provider: string) => (provider === "github" ? "organizations" : "projects")
+const ownerWord = (provider: string) => (provider === "github" ? "users and organizations" : "projects")
 
 // OwnerPicker limits a connection to some projects or organizations. The list appears
-// once a test has shown what the token can see. Nothing chosen allows them all.
-function OwnerPicker({ provider, owners, error, value, onChange }: {
-  provider: string; owners?: GitOwner[]; error?: string; value: string[]; onChange: (v: string[]) => void
+// once a test has shown what the token can see. Nothing chosen allows them all. Without a
+// token there's no list, so the names are typed in.
+function OwnerPicker({ provider, anonymous, owners, error, value, onChange }: {
+  provider: string; anonymous: boolean; owners?: GitOwner[]; error?: string; value: string[]; onChange: (v: string[]) => void
 }) {
   const [filter, setFilter] = useState("")
   const word = ownerWord(provider)
+  if (anonymous) return <TypedOwners word={word} value={value} onChange={onChange} />
   const has = (key: string) => value.some((v) => v.toLowerCase() === key.toLowerCase())
   const toggle = (key: string, on: boolean) => onChange(on ? [...value, key] : value.filter((v) => v.toLowerCase() !== key.toLowerCase()))
   // Saved choices the token no longer sees stay listed, so they can be removed.
@@ -192,6 +247,25 @@ function OwnerPicker({ provider, owners, error, value, onChange }: {
   )
 }
 
+// TypedOwners takes comma-separated names, for connections that can't list them. At least
+// one is required, so an anonymous connection never allows every public repo.
+function TypedOwners({ word, value, onChange }: { word: string; value: string[]; onChange: (v: string[]) => void }) {
+  const [text, setText] = useState(value.join(", "))
+  const parse = (t: string) => t.split(",").map((v) => v.trim()).filter(Boolean)
+  return (
+    <div className="grid gap-2 rounded-lg border p-3">
+      <Label htmlFor="git-owners">Allowed {word}</Label>
+      <Input id="git-owners" required placeholder="acme, another-org" value={text}
+        onChange={(e) => { setText(e.target.value); onChange(parse(e.target.value)) }} />
+      <p className="text-muted-foreground text-xs">
+        {value.length === 0
+          ? `Required without a token, so not every public repo on the server can be built. Separate names with commas.`
+          : `Apps may only build from public repos in ${value.join(", ")}.`}
+      </p>
+    </div>
+  )
+}
+
 export function GitPage() {
   const queryClient = useQueryClient()
   const [hook, setHook] = useState<Hook | null>(null)
@@ -220,10 +294,11 @@ export function GitPage() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 {c.name}
+                {c.anonymous && <Badge variant="outline">Public repos only</Badge>}
                 {c.skipTlsVerify && <Badge variant="destructive">Certificate not checked</Badge>}
               </CardTitle>
               <CardDescription>
-                {providers[c.provider]}, {c.baseUrl}, checks every {c.pollSeconds} seconds.{" "}
+                {providers[c.provider]}, {c.baseUrl === githubAPI ? "github.com" : c.baseUrl}, checks every {c.pollSeconds} seconds.{" "}
                 {c.allowedOwners?.length ? `Only ${ownerWord(c.provider)} ${c.allowedOwners.join(", ")}.` : `All ${ownerWord(c.provider)}.`}
               </CardDescription>
               <CardAction className="flex gap-1">

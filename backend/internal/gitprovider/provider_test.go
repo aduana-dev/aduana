@@ -1,6 +1,13 @@
 package gitprovider
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+)
 
 func TestRepoFromURL(t *testing.T) {
 	for _, c := range []struct{ kind, base, in, want string }{
@@ -21,5 +28,49 @@ func TestRepoFromURL(t *testing.T) {
 		if got, err := RepoFromURL("bitbucket_dc", "https://bb.example.com", bad); err == nil {
 			t.Errorf("%s accepted as %q", bad, got)
 		}
+	}
+}
+
+// A connection without a token reads anonymously: no Authorization header, a check that
+// works without one, and no writes.
+func TestAnonymousProvider(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("%s sent an Authorization header", r.URL.Path)
+		}
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		_, _ = w.Write([]byte(`{"default_branch":"main","clone_url":"https://github.com/acme/web.git"}`))
+	}))
+	defer srv.Close()
+	p, err := New("github", srv.URL, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := p.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := p.Repo(ctx, "acme/web"); err != nil || info.DefaultBranch != "main" {
+		t.Fatalf("repo: %+v, %v", info, err)
+	}
+	if _, err := p.Owners(ctx); !errors.Is(err, ErrNoToken) {
+		t.Fatalf("owners: %v", err)
+	}
+	if _, _, err := p.UpsertPRComment(ctx, "acme/web", 1, "", 0, "hi"); !errors.Is(err, ErrNoToken) {
+		t.Fatalf("comment: %v", err)
+	}
+	want := []string{"GET /rate_limit", "GET /repos/acme/web"}
+	if !slices.Equal(paths, want) {
+		t.Fatalf("calls: %v, want %v", paths, want)
+	}
+
+	bb, _ := New("bitbucket_dc", srv.URL, "", false)
+	paths = nil
+	if _, err := bb.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(paths, []string{"GET /rest/api/latest/application-properties"}) {
+		t.Fatalf("bitbucket check calls: %v", paths)
 	}
 }

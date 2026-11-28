@@ -23,6 +23,10 @@ var ErrNotFound = errors.New("not found")
 // ErrUnauthorized means the server rejected the token.
 var ErrUnauthorized = errors.New("the server rejected the access token")
 
+// ErrNoToken means a write, such as a pull request comment, was asked of a connection
+// that reads public repos without a token.
+var ErrNoToken = errors.New("this connection has no access token")
+
 // ServerInfo is what a connection test learns about the server.
 type ServerInfo struct {
 	Product string `json:"product"`
@@ -43,7 +47,8 @@ type Commit struct {
 
 // Provider is what aduana needs from a Git server.
 type Provider interface {
-	// Check proves the server answers and accepts the token.
+	// Check proves the server answers and accepts the token. Without a token, it proves
+	// only that the server answers.
 	Check(ctx context.Context) (ServerInfo, error)
 	Repo(ctx context.Context, repo string) (RepoInfo, error)
 	LatestCommit(ctx context.Context, repo, branch string) (Commit, error)
@@ -54,7 +59,7 @@ type Provider interface {
 	CommitChecks(ctx context.Context, repo, commit string) ([]Check, error)
 	GitUsername() string
 	// Owners lists the projects (Bitbucket) or the user and organizations (GitHub) the
-	// token can see, so a connection can be limited to some of them.
+	// token can see, so a connection can be limited to some of them. It needs a token.
 	Owners(ctx context.Context) ([]Owner, error)
 	// OpenPullRequests lists the open pull requests that target a branch of repo.
 	OpenPullRequests(ctx context.Context, repo, branch string) ([]PullRequest, error)
@@ -90,7 +95,8 @@ func OwnerAllowed(allowed []string, repo string) bool {
 }
 
 // New returns the provider for a stored connection. skipTLSVerify accepts any server
-// certificate, for servers with self-signed ones.
+// certificate, for servers with self-signed ones. An empty token reads public repos
+// anonymously.
 func New(kind, baseURL, token string, skipTLSVerify bool) (Provider, error) {
 	base := strings.TrimRight(baseURL, "/")
 	httpClient := &http.Client{Timeout: 15 * time.Second}
@@ -140,6 +146,8 @@ func (c client) send(ctx context.Context, method, target string, body, out any) 
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+	} else if method != http.MethodGet {
+		return ErrNoToken
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
@@ -229,6 +237,9 @@ func (b *bitbucket) Check(ctx context.Context) (ServerInfo, error) {
 	// Application properties answer without credentials, so they prove the address only.
 	if err := b.get(ctx, b.api("/application-properties"), &props); err != nil {
 		return ServerInfo{}, err
+	}
+	if b.token == "" {
+		return ServerInfo{Product: props.DisplayName, Version: props.Version}, nil
 	}
 	// Listing projects rejects a bad token with 401, and answers with whatever the token
 	// may see, which can be nothing for a token scoped to one repository.
@@ -326,6 +337,9 @@ func (b *bitbucket) HasFile(ctx context.Context, repo, branch, file string) (boo
 func (b *bitbucket) GitUsername() string { return "x-token-auth" }
 
 func (b *bitbucket) Owners(ctx context.Context) ([]Owner, error) {
+	if b.token == "" {
+		return nil, ErrNoToken
+	}
 	var owners []Owner
 	start := 0
 	for len(owners) < maxOwners {
@@ -359,7 +373,12 @@ type github struct {
 }
 
 func (g *github) Check(ctx context.Context) (ServerInfo, error) {
-	if err := g.get(ctx, g.api+"/user", nil); err != nil {
+	// /user needs a token. /rate_limit answers anyone, and doesn't count against the limit.
+	path := "/user"
+	if g.token == "" {
+		path = "/rate_limit"
+	}
+	if err := g.get(ctx, g.api+path, nil); err != nil {
 		return ServerInfo{}, err
 	}
 	return ServerInfo{Product: "GitHub"}, nil
@@ -419,6 +438,9 @@ func (g *github) GitUsername() string { return "x-access-token" }
 // Owners lists the token's own user and its organizations. A fine-grained token may list
 // no organizations even when it can read their repos, so its user is always included.
 func (g *github) Owners(ctx context.Context) ([]Owner, error) {
+	if g.token == "" {
+		return nil, ErrNoToken
+	}
 	var user struct {
 		Login string `json:"login"`
 		Name  string `json:"name"`

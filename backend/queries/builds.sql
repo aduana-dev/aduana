@@ -3,7 +3,7 @@ INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, 
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *;
 
 -- name: ListGitConnections :many
-SELECT id, name, provider, base_url, poll_seconds, skip_tls_verify, allowed_owners, created_at FROM git_connections ORDER BY lower(name);
+SELECT id, name, provider, base_url, poll_seconds, skip_tls_verify, allowed_owners, created_at, (token_cipher IS NULL)::boolean AS anonymous FROM git_connections ORDER BY lower(name);
 
 -- name: GetGitConnection :one
 SELECT * FROM git_connections WHERE id = $1;

@@ -47,6 +47,8 @@ type gitConnectionRequest struct {
 	Token         string `json:"token"`
 	PollSeconds   int32  `json:"pollSeconds"`
 	SkipTLSVerify bool   `json:"skipTlsVerify"`
+	// Anonymous connects without a token, so only public repos can be read and built.
+	Anonymous bool `json:"anonymous"`
 	// AllowedOwners limits apps to repos under these projects or organizations. Empty allows all.
 	AllowedOwners []string `json:"allowedOwners"`
 }
@@ -71,8 +73,14 @@ func (s *Server) createGitConnection(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if req.Token == "" {
-		s.fail(w, r, badRequest("enter an access token"))
+	if req.Anonymous {
+		req.Token = ""
+		if len(req.AllowedOwners) == 0 {
+			s.fail(w, r, badRequest(errNeedOwners))
+			return
+		}
+	} else if req.Token == "" {
+		s.fail(w, r, badRequest(errNeedGitToken))
 		return
 	}
 	webhook, err := secure.NewToken()
@@ -80,7 +88,7 @@ func (s *Server) createGitConnection(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	tokenCipher, tokenDEK, err1 := s.keys.EncryptSecret([]byte(req.Token), aad("git-token", name))
+	tokenCipher, tokenDEK, err1 := s.encryptGitToken([]byte(req.Token), name)
 	hookCipher, hookDEK, err2 := s.keys.EncryptSecret([]byte(webhook), aad("git-webhook", name))
 	if err := errors.Join(err1, err2); err != nil {
 		s.internal(w, r, err)
@@ -90,7 +98,7 @@ func (s *Server) createGitConnection(w http.ResponseWriter, r *http.Request) {
 	by := sessionFrom(ctx).UserID
 	var c store.GitConnection
 	ev := audit.Event{Action: "git.connect", TargetType: "git_connection", TargetID: name,
-		Changes: map[string]any{"name": name, "provider": req.Provider, "baseUrl": req.BaseURL, "skipTlsVerify": req.SkipTLSVerify, "allowedOwners": req.AllowedOwners}}
+		Changes: map[string]any{"name": name, "provider": req.Provider, "baseUrl": req.BaseURL, "skipTlsVerify": req.SkipTLSVerify, "anonymous": req.Anonymous, "allowedOwners": req.AllowedOwners}}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		var err error
 		c, err = q.CreateGitConnection(ctx, store.CreateGitConnectionParams{
@@ -123,6 +131,10 @@ func validateGitConnection(req *gitConnectionRequest) (string, error) {
 	name, err := cleanName(req.Name)
 	if err != nil {
 		return "", err
+	}
+	req.BaseURL = strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	if req.Provider == "github" && req.BaseURL == "" {
+		req.BaseURL = githubAPI // Only GitHub Enterprise Server needs an address
 	}
 	if !strings.HasPrefix(req.BaseURL, "http://") && !strings.HasPrefix(req.BaseURL, "https://") {
 		return "", badRequest("enter the server's full URL")
@@ -168,6 +180,10 @@ func (s *Server) updateGitConnection(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if req.Anonymous && len(req.AllowedOwners) == 0 {
+		s.fail(w, r, badRequest(errNeedOwners))
+		return
+	}
 	ctx := r.Context()
 	var newWebhook string
 	ev := audit.Event{Action: "git.update", TargetType: "git_connection", TargetID: id.String()}
@@ -176,13 +192,19 @@ func (s *Server) updateGitConnection(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		token, err1 := s.keys.DecryptSecret(c.TokenCipher, c.TokenDek, aad("git-token", c.Name))
+		token, err1 := s.gitToken(c.TokenCipher, c.TokenDek, c.Name)
 		webhook, err2 := s.keys.DecryptSecret(c.WebhookCipher, c.WebhookDek, aad("git-webhook", c.Name))
 		if err := errors.Join(err1, err2); err != nil {
 			return err
 		}
-		if req.Token != "" {
+		switch {
+		case req.Anonymous:
+			token = nil
+		case req.Token != "":
 			token = []byte(req.Token)
+		case token == nil:
+			// Turning signing in on needs a token: there is none to keep.
+			return badRequest(errNeedGitToken)
 		}
 		if req.RotateWebhook {
 			fresh, err := secure.NewToken()
@@ -191,16 +213,16 @@ func (s *Server) updateGitConnection(w http.ResponseWriter, r *http.Request) {
 			}
 			newWebhook, webhook = fresh, []byte(fresh)
 		}
-		tokenCipher, tokenDEK, err1 := s.keys.EncryptSecret(token, aad("git-token", name))
+		tokenCipher, tokenDEK, err1 := s.encryptGitToken(token, name)
 		hookCipher, hookDEK, err2 := s.keys.EncryptSecret(webhook, aad("git-webhook", name))
 		if err := errors.Join(err1, err2); err != nil {
 			return err
 		}
 		// Names, flags, and whether secrets changed. Never the secrets themselves.
 		ev.Changes = map[string]any{
-			"before":        map[string]any{"name": c.Name, "provider": c.Provider, "baseUrl": c.BaseUrl, "pollSeconds": c.PollSeconds, "skipTlsVerify": c.SkipTlsVerify, "allowedOwners": c.AllowedOwners},
-			"after":         map[string]any{"name": name, "provider": req.Provider, "baseUrl": req.BaseURL, "pollSeconds": req.PollSeconds, "skipTlsVerify": req.SkipTLSVerify, "allowedOwners": req.AllowedOwners},
-			"tokenReplaced": req.Token != "", "webhookRotated": req.RotateWebhook,
+			"before":        map[string]any{"name": c.Name, "provider": c.Provider, "baseUrl": c.BaseUrl, "pollSeconds": c.PollSeconds, "skipTlsVerify": c.SkipTlsVerify, "anonymous": c.TokenCipher == nil, "allowedOwners": c.AllowedOwners},
+			"after":         map[string]any{"name": name, "provider": req.Provider, "baseUrl": req.BaseURL, "pollSeconds": req.PollSeconds, "skipTlsVerify": req.SkipTLSVerify, "anonymous": req.Anonymous, "allowedOwners": req.AllowedOwners},
+			"tokenReplaced": !req.Anonymous && req.Token != "", "webhookRotated": req.RotateWebhook,
 		}
 		if err := q.UpdateGitConnection(ctx, store.UpdateGitConnectionParams{
 			ID: id, Name: name, Provider: req.Provider, BaseUrl: req.BaseURL, TokenCipher: tokenCipher, TokenDek: tokenDEK,
@@ -257,21 +279,23 @@ func (s *Server) testGitConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	token := req.Token
-	if token == "" && req.ConnectionID != nil {
+	if req.Anonymous {
+		token = ""
+	} else if token == "" && req.ConnectionID != nil {
 		c, err := s.q.GetGitConnection(ctx, *req.ConnectionID)
 		if err != nil {
 			s.fail(w, r, errNotFound)
 			return
 		}
-		raw, err := s.keys.DecryptSecret(c.TokenCipher, c.TokenDek, aad("git-token", c.Name))
+		raw, err := s.gitToken(c.TokenCipher, c.TokenDek, c.Name)
 		if err != nil {
 			s.internal(w, r, err)
 			return
 		}
 		token = string(raw)
 	}
-	if token == "" {
-		s.fail(w, r, badRequest("enter an access token"))
+	if token == "" && !req.Anonymous {
+		s.fail(w, r, badRequest(errNeedGitToken))
 		return
 	}
 	provider, err := gitprovider.New(req.Provider, req.BaseURL, token, req.SkipTLSVerify)
@@ -292,20 +316,32 @@ func (s *Server) testGitConnection(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err != nil:
 		res.Message = describeGitError(err)
+	case req.Repo == "" && req.Anonymous:
+		res.OK, res.Product, res.Version = true, info.Product, info.Version
+		res.Message = "Connected without a token, so only public repos can be built."
 	case req.Repo == "":
 		res.OK, res.Product, res.Version = true, info.Product, info.Version
 		res.Message = "Connected, and the token was accepted."
 	default:
 		res.Product, res.Version = info.Product, info.Version
 		repo, err := provider.Repo(testCtx, req.Repo)
-		if err != nil {
+		switch {
+		case err != nil && req.Anonymous && errors.Is(err, gitprovider.ErrNotFound):
+			res.Message = "The server answers, but " + req.Repo + " wasn't found, or isn't public. Private repos need an access token."
+		case err != nil && req.Anonymous:
+			res.Message = "The server answers, but " + describeGitError(err)
+		case err != nil:
 			res.Message = "The token works, but " + describeGitError(err)
-		} else {
+		case req.Anonymous:
+			res.OK, res.DefaultBranch = true, repo.DefaultBranch
+			res.Message = "Connected, and " + req.Repo + " is public."
+		default:
 			res.OK, res.DefaultBranch = true, repo.DefaultBranch
 			res.Message = "Connected, and the token can read " + req.Repo + "."
 		}
 	}
-	if err == nil {
+	// Without a token there's nothing to list: the allowed owners are typed in.
+	if err == nil && !req.Anonymous {
 		owners, err := provider.Owners(testCtx)
 		if err != nil {
 			res.OwnersError = "We couldn't list projects or organizations: " + describeGitError(err)
@@ -318,7 +354,7 @@ func (s *Server) testGitConnection(w http.ResponseWriter, r *http.Request) {
 		outcome = audit.OutcomeFailed
 	}
 	ev := audit.Event{Action: "git.test", TargetType: "git_connection", TargetID: req.BaseURL, Outcome: outcome,
-		Changes: map[string]any{"baseUrl": req.BaseURL, "provider": req.Provider, "repo": req.Repo, "skipTlsVerify": req.SkipTLSVerify, "result": res.Message}}
+		Changes: map[string]any{"baseUrl": req.BaseURL, "provider": req.Provider, "repo": req.Repo, "skipTlsVerify": req.SkipTLSVerify, "anonymous": req.Anonymous, "result": res.Message}}
 	if err := s.audit.Record(ctx, ev); err != nil {
 		s.internal(w, r, err)
 		return
@@ -332,6 +368,8 @@ func describeGitError(err error) string {
 	var unknown x509.UnknownAuthorityError
 	msg := err.Error()
 	switch {
+	case errors.Is(err, gitprovider.ErrNoToken):
+		return "this connection has no access token. Add one to the connection to allow this."
 	case errors.Is(err, gitprovider.ErrUnauthorized):
 		return "the server rejected the access token. Check it hasn't expired and has read access."
 	case errors.Is(err, gitprovider.ErrNotFound):
@@ -618,6 +656,17 @@ func (s *Server) resolveRepo(ctx context.Context, q *store.Queries, req *repoReq
 		if len(candidates) == 0 {
 			return none, nil, gitprovider.RepoInfo{}, badRequest("no Git server is set up for that URL. Ask your Platform team to add it")
 		}
+		// Connections with a token go first: a public repo they can read then gets its
+		// higher rate limits, and its PR comments.
+		slices.SortStableFunc(candidates, func(a, b store.GitConnection) int {
+			switch {
+			case a.TokenCipher != nil && b.TokenCipher == nil:
+				return -1
+			case a.TokenCipher == nil && b.TokenCipher != nil:
+				return 1
+			}
+			return 0
+		})
 	}
 	var lastErr error
 	for _, c := range candidates {
@@ -647,11 +696,35 @@ func (s *Server) resolveRepo(ctx context.Context, q *store.Queries, req *repoReq
 }
 
 func (s *Server) gitProvider(kind, base, name string, cipher, dek []byte, skipTLSVerify bool) (gitprovider.Provider, error) {
-	token, err := s.keys.DecryptSecret(cipher, dek, aad("git-token", name))
+	token, err := s.gitToken(cipher, dek, name)
 	if err != nil {
 		return nil, err
 	}
 	return gitprovider.New(kind, base, string(token), skipTLSVerify)
+}
+
+// githubAPI is github.com's API, used when a GitHub connection names no server.
+const githubAPI = "https://api.github.com"
+
+const errNeedOwners = "name the users, organizations or projects to allow: without a token, every public repo on the server could be built"
+
+const errNeedGitToken = "enter an access token, or turn off signing in to read only public repos"
+
+// gitToken decrypts a connection's token. A connection without one reads public repos
+// anonymously, and gets nil.
+func (s *Server) gitToken(cipher, dek []byte, name string) ([]byte, error) {
+	if cipher == nil {
+		return nil, nil
+	}
+	return s.keys.DecryptSecret(cipher, dek, aad("git-token", name))
+}
+
+// encryptGitToken stores no token as NULL columns.
+func (s *Server) encryptGitToken(token []byte, name string) ([]byte, []byte, error) {
+	if len(token) == 0 {
+		return nil, nil, nil
+	}
+	return s.keys.EncryptSecret(token, aad("git-token", name))
 }
 
 // buildCluster picks where an app's builds run: its cluster, or that cluster's build cluster.
@@ -901,7 +974,7 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 	if err != nil {
 		return err
 	}
-	token, err := s.keys.DecryptSecret(conn.TokenCipher, conn.TokenDek, aad("git-token", conn.Name))
+	token, err := s.gitToken(conn.TokenCipher, conn.TokenDek, conn.Name)
 	if err != nil {
 		return err
 	}
@@ -928,7 +1001,7 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 	}
 	payload := &agentv1.BuildPayload{
 		BuildId: b.ID.String(), ClusterId: clusterID.String(), CloneUrl: repoInfo.CloneURL, Branch: link.Branch,
-		Commit: b.CommitSha, Dockerfile: link.DockerfilePath, Image: b.Image, InsecureRegistry: reg.Insecure, GitUsername: provider.GitUsername(), SkipTlsVerify: conn.SkipTlsVerify, GitAuth: gitAuth(conn.Provider),
+		Commit: b.CommitSha, Dockerfile: link.DockerfilePath, Image: b.Image, InsecureRegistry: reg.Insecure, GitUsername: provider.GitUsername(), SkipTlsVerify: conn.SkipTlsVerify, GitAuth: gitAuth(conn.Provider, token == nil),
 	}
 	payload.RepoOwner, payload.RepoName, _ = strings.Cut(link.Repo, "/")
 	if payload.BuildArgs, err = s.systemBuildArgs(ctx, env, b.AppID); err != nil {
@@ -952,7 +1025,7 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 		return err
 	}
 	digest, sig := s.keys.SignBuild(raw)
-	values, err := proto.Marshal(&agentv1.SecretValues{Values: map[string][]byte{"git_token": token, "registry_config": config}})
+	values, err := proto.Marshal(&agentv1.SecretValues{Values: map[string][]byte{"git_token": append([]byte{}, token...) /* empty, not nil, without a token */, "registry_config": config}})
 	if err != nil {
 		return err
 	}
@@ -1262,7 +1335,12 @@ func (s *Server) restartBuild(w http.ResponseWriter, r *http.Request) {
 
 // gitAuth picks how the build sends the token. Bitbucket HTTP access tokens go in an
 // Authorization header; GitHub keeps basic auth with the token as the password.
-func gitAuth(provider string) string {
+func gitAuth(provider string, anonymous bool) string {
+	if anonymous {
+		// Agents older than "none" fall back to the credential helper, which git never
+		// calls for a public repo.
+		return "none"
+	}
 	if provider == "bitbucket_dc" {
 		return "bearer"
 	}
