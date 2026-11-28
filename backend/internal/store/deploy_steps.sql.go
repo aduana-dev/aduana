@@ -333,7 +333,8 @@ func (q *Queries) SetDeploymentGate(ctx context.Context, arg SetDeploymentGatePa
 
 const undeployedRuns = `-- name: UndeployedRuns :many
 SELECT r.id, r.kind, r.status, r.error, r.started_at, r.finished_at, r.build_id, u.email AS triggered_by_email,
-  COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message
+  COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message,
+  COALESCE(b.status, '')::text AS build_status
 FROM deploy_runs r
 LEFT JOIN users u ON u.id = r.triggered_by
 LEFT JOIN builds b ON b.id = r.build_id
@@ -352,6 +353,7 @@ type UndeployedRunsRow struct {
 	TriggeredByEmail *string    `json:"triggeredByEmail"`
 	CommitSha        string     `json:"commitSha"`
 	CommitMessage    string     `json:"commitMessage"`
+	BuildStatus      string     `json:"buildStatus"`
 }
 
 // An app's recent runs that have no deployment: still building or waiting for approval,
@@ -377,6 +379,7 @@ func (q *Queries) UndeployedRuns(ctx context.Context, appID uuid.UUID) ([]Undepl
 			&i.TriggeredByEmail,
 			&i.CommitSha,
 			&i.CommitMessage,
+			&i.BuildStatus,
 		); err != nil {
 			return nil, err
 		}

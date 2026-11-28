@@ -128,6 +128,7 @@ type agent struct {
 	pending map[string]int64 // Requested bundles, by scope
 
 	logStreams map[string]context.CancelFunc
+	builds     map[string]context.CancelFunc // Builds running now, by id
 }
 
 func (a *agent) send(ctx context.Context, m *agentv1.AgentMessage) error {
@@ -239,6 +240,8 @@ func (a *agent) session(ctx context.Context) error {
 			a.stopLogs(m.StopLogs.StreamId)
 		case *agentv1.ServerMessage_StartBuild:
 			a.handleBuild(ctx, m.StartBuild)
+		case *agentv1.ServerMessage_StopBuild:
+			a.stopBuild(ctx, m.StopBuild.BuildId)
 		case *agentv1.ServerMessage_StartScan:
 			a.handleScan(ctx, m.StartScan)
 		case *agentv1.ServerMessage_FetchFailed:
@@ -357,16 +360,48 @@ func (a *agent) handleBuild(ctx context.Context, b *agentv1.StartBuild) {
 		return
 	}
 	slog.Info("starting build", "build", p.BuildId, "commit", p.Commit)
-	go build.Run(ctx, a.kube.Typed, p, secrets, func(u *agentv1.BuildUpdate) {
-		if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_BuildUpdate{BuildUpdate: u}}); err != nil {
-			slog.Warn("reporting build", "error", err)
-		}
-	}, func(r *agentv1.ScanResult) {
-		slog.Info("scan finished", "build", p.BuildId, "phase", r.Phase, "message", r.Message)
-		if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_ScanResult{ScanResult: r}}); err != nil {
-			slog.Warn("reporting scan", "error", err)
-		}
-	})
+	buildCtx, cancel := context.WithCancel(ctx)
+	a.mu.Lock()
+	if a.builds == nil {
+		a.builds = map[string]context.CancelFunc{}
+	}
+	a.builds[p.BuildId] = cancel
+	a.mu.Unlock()
+	go func() {
+		defer func() {
+			a.mu.Lock()
+			delete(a.builds, p.BuildId)
+			a.mu.Unlock()
+			cancel()
+		}()
+		build.Run(buildCtx, a.kube.Typed, p, secrets, func(u *agentv1.BuildUpdate) {
+			if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_BuildUpdate{BuildUpdate: u}}); err != nil {
+				slog.Warn("reporting build", "error", err)
+			}
+		}, func(r *agentv1.ScanResult) {
+			slog.Info("scan finished", "build", p.BuildId, "phase", r.Phase, "message", r.Message)
+			if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_ScanResult{ScanResult: r}}); err != nil {
+				slog.Warn("reporting scan", "error", err)
+			}
+		})
+	}()
+}
+
+// stopBuild cancels a build someone stopped. Following it ends first, so no new Job is
+// created, then its Job is deleted, which also covers a build started before the agent
+// last reconnected.
+func (a *agent) stopBuild(ctx context.Context, id string) {
+	a.mu.Lock()
+	cancel := a.builds[id]
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if err := build.Stop(ctx, a.kube.Typed, id); err != nil {
+		slog.Warn("stopping build", "build", id, "error", err)
+		return
+	}
+	slog.Info("stopped build", "build", id)
 }
 
 func (a *agent) handleScan(ctx context.Context, m *agentv1.StartScan) {

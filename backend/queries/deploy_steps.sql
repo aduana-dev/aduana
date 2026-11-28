@@ -8,7 +8,8 @@ UPDATE deployments SET gate = $2 WHERE id = $1;
 -- or ended before anything deployed (the build failed, the gate refused it, nobody
 -- approved it, or a newer build replaced it).
 SELECT r.id, r.kind, r.status, r.error, r.started_at, r.finished_at, r.build_id, u.email AS triggered_by_email,
-  COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message
+  COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message,
+  COALESCE(b.status, '')::text AS build_status
 FROM deploy_runs r
 LEFT JOIN users u ON u.id = r.triggered_by
 LEFT JOIN builds b ON b.id = r.build_id

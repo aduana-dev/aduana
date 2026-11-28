@@ -1,11 +1,17 @@
 package build
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	batchv1 "k8s.io/api/batch/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 
 	agentv1 "aduana/proto/agent/v1"
 )
@@ -209,5 +215,24 @@ func TestBuildContextStaysInTheClone(t *testing.T) {
 	}
 	if target("bad stage; rm") != "" || target("runtime") != "runtime" {
 		t.Error("target doesn't keep only stage names")
+	}
+}
+
+func TestStopDeletesTheBuildJob(t *testing.T) {
+	id := "0b6f3a1e-5d2c-4f7a-9e1b-2c3d4e5f6a7b"
+	cs := fake.NewSimpleClientset(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: jobName(id), Namespace: namespace}})
+	if err := Stop(context.Background(), cs, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.BatchV1().Jobs(namespace).Get(context.Background(), jobName(id), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the Job is still there: %v", err)
+	}
+	// A build with no Job, such as one that already finished and was cleaned up, is fine.
+	if err := Stop(context.Background(), cs, id); err != nil {
+		t.Fatal(err)
+	}
+	// Anything that isn't a build id names no Job.
+	if err := Stop(context.Background(), cs, "../other"); err == nil {
+		t.Fatal("stopped something that isn't a build")
 	}
 }

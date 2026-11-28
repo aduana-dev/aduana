@@ -312,3 +312,50 @@ func TestWaitForCIIsSetOnCreateAndKeptByDuplicate(t *testing.T) {
 		t.Fatalf("repo sources: %s", list.RepoSources)
 	}
 }
+
+func TestStoppingABuildCancelsIt(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	s.waitForCI(admin, true)
+	s.deploy(admin)
+	e.ciTick()
+
+	// A commit waiting for CI stops waiting, and its steps say so.
+	waiting := e.lastBuild(s.app)
+	stop := s.appPath + "/builds/" + waiting.ID.String() + "/stop"
+	admin.must(204, "POST", stop, nil)
+	if b := e.lastBuild(s.app); b.Status != "failed" || b.Message != stoppedWaitingForCI {
+		t.Fatalf("after stopping the wait: %+v", b)
+	}
+	admin.must(409, "POST", stop, nil)
+	var steps struct {
+		Status string `json:"status"`
+		Steps  []struct {
+			Key, State, Summary string
+		} `json:"steps"`
+	}
+	admin.must(200, "GET", s.appPath+"/deploy-steps?build="+waiting.ID.String(), nil).json(t, &steps)
+	states := map[string]string{}
+	for _, st := range steps.Steps {
+		states[st.Key] = st.State + ": " + st.Summary
+	}
+	if steps.Status != "failed" || states["ci"] != "failed: "+stoppedWaitingForCI || states["build"] != "skipped: Not reached" {
+		t.Fatalf("steps: %s %+v", steps.Status, states)
+	}
+
+	// A build running on the cluster is cancelled there too.
+	admin.must(202, "POST", s.appPath+"/builds", nil)
+	e.ciTick()
+	p, _ := s.agent.readBuild()
+	admin.must(204, "POST", s.appPath+"/builds/"+p.BuildId+"/stop", nil)
+	for range 10 {
+		if m := s.agent.mustRead().GetStopBuild(); m != nil {
+			if m.BuildId != p.BuildId {
+				t.Fatalf("stopped %s, not %s", m.BuildId, p.BuildId)
+			}
+			return
+		}
+	}
+	t.Fatal("the agent wasn't told to stop the build")
+}

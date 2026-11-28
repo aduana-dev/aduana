@@ -1389,6 +1389,23 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
     onSuccess: () => { toast.success("Restarting: new instances replace the old ones one by one"); onChanged(); void deployments.refetch() },
     onError: (e) => toast.error(e.message),
   })
+  // Stopping a build ends its wait for CI, or cancels it on the cluster. A deployment
+  // isn't stopped this way.
+  const stopBuild = useMutation({
+    mutationFn: ({ id }: { id: string; waiting: boolean }) => api.post(`${base}/builds/${id}/stop`),
+    onSuccess: (_, v) => { toast.success(v.waiting ? "Stopped waiting for CI." : "Build stopped."); onChanged(); void deployments.refetch() },
+    onError: (e) => toast.error(e.message),
+  })
+  function stopButton(id: string, status: string) {
+    if (!canDeploy || !isOpenBuild(status)) return null
+    const waiting = status === "waiting"
+    return (
+      <Button variant="outline" size="sm" disabled={stopBuild.isPending} onClick={() => stopBuild.mutate({ id, waiting })}
+        title={waiting ? "Stop waiting for CI and don't build this commit" : "Stop this build. Nothing it built is deployed."}>
+        <Square />Stop
+      </Button>
+    )
+  }
 
   const all = deployments.data?.deployments ?? []
   const runs = deployments.data?.runs ?? []
@@ -1465,9 +1482,12 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
           {timeAgo(x.startedAt)}{x.triggeredByEmail ? ` by ${x.triggeredByEmail}` : ""}
           {x.commitSha && <> · <code className="font-mono" title={x.commitSha}>{x.commitSha.slice(0, 7)}</code></>}
         </>}
-        actions={onViewBuilds && (
-          <Button variant="outline" size="sm" onClick={onViewBuilds}><Hammer />{x.status === "building" ? "Follow build" : "Build logs"}</Button>
-        )}>
+        actions={<>
+          {x.status === "building" && x.buildId && stopButton(x.buildId, x.buildStatus)}
+          {onViewBuilds && (
+            <Button variant="outline" size="sm" onClick={onViewBuilds}><Hammer />{x.status === "building" ? "Follow build" : "Build logs"}</Button>
+          )}
+        </>}>
         {x.error && <p className="text-destructive border-t px-4 py-3 text-xs break-words">{x.error}</p>}
         <DeploySteps base={base} target={{ run: x.id }} defaultOpen={x.status === "building" || x.status === "awaiting_approval"} fallbackStatus={x.status} />
       </Row>
@@ -1485,7 +1505,8 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
         title={<span title={b.commitMessage}>{subject || `Commit ${b.commitSha.slice(0, 7)}`}</span>}
         meta={<>
           {timeAgo(b.createdAt)}{b.triggeredByEmail ? ` by ${b.triggeredByEmail}` : ""} · <code className="font-mono" title={b.commitSha}>{b.commitSha.slice(0, 7)}</code>
-        </>}>
+        </>}
+        actions={stopButton(b.id, b.status)}>
         <DeploySteps base={base} target={{ build: b.id }} defaultOpen fallbackStatus="building"
           header={b.status === "waiting" ? ["progress", "Waiting for CI"] : ["muted", "Queued for a build"]} />
       </Row>
@@ -1713,7 +1734,7 @@ function CIChecks({ checks }: { checks: CICheck[] }) {
   )
 }
 
-const isOpenBuild = (b: Build) => b.status === "waiting" || b.status === "queued" || b.status === "dispatched" || b.status === "running"
+const isOpenBuild = (status: string) => status === "waiting" || status === "queued" || status === "dispatched" || status === "running"
 
 // BuildGate says what the environment's security gate did with a build's deploy.
 function BuildGate({ gate }: { gate: Build["gate"] }) {
@@ -1737,7 +1758,7 @@ function BuildRow({ base, b, defaultOpen, canBuild, onStop, onRestart }: { base:
   const [open, setOpen] = useState(defaultOpen)
   const [tone, label] = buildTone(b)
   const menu = !canBuild ? [] : [
-    ...(isOpenBuild(b) ? [{ label: "Stop build", icon: <Square />, onSelect: onStop }] : []),
+    ...(isOpenBuild(b.status) ? [{ label: "Stop build", icon: <Square />, onSelect: onStop }] : []),
     { label: "Restart build", icon: <RotateCw />, onSelect: onRestart },
   ]
   return (

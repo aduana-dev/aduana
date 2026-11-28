@@ -951,6 +951,8 @@ export interface DeployRun {
   startedAt: string
   finishedAt: string | null
   buildId: string | null
+  // The build's own status: waiting, queued, dispatched, running, succeeded, failed or skipped.
+  buildStatus: string
   triggeredByEmail: string | null
   commitSha: string
   commitMessage: string

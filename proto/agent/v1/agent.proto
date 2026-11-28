@@ -18,6 +18,7 @@ message ServerMessage {
     StreamLogs stream_logs = 7;
     StopLogs stop_logs = 8;
     StartScan start_scan = 9;
+    StopBuild stop_build = 10;
   }
 }
 
@@ -337,6 +338,13 @@ message StreamLogs {
 
 message StopLogs {
   string stream_id = 1;
+}
+
+// StopBuild cancels a build someone stopped: the agent deletes its Job, if it is running
+// it. The backend already ignores what the build reports after it was stopped. Agents
+// before 0.12.0 ignore it, and the build runs to its end.
+message StopBuild {
+  string build_id = 1;
 }
 
 message LogChunk {

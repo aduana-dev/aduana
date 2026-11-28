@@ -158,7 +158,7 @@ const (
 // When the payload names a scanner, the built image is scanned after the build succeeds,
 // and the result goes to reportScan.
 func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, secrets map[string][]byte, report func(*agentv1.BuildUpdate), reportScan func(*agentv1.ScanResult)) {
-	name := "build-" + p.BuildId[:18]
+	name := jobName(p.BuildId)
 	fail := func(msg string) { report(&agentv1.BuildUpdate{BuildId: p.BuildId, Phase: "failed", Message: msg}) }
 
 	secret := &corev1.Secret{
@@ -191,6 +191,25 @@ func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, 
 	if finish(ctx, cs, pod, p.BuildId, report) && p.TrivyImage != "" {
 		reportScan(scan(ctx, cs, pod, p.BuildId))
 	}
+}
+
+// buildID is the form of a build's id. Anything else names no build Job.
+var buildID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func jobName(id string) string { return "build-" + id[:min(18, len(id))] }
+
+// Stop deletes a build's Job, and with it the build's pod. A Job that is already gone,
+// or was never created, is fine.
+func Stop(ctx context.Context, cs kubernetes.Interface, id string) error {
+	if !buildID.MatchString(id) {
+		return fmt.Errorf("invalid build id %q", id)
+	}
+	background := metav1.DeletePropagationBackground
+	err := cs.BatchV1().Jobs(namespace).Delete(ctx, jobName(id), metav1.DeleteOptions{PropagationPolicy: &background})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 func job(name string, p *agentv1.BuildPayload, cached bool) *batchv1.Job {

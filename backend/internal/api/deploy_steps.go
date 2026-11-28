@@ -375,7 +375,8 @@ func ciStep(b store.Build) *deployStep {
 	if len(b.CiChecks) > 0 {
 		_ = json.Unmarshal(b.CiChecks, &checks)
 	}
-	ciSkip := b.Status == "skipped" && strings.Contains(strings.ToLower(b.Message), "ci")
+	ciSkip := (b.Status == "skipped" && strings.Contains(strings.ToLower(b.Message), "ci")) ||
+		(b.Status == "failed" && b.Message == stoppedWaitingForCI)
 	if b.Status != "waiting" && len(checks) == 0 && !ciSkip {
 		return nil // The app doesn't wait for CI
 	}
@@ -443,6 +444,10 @@ func buildStep(b store.Build, ended bool) *deployStep {
 			st.line(b.FinishedAt, "success", "Image %s", shortDigest(b.ImageDigest))
 		}
 	case "failed":
+		if b.Message == stoppedWaitingForCI {
+			st.State, st.Summary = stepSkipped, "Not reached"
+			break
+		}
 		st.State, st.Summary = stepFailed, orDefault(b.Message, "The build failed")
 		st.line(b.FinishedAt, "error", "%s", orDefault(b.Message, "The build failed."))
 	case "skipped":

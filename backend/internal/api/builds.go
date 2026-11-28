@@ -1285,14 +1285,30 @@ func stopOpenBuild(ctx context.Context, q *store.Queries, appID, id uuid.UUID, e
 	if err != nil {
 		return err
 	}
-	if _, err := q.StopAppBuild(ctx, store.StopAppBuildParams{ID: id, AppID: appID, Message: "Stopped by a person."}); err != nil {
+	message := "Stopped by a person."
+	if b.Status == "waiting" {
+		message = stoppedWaitingForCI
+	}
+	if _, err := q.StopAppBuild(ctx, store.StopAppBuildParams{ID: id, AppID: appID, Message: message}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return conflict("this build already finished")
 		}
 		return err
 	}
-	ev.Changes = map[string]any{"commit": b.CommitSha}
-	return nil
+	ev.Changes = map[string]any{"commit": b.CommitSha, "status": b.Status}
+	return cancelOnCluster(ctx, q, b)
+}
+
+// stoppedWaitingForCI is the message of a build stopped before its CI passed.
+const stoppedWaitingForCI = "Stopped while waiting for CI."
+
+// cancelOnCluster tells the agent running a build that was just stopped to delete its Job,
+// once the stop commits. A build that hasn't reached a cluster has nothing to cancel.
+func cancelOnCluster(ctx context.Context, q *store.Queries, b store.Build) error {
+	if b.Status != "dispatched" && b.Status != "running" {
+		return nil
+	}
+	return notifyAgent(ctx, q, agentEvent{Cluster: b.ClusterID, StopBuild: b.ID.String()})
 }
 
 // restartBuild builds the same commit again, stopping the old build first if it's still open.
@@ -1319,7 +1335,11 @@ func (s *Server) restartBuild(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if _, err := q.StopAppBuild(ctx, store.StopAppBuildParams{ID: id, AppID: app.ID, Message: "Stopped to restart it."}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := q.StopAppBuild(ctx, store.StopAppBuildParams{ID: id, AppID: app.ID, Message: "Stopped to restart it."}); err == nil {
+			if err := cancelOnCluster(ctx, q, b); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		ev.Changes = map[string]any{"commit": b.CommitSha}

@@ -27,6 +27,8 @@ type agentEvent struct {
 	Revoke   bool      `json:"x,omitempty"`
 	Scope    string    `json:"s,omitempty"`
 	Revision int64     `json:"r,omitempty"`
+	// StopBuild names a build someone stopped, for the agent running it to cancel.
+	StopBuild string `json:"b,omitempty"`
 }
 
 // notifyAgent queues an event. It is delivered when the surrounding transaction commits,
@@ -165,6 +167,13 @@ func (h *hub) deliver(ctx context.Context, ev agentEvent) {
 	}
 	if ev.Revoke {
 		c.cancel()
+		return
+	}
+	if ev.StopBuild != "" {
+		msg := &agentv1.ServerMessage{Message: &agentv1.ServerMessage_StopBuild{StopBuild: &agentv1.StopBuild{BuildId: ev.StopBuild}}}
+		if err := sendMessage(ctx, c.ws, msg); err != nil {
+			slog.Warn("agent: stopping a build failed", "cluster", ev.Cluster, "build", ev.StopBuild, "error", err)
+		}
 		return
 	}
 	msg := &agentv1.ServerMessage{Message: &agentv1.ServerMessage_RevisionAvailable{

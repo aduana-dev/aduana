@@ -38,6 +38,7 @@ type ServerMessage struct {
 	//	*ServerMessage_StreamLogs
 	//	*ServerMessage_StopLogs
 	//	*ServerMessage_StartScan
+	//	*ServerMessage_StopBuild
 	Message       isServerMessage_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -161,6 +162,15 @@ func (x *ServerMessage) GetStartScan() *StartScan {
 	return nil
 }
 
+func (x *ServerMessage) GetStopBuild() *StopBuild {
+	if x != nil {
+		if x, ok := x.Message.(*ServerMessage_StopBuild); ok {
+			return x.StopBuild
+		}
+	}
+	return nil
+}
+
 type isServerMessage_Message interface {
 	isServerMessage_Message()
 }
@@ -201,6 +211,10 @@ type ServerMessage_StartScan struct {
 	StartScan *StartScan `protobuf:"bytes,9,opt,name=start_scan,json=startScan,proto3,oneof"`
 }
 
+type ServerMessage_StopBuild struct {
+	StopBuild *StopBuild `protobuf:"bytes,10,opt,name=stop_build,json=stopBuild,proto3,oneof"`
+}
+
 func (*ServerMessage_Challenge) isServerMessage_Message() {}
 
 func (*ServerMessage_Welcome) isServerMessage_Message() {}
@@ -218,6 +232,8 @@ func (*ServerMessage_StreamLogs) isServerMessage_Message() {}
 func (*ServerMessage_StopLogs) isServerMessage_Message() {}
 
 func (*ServerMessage_StartScan) isServerMessage_Message() {}
+
+func (*ServerMessage_StopBuild) isServerMessage_Message() {}
 
 // AgentMessage is everything the agent sends.
 type AgentMessage struct {
@@ -2863,6 +2879,53 @@ func (x *StopLogs) GetStreamId() string {
 	return ""
 }
 
+// StopBuild cancels a build someone stopped: the agent deletes its Job, if it is running
+// it. The backend already ignores what the build reports after it was stopped. Agents
+// before 0.12.0 ignore it, and the build runs to its end.
+type StopBuild struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BuildId       string                 `protobuf:"bytes,1,opt,name=build_id,json=buildId,proto3" json:"build_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StopBuild) Reset() {
+	*x = StopBuild{}
+	mi := &file_agent_v1_agent_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StopBuild) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StopBuild) ProtoMessage() {}
+
+func (x *StopBuild) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StopBuild.ProtoReflect.Descriptor instead.
+func (*StopBuild) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *StopBuild) GetBuildId() string {
+	if x != nil {
+		return x.BuildId
+	}
+	return ""
+}
+
 type LogChunk struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	StreamId string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
@@ -2876,7 +2939,7 @@ type LogChunk struct {
 
 func (x *LogChunk) Reset() {
 	*x = LogChunk{}
-	mi := &file_agent_v1_agent_proto_msgTypes[35]
+	mi := &file_agent_v1_agent_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2888,7 +2951,7 @@ func (x *LogChunk) String() string {
 func (*LogChunk) ProtoMessage() {}
 
 func (x *LogChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[35]
+	mi := &file_agent_v1_agent_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2901,7 +2964,7 @@ func (x *LogChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogChunk.ProtoReflect.Descriptor instead.
 func (*LogChunk) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{35}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *LogChunk) GetStreamId() string {
@@ -2936,7 +2999,7 @@ var File_agent_v1_agent_proto protoreflect.FileDescriptor
 
 const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x14agent/v1/agent.proto\x12\x0faduana.agent.v1\"\xce\x04\n" +
+	"\x14agent/v1/agent.proto\x12\x0faduana.agent.v1\"\x8b\x05\n" +
 	"\rServerMessage\x12:\n" +
 	"\tchallenge\x18\x01 \x01(\v2\x1a.aduana.agent.v1.ChallengeH\x00R\tchallenge\x124\n" +
 	"\awelcome\x18\x02 \x01(\v2\x18.aduana.agent.v1.WelcomeH\x00R\awelcome\x12S\n" +
@@ -2949,7 +3012,10 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"streamLogs\x128\n" +
 	"\tstop_logs\x18\b \x01(\v2\x19.aduana.agent.v1.StopLogsH\x00R\bstopLogs\x12;\n" +
 	"\n" +
-	"start_scan\x18\t \x01(\v2\x1a.aduana.agent.v1.StartScanH\x00R\tstartScanB\t\n" +
+	"start_scan\x18\t \x01(\v2\x1a.aduana.agent.v1.StartScanH\x00R\tstartScan\x12;\n" +
+	"\n" +
+	"stop_build\x18\n" +
+	" \x01(\v2\x1a.aduana.agent.v1.StopBuildH\x00R\tstopBuildB\t\n" +
 	"\amessage\"\xeb\x04\n" +
 	"\fAgentMessage\x12.\n" +
 	"\x05hello\x18\x01 \x01(\v2\x16.aduana.agent.v1.HelloH\x00R\x05hello\x12A\n" +
@@ -3195,7 +3261,9 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"tail_lines\x18\x03 \x01(\x03R\ttailLines\"'\n" +
 	"\bStopLogs\x12\x1b\n" +
-	"\tstream_id\x18\x01 \x01(\tR\bstreamId\"k\n" +
+	"\tstream_id\x18\x01 \x01(\tR\bstreamId\"&\n" +
+	"\tStopBuild\x12\x19\n" +
+	"\bbuild_id\x18\x01 \x01(\tR\abuildId\"k\n" +
 	"\bLogChunk\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1a\n" +
 	"\binstance\x18\x02 \x01(\tR\binstance\x12\x12\n" +
@@ -3214,7 +3282,7 @@ func file_agent_v1_agent_proto_rawDescGZIP() []byte {
 	return file_agent_v1_agent_proto_rawDescData
 }
 
-var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 43)
+var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
 var file_agent_v1_agent_proto_goTypes = []any{
 	(*ServerMessage)(nil),         // 0: aduana.agent.v1.ServerMessage
 	(*AgentMessage)(nil),          // 1: aduana.agent.v1.AgentMessage
@@ -3251,14 +3319,15 @@ var file_agent_v1_agent_proto_goTypes = []any{
 	(*SecretFinding)(nil),         // 32: aduana.agent.v1.SecretFinding
 	(*StreamLogs)(nil),            // 33: aduana.agent.v1.StreamLogs
 	(*StopLogs)(nil),              // 34: aduana.agent.v1.StopLogs
-	(*LogChunk)(nil),              // 35: aduana.agent.v1.LogChunk
-	nil,                           // 36: aduana.agent.v1.SecretRef.LabelsEntry
-	nil,                           // 37: aduana.agent.v1.SecretRef.EntriesEntry
-	nil,                           // 38: aduana.agent.v1.SecretValues.ValuesEntry
-	nil,                           // 39: aduana.agent.v1.ApplyResult.ResolvedImagesEntry
-	nil,                           // 40: aduana.agent.v1.NamespaceLabels.LabelsEntry
-	nil,                           // 41: aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
-	nil,                           // 42: aduana.agent.v1.BuildPayload.BuildArgsEntry
+	(*StopBuild)(nil),             // 35: aduana.agent.v1.StopBuild
+	(*LogChunk)(nil),              // 36: aduana.agent.v1.LogChunk
+	nil,                           // 37: aduana.agent.v1.SecretRef.LabelsEntry
+	nil,                           // 38: aduana.agent.v1.SecretRef.EntriesEntry
+	nil,                           // 39: aduana.agent.v1.SecretValues.ValuesEntry
+	nil,                           // 40: aduana.agent.v1.ApplyResult.ResolvedImagesEntry
+	nil,                           // 41: aduana.agent.v1.NamespaceLabels.LabelsEntry
+	nil,                           // 42: aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
+	nil,                           // 43: aduana.agent.v1.BuildPayload.BuildArgsEntry
 }
 var file_agent_v1_agent_proto_depIdxs = []int32{
 	2,  // 0: aduana.agent.v1.ServerMessage.challenge:type_name -> aduana.agent.v1.Challenge
@@ -3270,42 +3339,43 @@ var file_agent_v1_agent_proto_depIdxs = []int32{
 	33, // 6: aduana.agent.v1.ServerMessage.stream_logs:type_name -> aduana.agent.v1.StreamLogs
 	34, // 7: aduana.agent.v1.ServerMessage.stop_logs:type_name -> aduana.agent.v1.StopLogs
 	29, // 8: aduana.agent.v1.ServerMessage.start_scan:type_name -> aduana.agent.v1.StartScan
-	3,  // 9: aduana.agent.v1.AgentMessage.hello:type_name -> aduana.agent.v1.Hello
-	8,  // 10: aduana.agent.v1.AgentMessage.fetch_bundle:type_name -> aduana.agent.v1.FetchBundle
-	15, // 11: aduana.agent.v1.AgentMessage.apply_result:type_name -> aduana.agent.v1.ApplyResult
-	18, // 12: aduana.agent.v1.AgentMessage.status_update:type_name -> aduana.agent.v1.StatusUpdate
-	28, // 13: aduana.agent.v1.AgentMessage.build_update:type_name -> aduana.agent.v1.BuildUpdate
-	35, // 14: aduana.agent.v1.AgentMessage.log_chunk:type_name -> aduana.agent.v1.LogChunk
-	22, // 15: aduana.agent.v1.AgentMessage.network_policies:type_name -> aduana.agent.v1.NetworkPolicyReport
-	31, // 16: aduana.agent.v1.AgentMessage.scan_result:type_name -> aduana.agent.v1.ScanResult
-	17, // 17: aduana.agent.v1.AgentMessage.cluster_usage:type_name -> aduana.agent.v1.ClusterUsage
-	5,  // 18: aduana.agent.v1.Hello.applied:type_name -> aduana.agent.v1.AppliedRevision
-	4,  // 19: aduana.agent.v1.Hello.capabilities:type_name -> aduana.agent.v1.Capabilities
-	5,  // 20: aduana.agent.v1.Welcome.desired:type_name -> aduana.agent.v1.AppliedRevision
-	13, // 21: aduana.agent.v1.Bundle.secrets:type_name -> aduana.agent.v1.SealedSecrets
-	12, // 22: aduana.agent.v1.BundlePayload.secret_refs:type_name -> aduana.agent.v1.SecretRef
-	36, // 23: aduana.agent.v1.SecretRef.labels:type_name -> aduana.agent.v1.SecretRef.LabelsEntry
-	37, // 24: aduana.agent.v1.SecretRef.entries:type_name -> aduana.agent.v1.SecretRef.EntriesEntry
-	38, // 25: aduana.agent.v1.SecretValues.values:type_name -> aduana.agent.v1.SecretValues.ValuesEntry
-	16, // 26: aduana.agent.v1.ApplyResult.errors:type_name -> aduana.agent.v1.ResourceError
-	39, // 27: aduana.agent.v1.ApplyResult.resolved_images:type_name -> aduana.agent.v1.ApplyResult.ResolvedImagesEntry
-	19, // 28: aduana.agent.v1.StatusUpdate.workloads:type_name -> aduana.agent.v1.WorkloadStatus
-	21, // 29: aduana.agent.v1.WorkloadStatus.instances:type_name -> aduana.agent.v1.Instance
-	20, // 30: aduana.agent.v1.WorkloadStatus.volumes:type_name -> aduana.agent.v1.VolumeUsage
-	25, // 31: aduana.agent.v1.NetworkPolicyReport.policies:type_name -> aduana.agent.v1.ObservedNetworkPolicy
-	23, // 32: aduana.agent.v1.NetworkPolicyReport.namespaces:type_name -> aduana.agent.v1.NamespaceLabels
-	24, // 33: aduana.agent.v1.NetworkPolicyReport.pod_labels:type_name -> aduana.agent.v1.LabelValues
-	40, // 34: aduana.agent.v1.NamespaceLabels.labels:type_name -> aduana.agent.v1.NamespaceLabels.LabelsEntry
-	41, // 35: aduana.agent.v1.ObservedNetworkPolicy.namespace_labels:type_name -> aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
-	13, // 36: aduana.agent.v1.StartBuild.secrets:type_name -> aduana.agent.v1.SealedSecrets
-	42, // 37: aduana.agent.v1.BuildPayload.build_args:type_name -> aduana.agent.v1.BuildPayload.BuildArgsEntry
-	13, // 38: aduana.agent.v1.StartScan.secrets:type_name -> aduana.agent.v1.SealedSecrets
-	32, // 39: aduana.agent.v1.ScanResult.secrets:type_name -> aduana.agent.v1.SecretFinding
-	40, // [40:40] is the sub-list for method output_type
-	40, // [40:40] is the sub-list for method input_type
-	40, // [40:40] is the sub-list for extension type_name
-	40, // [40:40] is the sub-list for extension extendee
-	0,  // [0:40] is the sub-list for field type_name
+	35, // 9: aduana.agent.v1.ServerMessage.stop_build:type_name -> aduana.agent.v1.StopBuild
+	3,  // 10: aduana.agent.v1.AgentMessage.hello:type_name -> aduana.agent.v1.Hello
+	8,  // 11: aduana.agent.v1.AgentMessage.fetch_bundle:type_name -> aduana.agent.v1.FetchBundle
+	15, // 12: aduana.agent.v1.AgentMessage.apply_result:type_name -> aduana.agent.v1.ApplyResult
+	18, // 13: aduana.agent.v1.AgentMessage.status_update:type_name -> aduana.agent.v1.StatusUpdate
+	28, // 14: aduana.agent.v1.AgentMessage.build_update:type_name -> aduana.agent.v1.BuildUpdate
+	36, // 15: aduana.agent.v1.AgentMessage.log_chunk:type_name -> aduana.agent.v1.LogChunk
+	22, // 16: aduana.agent.v1.AgentMessage.network_policies:type_name -> aduana.agent.v1.NetworkPolicyReport
+	31, // 17: aduana.agent.v1.AgentMessage.scan_result:type_name -> aduana.agent.v1.ScanResult
+	17, // 18: aduana.agent.v1.AgentMessage.cluster_usage:type_name -> aduana.agent.v1.ClusterUsage
+	5,  // 19: aduana.agent.v1.Hello.applied:type_name -> aduana.agent.v1.AppliedRevision
+	4,  // 20: aduana.agent.v1.Hello.capabilities:type_name -> aduana.agent.v1.Capabilities
+	5,  // 21: aduana.agent.v1.Welcome.desired:type_name -> aduana.agent.v1.AppliedRevision
+	13, // 22: aduana.agent.v1.Bundle.secrets:type_name -> aduana.agent.v1.SealedSecrets
+	12, // 23: aduana.agent.v1.BundlePayload.secret_refs:type_name -> aduana.agent.v1.SecretRef
+	37, // 24: aduana.agent.v1.SecretRef.labels:type_name -> aduana.agent.v1.SecretRef.LabelsEntry
+	38, // 25: aduana.agent.v1.SecretRef.entries:type_name -> aduana.agent.v1.SecretRef.EntriesEntry
+	39, // 26: aduana.agent.v1.SecretValues.values:type_name -> aduana.agent.v1.SecretValues.ValuesEntry
+	16, // 27: aduana.agent.v1.ApplyResult.errors:type_name -> aduana.agent.v1.ResourceError
+	40, // 28: aduana.agent.v1.ApplyResult.resolved_images:type_name -> aduana.agent.v1.ApplyResult.ResolvedImagesEntry
+	19, // 29: aduana.agent.v1.StatusUpdate.workloads:type_name -> aduana.agent.v1.WorkloadStatus
+	21, // 30: aduana.agent.v1.WorkloadStatus.instances:type_name -> aduana.agent.v1.Instance
+	20, // 31: aduana.agent.v1.WorkloadStatus.volumes:type_name -> aduana.agent.v1.VolumeUsage
+	25, // 32: aduana.agent.v1.NetworkPolicyReport.policies:type_name -> aduana.agent.v1.ObservedNetworkPolicy
+	23, // 33: aduana.agent.v1.NetworkPolicyReport.namespaces:type_name -> aduana.agent.v1.NamespaceLabels
+	24, // 34: aduana.agent.v1.NetworkPolicyReport.pod_labels:type_name -> aduana.agent.v1.LabelValues
+	41, // 35: aduana.agent.v1.NamespaceLabels.labels:type_name -> aduana.agent.v1.NamespaceLabels.LabelsEntry
+	42, // 36: aduana.agent.v1.ObservedNetworkPolicy.namespace_labels:type_name -> aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
+	13, // 37: aduana.agent.v1.StartBuild.secrets:type_name -> aduana.agent.v1.SealedSecrets
+	43, // 38: aduana.agent.v1.BuildPayload.build_args:type_name -> aduana.agent.v1.BuildPayload.BuildArgsEntry
+	13, // 39: aduana.agent.v1.StartScan.secrets:type_name -> aduana.agent.v1.SealedSecrets
+	32, // 40: aduana.agent.v1.ScanResult.secrets:type_name -> aduana.agent.v1.SecretFinding
+	41, // [41:41] is the sub-list for method output_type
+	41, // [41:41] is the sub-list for method input_type
+	41, // [41:41] is the sub-list for extension type_name
+	41, // [41:41] is the sub-list for extension extendee
+	0,  // [0:41] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }
@@ -3323,6 +3393,7 @@ func file_agent_v1_agent_proto_init() {
 		(*ServerMessage_StreamLogs)(nil),
 		(*ServerMessage_StopLogs)(nil),
 		(*ServerMessage_StartScan)(nil),
+		(*ServerMessage_StopBuild)(nil),
 	}
 	file_agent_v1_agent_proto_msgTypes[1].OneofWrappers = []any{
 		(*AgentMessage_Hello)(nil),
@@ -3343,7 +3414,7 @@ func file_agent_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_v1_agent_proto_rawDesc), len(file_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   43,
+			NumMessages:   44,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
