@@ -86,7 +86,7 @@ function WhereItRuns({ templateId, latest }: { templateId: string; latest: numbe
         {deploys.data.map((d) => (
           <li key={d.id} className="flex items-center gap-2 text-sm">
             <Link to={`/projects/${d.projectId}?env=${d.environmentId}`} className="min-w-0 flex-1 truncate hover:underline">{d.projectName} <span className="text-muted-foreground">({d.environmentName})</span></Link>
-            <Badge variant="outline" className={d.version < latest ? "border-amber-500/50 text-amber-600 dark:text-amber-400" : ""}>v{d.version}</Badge>
+            <Badge variant="outline" className={d.version < latest ? "border-warning/50 text-warning" : ""}>v{d.version}</Badge>
           </li>
         ))}
       </ul>
@@ -182,7 +182,7 @@ export function TemplatePage({ me }: { me: Me }) {
               <Fact icon={<Download />}>{t.deploys} {t.deploys === 1 ? "deploy" : "deploys"}</Fact>
               <Fact icon={<FolderOpen />}>{t.environments} {t.environments === 1 ? "environment" : "environments"}</Fact>
               <Fact icon={<Activity />}>
-                <span className={t.succeeded + t.failed > 0 && t.succeeded / (t.succeeded + t.failed) < 0.8 ? "text-amber-600 dark:text-amber-400" : ""}>{health(t)}</span>
+                <span className={t.succeeded + t.failed > 0 && t.succeeded / (t.succeeded + t.failed) < 0.8 ? "text-warning" : ""}>{health(t)}</span>
               </Fact>
               <Fact icon={<History />}>{t.latestVersion > 0 ? `Version ${t.latestVersion}` : "Not published yet"}</Fact>
               {inputs > 0 && <Fact icon={<Pencil />}>{inputs} {inputs === 1 ? "input" : "inputs"} to fill in when deploying</Fact>}

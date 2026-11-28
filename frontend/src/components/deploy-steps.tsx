@@ -23,23 +23,23 @@ const headerText: Record<RunStatus, [HeaderTone, string]> = {
 }
 
 const toneRow: Record<HeaderTone, string> = {
-  success: "bg-emerald-500/[0.06] text-emerald-700 dark:text-emerald-400",
+  success: "bg-success/[0.06] text-success",
   danger: "bg-destructive/[0.06] text-destructive",
-  progress: "bg-amber-500/[0.06] text-amber-600 dark:text-amber-400",
+  progress: "bg-warning/[0.06] text-warning",
   muted: "bg-muted/40 text-muted-foreground",
 }
 
 const toneBorder: Record<HeaderTone, string> = {
-  success: "border-emerald-500/20",
+  success: "border-success/20",
   danger: "border-destructive/20",
-  progress: "border-amber-500/20",
+  progress: "border-warning/20",
   muted: "",
 }
 
 function ToneIcon({ tone }: { tone: HeaderTone }) {
-  if (tone === "success") return <CircleCheck className="size-4 text-emerald-600 dark:text-emerald-400" />
+  if (tone === "success") return <CircleCheck className="size-4 text-success" />
   if (tone === "danger") return <CircleX className="text-destructive size-4" />
-  if (tone === "progress") return <LoaderCircle className="size-4 animate-spin text-amber-500" />
+  if (tone === "progress") return <LoaderCircle className="size-4 animate-spin text-warning" />
   return <CircleDashed className="text-muted-foreground size-4" />
 }
 
@@ -95,10 +95,10 @@ export function DeploySteps({ base, target, defaultOpen, header, live, fallbackS
 
 function StepIcon({ state }: { state: DeployStep["state"] }) {
   switch (state) {
-    case "done": return <Check className="size-4 text-emerald-600 dark:text-emerald-400" />
-    case "running": return <LoaderCircle className="size-4 animate-spin text-amber-500" />
+    case "done": return <Check className="size-4 text-success" />
+    case "running": return <LoaderCircle className="size-4 animate-spin text-warning" />
     case "failed": return <X className="text-destructive size-4" />
-    case "warning": return <TriangleAlert className="size-4 text-amber-500" />
+    case "warning": return <TriangleAlert className="size-4 text-warning" />
     case "skipped": return <Minus className="text-muted-foreground/60 size-4" />
     default: return <CircleDashed className="text-muted-foreground size-4" />
   }
@@ -122,8 +122,8 @@ function clock(iso: string) {
 
 const lineColor = {
   info: "text-foreground/80",
-  success: "text-emerald-700 dark:text-emerald-400",
-  warn: "text-amber-700 dark:text-amber-400",
+  success: "text-success",
+  warn: "text-warning",
   error: "text-destructive",
 }
 
@@ -140,7 +140,7 @@ function StepRow({ step }: { step: DeployStep }) {
   const muted = step.state === "skipped" || step.state === "waiting"
 
   const summary: ReactNode = step.summary && (
-    <span className={cn("min-w-0 truncate text-xs", step.state === "failed" ? "text-destructive" : step.state === "warning" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")}
+    <span className={cn("min-w-0 truncate text-xs", step.state === "failed" ? "text-destructive" : step.state === "warning" ? "text-warning" : "text-muted-foreground")}
       title={step.summary}>
       {step.summary}
     </span>

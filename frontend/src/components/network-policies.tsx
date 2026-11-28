@@ -266,7 +266,7 @@ function RuleEditor({ rule, index, direction, onChange, onRemove, ctx }: {
           const focused = ctx.focus?.direction === direction && peerMatchesFocus(p, ctx.focus.target)
           return (
             <div key={i} data-policy-focus={focused ? ctx.focus!.nonce : undefined}
-              className={cn("rounded-md transition-shadow duration-700", focused && "ring-2 ring-violet-500 ring-offset-2 ring-offset-background")}>
+              className={cn("rounded-md transition-shadow duration-700", focused && "ring-2 ring-primary ring-offset-2 ring-offset-background")}>
               <PeerEditor peer={p} ctx={ctx}
                 onChange={(np) => onChange({ ...rule, peers: rule.peers.map((x, j) => (j === i ? np : x)) })}
                 onRemove={() => onChange({ ...rule, peers: rule.peers.filter((_, j) => j !== i) })} />
@@ -360,7 +360,7 @@ export function NetworkPolicies({ base, spec, appName, apps, canEdit, onChanged,
   const status = useAutosave(base + "/network", n, dirty && canEdit, problem, onChanged)
 
   return (
-    <div ref={box} className={cn("rounded-lg transition-shadow duration-700", flashSection && "ring-2 ring-violet-500 ring-offset-4 ring-offset-background")}>
+    <div ref={box} className={cn("rounded-lg transition-shadow duration-700", flashSection && "ring-2 ring-primary ring-offset-4 ring-offset-background")}>
     <Section title="Network policies" canEdit={canEdit} permission="Edit app network policies"
       description="Apps are linked on the canvas when these rules let traffic through. Rules only reach apps in this environment: apps in other environments or projects call this one through its external endpoints, which always reach it."
       status={status}>

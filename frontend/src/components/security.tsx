@@ -9,17 +9,17 @@ import { api, severities, type Build, type Finding, type ScanSummary, type Sever
 import { cn, timeAgo } from "@/lib/utils"
 
 const severityStyle: Record<Severity, string> = {
-  critical: "border-red-600/30 bg-red-600/10 text-red-700 dark:text-red-400",
-  high: "border-orange-500/30 bg-orange-500/10 text-orange-700 dark:text-orange-400",
-  medium: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
-  low: "border-slate-500/30 bg-slate-500/10 text-slate-700 dark:text-slate-300",
+  critical: "border-destructive/30 bg-destructive/10 text-destructive",
+  high: "border-ctp-peach/30 bg-ctp-peach/10 text-ctp-peach",
+  medium: "border-warning/30 bg-warning/10 text-warning",
+  low: "border-border bg-muted text-muted-foreground",
   unknown: "text-muted-foreground",
 }
 
 const severityIcon: Record<Severity, string> = {
-  critical: "text-red-600 dark:text-red-400",
-  high: "text-orange-600 dark:text-orange-400",
-  medium: "text-amber-600 dark:text-amber-400",
+  critical: "text-destructive",
+  high: "text-ctp-peach",
+  medium: "text-warning",
   low: "text-muted-foreground",
   unknown: "text-muted-foreground",
 }
@@ -112,7 +112,7 @@ function ScanLine({ scan, action }: { scan: ScanSummary; action?: ReactNode }) {
       <div className="grid gap-2">
         {secrets}
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <ShieldCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />No known vulnerabilities in this image.
+          <ShieldCheck className="size-3.5 shrink-0 text-success" />No known vulnerabilities in this image.
           {scan.secrets > 0 && action}
         </div>
       </div>

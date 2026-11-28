@@ -110,7 +110,7 @@ function Editor({ template, draft, problems: initialProblems }: { template: Temp
         <div className="ml-auto flex items-center gap-1">
           <Popover>
             <PopoverTrigger asChild>
-              <Button variant="ghost" size="sm" className={problems.length ? "text-amber-600 dark:text-amber-400" : ""}>
+              <Button variant="ghost" size="sm" className={problems.length ? "text-warning" : ""}>
                 {problems.length ? <TriangleAlert /> : <Check />} {problems.length ? `${problems.length} to fix` : "Ready to publish"}
               </Button>
             </PopoverTrigger>
@@ -122,7 +122,7 @@ function Editor({ template, draft, problems: initialProblems }: { template: Temp
                   {problems.map((p, i) => (
                     <li key={i}>
                       <button type="button" className="hover:bg-muted flex w-full gap-2 rounded px-1 py-0.5 text-left" disabled={!p.service} onClick={() => p.service && setSelected(p.service)}>
-                        <CircleAlert className="mt-0.5 size-4 shrink-0 text-amber-500" />{p.message}
+                        <CircleAlert className="mt-0.5 size-4 shrink-0 text-warning" />{p.message}
                       </button>
                     </li>
                   ))}

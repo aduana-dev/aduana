@@ -104,7 +104,7 @@ export function ProjectWebhooksDialog({ projectId, projectName }: { projectId: s
 
 function SecretNotice({ name, value, onDone }: { name: string; value: string; onDone: () => void }) {
   return (
-    <div className="grid gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+    <div className="grid gap-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
       <p className="font-medium">Signing secret for {name}</p>
       <p className="text-muted-foreground text-xs">
         Copy it now: it won't be shown again. Verify each call by computing HMAC-SHA256 over

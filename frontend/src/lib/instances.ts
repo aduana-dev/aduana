@@ -21,4 +21,4 @@ export const dotOrder: Record<DotState, number> = { ready: 0, updating: 1, faile
 
 // Blue/green slots: the name people read and the colour that marks each one.
 export const slotName = (slot: string) => (slot === "blue" ? "Blue" : "Green")
-export const slotDot: Record<string, string> = { blue: "bg-blue-500", green: "bg-emerald-500" }
+export const slotDot: Record<string, string> = { blue: "bg-ctp-blue", green: "bg-ctp-green" }

@@ -244,7 +244,7 @@ function ActivityDialog({ projectId, row, onClose, onOpenApp }: {
           <section key={app.appId} className="rounded-lg border">
             <header className="flex items-center gap-2 px-3 py-2.5 text-sm">
               <Box className="text-muted-foreground size-4" />
-              <span className="font-medium text-violet-600 dark:text-violet-400">{app.name}</span>
+              <span className="font-medium text-primary">{app.name}</span>
               <span className="text-muted-foreground">{app.new ? "created" : app.items.length ? `${app.items.length} ${app.items.length === 1 ? "change" : "changes"}` : "no visible changes"}</span>
             </header>
             {app.items.length > 0 && (
@@ -262,7 +262,7 @@ function ActivityDialog({ projectId, row, onClose, onOpenApp }: {
                         <span className="text-foreground truncate font-mono" title={it.name}>{it.name}</span>
                       </span>
                       {!it.from ? <div className="text-muted-foreground px-2 text-xs italic">none</div>
-                        : <Value text={it.from} kind={it.kind} className={cn("break-words whitespace-normal", it.op === "remove" && "line-through decoration-red-500/60")} />}
+                        : <Value text={it.from} kind={it.kind} className={cn("break-words whitespace-normal", it.op === "remove" && "line-through decoration-destructive/60")} />}
                       {it.op === "remove" ? <div className="text-muted-foreground px-2 text-xs italic">removed</div>
                         : !it.to ? <div className="text-muted-foreground px-2 text-xs italic">none</div>
                         : <Value text={it.to} kind={it.kind} className={cn("break-words whitespace-normal", st.to)} />}

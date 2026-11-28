@@ -33,15 +33,15 @@ function ServiceNode({ data, selected }: NodeProps<Node<ServiceNodeData>>) {
   const required = s.variables.filter((v) => !v.value.trim() && !v.optional).length + (s.tagInput ? 1 : 0) + (s.source === "repo" && !s.repo?.branch ? 1 : 0)
   return (
     <div className={cn("bg-card text-card-foreground relative w-60 rounded-xl border-2 p-3 shadow-sm",
-      problems > 0 ? "border-amber-500/60" : "border-border", selected && "ring-ring ring-2 ring-offset-2 ring-offset-background")}>
+      problems > 0 ? "border-warning/60" : "border-border", selected && "ring-ring ring-2 ring-offset-2 ring-offset-background")}>
       <Handle type="target" position={Position.Left} className="!opacity-0" isConnectableStart={false}
         style={{ inset: 0, zIndex: 10, width: "auto", height: "auto", transform: "none", borderRadius: 12, border: 0, background: "transparent" }} />
       <Handle type="source" position={Position.Right} title="Drag to another service to let this one call it" isConnectable={editable}
-        className={cn("!size-3.5 !border-2 !border-card !bg-violet-500 transition-opacity hover:!scale-125", !editable && "!opacity-0")} />
+        className={cn("!size-3.5 !border-2 !border-card !bg-primary transition-opacity hover:!scale-125", !editable && "!opacity-0")} />
       <div className="flex items-center gap-2">
         <Box className="text-muted-foreground size-4 shrink-0" />
         <span className="truncate font-medium">{s.name || "unnamed"}</span>
-        {problems > 0 && <TriangleAlert className="ml-auto size-4 shrink-0 text-amber-500" aria-label={`${problems} problems`} />}
+        {problems > 0 && <TriangleAlert className="ml-auto size-4 shrink-0 text-warning" aria-label={`${problems} problems`} />}
       </div>
       <p className="text-muted-foreground mt-1 flex items-center gap-1.5 truncate font-mono text-xs" title={sourceLine(s)}>
         {s.source === "repo" ? <GitBranch className="size-3.5 shrink-0" /> : <Package className="size-3.5 shrink-0" />}
@@ -49,7 +49,7 @@ function ServiceNode({ data, selected }: NodeProps<Node<ServiceNodeData>>) {
       </p>
       <p className="text-muted-foreground mt-2 text-xs">
         {s.variables.length} {s.variables.length === 1 ? "variable" : "variables"}
-        {required > 0 && <> · <span className="text-violet-600 dark:text-violet-400">{required} asked at deploy</span></>}
+        {required > 0 && <> · <span className="text-primary">{required} asked at deploy</span></>}
       </p>
       {(s.spec.volume || files.length > 0) && (
         <div className="relative z-20 -mx-3 -mb-3 mt-3 divide-y overflow-hidden rounded-b-[10px] border-t">

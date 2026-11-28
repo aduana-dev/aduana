@@ -47,9 +47,10 @@ export default defineConfig({
         { label: "Troubleshooting", items: [{ autogenerate: { directory: "troubleshooting" } }] },
       ],
       plugins: [
+        // Same flavours and accent as the UI theme (frontend/src/index.css), so the docs match the app.
         starlightCatppuccin({
-          dark: { flavor: "mocha", accent: "mauve" },
-          light: { flavor: "latte", accent: "mauve" },
+          dark: { flavor: "mocha", accent: "blue" },
+          light: { flavor: "latte", accent: "blue" },
         }),
         starlightLlmsTxt({
           projectName: "aduana",

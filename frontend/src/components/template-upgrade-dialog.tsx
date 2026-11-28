@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils"
 
 export const importanceStyle: Record<VersionImportance, string> = {
   normal: "border-border text-muted-foreground",
-  recommended: "border-violet-500/50 bg-violet-500/10 text-violet-700 dark:text-violet-300",
+  recommended: "border-primary/50 bg-primary/10 text-primary",
   urgent: "border-destructive/50 bg-destructive/10 text-destructive",
 }
 
@@ -98,7 +98,7 @@ function UpgradeForm({ instanceId, envBase, onClose, onDone }: { instanceId: str
         {p?.services.map((s) => (
           <section key={s.key} className="grid gap-3 rounded-xl border p-4">
             <div className="flex items-center gap-2 text-sm">
-              {s.status === "new" ? <Plus className="size-4 text-violet-500" /> : <Box className="text-muted-foreground size-4" />}
+              {s.status === "new" ? <Plus className="size-4 text-primary" /> : <Box className="text-muted-foreground size-4" />}
               <span className="font-medium">{s.name}</span>
               <span className="text-muted-foreground text-xs">
                 {s.status === "new" ? "New in this version: added as a new app"
@@ -113,7 +113,7 @@ function UpgradeForm({ instanceId, envBase, onClose, onDone }: { instanceId: str
                 flagged={(n) => flags.some((f) => f.service === s.key && f.name === n)} />
             )}
             {s.changes.map((c) => (
-              <div key={c.key} className={cn("grid gap-2 rounded-md border px-3 py-2", c.conflict && "border-amber-500/40")}>
+              <div key={c.key} className={cn("grid gap-2 rounded-md border px-3 py-2", c.conflict && "border-warning/40")}>
                 <label className="flex items-start gap-3">
                   <Checkbox className="mt-0.5" checked={!!take[s.key]?.has(c.key)} onCheckedChange={(v) => toggle(s.key, c.key, v === true)} />
                   <span className="grid min-w-0 flex-1 gap-1">
@@ -121,7 +121,7 @@ function UpgradeForm({ instanceId, envBase, onClose, onDone }: { instanceId: str
                       <span className={cn(c.kind !== "setting" && "font-mono text-xs")}>{c.label}</span>
                       {c.kind === "add" && <Badge variant="secondary">New variable</Badge>}
                       {c.kind === "remove" && <Badge variant="secondary">Removed from the template</Badge>}
-                      {c.conflict && <Badge variant="outline" className="border-amber-500/50 text-amber-600 dark:text-amber-400"><TriangleAlert /> You changed it too</Badge>}
+                      {c.conflict && <Badge variant="outline" className="border-warning/50 text-warning"><TriangleAlert /> You changed it too</Badge>}
                     </span>
                     {c.kind !== "add" && c.kind !== "remove" && (
                       <span className="text-muted-foreground flex min-w-0 items-center gap-2 font-mono text-xs">

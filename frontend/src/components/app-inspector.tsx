@@ -655,15 +655,15 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
               const held = rejected || waiting(r)
               return (
                 <div key={`${r.host}${r.path}`} className="flex items-start gap-3 px-4 py-3">
-                  <Globe className={cn("mt-0.5 size-4 shrink-0", rejected ? "text-destructive" : held ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400")} />
+                  <Globe className={cn("mt-0.5 size-4 shrink-0", rejected ? "text-destructive" : held ? "text-warning" : "text-success")} />
                   <div className="grid min-w-0 flex-1 gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <a href={`https://${routeURL(r)}`} target="_blank" rel="noopener noreferrer" title={`Open ${routeURL(r)}`}
                         className="min-w-0 truncate font-mono text-sm underline-offset-4 hover:underline">
-                        {r.host}<span className="text-violet-600 dark:text-violet-400">{r.path === "/" ? "" : r.path}</span>
+                        {r.host}<span className="text-primary">{r.path === "/" ? "" : r.path}</span>
                       </a>
                       {rejected && <Badge variant="destructive">Rejected</Badge>}
-                      {!rejected && held && <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">Waiting for approval</Badge>}
+                      {!rejected && held && <Badge variant="outline" className="border-warning/50 text-warning">Waiting for approval</Badge>}
                     </div>
                     {rejected && (
                       <span className="text-destructive text-xs">
@@ -726,7 +726,7 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
               </div>
             </div>
             {needsApproval(host) && (
-              <p className="text-xs text-amber-700 dark:text-amber-400">
+              <p className="text-xs text-warning">
                 Endpoints under {domain} need approval. This one will serve once someone who manages domains approves it.
               </p>
             )}
@@ -777,8 +777,8 @@ function LogView({ children, className, empty, deps }: { children?: ReactNode; c
   return (
     <div ref={box}
       onScroll={(e) => { const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24 }}
-      className={cn("min-w-0 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-3 font-mono text-[13px] leading-6 text-zinc-100 shadow-inner", className)}>
-      {children ?? <span className="text-zinc-500">{empty}</span>}
+      className={cn("min-w-0 overflow-auto dark rounded-lg border border-border bg-ctp-crust px-4 py-3 font-mono text-[13px] leading-6 text-foreground shadow-inner", className)}>
+      {children ?? <span className="text-ctp-overlay1">{empty}</span>}
     </div>
   )
 }
@@ -787,15 +787,15 @@ type Level = "trace" | "debug" | "info" | "warn" | "error" | "fatal"
 const levels: Level[] = ["trace", "debug", "info", "warn", "error", "fatal"]
 
 const levelStyle: Record<Level, string> = {
-  trace: "bg-zinc-800 text-zinc-400",
-  debug: "bg-zinc-800 text-zinc-300",
-  info: "bg-sky-500/15 text-sky-300",
-  warn: "bg-amber-500/15 text-amber-300",
-  error: "bg-red-500/20 text-red-300",
-  fatal: "bg-red-600 text-white",
+  trace: "bg-ctp-surface0 text-ctp-overlay2",
+  debug: "bg-ctp-surface0 text-ctp-subtext0",
+  info: "bg-ctp-sky/15 text-ctp-sky",
+  warn: "bg-ctp-yellow/15 text-ctp-yellow",
+  error: "bg-ctp-red/20 text-ctp-red",
+  fatal: "bg-ctp-red text-ctp-crust",
 }
 
-const replicaColors = ["text-sky-400", "text-violet-400", "text-emerald-400", "text-amber-400", "text-pink-400", "text-teal-400", "text-orange-400", "text-lime-400"]
+const replicaColors = ["text-ctp-sky", "text-ctp-mauve", "text-ctp-green", "text-ctp-yellow", "text-ctp-pink", "text-ctp-teal", "text-ctp-peach", "text-ctp-lavender"]
 
 interface LogLine {
   id: number
@@ -866,7 +866,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
   const lower = text.toLowerCase()
   let from = 0
   for (let i = lower.indexOf(query, from); i !== -1; i = lower.indexOf(query, from)) {
-    parts.push(text.slice(from, i), <mark key={i} className="rounded-sm bg-amber-400/30 text-inherit">{text.slice(i, i + query.length)}</mark>)
+    parts.push(text.slice(from, i), <mark key={i} className="rounded-sm bg-ctp-yellow/30 text-inherit">{text.slice(i, i + query.length)}</mark>)
     from = i + query.length
   }
   parts.push(text.slice(from))
@@ -881,7 +881,7 @@ function PrettyJSON({ value }: { value: unknown }) {
   let last = 0
   for (let m = token.exec(text); m; m = token.exec(text)) {
     out.push(text.slice(last, m.index))
-    const cls = m[1] ? (m[2] ? "text-sky-300" : "text-emerald-300") : m[3] ? "text-violet-300" : "text-amber-300"
+    const cls = m[1] ? (m[2] ? "text-ctp-sky" : "text-ctp-green") : m[3] ? "text-ctp-mauve" : "text-ctp-peach"
     out.push(<span key={m.index} className={cls}>{m[1] ?? m[0]}</span>)
     if (m[2]) out.push(m[2])
     last = m.index + m[0].length
@@ -896,28 +896,28 @@ function copy(text: string, what: string) {
 
 function LogRow({ line, open, onToggle, query, color }: { line: LogLine; open: boolean; onToggle: () => void; query: string; color: string }) {
   return (
-    <div className={cn("border-b border-zinc-800/70", open && "bg-zinc-900")}>
+    <div className={cn("border-b border-ctp-surface0/70", open && "bg-ctp-mantle")}>
       <button type="button" onClick={onToggle} aria-expanded={open}
-        className="grid w-full grid-cols-[1rem_6.5rem_3.5rem_3.75rem_minmax(0,1fr)] items-center gap-3 px-3 py-1.5 text-left hover:bg-white/5">
-        <ChevronRight className={cn("size-3.5 text-zinc-500 transition-transform", open && "rotate-90")} />
-        <span className="text-zinc-500 tabular-nums" title={line.time.toISOString()}>{formatTime(line.time)}</span>
+        className="grid w-full grid-cols-[1rem_6.5rem_3.5rem_3.75rem_minmax(0,1fr)] items-center gap-3 px-3 py-1.5 text-left hover:bg-ctp-surface0/50">
+        <ChevronRight className={cn("size-3.5 text-ctp-overlay1 transition-transform", open && "rotate-90")} />
+        <span className="text-ctp-overlay1 tabular-nums" title={line.time.toISOString()}>{formatTime(line.time)}</span>
         <span className={cn("truncate", color)} title={line.instance}>{line.instance.slice(-5)}</span>
         <span>{line.level && <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase", levelStyle[line.level])}>{line.level}</span>}</span>
-        <span className={cn("truncate", line.level === "error" || line.level === "fatal" ? "text-red-300" : "text-zinc-100")}>
+        <span className={cn("truncate", line.level === "error" || line.level === "fatal" ? "text-ctp-red" : "text-foreground")}>
           <Highlight text={line.message} query={query} />
         </span>
       </button>
       {open && (
         <div className="relative px-3 pt-1 pb-3 pl-[8.5rem]">
           <div className="absolute top-1 right-3 flex gap-1.5">
-            {line.json && <Button variant="outline" size="xs" className="h-6 border-zinc-700 bg-zinc-900 px-2 text-[11px] text-zinc-300 hover:bg-zinc-800 hover:text-white" onClick={() => copy(JSON.stringify(line.json, null, 2), "JSON")}>Copy JSON</Button>}
-            <Button variant="outline" size="xs" className="h-6 border-zinc-700 bg-zinc-900 px-2 text-[11px] text-zinc-300 hover:bg-zinc-800 hover:text-white" onClick={() => copy(line.raw, "Line")}>Copy raw</Button>
+            {line.json && <Button variant="outline" size="xs" className="h-6 px-2 text-[11px]" onClick={() => copy(JSON.stringify(line.json, null, 2), "JSON")}>Copy JSON</Button>}
+            <Button variant="outline" size="xs" className="h-6 px-2 text-[11px]" onClick={() => copy(line.raw, "Line")}>Copy raw</Button>
           </div>
-          <div className="mb-2 flex flex-wrap gap-x-4 text-[11px] text-zinc-500">
+          <div className="mb-2 flex flex-wrap gap-x-4 text-[11px] text-ctp-overlay1">
             <span>{line.time.toISOString()}</span>
             <span>{line.instance}</span>
           </div>
-          <pre className="pr-44 break-words whitespace-pre-wrap text-zinc-200">
+          <pre className="pr-44 break-words whitespace-pre-wrap text-ctp-subtext1">
             {line.json ? <PrettyJSON value={line.json} /> : line.raw}
           </pre>
         </div>
@@ -1121,7 +1121,7 @@ function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
           </button>
         ))}
         <span className="text-muted-foreground ml-auto flex items-center gap-2 text-xs">
-          <span className={cn("size-2 rounded-full", state === "live" ? "bg-emerald-500" : state === "unavailable" ? "bg-destructive" : "animate-pulse bg-amber-500")} />
+          <span className={cn("size-2 rounded-full", state === "live" ? "bg-success" : state === "unavailable" ? "bg-destructive" : "animate-pulse bg-warning")} />
           {state === "unavailable" ? "Unavailable" : state === "live" ? "Live" : "Connecting…"}
           <span className="tabular-nums">· {shown.length}/{lines.length} lines</span>
         </span>
@@ -1138,11 +1138,11 @@ function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
         <p className="text-muted-foreground text-xs">Logs aren't available right now. The cluster may be unreachable.</p>
       )}
       <div ref={box} onScroll={onScroll}
-        className="min-h-80 min-w-0 flex-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 font-mono text-[12.5px] leading-5 shadow-inner">
+        className="min-h-80 min-w-0 flex-1 overflow-y-auto dark rounded-lg border border-border bg-ctp-crust font-mono text-foreground text-[12.5px] leading-5 shadow-inner">
         {shown.length ? shown.map((l) => (
           <LogRow key={l.id} line={l} open={expanded.has(l.id)} onToggle={() => toggle(l.id)} query={q} color={colorOf(l.instance)} />
         )) : (
-          <p className="px-4 py-6 text-center text-zinc-500">{lines.length ? "No lines match these filters." : "No output yet."}</p>
+          <p className="px-4 py-6 text-center text-ctp-overlay1">{lines.length ? "No lines match these filters." : "No output yet."}</p>
         )}
       </div>
     </div>
@@ -1152,9 +1152,9 @@ function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
 type Tone = "success" | "danger" | "progress" | "muted"
 
 const toneBadge: Record<Tone, string> = {
-  success: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+  success: "border-success/30 bg-success/10 text-success",
   danger: "border-destructive/30 bg-destructive/10 text-destructive",
-  progress: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+  progress: "border-warning/30 bg-warning/10 text-warning",
   muted: "text-muted-foreground",
 }
 
@@ -1183,7 +1183,7 @@ function Row({ status, who, title, meta, actions, highlight, children }: {
   status: ReactNode; who: ReactNode; title: ReactNode; meta: ReactNode; actions?: ReactNode; highlight?: boolean; children?: ReactNode
 }) {
   return (
-    <div className={cn("bg-card overflow-hidden rounded-lg border", highlight && "border-emerald-500/40 bg-emerald-500/[0.03]")}>
+    <div className={cn("bg-card overflow-hidden rounded-lg border", highlight && "border-success/40 bg-success/[0.03]")}>
       <div className="grid grid-cols-[6.5rem_auto_minmax(0,1fr)_auto] items-center gap-4 px-4 py-4">
         <div>{status}</div>
         {who}
@@ -1315,11 +1315,11 @@ function RolloutPanel({ base, app, canDeploy, onChanged, onViewLogs }: {
 
   return (
     <div className={cn("grid gap-3 rounded-lg border p-4",
-      tone === "failed" ? "border-destructive/40 bg-destructive/5" : tone === "done" ? "border-emerald-500/30 bg-emerald-500/[0.04]" : "border-amber-500/30 bg-amber-500/[0.04]")}>
+      tone === "failed" ? "border-destructive/40 bg-destructive/5" : tone === "done" ? "border-success/30 bg-success/[0.04]" : "border-warning/30 bg-warning/[0.04]")}>
       <div className="flex flex-wrap items-start gap-3">
         {tone === "failed" ? <CircleX className="text-destructive mt-0.5 size-4 shrink-0" />
-          : tone === "done" ? <CircleCheck className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-          : <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-amber-500" />}
+          : tone === "done" ? <CircleCheck className="mt-0.5 size-4 shrink-0 text-success" />
+          : <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-warning" />}
         <div className="grid min-w-0 flex-1 gap-1">
           <span className="text-sm font-medium">{title}</span>
           {detail && <span className="text-muted-foreground text-xs leading-relaxed">{detail}</span>}
@@ -1523,7 +1523,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
       <div className="text-muted-foreground flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-sm">
         {routes.length ? (
           <div className="flex min-w-0 items-center gap-2">
-            <Globe className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <Globe className="size-4 shrink-0 text-success" />
             <a href={`https://${routeURL(routes[0])}`} target="_blank" rel="noopener noreferrer"
               className="text-foreground group flex min-w-0 items-center gap-1 font-mono text-xs underline-offset-4 hover:underline">
               <span className="truncate">{routeURL(routes[0])}</span>
@@ -1690,7 +1690,7 @@ function buildTone(b: Build): [Tone, string] {
 }
 
 const ciIcon = { success: CircleCheck, failure: CircleX, pending: CircleDashed }
-const ciColor = { success: "text-emerald-600 dark:text-emerald-400", failure: "text-destructive", pending: "text-muted-foreground" }
+const ciColor = { success: "text-success", failure: "text-destructive", pending: "text-muted-foreground" }
 
 // CIChecks lists what CI reported on a waiting or skipped commit. Links come from the Git
 // server, so only web addresses become links.
@@ -1995,9 +1995,9 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
 
   const state = app.deployedRevision === null ? { text: "Not deployed yet", dot: "bg-muted-foreground" }
     : app.stoppedAt ? { text: "Shut down", dot: "bg-muted-foreground" }
-    : undeployed ? { text: "Has changes that aren't live", dot: "bg-amber-500" }
+    : undeployed ? { text: "Has changes that aren't live", dot: "bg-warning" }
     : app.status?.phase === "degraded" ? { text: "Deployed, but not healthy", dot: "bg-destructive" }
-    : { text: "Live", dot: "bg-emerald-500" }
+    : { text: "Live", dot: "bg-success" }
 
   return (
     <Sheet open modal={false} onOpenChange={(v) => !v && onClose()}>
@@ -2022,7 +2022,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
                       </Link>
                       {newerVersion(template) > 0 && onUpgrade && (
                         <button type="button" onClick={() => onUpgrade(template.id)}
-                          className={cn("rounded border px-1.5 py-px text-[10px] font-medium", template.latestImportance === "urgent" ? "border-destructive/50 text-destructive" : "border-violet-500/50 text-violet-600 dark:text-violet-400")}>
+                          className={cn("rounded border px-1.5 py-px text-[10px] font-medium", template.latestImportance === "urgent" ? "border-destructive/50 text-destructive" : "border-primary/50 text-primary")}>
                           v{newerVersion(template)} available
                         </button>
                       )}
@@ -2151,18 +2151,18 @@ function GateNotice({ base, app, onViewFindings }: { base: string; app: App; onV
   }
   if (state === "passed") {
     return (
-      <Alert className="mb-6 border-emerald-500/40" role="status">
+      <Alert className="mb-6 border-success/40" role="status">
         <AlertDescription className="text-foreground flex items-start gap-2">
-          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-success" />
           <span>The new image passed the security scan. Deploy again to ship these changes.</span>{dismiss}
         </AlertDescription>
       </Alert>
     )
   }
   return (
-    <Alert className="mb-6 border-violet-500/40" role="status" aria-live="polite">
+    <Alert className="mb-6 border-primary/40" role="status" aria-live="polite">
       <AlertDescription className="text-foreground flex items-start gap-2">
-        <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-violet-600 dark:text-violet-400" />
+        <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-primary" />
         <span className="grid gap-1">
           <span className="font-medium">Scanning the new image before it can deploy</span>
           <span className="text-muted-foreground text-xs">
@@ -2211,7 +2211,7 @@ function LogsDrawer({ open, onOpenChange, base, app, filter }: { open: boolean; 
         className="flex flex-col gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-none data-[side=right]:md:w-[80vw] data-[side=right]:md:min-w-160">
         <div className="px-6 pt-16 pb-4 sm:px-8">{/* Room for the floating Apply bar */}
           <SheetHeader className="flex-row items-center gap-4 p-0">
-            <span className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950 text-zinc-100">
+            <span className="flex size-11 shrink-0 items-center justify-center dark rounded-xl border border-border bg-ctp-crust text-foreground">
               <ScrollText className="size-5" />
             </span>
             <div className="grid min-w-0 gap-1">

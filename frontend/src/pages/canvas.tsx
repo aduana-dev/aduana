@@ -97,7 +97,7 @@ function ForeignPolicyDialog({ node, external, appName, onShowRule, onClose }: {
           <h3 className="text-sm font-medium">Traffic with this environment</h3>
           {links.map((l) => (
             <div key={`${l.app}:${l.direction}`} className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm">
-              <span className={cn("size-2 shrink-0 rounded-full", l.state === "blocked" ? "bg-amber-500" : "bg-emerald-500")} />
+              <span className={cn("size-2 shrink-0 rounded-full", l.state === "blocked" ? "bg-warning" : "bg-success")} />
               <span className="min-w-0 flex-1">
                 {l.direction === "in" ? <>{node?.label} → <b>{appName(l.app)}</b></> : <><b>{appName(l.app)}</b> → {node?.label}</>}
                 <span className="text-muted-foreground"> · {l.state === "blocked"
@@ -161,7 +161,7 @@ function DestinationDialog({ node, external, apps, onShowRule, onClose }: {
               <p className="text-muted-foreground text-xs">Except {d.exceptCidrs.map((c, i) => <span key={c}>{i > 0 && ", "}<span className="font-mono">{c}</span></span>)}, which stay closed.</p>
             )}
             {d.defaultEgress && (
-              <p className="rounded-md border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs">
+              <p className="rounded-md border border-success/30 bg-success/5 px-3 py-2 text-xs">
                 A default destination: every app may reach it on all ports, added on each deploy.
               </p>
             )}
@@ -175,7 +175,7 @@ function DestinationDialog({ node, external, apps, onShowRule, onClose }: {
             const state = l.state || l.liveState
             return (
               <div key={`${l.app}:${l.direction}`} className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm">
-                <span className={cn("size-2 shrink-0 rounded-full", state === "blocked" ? "bg-amber-500" : !l.state ? "bg-destructive" : "bg-emerald-500")} />
+                <span className={cn("size-2 shrink-0 rounded-full", state === "blocked" ? "bg-warning" : !l.state ? "bg-destructive" : "bg-success")} />
                 <span className="min-w-0 flex-1">
                   <b>{appName(l.app)}</b> → {node?.label}
                   <span className="text-muted-foreground"> · {!l.state ? "closing on the next deploy"
@@ -203,8 +203,8 @@ const ringColor = (app: App) => {
   if (app.deployedRevision === null) return "border-dashed border-muted-foreground/50"
   if (app.stoppedAt) return "border-muted-foreground/40"
   if (app.deployStatus === "failed" || app.status?.phase === "degraded") return "border-destructive"
-  if (app.status?.phase === "healthy") return "border-emerald-500"
-  return "border-blue-500/25"
+  if (app.status?.phase === "healthy") return "border-success"
+  return "border-info/25"
 }
 
 // replicaDots is one dot per instance. Agents that report pods give each one's real
@@ -299,7 +299,7 @@ function SlotRows({ app }: { app: App }) {
               ? sortedDots(row.instances).map((d) => <InstanceDot key={d.key} state={d.state} className="size-2.5" />)
               : <InstanceDot state="idle" className="size-2.5" />}
           </span>
-          <span className={cn("shrink-0 truncate", row.tone === "bad" ? "text-destructive" : row.tone === "busy" ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")}>
+          <span className={cn("shrink-0 truncate", row.tone === "bad" ? "text-destructive" : row.tone === "busy" ? "text-warning" : "text-muted-foreground")}>
             {row.note}
           </span>
         </div>
@@ -315,9 +315,9 @@ type StatusTone = "ok" | "progress" | "warn" | "bad" | "muted"
 type AppState = { badge: string; tone: StatusTone; detail?: string }
 
 const toneStyle: Record<StatusTone, string> = {
-  ok: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  progress: "border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300",
-  warn: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  ok: "border-success/40 bg-success/10 text-success",
+  progress: "border-info/40 bg-info/10 text-info",
+  warn: "border-warning/40 bg-warning/10 text-warning",
   bad: "border-destructive/40 bg-destructive/10 text-destructive",
   muted: "border-border bg-muted text-muted-foreground",
 }
@@ -396,7 +396,7 @@ function UsageMeter({ label, used, of, format, warnAt }: { label: string; used: 
         <span className="tabular-nums">{format(used)}</span>
       </div>
       <div className="bg-muted h-1 overflow-hidden rounded-full">
-        <div className={cn("h-full rounded-full transition-[width] duration-500", share >= warnAt ? "bg-destructive" : share >= warnAt * 0.8 ? "bg-amber-500" : "bg-emerald-500")}
+        <div className={cn("h-full rounded-full transition-[width] duration-500", share >= warnAt ? "bg-destructive" : share >= warnAt * 0.8 ? "bg-warning" : "bg-success")}
           style={{ width: `${Math.min(share, 1) * 100}%` }} />
       </div>
     </div>
@@ -431,11 +431,11 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
   return (
     <div className={cn(
       "group bg-card text-card-foreground relative w-60 rounded-xl border-2 p-3 shadow-sm transition-[box-shadow,border-color] duration-200",
-      busy ? "border-blue-500/25" : changed ? "border-violet-500/70" : phase === "failed" ? "border-destructive" : phase === "ready" ? "border-amber-500" : ringColor(app), selected && "ring-ring ring-2 ring-offset-2 ring-offset-background",
-      linking === "over" && "ring-2 ring-violet-500 ring-offset-2 ring-offset-background",
+      busy ? "border-info/25" : changed ? "border-primary/70" : phase === "failed" ? "border-destructive" : phase === "ready" ? "border-warning" : ringColor(app), selected && "ring-ring ring-2 ring-offset-2 ring-offset-background",
+      linking === "over" && "ring-2 ring-primary ring-offset-2 ring-offset-background",
     )}>
       {changed && (
-        <span className="absolute -top-2.5 right-3 rounded border border-violet-500/40 bg-violet-100 px-1.5 py-px text-[10px] font-medium text-violet-700 dark:bg-violet-950 dark:text-violet-300">
+        <span className="absolute -top-2.5 right-3 rounded border border-primary/40 bg-card px-1.5 py-px text-[10px] font-medium text-primary">
           {app.deployedRevision === null ? "New" : "Edited"}
         </span>
       )}
@@ -449,7 +449,7 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
         <>
           <Handle type="source" id="connect" position={Position.Right} isConnectableEnd={false}
             title="Drag to another app to let this one call it" aria-label={`Link ${app.name} to another app`}
-            className={cn("!size-3.5 !border-2 !border-card !bg-violet-500 transition-opacity hover:!scale-125",
+            className={cn("!size-3.5 !border-2 !border-card !bg-primary transition-opacity hover:!scale-125",
               linking === "from" ? "!opacity-100" : linking ? "!opacity-0" : "!opacity-0 group-hover:!opacity-100")} />
           <Handle type="target" id="drop" position={Position.Left} isConnectableStart={false}
             style={{ inset: 0, zIndex: 10, width: "auto", height: "auto", transform: "none", borderRadius: 12, border: 0, background: "transparent" }} />
@@ -485,7 +485,7 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
       {/* The footer carries the security flag, so the name above keeps the whole width. */}
       <div className="mt-2 flex items-end gap-2">
         {changed ? (
-          <p className="flex min-w-0 items-center gap-1.5 text-xs text-violet-600 dark:text-violet-400">
+          <p className="flex min-w-0 items-center gap-1.5 text-xs text-primary">
             <CircleAlert className="size-3.5 shrink-0" /> {changeCount} {changeCount === 1 ? "change" : "changes"} to apply
           </p>
         ) : (
@@ -573,9 +573,9 @@ const UpgradeContext = createContext<(instanceId: string) => void>(() => {})
 function TemplateGroupNode({ data }: NodeProps<Node<GroupNodeData>>) {
   const upgrade = useContext(UpgradeContext)
   return (
-    <div className="pointer-events-none rounded-2xl border-2 border-dashed border-violet-500/40 bg-violet-500/[0.03]" style={{ width: data.width, height: data.height }}>
+    <div className="pointer-events-none rounded-2xl border-2 border-dashed border-primary/40 bg-primary/[0.03]" style={{ width: data.width, height: data.height }}>
       <span className="text-muted-foreground pointer-events-auto absolute top-2 left-3 flex cursor-grab items-center gap-1.5 text-xs font-medium">
-        <LayoutTemplate className="size-3.5 text-violet-500" /> {data.label}
+        <LayoutTemplate className="size-3.5 text-primary" /> {data.label}
         {data.newer > 0 && (
           <button type="button" onClick={(e) => { e.stopPropagation(); upgrade(data.instanceId) }}
             className={cn("nodrag cursor-pointer rounded border px-1.5 py-px text-[10px] font-medium", importanceStyle[data.importance])}>
@@ -596,8 +596,8 @@ type RouteMark = "ok" | "waiting" | "rejected"
 type LabelLine = { text: string; color?: string; mono?: boolean; title?: string; mark?: RouteMark }
 
 const markStyle: Record<RouteMark, { dot: string; text?: string }> = {
-  ok: { dot: "bg-emerald-500" },
-  waiting: { dot: "bg-amber-500", text: "text-amber-700 dark:text-amber-400" },
+  ok: { dot: "bg-success" },
+  waiting: { dot: "bg-warning", text: "text-warning" },
   rejected: { dot: "bg-destructive", text: "text-destructive line-through" },
 }
 type LabeledData = { lines?: LabelLine[] }
@@ -698,11 +698,11 @@ function addressLines(addrs: string[] | undefined): LabelLine[] {
 // stateLine says whether a network policy lets the traffic through.
 function stateLine(state: { removing: boolean; blocked: boolean; pending: boolean }, note = ""): LabelLine {
   if (state.removing) return { text: "closing on deploy", color: "var(--destructive)" }
-  if (state.blocked) return { text: "blocked", color: "#d97706" }
-  return { text: `reachable${state.pending ? " after deploy" : ""}${note}`, color: state.pending ? "#8b5cf6" : "#059669" }
+  if (state.blocked) return { text: "blocked", color: "var(--warning)" }
+  return { text: `reachable${state.pending ? " after deploy" : ""}${note}`, color: state.pending ? "var(--primary)" : "var(--success)" }
 }
 
-const slotStroke: Record<string, string> = { blue: "#3b82f6", green: "#10b981" }
+const slotStroke: Record<string, string> = { blue: "var(--ctp-blue)", green: "var(--ctp-green)" }
 
 
 type Preview = { url: string; header?: string }
@@ -768,7 +768,7 @@ function layoutFor(apps: App[], links: PolicyLink[], external: External, positio
       if (!routes.length) continue
       const lines = labelled ? [] : label
       labelled = true
-      const stroke = mark === "waiting" ? "#f59e0b" : mark === "rejected" ? "var(--destructive)" : liveColor ?? "#10b981"
+      const stroke = mark === "waiting" ? "var(--warning)" : mark === "rejected" ? "var(--destructive)" : liveColor ?? "var(--success)"
       edges.push({
         id: mark === "ok" ? `world->${app.id}` : `world->${app.id}:${mark}`, type: "labeled", source: "world", target: app.id,
         data: { lines, appId: app.id }, interactionWidth: 16,
@@ -794,7 +794,7 @@ function layoutFor(apps: App[], links: PolicyLink[], external: External, positio
     const pending = l.state !== l.liveState
     const removing = l.state === "" && l.liveState !== ""
     const partial = state !== "open"
-    const color = removing ? "var(--destructive)" : partial ? "#f59e0b" : pending ? "#8b5cf6" : "#10b981"
+    const color = removing ? "var(--destructive)" : partial ? "var(--warning)" : pending ? "var(--primary)" : "var(--success)"
     const why = state === "ingress-only" ? `${from}'s egress rules block it` : state === "egress-only" ? `${to}'s ingress rules don't allow it` : ""
     edges.push({
       id: `link:${l.from}->${l.to}`, type: "labeled", data: { link: l, lines: [...addressLines(l.addresses), stateLine({ removing, blocked: partial, pending })] }, interactionWidth: 16, source: l.from, target: l.to, animated: pending && !removing,
@@ -845,7 +845,7 @@ function layoutFor(apps: App[], links: PolicyLink[], external: External, positio
     const pending = l.state !== l.liveState
     const removing = l.state === "" && l.liveState !== ""
     const blocked = state === "blocked"
-    const color = removing ? "var(--destructive)" : blocked ? "#f59e0b" : pending ? "#8b5cf6" : "#10b981"
+    const color = removing ? "var(--destructive)" : blocked ? "var(--warning)" : pending ? "var(--primary)" : "var(--success)"
     const [from, to] = l.direction === "in" ? [other, app] : [app, other]
     const theirs = l.theirs?.length ? ` Allowed on their side by ${l.theirs.join(", ")}.` : ""
     edges.push({
@@ -1466,7 +1466,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
           if (c.isValid || c.toNode || !c.fromNode || c.fromNode.type !== "app") return
           if ((e.target as HTMLElement | null)?.classList.contains("react-flow__pane")) setDestinationFor(c.fromNode.id)
         }}
-        connectionLineStyle={policyEdge("#8b5cf6", 2)} connectionRadius={30} zoomOnDoubleClick={false}
+        connectionLineStyle={policyEdge("var(--primary)", 2)} connectionRadius={30} zoomOnDoubleClick={false}
         deleteKeyCode={canWrite ? ["Backspace", "Delete"] : null}
         onDoubleClick={(e) => { if (canWrite && (e.target as HTMLElement).classList.contains("react-flow__pane")) onCreate() }}
         colorMode={dark ? "dark" : "light"} proOptions={{ hideAttribution: true }} minZoom={0.3} maxZoom={1.5}
@@ -1756,14 +1756,14 @@ function PullRequestBanner({ env }: { env: Environment }) {
   return (
     <div className="bg-background absolute top-3 left-3 z-10 grid max-w-md gap-1 rounded-lg border px-3 py-2 text-sm shadow-sm">
       <a href={pr.url} target="_blank" rel="noreferrer" className="flex items-center gap-2 font-medium hover:underline">
-        <GitPullRequest className="size-4 shrink-0 text-violet-500" />
+        <GitPullRequest className="size-4 shrink-0 text-primary" />
         <span className="truncate">#{pr.number} {pr.title}</span>
       </a>
       <span className="text-muted-foreground text-xs">
         A copy of {pr.baseName} running <code>{pr.headBranch}</code> at <code>{pr.headSha.slice(0, 7)}</code>, into {pr.targetBranch}.
         Removed when the pull request is merged or closed.
       </span>
-      {pr.notes.map((n) => <span key={n} className="text-xs text-amber-600 dark:text-amber-400">{n}</span>)}
+      {pr.notes.map((n) => <span key={n} className="text-xs text-warning">{n}</span>)}
       {pr.commentError && <span className="text-destructive text-xs">{pr.commentError}</span>}
     </div>
   )
@@ -2012,7 +2012,7 @@ export function CanvasPage({ me }: { me: Me }) {
                 {canEnv && (
                   <>
                     <SelectSeparator />
-                    <SelectItem value={NEW_ENV} className="text-muted-foreground"><Plus className="text-violet-500" /> New environment</SelectItem>
+                    <SelectItem value={NEW_ENV} className="text-muted-foreground"><Plus className="text-primary" /> New environment</SelectItem>
                   </>
                 )}
               </SelectContent>

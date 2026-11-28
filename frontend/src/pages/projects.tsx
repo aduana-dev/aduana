@@ -43,8 +43,8 @@ function appIcon(app: ProjectApp) {
 }
 
 const stateDot: Record<ProjectApp["state"], string> = {
-  online: "bg-emerald-500",
-  deploying: "bg-amber-500",
+  online: "bg-success",
+  deploying: "bg-warning",
   failing: "bg-destructive",
   new: "bg-muted-foreground",
 }
@@ -59,7 +59,7 @@ const stateText: Record<ProjectApp["state"], string> = {
 function envDot(env: ProjectEnvironment | undefined) {
   if (!env?.apps.length) return "bg-muted-foreground/60"
   if (env.apps.some((a) => a.state === "failing")) return "bg-destructive"
-  return env.online === env.apps.length ? "bg-emerald-500" : "bg-amber-500"
+  return env.online === env.apps.length ? "bg-success" : "bg-warning"
 }
 
 function onlineText(env: ProjectEnvironment | undefined) {
@@ -112,7 +112,7 @@ function FavoriteButton({ project, onToggle }: { project: Project; onToggle: () 
   return (
     <Button variant="ghost" size="icon" className="size-8" onClick={onToggle}
       aria-pressed={project.favorite} aria-label={project.favorite ? `Remove ${project.name} from favorites` : `Add ${project.name} to favorites`}>
-      <Star className={cn("size-4", project.favorite ? "fill-amber-400 text-amber-400" : "text-muted-foreground")} />
+      <Star className={cn("size-4", project.favorite ? "fill-ctp-yellow text-ctp-yellow" : "text-muted-foreground")} />
     </Button>
   )
 }

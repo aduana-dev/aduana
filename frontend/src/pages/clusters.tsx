@@ -270,7 +270,7 @@ function BuildSettings({ cluster, all, registry, manage, canRegistry }: {
 }
 
 function agentState(c: Cluster) {
-  if (c.connected) return <Badge variant="secondary" className="gap-1.5"><span className="size-2 rounded-full bg-emerald-500" /> Connected</Badge>
+  if (c.connected) return <Badge variant="secondary" className="gap-1.5"><span className="size-2 rounded-full bg-success" /> Connected</Badge>
   if (c.enrolled) return <Badge variant="destructive">Unreachable</Badge>
   return <Badge variant="outline">Waiting for agent</Badge>
 }
@@ -282,8 +282,8 @@ const gib = (bytes: number) => `${(bytes / 2 ** 30).toFixed(bytes < 10 * 2 ** 30
 // Above 85% a cluster can't fit much more; above 70% it's worth watching.
 type Level = "ok" | "warn" | "bad"
 const level = (p: number): Level => (p >= 85 ? "bad" : p >= 70 ? "warn" : "ok")
-const levelText: Record<Level, string> = { ok: "text-emerald-600 dark:text-emerald-400", warn: "text-amber-600 dark:text-amber-400", bad: "text-red-600 dark:text-red-400" }
-const levelBar: Record<Level, string> = { ok: "bg-emerald-500", warn: "bg-amber-500", bad: "bg-red-500" }
+const levelText: Record<Level, string> = { ok: "text-success", warn: "text-warning", bad: "text-destructive" }
+const levelBar: Record<Level, string> = { ok: "bg-success", warn: "bg-warning", bad: "bg-destructive" }
 
 function Meter({ label, value, whole, detail }: { label: string; value: number | null; whole: number; detail: (v: number) => string }) {
   if (value == null) {
@@ -355,8 +355,8 @@ function ClusterCard({ c, manage, onEdit, onUpgrade }: { c: Cluster; manage: boo
           {c.kubernetesVersion && <span>Kubernetes {c.kubernetesVersion}</span>}
           {c.agentVersion && <span>agent {c.agentVersion}</span>}
           {c.outdated && (manage
-            ? <button type="button" onClick={onUpgrade}><Badge className="bg-amber-500 text-white hover:bg-amber-600">Update available</Badge></button>
-            : <Badge className="bg-amber-500 text-white">Update available</Badge>)}
+            ? <button type="button" onClick={onUpgrade}><Badge className="bg-warning text-warning-foreground hover:bg-warning/80">Update available</Badge></button>
+            : <Badge className="bg-warning text-warning-foreground">Update available</Badge>)}
         </CardDescription>
         <CardAction>
           <Button variant="ghost" size="icon" aria-label={`${manage ? "Edit" : "View"} ${c.name}`} onClick={onEdit}><Pencil /></Button>
@@ -368,7 +368,7 @@ function ClusterCard({ c, manage, onEdit, onUpgrade }: { c: Cluster; manage: boo
           <>
             <div className="flex gap-4 text-sm">
               <span><span className="font-medium tabular-nums">{u.nodes}</span> <span className="text-muted-foreground">nodes</span>
-                {u.readyNodes < u.nodes && <span className="text-red-600 dark:text-red-400"> ({u.nodes - u.readyNodes} not ready)</span>}</span>
+                {u.readyNodes < u.nodes && <span className="text-destructive"> ({u.nodes - u.readyNodes} not ready)</span>}</span>
               <span><span className="font-medium tabular-nums">{u.pods}</span> <span className="text-muted-foreground">pods</span></span>
             </div>
             <div className="grid grid-cols-2 gap-x-4 gap-y-3">

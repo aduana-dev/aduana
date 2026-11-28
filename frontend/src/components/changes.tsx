@@ -202,21 +202,21 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
     <div role="region" aria-label="Changes to apply"
       className={cn(
         "bg-card/95 animate-in fade-in slide-in-from-top-2 fixed top-3 left-1/2 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-xl border py-1.5 pr-1.5 pl-4 shadow-lg backdrop-blur transition-colors",
-        status?.tone === "ok" ? "border-emerald-500/40" : status?.tone === "error" ? "border-red-500/40" : "border-violet-500/40",
+        status?.tone === "ok" ? "border-success/40" : status?.tone === "error" ? "border-destructive/40" : "border-primary/40",
         total === 0 && "py-2.5 pr-4",
       )}>
       <span role="status" aria-live="polite" className="contents">
         {status ? <StatusLabel status={status} /> : (
-          <span className="text-sm font-medium whitespace-nowrap text-violet-600 dark:text-violet-400">Apply {plural(total, "change")}</span>
+          <span className="text-sm font-medium whitespace-nowrap text-primary">Apply {plural(total, "change")}</span>
         )}
       </span>
       {total > 0 && <>
       <Button variant="outline" size="sm" onClick={onDetails}>Details</Button>
       {canDeploy && (
         requested ? (
-          <Button size="sm" className="bg-violet-600 text-white hover:bg-violet-700" disabled>Waiting for approval</Button>
+          <Button size="sm" disabled>Waiting for approval</Button>
         ) : (
-          <Button size="sm" className={production ? "bg-red-600 text-white hover:bg-red-700" : "bg-violet-600 text-white hover:bg-violet-700"}
+          <Button size="sm" className={production ? "bg-destructive text-destructive-foreground hover:bg-destructive/80" : undefined}
             disabled={deploy.isPending} onClick={() => (production ? onDetails() : deploy.mutate(""))}>
             {production ? "Review production deploy" : requireApproval ? "Request deploy" : "Deploy"} <kbd className="ml-1 text-[10px] opacity-75">⇧+Enter</kbd>
           </Button>
@@ -246,9 +246,9 @@ function StatusLabel({ status }: { status: Status }) {
   return (
     <span title={status.text} className={cn(
       "flex min-w-0 items-center gap-1.5 text-sm font-medium animate-in fade-in",
-      status.tone === "busy" && "text-violet-600 dark:text-violet-400",
-      status.tone === "ok" && "text-emerald-600 dark:text-emerald-400",
-      status.tone === "error" && "text-red-600 dark:text-red-400",
+      status.tone === "busy" && "text-primary",
+      status.tone === "ok" && "text-success",
+      status.tone === "error" && "text-destructive",
     )}>
       <Icon className={cn("size-4 shrink-0", status.tone === "busy" && "animate-spin")} />
       <span className="max-w-72 truncate">{status.text}</span>
@@ -264,9 +264,9 @@ export function ItemIcon({ kind }: { kind: ChangeItem["kind"] }) {
 }
 
 export const opStyle = {
-  add: { sign: "+", text: "text-emerald-600 dark:text-emerald-400", to: "bg-emerald-500/10" },
-  change: { sign: "~", text: "text-amber-600 dark:text-amber-400", to: "bg-amber-500/10" },
-  remove: { sign: "−", text: "text-red-600 dark:text-red-400", to: "" },
+  add: { sign: "+", text: "text-success", to: "bg-success/10" },
+  change: { sign: "~", text: "text-warning", to: "bg-warning/10" },
+  remove: { sign: "−", text: "text-destructive", to: "" },
 }
 
 export function Value({ text, kind, className }: { text: string; kind: ChangeItem["kind"]; className?: string }) {
@@ -306,7 +306,7 @@ function AppSection({ base, app, canWrite, onChanged }: { base: string; app: App
         </Button>
         <Box className="text-muted-foreground size-4" />
         <span className="min-w-0 truncate text-sm">
-          <span className="font-medium text-violet-600 dark:text-violet-400">{app.name}</span>
+          <span className="font-medium text-primary">{app.name}</span>
           <span className="text-muted-foreground"> will be {app.new ? "created" : "updated"}</span>
         </span>
         <span className="text-muted-foreground ml-auto text-xs whitespace-nowrap">{counts.join(", ")}</span>
@@ -329,7 +329,7 @@ function AppSection({ base, app, canWrite, onChanged }: { base: string; app: App
                   <span className="text-foreground truncate font-mono" title={it.name}>{it.name}</span>
                   <span className="text-muted-foreground hidden capitalize sm:inline">{it.kind}</span>
                 </span>
-                <Value text={it.from} kind={it.kind} className={it.op === "remove" ? "line-through decoration-red-500/60" : undefined} />
+                <Value text={it.from} kind={it.kind} className={it.op === "remove" ? "line-through decoration-destructive/60" : undefined} />
                 {it.op === "remove" ? <div className="text-muted-foreground px-2 text-xs italic">removed</div> : <Value text={it.to} kind={it.kind} className={st.to} />}
                 {canWrite && !app.new && it.kind !== "platform" ? (
                   <Button variant="ghost" size="icon" className="size-7" aria-label={`Discard change to ${it.name}`} disabled={discard.isPending} onClick={() => discard.mutate([it.key])}>
@@ -386,7 +386,7 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
           <DialogDescription className="sr-only">Review changes, discard any of them, and deploy them together.</DialogDescription>
         </DialogHeader>
         {production && total > 0 && (
-          <div role="note" className="flex items-center gap-2 border-b border-red-500/30 bg-red-500/10 px-6 py-2 text-sm text-red-700 dark:text-red-300">
+          <div role="note" className="flex items-center gap-2 border-b border-destructive/30 bg-destructive/10 px-6 py-2 text-sm text-destructive">
             <TriangleAlert className="size-4 shrink-0" />
             <span><span className="font-semibold">These changes deploy to production.</span> Check they were meant for prod and not another environment.</span>
           </div>
@@ -429,7 +429,7 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
               <span className="truncate"><span className="text-foreground font-medium">{redeploy.join(", ")}</span> will redeploy</span>
             </span>
             {canDeploy && (
-              <Button className={production ? "bg-red-600 text-white hover:bg-red-700" : "bg-violet-600 text-white hover:bg-violet-700"}
+              <Button className={production ? "bg-destructive text-destructive-foreground hover:bg-destructive/80" : undefined}
                 disabled={deploy.isPending || !!requests?.requested} onClick={() => deploy.mutate(message)}>
                 <Check /> {requests?.requested ? "Waiting for approval" : requests?.requireApproval
                   ? (production ? "Request production deploy" : "Request deploy")

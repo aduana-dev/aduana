@@ -9,8 +9,8 @@ import { api, type Project, type ProjectApp } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 const stateDot: Record<ProjectApp["state"], string> = {
-  online: "bg-emerald-500",
-  deploying: "bg-amber-500",
+  online: "bg-success",
+  deploying: "bg-warning",
   failing: "bg-destructive",
   new: "bg-muted-foreground",
 }

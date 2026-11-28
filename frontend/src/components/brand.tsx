@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils"
 
-// The clearance stamp: a mauve ring and dotted inner ring around an "a" in the text colour, tilted like a
+// The clearance stamp: a blue ring and dotted inner ring around an "a" in the text colour, tilted like a
 // hand-pressed stamp. Drawn inline so it follows the app's light/dark theme rather than the OS one.
 export function BrandMark({ className }: { className?: string }) {
   return (

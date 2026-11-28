@@ -7,10 +7,13 @@
    the line, which keeps it centred in the header. */
 .site-title {
   display: block;
+  /* The name takes the page-title colour, not Starlight's accent, so only the stamp is blue. */
+  color: var(--sl-color-white);
 }
 
 .site-title img {
-  margin-inline-end: var(--sl-nav-gap);
+  /* Tighter than Starlight's nav gap, so the stamp and name read as one lockup, as on the homepage. */
+  margin-inline-end: 0.4em;
   vertical-align: calc(0.5ex - (var(--sl-nav-height) - 2 * var(--sl-nav-pad-y)) / 2);
 }
 

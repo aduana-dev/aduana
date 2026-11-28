@@ -154,7 +154,7 @@ function DomainDialog({ existing, data, trigger }: { existing?: Domain; data: Do
               </Label>
             </div>
             {releases && (
-              <p className="text-xs text-amber-700 dark:text-amber-400">
+              <p className="text-xs text-warning">
                 {count(existing.pending, "endpoint")} waiting for approval will start serving when you save.
               </p>
             )}
@@ -231,7 +231,7 @@ const person = (name: string, email: string) => name || email || "aduana"
 const canvasLink = (r: { projectId: string; environmentId: string; appId: string }) => `/projects/${r.projectId}?env=${r.environmentId}&app=${r.appId}`
 
 function EndpointName({ host, path }: { host: string; path: string }) {
-  return <span className="font-mono text-sm break-all">{host}<span className="text-violet-600 dark:text-violet-400">{path === "/" ? "" : path}</span></span>
+  return <span className="font-mono text-sm break-all">{host}<span className="text-primary">{path === "/" ? "" : path}</span></span>
 }
 
 // RejectDialog asks why, since the reason is what the app's owners read.
@@ -303,7 +303,7 @@ function RequestsTab() {
         <div className="divide-y rounded-xl border">
           {open.map((r) => (
             <div key={r.id} className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3">
-              <Hourglass className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <Hourglass className="size-4 shrink-0 text-warning" />
               <div className="grid min-w-0 flex-1 basis-64 gap-1">
                 <EndpointName host={r.host} path={r.path} />
                 {where(r)}
@@ -351,9 +351,9 @@ function RequestsTab() {
 }
 
 const states: Record<EndpointUse["state"], { label: string; badge: ReactNode }> = {
-  live: { label: "Live", badge: <Badge variant="secondary" className="gap-1.5"><span className="size-2 rounded-full bg-emerald-500" /> Live</Badge> },
+  live: { label: "Live", badge: <Badge variant="secondary" className="gap-1.5"><span className="size-2 rounded-full bg-success" /> Live</Badge> },
   not_deployed: { label: "Not deployed", badge: <Badge variant="outline">Not deployed</Badge> },
-  pending: { label: "Waiting for approval", badge: <Badge variant="outline" className="gap-1 border-amber-500/50 text-amber-700 dark:text-amber-400"><Hourglass /> Waiting for approval</Badge> },
+  pending: { label: "Waiting for approval", badge: <Badge variant="outline" className="gap-1 border-warning/50 text-warning"><Hourglass /> Waiting for approval</Badge> },
   rejected: { label: "Rejected", badge: <Badge variant="destructive" className="gap-1"><X /> Rejected</Badge> },
 }
 

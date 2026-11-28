@@ -71,7 +71,7 @@ export function AddDestinationDialog({ app, base, onClose, onDone }: {
               const on = chosen.has(d.id)
               const bad = on && typeof parsed[d.id] === "string"
               return (
-                <div key={d.id} className={cn("flex items-center gap-3 px-3 py-2", on && "bg-violet-500/5", done && "opacity-60")}>
+                <div key={d.id} className={cn("flex items-center gap-3 px-3 py-2", on && "bg-primary/5", done && "opacity-60")}>
                   <Checkbox id={`dest-${d.id}`} checked={on} disabled={done} onCheckedChange={(v) => toggle(d.id, v === true)} aria-label={`Allow ${d.name}`} />
                   <label htmlFor={`dest-${d.id}`} className="grid min-w-0 flex-1 cursor-pointer gap-0.5 text-sm">
                     <span className="font-medium">{d.name}</span>

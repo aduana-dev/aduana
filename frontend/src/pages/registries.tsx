@@ -177,7 +177,7 @@ function SourceDialog({ existing, trigger }: { existing?: RegistrySource; trigge
             </div>
             {test.error && <p className="text-destructive text-xs">{test.error.message}</p>}
             {test.data && (
-              <p role="status" className={test.data.ok ? "text-xs text-emerald-600 dark:text-emerald-400" : "text-destructive text-xs break-words"}>{test.data.message}</p>
+              <p role="status" className={test.data.ok ? "text-xs text-success" : "text-destructive text-xs break-words"}>{test.data.message}</p>
             )}
           </div>
           <DialogFooter><Button type="submit" disabled={save.isPending}>{existing ? "Save" : "Add registry"}</Button></DialogFooter>
@@ -252,7 +252,7 @@ const floating = (u: ImageUse) => !u.built && u.tag === "latest"
 const canvasLink = (u: ImageUse) => `/projects/${u.projectId}?env=${u.environmentId}&app=${u.appId}`
 
 const useStates: Record<ImageUse["state"], { label: string; dot: string }> = {
-  running: { label: "Running", dot: "bg-emerald-500" },
+  running: { label: "Running", dot: "bg-success" },
   stopped: { label: "Stopped", dot: "bg-muted-foreground/50" },
   not_deployed: { label: "Not deployed", dot: "border border-muted-foreground/60" },
 }
@@ -408,7 +408,7 @@ function AnalyticsTab() {
                       <span className="font-mono text-sm break-all" title={row.image}>{imageName(row)}</span>
                       <div className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
                         {row.digest && <span className="font-mono" title={row.digest}>{row.digest.replace("sha256:", "").slice(0, 12)}</span>}
-                        {floating(row) && <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">Floating tag</Badge>}
+                        {floating(row) && <Badge variant="outline" className="border-warning/50 text-warning">Floating tag</Badge>}
                       </div>
                     </TableCell>
                     <TableCell className="whitespace-normal">

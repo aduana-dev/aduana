@@ -117,7 +117,7 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
             </div>
             {test.error && <p className="text-destructive text-xs">{test.error.message}</p>}
             {test.data && (
-              <p role="status" className={test.data.ok ? "text-xs text-emerald-600 dark:text-emerald-400" : "text-destructive text-xs"}>
+              <p role="status" className={test.data.ok ? "text-xs text-success" : "text-destructive text-xs"}>
                 {test.data.message}
                 {test.data.version ? ` ${test.data.product} ${test.data.version}.` : ""}
                 {test.data.defaultBranch ? ` Default branch: ${test.data.defaultBranch}.` : ""}

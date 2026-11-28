@@ -217,7 +217,7 @@ function SecuritySection({ projects }: { projects: Project[] }) {
         {security.isPending && <Skeleton className="h-28" />}
         {d && (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Figure title="Services at risk" icon={ShieldAlert} iconClass={exposed ? "text-red-600 dark:text-red-400" : ""}
+            <Figure title="Services at risk" icon={ShieldAlert} iconClass={exposed ? "text-destructive" : ""}
               value={d.services.scanned ? exposed : "—"}
               detail={d.services.scanned
                 ? `${d.services.withCritical} with critical, ${d.services.withHigh} with high, of ${d.services.scanned} scanned`

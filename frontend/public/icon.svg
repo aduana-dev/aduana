@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 64 64" role="img" aria-label="aduana">
-  <!-- Clearance stamp app icon, Catppuccin Mocha: mauve ring, dotted inner ring, text-coloured "a", tilted -10° -->
+  <!-- Clearance stamp app icon, Catppuccin Mocha: blue ring (Mocha blue), dotted inner ring, text-coloured "a", tilted -10° -->
   <rect x="-8" y="-8" width="64" height="64" rx="14" fill="#1e1e2e"/>
   <g transform="rotate(-10 24 24)" fill="none" stroke-linecap="round">
-    <circle cx="24" cy="24" r="20.5" stroke="#cba6f7" stroke-width="3"/>
-    <circle cx="24" cy="24" r="15.5" stroke="#cba6f7" stroke-width="1.8" stroke-dasharray="0.01 3.735"/>
+    <circle cx="24" cy="24" r="20.5" stroke="#89b4fa" stroke-width="3"/>
+    <circle cx="24" cy="24" r="15.5" stroke="#89b4fa" stroke-width="1.8" stroke-dasharray="0.01 3.735"/>
     <circle cx="24" cy="24" r="6" stroke="#cdd6f4" stroke-width="3.2"/>
     <path d="M30 18V30" stroke="#cdd6f4" stroke-width="3.2"/>
   </g>

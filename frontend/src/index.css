@@ -26,6 +26,39 @@
     --color-input: var(--input);
     --color-border: var(--border);
     --color-destructive: var(--destructive);
+    --color-ctp-rosewater: var(--ctp-rosewater);
+    --color-ctp-flamingo: var(--ctp-flamingo);
+    --color-ctp-pink: var(--ctp-pink);
+    --color-ctp-mauve: var(--ctp-mauve);
+    --color-ctp-red: var(--ctp-red);
+    --color-ctp-maroon: var(--ctp-maroon);
+    --color-ctp-peach: var(--ctp-peach);
+    --color-ctp-yellow: var(--ctp-yellow);
+    --color-ctp-green: var(--ctp-green);
+    --color-ctp-teal: var(--ctp-teal);
+    --color-ctp-sky: var(--ctp-sky);
+    --color-ctp-sapphire: var(--ctp-sapphire);
+    --color-ctp-blue: var(--ctp-blue);
+    --color-ctp-lavender: var(--ctp-lavender);
+    --color-ctp-text: var(--ctp-text);
+    --color-ctp-subtext1: var(--ctp-subtext1);
+    --color-ctp-subtext0: var(--ctp-subtext0);
+    --color-ctp-overlay2: var(--ctp-overlay2);
+    --color-ctp-overlay1: var(--ctp-overlay1);
+    --color-ctp-overlay0: var(--ctp-overlay0);
+    --color-ctp-surface2: var(--ctp-surface2);
+    --color-ctp-surface1: var(--ctp-surface1);
+    --color-ctp-surface0: var(--ctp-surface0);
+    --color-ctp-base: var(--ctp-base);
+    --color-ctp-mantle: var(--ctp-mantle);
+    --color-ctp-crust: var(--ctp-crust);
+    --color-success: var(--success);
+    --color-success-foreground: var(--success-foreground);
+    --color-warning: var(--warning);
+    --color-warning-foreground: var(--warning-foreground);
+    --color-info: var(--info);
+    --color-info-foreground: var(--info-foreground);
+    --color-destructive-foreground: var(--destructive-foreground);
     --color-accent-foreground: var(--accent-foreground);
     --color-accent: var(--accent);
     --color-muted-foreground: var(--muted-foreground);
@@ -51,6 +84,7 @@
 
 :root {
     /* Catppuccin Latte, blue accent — github.com/catppuccin/shadcn-ui */
+    /* The docs use the same flavours and accent (docs/astro.config.mjs); change both together. */
     --radius: 0.625rem;
     --background: hsl(220 23.08% 94.90%); /* base */
     --foreground: hsl(234 16.02% 35.49%); /* text */
@@ -70,7 +104,7 @@
     --border: hsl(225 13.56% 76.86%); /* surface1 */
     --input: hsl(225 13.56% 76.86%); /* surface1 */
     --ring: hsl(234 16.02% 35.49%); /* text */
-    --brand: hsl(266 85.05% 58.04%); /* mauve, the logo ink */
+    --brand: var(--primary); /* the theme blue, the logo ink */
     --chart-1: hsl(345 57.65% 74.12%); /* red */
     --chart-2: hsl(185 37.25% 70.59%); /* teal */
     --chart-3: hsl(219 81.96% 78.43%); /* blue */
@@ -84,6 +118,43 @@
     --sidebar-accent-foreground: hsl(234 16.02% 35.49%); /* text */
     --sidebar-border: hsl(225 13.56% 76.86%); /* surface1 */
     --sidebar-ring: hsl(225 13.56% 76.86%); /* surface1 */
+
+    /* The full Catppuccin palette, for colours with no semantic role (log levels, chart series). */
+    --ctp-rosewater: #dc8a78;
+    --ctp-flamingo: #dd7878;
+    --ctp-pink: #ea76cb;
+    --ctp-mauve: #8839ef;
+    --ctp-red: #d20f39;
+    --ctp-maroon: #e64553;
+    --ctp-peach: #fe640b;
+    --ctp-yellow: #df8e1d;
+    --ctp-green: #40a02b;
+    --ctp-teal: #179299;
+    --ctp-sky: #04a5e5;
+    --ctp-sapphire: #209fb5;
+    --ctp-blue: #1e66f5;
+    --ctp-lavender: #7287fd;
+    --ctp-text: #4c4f69;
+    --ctp-subtext1: #5c5f77;
+    --ctp-subtext0: #6c6f85;
+    --ctp-overlay2: #7c7f93;
+    --ctp-overlay1: #8c8fa1;
+    --ctp-overlay0: #9ca0b0;
+    --ctp-surface2: #acb0be;
+    --ctp-surface1: #bcc0cc;
+    --ctp-surface0: #ccd0da;
+    --ctp-base: #eff1f5;
+    --ctp-mantle: #e6e9ef;
+    --ctp-crust: #dce0e8;
+    /* Status colours. Use these, never Tailwind's palette (emerald, amber, violet...), so every
+       colour in the UI comes from the theme. The pending-change colour is --primary. */
+    --success: var(--ctp-green);
+    --success-foreground: var(--ctp-base);
+    --warning: var(--ctp-yellow);
+    --warning-foreground: var(--ctp-base);
+    --info: var(--ctp-sapphire);
+    --info-foreground: var(--ctp-base);
+    --destructive-foreground: var(--ctp-base);
 }
 
 .dark {
@@ -106,7 +177,7 @@
     --border: hsl(234 13.21% 31.18%); /* surface1 */
     --input: hsl(234 13.21% 31.18%); /* surface1 */
     --ring: hsl(226 63.93% 88.04%); /* text */
-    --brand: hsl(267 83.51% 80.98%); /* mauve, the logo ink */
+    --brand: var(--primary); /* the theme blue, the logo ink */
     --chart-1: hsl(329 21.57% 37.25%); /* red */
     --chart-2: hsl(188 18.82% 37.25%); /* teal */
     --chart-3: hsl(221 27.45% 39.61%); /* blue */
@@ -120,6 +191,43 @@
     --sidebar-accent-foreground: hsl(226 63.93% 88.04%); /* text */
     --sidebar-border: hsl(234 13.21% 31.18%); /* surface1 */
     --sidebar-ring: hsl(234 13.21% 31.18%); /* surface1 */
+
+    /* The full Catppuccin palette, for colours with no semantic role (log levels, chart series). */
+    --ctp-rosewater: #f5e0dc;
+    --ctp-flamingo: #f2cdcd;
+    --ctp-pink: #f5c2e7;
+    --ctp-mauve: #cba6f7;
+    --ctp-red: #f38ba8;
+    --ctp-maroon: #eba0ac;
+    --ctp-peach: #fab387;
+    --ctp-yellow: #f9e2af;
+    --ctp-green: #a6e3a1;
+    --ctp-teal: #94e2d5;
+    --ctp-sky: #89dceb;
+    --ctp-sapphire: #74c7ec;
+    --ctp-blue: #89b4fa;
+    --ctp-lavender: #b4befe;
+    --ctp-text: #cdd6f4;
+    --ctp-subtext1: #bac2de;
+    --ctp-subtext0: #a6adc8;
+    --ctp-overlay2: #9399b2;
+    --ctp-overlay1: #7f849c;
+    --ctp-overlay0: #6c7086;
+    --ctp-surface2: #585b70;
+    --ctp-surface1: #45475a;
+    --ctp-surface0: #313244;
+    --ctp-base: #1e1e2e;
+    --ctp-mantle: #181825;
+    --ctp-crust: #11111b;
+    /* Status colours. Use these, never Tailwind's palette (emerald, amber, violet...), so every
+       colour in the UI comes from the theme. The pending-change colour is --primary. */
+    --success: var(--ctp-green);
+    --success-foreground: var(--ctp-base);
+    --warning: var(--ctp-yellow);
+    --warning-foreground: var(--ctp-base);
+    --info: var(--ctp-sapphire);
+    --info-foreground: var(--ctp-base);
+    --destructive-foreground: var(--ctp-base);
 }
 
 @layer base {
@@ -133,7 +241,7 @@
     @apply font-sans;
     }
 }
-/* A blue arc that sweeps around an app's border while it deploys. The element sits
+/* An info-coloured arc that sweeps around an app's border while it deploys. The element sits
    over the card's border box and is masked down to just the border ring. */
 @property --deploy-angle {
   syntax: "<angle>";
@@ -153,9 +261,9 @@
   pointer-events: none;
   background: conic-gradient(from var(--deploy-angle),
     transparent 0deg 200deg,
-    color-mix(in oklab, var(--color-blue-500) 40%, transparent) 280deg,
-    var(--color-blue-500) 345deg,
-    var(--color-sky-300) 360deg);
+    color-mix(in oklab, var(--info) 40%, transparent) 280deg,
+    var(--info) 345deg,
+    var(--ctp-sky) 360deg);
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
   animation: deploy-sweep 1.8s linear infinite;
 }
@@ -163,7 +271,7 @@
 @media (prefers-reduced-motion: reduce) {
   .deploy-border {
     animation: none;
-    background: var(--color-blue-500);
+    background: var(--info);
   }
 }
 

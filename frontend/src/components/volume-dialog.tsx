@@ -178,8 +178,8 @@ const ranges = [
 ]
 
 // Each instance gets its own line, since instances fill up apart.
-// Tailwind's 500 shades of violet, sky, emerald, amber, pink and teal.
-const lineColors = ["oklch(60.6% 0.25 292.717)", "oklch(68.5% 0.169 237.323)", "oklch(69.6% 0.17 162.48)", "oklch(76.9% 0.188 70.08)", "oklch(65.6% 0.241 354.308)", "oklch(70.4% 0.14 182.503)"]
+// Catppuccin accents, so the lines follow the theme in light and dark.
+const lineColors = ["var(--ctp-blue)", "var(--ctp-mauve)", "var(--ctp-green)", "var(--ctp-peach)", "var(--ctp-pink)", "var(--ctp-teal)"]
 
 interface UsageHistory {
   since: string
@@ -232,7 +232,7 @@ function VolumeMetrics({ app, base }: { app: App; base: string }) {
         </Select>
         <Button variant="outline" size="icon" className="size-8" onClick={() => setPaused((p) => !p)}
           aria-label={paused ? "Resume live updates" : "Pause live updates"} title={paused ? "Resume live updates" : "Pause live updates"}>
-          {paused ? <Play className="size-4" /> : <Pause className="size-4 text-emerald-500" />}
+          {paused ? <Play className="size-4" /> : <Pause className="size-4 text-success" />}
         </Button>
       </div>
       <div className="rounded-xl border p-4">
@@ -295,7 +295,7 @@ function InstanceUsage({ usage }: { usage: VolumeUsage[] }) {
               </span>
             </div>
             <div className="bg-muted h-1.5 overflow-hidden rounded-full">
-              <div className={cn("h-full rounded-full transition-[width] duration-500", share >= 0.9 ? "bg-destructive" : share >= 0.75 ? "bg-amber-500" : "bg-emerald-500")}
+              <div className={cn("h-full rounded-full transition-[width] duration-500", share >= 0.9 ? "bg-destructive" : share >= 0.75 ? "bg-warning" : "bg-success")}
                 style={{ width: `${Math.min(share, 1) * 100}%` }} />
             </div>
           </div>

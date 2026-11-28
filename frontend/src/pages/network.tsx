@@ -125,7 +125,7 @@ export function NetworkPage() {
                 {!!d.exceptCidrs?.length && (
                   <span className="flex flex-wrap items-center gap-1">
                     <span className="text-xs">except</span>
-                    {d.exceptCidrs.map((c) => <Badge key={c} variant="outline" className="font-mono line-through decoration-red-500/60">{c}</Badge>)}
+                    {d.exceptCidrs.map((c) => <Badge key={c} variant="outline" className="font-mono line-through decoration-destructive/60">{c}</Badge>)}
                   </span>
                 )}
               </CardDescription>

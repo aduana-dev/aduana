@@ -102,7 +102,7 @@ export function LinkAppsDialog({ open: wanted, from, to, link, base, envId, onCl
             <span className="bg-card flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-3 py-2">
               <Box className="text-muted-foreground size-4 shrink-0" /><span className="truncate font-medium">{from?.name}</span>
             </span>
-            <ArrowRight className="size-4 shrink-0 text-violet-500" />
+            <ArrowRight className="size-4 shrink-0 text-primary" />
             <span className="bg-card flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-3 py-2">
               <Box className="text-muted-foreground size-4 shrink-0" /><span className="truncate font-medium">{to?.name}</span>
             </span>
@@ -147,12 +147,12 @@ function Side({ id, checked, onChange, allowed, icon, title, body }: {
   id: string; checked: boolean; onChange: (v: boolean) => void; allowed: boolean; icon: ReactNode; title: string; body: string
 }) {
   return (
-    <label htmlFor={id} className={cn("flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors", checked && "border-violet-500/50 bg-violet-500/5")}>
+    <label htmlFor={id} className={cn("flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors", checked && "border-primary/50 bg-primary/5")}>
       <Checkbox id={id} className="mt-0.5" checked={checked} onCheckedChange={(v) => onChange(v === true)} />
       <span className="grid min-w-0 flex-1 gap-0.5">
         <span className="flex items-center gap-1.5 text-sm font-medium">
           <span className="text-muted-foreground">{icon}</span>{title}
-          {allowed && <span className="ml-auto rounded border border-emerald-500/40 px-1.5 py-px text-[10px] font-normal text-emerald-700 dark:text-emerald-400">Already allowed</span>}
+          {allowed && <span className="ml-auto rounded border border-success/40 px-1.5 py-px text-[10px] font-normal text-success">Already allowed</span>}
         </span>
         <span className="text-muted-foreground text-xs">
           {allowed ? `Its rules already allow this. Check it to add these ports too.` : body}

@@ -82,8 +82,8 @@ function Panel({ doc, service: s, problems, onChange, onRename, onDelete, onClos
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto border-t px-6 py-6 sm:px-8">
         {problems.length > 0 && (
-          <Alert className="mb-6 border-amber-500/40">
-            <TriangleAlert className="text-amber-500" />
+          <Alert className="mb-6 border-warning/40">
+            <TriangleAlert className="text-warning" />
             <AlertDescription>
               <ul className="grid gap-1">{problems.map((p, i) => <li key={i}>{p.message}</li>)}</ul>
             </AlertDescription>
@@ -136,7 +136,7 @@ function TemplateVariables({ variables, references, onChange }: {
               <label className="flex items-center gap-2"><Checkbox checked={!!v.optional} onCheckedChange={(c) => set(i, { optional: c === true })} /> Optional</label>
               <label className="flex items-center gap-2"><Checkbox checked={!!v.secret} onCheckedChange={(c) => set(i, { secret: c === true })} /> Secret</label>
               <span className="text-muted-foreground ml-auto text-xs">
-                {required ? <span className="text-violet-600 dark:text-violet-400">Asked at deploy</span> : generated ? "Generated at deploy" : v.optional && !v.value.trim() ? "Left out unless filled in" : ""}
+                {required ? <span className="text-primary">Asked at deploy</span> : generated ? "Generated at deploy" : v.optional && !v.value.trim() ? "Left out unless filled in" : ""}
               </span>
             </div>
           </div>
