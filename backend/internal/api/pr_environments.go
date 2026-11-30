@@ -37,7 +37,7 @@ import (
 const (
 	prTick       = 10 * time.Second
 	prCheckEvery = time.Minute
-	prDefaultMax = 5
+	prDefaultMax = 1
 )
 
 // Where a tracked pull request stands. See migration 00048.

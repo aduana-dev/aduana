@@ -45,6 +45,7 @@ import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, 
 import { can } from "@/lib/auth"
 import { ProjectAccessDialog } from "@/components/project-access"
 import { ProjectWebhooksDialog } from "@/components/project-webhooks"
+import { InfoTip } from "@/components/info-tip"
 import { PREnvironmentSettings } from "@/components/pr-environments"
 import { autoLayout, borderPoint, intersects, placeNear, rectOf, spreadAlong, type Direction, type Rect, type Side, type Size } from "@/lib/canvas-layout"
 import { cn } from "@/lib/utils"
@@ -1693,7 +1694,7 @@ function EnvironmentSettings({ base, projectId, env, requests, canManage, canSec
   return (
     <Dialog>
       <DialogTrigger asChild><Button variant="ghost" size="icon" aria-label="Environment settings"><Settings2 /></Button></DialogTrigger>
-      <DialogContent className="max-h-[90svh] overflow-y-auto">
+      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Environment settings</DialogTitle>
           <DialogDescription>Control how changes reach this environment.</DialogDescription>
@@ -1713,11 +1714,9 @@ function EnvironmentSettings({ base, projectId, env, requests, canManage, canSec
           </div>
         )}
         <div className={cn("grid gap-3", canManage && "border-t pt-4")}>
-          <div className="grid gap-1">
+          <div className="flex items-center gap-2">
             <h3 className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="size-4" />Security gate</h3>
-            <p className="text-muted-foreground text-xs leading-relaxed">
-              A new image is scanned before it deploys here, and refused if the scan finds what you block. Rollbacks aren&apos;t checked.
-            </p>
+            <InfoTip>New images are scanned before they deploy here, and refused if the scan finds what you block. Rollbacks aren&apos;t checked.</InfoTip>
           </div>
           {gate.isPending && <Skeleton className="h-16" />}
           {gate.isError && <p className="text-destructive text-xs">{gate.error.message}</p>}
