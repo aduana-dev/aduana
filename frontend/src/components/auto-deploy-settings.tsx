@@ -3,6 +3,7 @@ import { LoaderCircle, Search } from "lucide-react"
 import { useState, type ReactNode } from "react"
 
 import { RadioCards } from "@/components/deploy-strategy-settings"
+import { InfoTip } from "@/components/info-tip"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -35,9 +36,11 @@ const outcomes: { value: "pending" | "now"; title: string; description: string }
 function Field({ id, label, hint, children }: { id: string; label: string; hint?: ReactNode; children: ReactNode }) {
   return (
     <div className="grid content-start gap-2">
-      <Label htmlFor={id} className="text-muted-foreground text-xs">{label}</Label>
+      <div className="flex items-center gap-1.5">
+        <Label htmlFor={id} className="text-muted-foreground text-xs">{label}</Label>
+        {hint && <InfoTip>{hint}</InfoTip>}
+      </div>
       {children}
-      {hint && <p className="text-muted-foreground text-xs leading-relaxed">{hint}</p>}
     </div>
   )
 }
@@ -63,7 +66,7 @@ export function AutoDeployFields({ value, onChange, onCommit, canDeploy }: {
             <RadioCards label="Updates to follow" value={value.semverLevel} onChange={(semverLevel) => pick({ ...value, semverLevel })} options={levels} />
           </div>
           <Field id="auto-prerelease" label="Pre-releases (optional)"
-            hint={<>Matches the part after the dash, with * as a wildcard: <code>rc.*</code>, <code>alpha*</code>, <code>preview.*</code>. Empty follows stable versions only. Tags with the same version that differ only by commit, such as 1.2.3-preview.abc and 1.2.3-preview.def, can't be told apart by age, so bump the version on each build.</>}>
+            hint={<>Matches the part after the dash, with * as a wildcard: <code>rc.*</code>, <code>alpha*</code>, <code>preview.*</code>. Empty follows stable versions only. Bump the version on each build: tags that differ only by commit can't be ordered.</>}>
             <Input id="auto-prerelease" className="font-mono text-xs" placeholder="rc.*" value={value.prerelease}
               onChange={(e) => onChange({ ...value, prerelease: e.target.value })} onBlur={commitText} onKeyDown={onKeyDown} />
           </Field>

@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query"
-import { GitBranch, LayoutTemplate, Package } from "lucide-react"
-import { useEffect, useState, type FormEvent } from "react"
+import { Container, GitBranch, LayoutTemplate, Package } from "lucide-react"
+import { useEffect, useState, type FormEvent, type ReactNode } from "react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { AutoDeployFields } from "@/components/auto-deploy-settings"
 import { AdvancedBuildSettings, defaultBuildOptions, type BuildOptions } from "@/components/build-options"
+import { InfoTip } from "@/components/info-tip"
 import { RegistryMatch } from "@/components/registry-match"
 import { api, defaultAutoDeploy, type AutoDeployPolicy, type Environment } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -31,6 +32,19 @@ function SourceCard({ icon: Icon, title, body, soon, onClick }: {
       <span className="text-muted-foreground text-xs">{body}</span>
       {soon && <Badge variant="outline" className="w-fit">Coming soon</Badge>}
     </button>
+  )
+}
+
+// FormSection groups related fields under a titled card, so settings such as the
+// advanced build ones read as part of the section they belong to.
+function FormSection({ icon: Icon, title, children }: { icon: typeof Package; title: string; children: ReactNode }) {
+  return (
+    <section className="rounded-lg border">
+      <h3 className="bg-muted/40 flex items-center gap-2 rounded-t-lg border-b px-3 py-2 text-sm font-medium">
+        <Icon className="text-muted-foreground size-4" />{title}
+      </h3>
+      <div className="grid gap-4 p-3">{children}</div>
+    </section>
   )
 }
 
@@ -117,18 +131,33 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
               <Input id="app-name" autoFocus required maxLength={40} placeholder="checkout" value={name} onChange={(e) => setName(e.target.value)} />
             </div>
             {step === "image" ? (
-              <div className="grid gap-2">
-                <Label htmlFor="app-image">Image</Label>
-                <Input id="app-image" required placeholder="ghcr.io/acme/checkout:1.4.2" value={image} onChange={(e) => setImage(e.target.value)} />
-                <RegistryMatch image={image} />
-                <p className="text-muted-foreground text-xs">The image must run as a normal user, not as root. It must come from a registry your Platform team allows.</p>
-              </div>
-            ) : (
               <>
                 <div className="grid gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Label htmlFor="app-image">Image</Label>
+                    <InfoTip>Must run as a normal user, not root, and come from a registry your Platform team allows.</InfoTip>
+                  </div>
+                  <Input id="app-image" required placeholder="ghcr.io/acme/checkout:1.4.2" value={image} onChange={(e) => setImage(e.target.value)} />
+                  <RegistryMatch image={image} />
+                </div>
+                <div className="grid gap-4 rounded-lg border p-3">
+                  <div className="flex items-center gap-3">
+                    <Switch id="app-auto-deploy" checked={autoDeploy} onCheckedChange={setAutoDeploy} />
+                    <Label htmlFor="app-auto-deploy">Follow new image versions</Label>
+                    <InfoTip>When a newer tag is published, update the app to it.</InfoTip>
+                  </div>
+                  {autoDeploy && <AutoDeployFields value={policy} onChange={setPolicy} canDeploy={canDeploy} />}
+                </div>
+              </>
+            ) : (
+              <>
+                <FormSection icon={GitBranch} title="Repository">
                   <div className="grid grid-cols-[1fr_9rem] gap-3">
                     <div className="grid gap-2">
-                      <Label htmlFor="app-repo">Clone URL</Label>
+                      <div className="flex items-center gap-1.5">
+                        <Label htmlFor="app-repo">Clone URL</Label>
+                        <InfoTip>HTTP or SSH, from the repo&apos;s Clone button. The Git server is matched for you.</InfoTip>
+                      </div>
                       <Input id="app-repo" required placeholder="https://bitbucket.example.com/scm/PROJECT/checkout.git" value={repo} onChange={(e) => setRepo(e.target.value)} />
                     </div>
                     <div className="grid gap-2">
@@ -136,34 +165,23 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
                       <Input id="app-branch" placeholder="Default branch" value={branch} onChange={(e) => setBranch(e.target.value)} />
                     </div>
                   </div>
-                  <p className="text-muted-foreground text-xs">Copy it from the repo's Clone button. HTTP and SSH both work. We find the matching Git server for you.</p>
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="app-dockerfile">Dockerfile path</Label>
-                  <Input id="app-dockerfile" required value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />
-                  <p className="text-muted-foreground text-xs">Relative to the repo root. The built image must run as a normal user, not as root.</p>
-                </div>
-                <AdvancedBuildSettings value={build} onChange={setBuild} />
-                <div className="flex items-start gap-3 rounded-lg border p-3">
-                  <Switch id="app-wait-for-ci" checked={waitForCi} onCheckedChange={setWaitForCi} className="mt-0.5" />
-                  <Label htmlFor="app-wait-for-ci" className="grid gap-1 font-normal">
-                    <span>Wait for CI</span>
-                    <span className="text-muted-foreground text-xs">Build a new commit only after its CI checks pass on the Git server. Commits whose checks fail are skipped.</span>
-                  </Label>
-                </div>
+                  <div className="flex items-center gap-3">
+                    <Switch id="app-wait-for-ci" checked={waitForCi} onCheckedChange={setWaitForCi} />
+                    <Label htmlFor="app-wait-for-ci">Wait for CI</Label>
+                    <InfoTip>Build a commit only after its CI checks pass. Commits that fail are skipped.</InfoTip>
+                  </div>
+                </FormSection>
+                <FormSection icon={Container} title="Docker build">
+                  <div className="grid gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Label htmlFor="app-dockerfile">Dockerfile path</Label>
+                      <InfoTip>Relative to the repo root. The built image must run as a normal user, not root.</InfoTip>
+                    </div>
+                    <Input id="app-dockerfile" required value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />
+                  </div>
+                  <AdvancedBuildSettings value={build} onChange={setBuild} />
+                </FormSection>
               </>
-            )}
-            {step === "image" && (
-              <div className="grid gap-4 rounded-lg border p-3">
-                <div className="flex items-start gap-3">
-                  <Switch id="app-auto-deploy" checked={autoDeploy} onCheckedChange={setAutoDeploy} className="mt-0.5" />
-                  <Label htmlFor="app-auto-deploy" className="grid gap-1 font-normal">
-                    <span>Follow new image versions</span>
-                    <span className="text-muted-foreground text-xs">When a newer tag of this image is published, update the app to it.</span>
-                  </Label>
-                </div>
-                {autoDeploy && <AutoDeployFields value={policy} onChange={setPolicy} canDeploy={canDeploy} />}
-              </div>
             )}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setStep("source")}>Back</Button>

@@ -1,5 +1,6 @@
-import { ChevronRight, Lock, Plus, Trash2 } from "lucide-react"
+import { ChevronRight, Plus, Trash2 } from "lucide-react"
 import { useId, useState } from "react"
+import { InfoTip } from "@/components/info-tip"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -44,7 +45,7 @@ function summary(o: BuildOptions) {
 }
 
 // AdvancedBuildSettings is a collapsed section with the build context, build args and
-// target. The GIT_* build args are listed, locked, since every build passes them.
+// target. The GIT_* build args every build passes are listed in the build args' info tip.
 export function AdvancedBuildSettings({ value, onChange, disabled, onRowRemoved }: {
   value: BuildOptions
   onChange: (v: BuildOptions) => void
@@ -73,36 +74,39 @@ export function AdvancedBuildSettings({ value, onChange, disabled, onRowRemoved 
     <div className="rounded-md border">
       <button type="button" className="hover:bg-muted/50 flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm" aria-expanded={open} onClick={() => setOpen(!open)}>
         <ChevronRight className={cn("text-muted-foreground size-4 shrink-0 transition-transform", open && "rotate-90")} />
-        <span className="font-medium">Advanced settings</span>
+        <span className="font-medium">Advanced build settings</span>
         {!open && info && <span className="text-muted-foreground min-w-0 truncate font-mono text-xs">{info}</span>}
       </button>
       {open && (
         <div className="grid gap-4 border-t p-3">
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor={`${id}-context`}>Context</Label>
+              <div className="flex items-center gap-1.5">
+                <Label htmlFor={`${id}-context`}>Context</Label>
+                <InfoTip>A folder relative to the repo root, such as services/api. The Dockerfile path stays relative to the root.</InfoTip>
+              </div>
               <Input id={`${id}-context`} placeholder="." value={value.context} disabled={disabled} onChange={(e) => onChange({ ...value, context: e.target.value })} />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor={`${id}-target`}>Target</Label>
+              <div className="flex items-center gap-1.5">
+                <Label htmlFor={`${id}-target`}>Target</Label>
+                <InfoTip>The Dockerfile stage to build.</InfoTip>
+              </div>
               <Input id={`${id}-target`} placeholder="Last stage" value={value.target} disabled={disabled} onChange={(e) => onChange({ ...value, target: e.target.value })} />
             </div>
           </div>
-          <p className="text-muted-foreground -mt-2 text-xs leading-relaxed">
-            The context is a folder relative to the repo root, such as services/api. The Dockerfile path stays relative to the repo root. The target is the Dockerfile stage to build.
-          </p>
           <div className="grid gap-2">
-            <Label>Build args</Label>
-            <div className="grid gap-1.5">
-              {gitBuildArgs.map((a) => (
-                <div key={a.name} className="grid grid-cols-[1fr_1fr_1.75rem] items-center gap-2">
-                  <div className="bg-muted/50 text-muted-foreground flex h-8 items-center gap-1.5 truncate rounded-md border px-2.5 font-mono text-xs">
-                    <Lock className="size-3 shrink-0" />{a.name}
-                  </div>
-                  <div className="text-muted-foreground truncate px-1 text-xs">{a.about}</div>
-                  <span />
-                </div>
-              ))}
+            <div className="flex items-center gap-1.5">
+              <Label>Build args</Label>
+              <InfoTip label="Build args every build gets">
+                <span className="mb-1 block">Read them with ARG in the Dockerfile. The app&apos;s E_* variables are passed too, and every build gets:</span>
+                {gitBuildArgs.map((a) => <span key={a.name} className="block"><code>{a.name}</code> · {a.about}</span>)}
+              </InfoTip>
+              <Button type="button" variant="outline" size="sm" className="ml-auto" disabled={disabled} onClick={() => setRows([...rows, { id: nextRow++, name: "", value: "" }])}>
+                <Plus />Add build arg
+              </Button>
+            </div>
+            {rows.length > 0 && <div className="grid gap-1.5">
               {rows.map((r, i) => {
                 const error = rowError(r)
                 return (
@@ -121,13 +125,7 @@ export function AdvancedBuildSettings({ value, onChange, disabled, onRowRemoved 
                   </div>
                 )
               })}
-            </div>
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-muted-foreground text-xs">Read them with ARG in the Dockerfile. The app's E_* variables are passed too.</p>
-              <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => setRows([...rows, { id: nextRow++, name: "", value: "" }])}>
-                <Plus />Add build arg
-              </Button>
-            </div>
+            </div>}
           </div>
         </div>
       )}
