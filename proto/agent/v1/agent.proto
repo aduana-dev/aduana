@@ -19,6 +19,7 @@ message ServerMessage {
     StopLogs stop_logs = 8;
     StartScan start_scan = 9;
     StopBuild stop_build = 10;
+    TelemetryQuery telemetry_query = 11;
   }
 }
 
@@ -34,6 +35,7 @@ message AgentMessage {
     NetworkPolicyReport network_policies = 7;
     ScanResult scan_result = 8;
     ClusterUsage cluster_usage = 9;
+    TelemetryResult telemetry_result = 10;
   }
 }
 
@@ -353,4 +355,31 @@ message LogChunk {
   string text = 3;
   // When the container wrote the line, RFC 3339 with nanoseconds. Empty from older agents.
   string time = 4;
+}
+
+// TelemetryQuery asks the agent to run one query against the ClickHouse its cluster writes
+// telemetry to, which the platform may not be able to reach itself. It's signed, so only
+// the platform can make an agent query. Agents before 0.14.0 ignore it.
+message TelemetryQuery {
+  bytes payload = 1;    // Serialized TelemetryQueryPayload, exactly as signed
+  bytes signature = 2;  // Ed25519 over "aduana-query-v1" + SHA-256 of payload
+}
+
+message TelemetryQueryPayload {
+  string query_id = 1;
+  string cluster_id = 2;
+  string sql = 3;                  // Values are never spliced in: they are {name:Type} placeholders
+  map<string, string> params = 4;  // The placeholders' values, by name
+  int64 issued_at = 5;             // Unix seconds. The agent refuses a query more than two minutes old.
+  // as_writer runs the query with the collectors' login instead of the read login, to
+  // check that login works. The agent then accepts only "SELECT 1".
+  bool as_writer = 6;
+}
+
+// TelemetryResult answers one TelemetryQuery.
+message TelemetryResult {
+  string query_id = 1;
+  bool ok = 2;
+  bytes body = 3;    // ClickHouse's answer in its JSONCompact format
+  string error = 4;  // Why it failed, in words an operator can act on
 }

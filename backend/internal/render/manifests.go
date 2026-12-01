@@ -764,8 +764,9 @@ func EmptyBundle(scope, clusterID string, revision int64) (*agentv1.BundlePayloa
 	return &agentv1.BundlePayload{Scope: scope, Revision: revision, ClusterId: clusterID}, nil
 }
 
-// ClusterBundle renders the shared Gateway, with one HTTPS listener per base domain.
-func ClusterBundle(clusterID, gatewayClass, issuer string, domains, customHosts []string, revision int64) (*agentv1.BundlePayload, error) {
+// ClusterBundle renders the shared Gateway, with one HTTPS listener per base domain, and
+// the telemetry pod when the cluster is observed (telemetry is nil when it isn't).
+func ClusterBundle(clusterID, gatewayClass, issuer string, domains, customHosts []string, telemetry *TelemetryTarget, revision int64) (*agentv1.BundlePayload, error) {
 	b := &builder{payload: &agentv1.BundlePayload{Scope: ClusterScope, Revision: revision, ClusterId: clusterID}}
 	labels := map[string]string{labelManaged: "true", labelScope: ClusterScope}
 	b.add(obj{"apiVersion": "v1", "kind": "Namespace", "metadata": meta(gatewayNamespace, "", labels)})
@@ -790,6 +791,9 @@ func ClusterBundle(clusterID, gatewayClass, issuer string, domains, customHosts 
 		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway", "metadata": m,
 		"spec": obj{"gatewayClassName": gatewayClass, "listeners": listeners},
 	})
+	if telemetry != nil && telemetry.Settings.Enabled {
+		b.addTelemetry(*telemetry)
+	}
 	return b.payload, b.err
 }
 

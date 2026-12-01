@@ -56,6 +56,7 @@ type Server struct {
 	ecr         ecrTokens
 	runTrivy    func(ctx context.Context, args ...string) ([]byte, error)
 	scanKick    chan struct{}
+	tel         *telemetryState
 	trivy       struct {
 		sync.Mutex
 		version string
@@ -73,6 +74,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit
 	s.getECRToken = ecr.Client{}.GetToken
 	s.runTrivy = s.execTrivy
 	s.scanKick = make(chan struct{}, 1)
+	s.tel = newTelemetryState()
 	s.oidc = newOIDCClient(cfg)
 	return s
 }
@@ -190,6 +192,8 @@ func (s *Server) Routes() []Route {
 		{Method: "PATCH", Path: "/clusters/{clusterID}", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.updateCluster},
 		{Method: "GET", Path: "/clusters/{clusterID}/upgrade", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.upgradeManifest},
 		{Method: "DELETE", Path: "/clusters/{clusterID}", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.deleteCluster},
+		{Method: "PUT", Path: "/clusters/{clusterID}/telemetry", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.setClusterTelemetry},
+		{Method: "POST", Path: "/clusters/{clusterID}/telemetry/test", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.testClusterTelemetry},
 		{Method: "POST", Path: "/clusters/{clusterID}/reenroll", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.reenrollCluster},
 		{Method: "POST", Path: "/clusters/{clusterID}/domains", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.addClusterDomain},
 		{Method: "DELETE", Path: "/clusters/{clusterID}/domains/{domainID}", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.deleteClusterDomain},
@@ -224,6 +228,12 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: envPath + "/events", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.environmentEvents},
 		{Method: "GET", Path: envPath + "/changes", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listChanges},
 		{Method: "POST", Path: appPath + "/discard", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.discardChanges},
+		// The whole Observability view takes app:observability: its logs and spans can carry request data.
+		{Method: "GET", Path: envPath + "/observability/status", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.observabilityStatus},
+		{Method: "GET", Path: envPath + "/observability/red", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.observabilityRed},
+		{Method: "GET", Path: envPath + "/observability/logs", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.observabilityLogs},
+		{Method: "GET", Path: envPath + "/observability/traces", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.observabilityTraces},
+		{Method: "GET", Path: envPath + "/observability/traces/{traceID}", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.observabilityTrace},
 		{Method: "POST", Path: envPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployEnvironment},
 		{Method: "GET", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listApps},
 		{Method: "POST", Path: envPath + "/templates/{templateID}/deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.deployTemplate}, // And the template's use grant
@@ -253,7 +263,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: appPath + "/builds/{buildID}/findings", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listBuildFindings},
 		{Method: "POST", Path: appPath + "/builds/{buildID}/stop", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.stopBuild},
 		{Method: "POST", Path: appPath + "/builds/{buildID}/restart", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.restartBuild},
-		{Method: "GET", Path: appPath + "/logs", Access: accessPerm, Perm: authz.AppLogs, Project: "projectID", Handler: s.appLogs},
+		{Method: "GET", Path: appPath + "/logs", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.appLogs},
 		{Method: "POST", Path: appPath + "/rollout/promote", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.promoteRollout},
 		{Method: "POST", Path: appPath + "/rollout/abort", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.abortRollout},
 		{Method: "POST", Path: appPath + "/rollback", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.rollback},

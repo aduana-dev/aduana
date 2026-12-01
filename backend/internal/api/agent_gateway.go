@@ -174,6 +174,8 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 			err = s.recordStatus(ctx, cluster, m.StatusUpdate)
 		case *agentv1.AgentMessage_LogChunk:
 			s.hub.deliverLogs(m.LogChunk)
+		case *agentv1.AgentMessage_TelemetryResult:
+			s.hub.deliverQuery(m.TelemetryResult)
 		case *agentv1.AgentMessage_BuildUpdate:
 			err = s.recordBuildUpdate(ctx, cluster, m.BuildUpdate)
 		case *agentv1.AgentMessage_NetworkPolicies:
@@ -294,6 +296,19 @@ func (s *Server) sealSecrets(ctx context.Context, cluster store.Cluster, digest 
 				if found { // Deleted since this bundle was rendered; a newer bundle drops it.
 					values.Values[key] = config
 				}
+				continue
+			}
+			if name, ok := strings.CutPrefix(key, render.TelemetryKeyPrefix); ok {
+				// Read now: the connection's copy of the cluster predates any settings change.
+				fresh, err := s.q.GetCluster(ctx, cluster.ID)
+				if err != nil {
+					return nil, err
+				}
+				value, err := s.telemetrySealed(fresh, name)
+				if err != nil {
+					return nil, err
+				}
+				values.Values[key] = value
 				continue
 			}
 			if strings.HasPrefix(key, "registry:") {
@@ -480,7 +495,8 @@ func (s *Server) recordStatus(ctx context.Context, cluster store.Cluster, update
 	return s.q.TouchCluster(ctx, cluster.ID)
 }
 
-// buildClusterBundle renders the shared Gateway after a domain change.
+// buildClusterBundle renders the shared Gateway and the telemetry pod, after a domain or
+// an observability change.
 func (s *Server) buildClusterBundle(ctx context.Context, q *store.Queries, c store.Cluster) error {
 	rows, err := q.ListClusterDomains(ctx, c.ID)
 	if err != nil {
@@ -498,7 +514,7 @@ func (s *Server) buildClusterBundle(ctx context.Context, q *store.Queries, c sto
 	if err != nil {
 		return err
 	}
-	payload, err := render.ClusterBundle(c.ID.String(), c.GatewayClass, c.ClusterIssuer, domains, custom, revision)
+	payload, err := render.ClusterBundle(c.ID.String(), c.GatewayClass, c.ClusterIssuer, domains, custom, s.telemetryTarget(c), revision)
 	if err != nil {
 		return err
 	}

@@ -29,11 +29,12 @@ import (
 	"aduana/agent/internal/capacity"
 	"aduana/agent/internal/netpol"
 	"aduana/agent/internal/status"
+	"aduana/agent/internal/telemetry"
 	agentv1 "aduana/proto/agent/v1"
 )
 
 const (
-	version    = "0.12.0"
+	version    = "0.14.0"
 	maxMessage = 32 << 20
 	maxBackoff = 60 * time.Second
 	// An unreachable registry must not hold up the rest of a bundle for long.
@@ -81,7 +82,7 @@ func serve(ctx context.Context, platform string, k *kube.Client) error {
 	}
 	slog.Info("identity ready", "cluster", id.ClusterID)
 
-	a := &agent{platform: platform, id: id, kube: k, state: state, watcher: status.NewWatcher(), policies: netpol.NewReporter()}
+	a := &agent{platform: platform, id: id, kube: k, state: state, watcher: status.NewWatcher(), policies: netpol.NewReporter(), queries: make(chan struct{}, maxQueries)}
 	go status.Run(ctx, k.Typed, a.watcher, a.sendStatus)
 	go netpol.Run(ctx, k.Typed, a.policies, a.sendPolicies)
 	go capacity.Run(ctx, k.Typed, a.sendUsage)
@@ -126,6 +127,8 @@ type agent struct {
 	mu      sync.Mutex
 	conn    *websocket.Conn
 	pending map[string]int64 // Requested bundles, by scope
+
+	queries chan struct{} // Limits how many telemetry queries run at once
 
 	logStreams map[string]context.CancelFunc
 	builds     map[string]context.CancelFunc // Builds running now, by id
@@ -242,6 +245,8 @@ func (a *agent) session(ctx context.Context) error {
 			a.handleBuild(ctx, m.StartBuild)
 		case *agentv1.ServerMessage_StopBuild:
 			a.stopBuild(ctx, m.StopBuild.BuildId)
+		case *agentv1.ServerMessage_TelemetryQuery:
+			a.handleQuery(ctx, m.TelemetryQuery)
 		case *agentv1.ServerMessage_StartScan:
 			a.handleScan(ctx, m.StartScan)
 		case *agentv1.ServerMessage_FetchFailed:
@@ -402,6 +407,32 @@ func (a *agent) stopBuild(ctx context.Context, id string) {
 		return
 	}
 	slog.Info("stopped build", "build", id)
+}
+
+// maxQueries is how many telemetry queries run at once. More wait their turn, so a busy
+// Observability view can't crowd out deploys on the one connection.
+const maxQueries = 8
+
+// handleQuery runs one of the platform's queries against the cluster's telemetry store
+// and sends the answer back.
+func (a *agent) handleQuery(ctx context.Context, m *agentv1.TelemetryQuery) {
+	p, err := bundle.VerifyQuery(a.id, m, time.Now())
+	if err != nil {
+		slog.Error("refusing telemetry query", "error", err)
+		return
+	}
+	go func() {
+		select {
+		case a.queries <- struct{}{}:
+			defer func() { <-a.queries }()
+		case <-ctx.Done():
+			return
+		}
+		res := telemetry.Run(ctx, a.kube.Typed, p)
+		if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_TelemetryResult{TelemetryResult: res}}); err != nil {
+			slog.Warn("answering telemetry query", "error", err)
+		}
+	}()
 }
 
 func (a *agent) handleScan(ctx context.Context, m *agentv1.StartScan) {

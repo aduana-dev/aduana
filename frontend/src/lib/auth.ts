@@ -22,7 +22,7 @@ export function useMe() {
 // Project permissions come from teams; every other permission comes from the role.
 const projectPermissions = new Set([
   "project:delete", "project:teams", "project:webhooks", "environment:manage", "environment:security", "app:read", "app:write", "app:delete", "app:deploy",
-  "app:approve", "app:logs", "app:manifests", "secret:write", "domain:custom",
+  "app:approve", "app:observability", "app:manifests", "secret:write", "domain:custom",
 ])
 
 // The UI hides what a user can't do. The backend is what actually enforces it.

@@ -166,3 +166,79 @@ func TestGroupsMigrateToRolesAndTeams(t *testing.T) {
 		t.Errorf("mappings: %s, %s", roleMap, teamMap)
 	}
 }
+
+// app:logs becomes app:observability wherever it was granted, environments included, and
+// back again on the way down.
+func TestLogsPermissionBecomesObservability(t *testing.T) {
+	adminURL := os.Getenv("ADUANA_TEST_ADMIN_URL")
+	if adminURL == "" {
+		t.Skip("ADUANA_TEST_ADMIN_URL is not set")
+	}
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx)
+	suffix := make([]byte, 6)
+	_, _ = rand.Read(suffix)
+	name := "aduana_test_" + hex.EncodeToString(suffix)
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name+" OWNER aduana_owner"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = admin.Exec(ctx, "DROP DATABASE "+name+" WITH (FORCE)") }()
+	u, err := url.Parse(adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword("aduana_owner", "aduana_owner_dev")
+	u.Path = "/" + name
+	db, err := sql.Open("pgx", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 58); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO users (id, email, display_name, oidc_issuer, oidc_subject, idp_groups) VALUES ('00000000-0000-0000-0000-000000000001', 'dev@test.local', 'Dev', 'http://idp.test', 'dev', '{}')`,
+		`INSERT INTO teams (id, name, default_permissions) VALUES ('00000000-0000-0000-0000-000000000002', 'Shop', '{app:read,app:logs}')`,
+		`INSERT INTO team_members (team_id, user_id, source) VALUES ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', 'manual')`,
+		`INSERT INTO team_member_permissions (team_id, user_id, permission, environments) VALUES
+		   ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', 'app:logs', '{staging}'),
+		   ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', 'app:read', '{}')`,
+		`INSERT INTO roles (name, label, permissions) VALUES ('support', 'Support', '{audit:read,app:logs}')`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%v\n%s", err, q)
+		}
+	}
+	read := func() (member, team, role string) {
+		t.Helper()
+		err := db.QueryRowContext(ctx, `SELECT
+		  (SELECT string_agg(permission || '@' || array_to_string(environments, ','), ' ' ORDER BY permission) FROM team_member_permissions WHERE team_id = '00000000-0000-0000-0000-000000000002'),
+		  (SELECT array_to_string(default_permissions, ' ') FROM teams WHERE id = '00000000-0000-0000-0000-000000000002'),
+		  (SELECT array_to_string(permissions, ' ') FROM roles WHERE name = 'support')`).Scan(&member, &team, &role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if _, err := provider.UpTo(ctx, 59); err != nil {
+		t.Fatal(err)
+	}
+	if m, tm, r := read(); m != "app:observability@staging app:read@" || tm != "app:read app:observability" || r != "audit:read app:observability" {
+		t.Fatalf("after: %q %q %q", m, tm, r)
+	}
+	if _, err := provider.DownTo(ctx, 58); err != nil {
+		t.Fatal(err)
+	}
+	if m, tm, r := read(); m != "app:logs@staging app:read@" || tm != "app:read app:logs" || r != "audit:read app:logs" {
+		t.Fatalf("after going down: %q %q %q", m, tm, r)
+	}
+}

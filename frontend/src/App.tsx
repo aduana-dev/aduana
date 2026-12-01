@@ -11,7 +11,7 @@ import { can, useMe } from "@/lib/auth"
 import { AnalyticsPage } from "@/pages/analytics"
 import { AuditPage } from "@/pages/audit"
 import { CanvasPage } from "@/pages/canvas"
-import { ClustersPage } from "@/pages/clusters"
+import { ClusterPage, ClustersPage, NewClusterPage } from "@/pages/clusters"
 import { DomainsPage } from "@/pages/domains"
 import { GitPage } from "@/pages/git"
 import { RegistriesPage } from "@/pages/registries"
@@ -49,6 +49,8 @@ export default function App() {
         <Route path="/templates/:id" element={<TemplatePage me={user} />} />
         <Route path="/templates/:id/edit" element={<TemplateEditorPage />} />
         {can(user, "cluster:read") && <Route path="/clusters" element={<ClustersPage me={user} />} />}
+        {can(user, "cluster:manage") && <Route path="/clusters/new" element={<NewClusterPage />} />}
+        {can(user, "cluster:read") && <Route path="/clusters/:clusterId" element={<ClusterPage me={user} />} />}
         {can(user, "domain:manage") && <Route path="/domains" element={<DomainsPage />} />}
         {can(user, "git:connect") && <Route path="/git" element={<GitPage />} />}
         {can(user, "registry:manage") && <Route path="/registries" element={<RegistriesPage />} />}

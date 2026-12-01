@@ -1,5 +1,5 @@
 # Development stack. `make watch` runs everything here and reloads on save.
-# `make deps` starts only Postgres and Dex, for running the apps on the host.
+# `make deps` starts only Postgres, Dex and ClickHouse, for running the apps on the host.
 services:
   postgres:
     image: postgres:18-alpine
@@ -40,6 +40,31 @@ services:
       interval: 5s
       timeout: 3s
       start_period: 15m
+
+  # A ClickHouse for the local clusters to write what they observe to. The backend never
+  # connects to it: each cluster is given its address (http://host.docker.internal:8123),
+  # a database and two logins on the Clusters page, and aduana reads through the cluster's
+  # agent. Distroless, so the health check runs the server's own client.
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8-distroless
+    environment:
+      CLICKHOUSE_USER: aduana
+      CLICKHOUSE_PASSWORD: aduana_dev
+      CLICKHOUSE_DB: aduana
+      # Lets the aduana login create each cluster's database and logins.
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "8123:8123"
+    volumes:
+      - chdata:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "/usr/bin/clickhouse", "client", "--user", "aduana", "--password", "aduana_dev", "--query", "SELECT 1"]
+      # Each check starts the whole client, so they are frequent only while it starts.
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 2s
 
   backend:
     build:
@@ -139,3 +164,4 @@ volumes:
   pgdata:
   gobuild:
   trivycache:
+  chdata:

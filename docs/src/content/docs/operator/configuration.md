@@ -29,7 +29,7 @@ These backend settings shape the install manifest and the expected agent version
 | `ADUANA_AGENT_URL` | `ADUANA_PUBLIC_URL` | Where agents dial. Written into each install manifest as `ADUANA_PLATFORM_URL`. Set it when clusters reach aduana by another address. |
 | `ADUANA_AGENT_IMAGE` | `aduana-agent:dev` | The agent image written into install manifests. The default only exists in local development clusters. Set it to an image you've pushed. |
 | `ADUANA_AGENT_PULL_SECRET` | None | A `.dockerconfigjson` document for pulling a private agent image. When set, install manifests add it as the Secret `aduana-agent-pull` in `aduana-system` and the agent pod uses it. Use a token that can only read packages. |
-| `ADUANA_AGENT_VERSION` | `0.12.0` | The agent version this backend expects. Clusters reporting a different version show **Update available**. Keep it the same as the agent image's version. |
+| `ADUANA_AGENT_VERSION` | `0.14.0` | The agent version this backend expects. Clusters reporting a different version show **Update available**. Keep it the same as the agent image's version. |
 
 The agent itself reads only these. It has no flags and no config file.
 
@@ -70,6 +70,15 @@ See [Builds and scanning](/docs/operator/architecture/builds-and-scanning/).
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ADUANA_AUDIT_RETENTION_MONTHS` | `12` | How many months of audit records to keep. Older monthly partitions are dropped once a day. Must be a whole number of at least 1. |
+
+## Observability
+
+Observability is turned on per cluster, on the Clusters page, where each cluster is given the ClickHouse it writes to: its address, a database of its own, a write login and a read login. The backend never connects to that ClickHouse and receives no telemetry. It reads through the cluster's agent, so only the cluster needs a network path to it.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ADUANA_OBI_IMAGE` | `otel/ebpf-instrument:v1.0.0` | The eBPF engine (OpenTelemetry eBPF Instrumentation) that observed clusters run on every node. |
+| `ADUANA_OTELCOL_IMAGE` | `otel/opentelemetry-collector-contrib:0.166.0` | The OpenTelemetry Collector that runs beside it, reads container logs and writes everything to the cluster's ClickHouse. |
 
 ## Development
 

@@ -132,6 +132,23 @@ func TestRefusesKindsOutsideTheAllowList(t *testing.T) {
 	}
 }
 
+func TestDaemonSetOnlyInTheClusterBundlesTelemetryNamespace(t *testing.T) {
+	run := func(scope, ns string) (*agentv1.ApplyResult, *fakeCluster) {
+		f := newFake()
+		v := verified(manifest(t, "v1", "Namespace", "", ns), manifest(t, "apps/v1", "DaemonSet", ns, "aduana-telemetry"))
+		v.Payload.Scope = scope
+		return Run(context.Background(), f, v, noResolve), f
+	}
+	if res, f := run("cluster", "aduana-telemetry"); !res.Ok || f.objects["daemonsets/aduana-telemetry/aduana-telemetry"] == nil {
+		t.Fatalf("the telemetry DaemonSet wasn't applied: %v", res.Errors)
+	}
+	for _, c := range [][2]string{{"env", "aduana-telemetry"}, {"cluster", "aduana-gateway"}, {"env", "shop"}} {
+		if res, f := run(c[0], c[1]); res.Ok || f.writes != 0 {
+			t.Errorf("scope %s, namespace %s: ok=%v writes=%d", c[0], c[1], res.Ok, f.writes)
+		}
+	}
+}
+
 func TestRefusesPlainSecretManifests(t *testing.T) {
 	f := newFake()
 	res := Run(context.Background(), f, verified(

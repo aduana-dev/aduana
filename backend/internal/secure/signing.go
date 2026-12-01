@@ -19,6 +19,7 @@ const (
 	bundleDomain = "aduana-bundle-v1"
 	buildDomain  = "aduana-build-v1"
 	scanDomain   = "aduana-scan-v1"
+	queryDomain  = "aduana-query-v1"
 	sealDomain   = "aduana-secrets-v1"
 	helloDomain  = "aduana-agent-hello-v1"
 )
@@ -44,6 +45,13 @@ func (k *Keys) SignBuild(payload []byte) (digest, signature []byte) {
 func (k *Keys) SignScan(payload []byte) (digest, signature []byte) {
 	sum := sha256.Sum256(payload)
 	return sum[:], ed25519.Sign(k.signing, append([]byte(scanDomain), sum[:]...))
+}
+
+// SignQuery authorizes one telemetry query, so that only the platform can make an agent
+// read its cluster's telemetry store.
+func (k *Keys) SignQuery(payload []byte) []byte {
+	sum := sha256.Sum256(payload)
+	return ed25519.Sign(k.signing, append([]byte(queryDomain), sum[:]...))
 }
 
 // SealFor encrypts plaintext to an agent's public key and signs the result, tying it to

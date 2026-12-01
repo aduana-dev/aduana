@@ -783,10 +783,10 @@ function LogView({ children, className, empty, deps }: { children?: ReactNode; c
   )
 }
 
-type Level = "trace" | "debug" | "info" | "warn" | "error" | "fatal"
+export type Level = "trace" | "debug" | "info" | "warn" | "error" | "fatal"
 const levels: Level[] = ["trace", "debug", "info", "warn", "error", "fatal"]
 
-const levelStyle: Record<Level, string> = {
+export const levelStyle: Record<Level, string> = {
   trace: "bg-ctp-surface0 text-ctp-overlay2",
   debug: "bg-ctp-surface0 text-ctp-subtext0",
   info: "bg-ctp-sky/15 text-ctp-sky",
@@ -836,7 +836,7 @@ function toTime(v: unknown): Date | null {
 
 // parseLine reads one line of output. JSON lines give their message, level and time;
 // anything else is shown as it is.
-function parseLine(id: number, instance: string, time: string, text: string): LogLine {
+export function parseLine(id: number, instance: string, time: string, text: string): LogLine {
   const raw = text.replace(/\r?\n$/, "")
   let json: Record<string, unknown> | null = null
   const trimmed = raw.trim()
@@ -894,14 +894,17 @@ function copy(text: string, what: string) {
   navigator.clipboard.writeText(text).then(() => toast.success(`${what} copied`), () => toast.error("Couldn't copy"))
 }
 
-function LogRow({ line, open, onToggle, query, color }: { line: LogLine; open: boolean; onToggle: () => void; query: string; color: string }) {
+// LogRow is one line. label names where it came from when the instance's last characters
+// aren't enough, as when lines of several apps are listed together.
+export function LogRow({ line, open, onToggle, query, color, label }: { line: LogLine; open: boolean; onToggle: () => void; query: string; color: string; label?: string }) {
   return (
     <div className={cn("border-b border-ctp-surface0/70", open && "bg-ctp-mantle")}>
       <button type="button" onClick={onToggle} aria-expanded={open}
-        className="grid w-full grid-cols-[1rem_6.5rem_3.5rem_3.75rem_minmax(0,1fr)] items-center gap-3 px-3 py-1.5 text-left hover:bg-ctp-surface0/50">
+        className={cn("grid w-full items-center gap-3 px-3 py-1.5 text-left hover:bg-ctp-surface0/50",
+          label ? "grid-cols-[1rem_6.5rem_8rem_3.75rem_minmax(0,1fr)]" : "grid-cols-[1rem_6.5rem_3.5rem_3.75rem_minmax(0,1fr)]")}>
         <ChevronRight className={cn("size-3.5 text-ctp-overlay1 transition-transform", open && "rotate-90")} />
         <span className="text-ctp-overlay1 tabular-nums" title={line.time.toISOString()}>{formatTime(line.time)}</span>
-        <span className={cn("truncate", color)} title={line.instance}>{line.instance.slice(-5)}</span>
+        <span className={cn("truncate", color)} title={line.instance}>{label ?? line.instance.slice(-5)}</span>
         <span>{line.level && <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase", levelStyle[line.level])}>{line.level}</span>}</span>
         <span className={cn("truncate", line.level === "error" || line.level === "fatal" ? "text-ctp-red" : "text-foreground")}>
           <Highlight text={line.message} query={query} />
@@ -1985,7 +1988,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
   const base = `/projects/${projectId}/environments/${env.id}/apps/${app.id}`
   const canWrite = can(me, "app:write", projectId, env?.name)
   const canSecrets = can(me, "secret:write", projectId, env?.name)
-  const canLogs = can(me, "app:logs", projectId, env?.name)
+  const canLogs = can(me, "app:observability", projectId, env?.name)
   const { spec, setSpec, status } = useAutosave(base, app, onChanged)
   const undeployed = app.deployedRevision !== app.latestRevision
 

@@ -21,6 +21,10 @@ import (
 const (
 	labelManaged = "aduana.io/managed"
 	labelScope   = "aduana.io/scope"
+	// The cluster's own bundle, as opposed to an environment's, and the one namespace in
+	// which it may run a DaemonSet.
+	clusterScope       = "cluster"
+	telemetryNamespace = "aduana-telemetry"
 )
 
 // Kind is one resource type aduana may touch.
@@ -43,6 +47,7 @@ var Kinds = []Kind{
 	{gvk("policy", "v1", "PodDisruptionBudget"), "poddisruptionbudgets", true},
 	{gvk("apps", "v1", "Deployment"), "deployments", true},
 	{gvk("apps", "v1", "StatefulSet"), "statefulsets", true},
+	{gvk("apps", "v1", "DaemonSet"), "daemonsets", true},
 	{gvk("", "v1", "Service"), "services", true},
 	{gvk("", "v1", "Secret"), "secrets", true},
 	{gvk("", "v1", "ConfigMap"), "configmaps", true},
@@ -152,6 +157,11 @@ func plan(p *agentv1.BundlePayload, secrets map[string][]byte) ([]planned, error
 		}
 		if k.Resource == "secrets" {
 			return nil, errors.New("refusing a Secret in a manifest; secrets only arrive sealed")
+		}
+		// A DaemonSet runs on every node, so only the platform's telemetry pod may be one:
+		// in the cluster's own bundle and its own namespace, never in an environment's.
+		if k.Resource == "daemonsets" && (p.Scope != clusterScope || obj.GetNamespace() != telemetryNamespace) {
+			return nil, fmt.Errorf("refusing DaemonSet %s/%s: only the %s namespace of the cluster bundle may hold one", obj.GetNamespace(), obj.GetName(), telemetryNamespace)
 		}
 		labels := obj.GetLabels()
 		if labels == nil {

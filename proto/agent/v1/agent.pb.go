@@ -39,6 +39,7 @@ type ServerMessage struct {
 	//	*ServerMessage_StopLogs
 	//	*ServerMessage_StartScan
 	//	*ServerMessage_StopBuild
+	//	*ServerMessage_TelemetryQuery
 	Message       isServerMessage_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -171,6 +172,15 @@ func (x *ServerMessage) GetStopBuild() *StopBuild {
 	return nil
 }
 
+func (x *ServerMessage) GetTelemetryQuery() *TelemetryQuery {
+	if x != nil {
+		if x, ok := x.Message.(*ServerMessage_TelemetryQuery); ok {
+			return x.TelemetryQuery
+		}
+	}
+	return nil
+}
+
 type isServerMessage_Message interface {
 	isServerMessage_Message()
 }
@@ -215,6 +225,10 @@ type ServerMessage_StopBuild struct {
 	StopBuild *StopBuild `protobuf:"bytes,10,opt,name=stop_build,json=stopBuild,proto3,oneof"`
 }
 
+type ServerMessage_TelemetryQuery struct {
+	TelemetryQuery *TelemetryQuery `protobuf:"bytes,11,opt,name=telemetry_query,json=telemetryQuery,proto3,oneof"`
+}
+
 func (*ServerMessage_Challenge) isServerMessage_Message() {}
 
 func (*ServerMessage_Welcome) isServerMessage_Message() {}
@@ -235,6 +249,8 @@ func (*ServerMessage_StartScan) isServerMessage_Message() {}
 
 func (*ServerMessage_StopBuild) isServerMessage_Message() {}
 
+func (*ServerMessage_TelemetryQuery) isServerMessage_Message() {}
+
 // AgentMessage is everything the agent sends.
 type AgentMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -249,6 +265,7 @@ type AgentMessage struct {
 	//	*AgentMessage_NetworkPolicies
 	//	*AgentMessage_ScanResult
 	//	*AgentMessage_ClusterUsage
+	//	*AgentMessage_TelemetryResult
 	Message       isAgentMessage_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -372,6 +389,15 @@ func (x *AgentMessage) GetClusterUsage() *ClusterUsage {
 	return nil
 }
 
+func (x *AgentMessage) GetTelemetryResult() *TelemetryResult {
+	if x != nil {
+		if x, ok := x.Message.(*AgentMessage_TelemetryResult); ok {
+			return x.TelemetryResult
+		}
+	}
+	return nil
+}
+
 type isAgentMessage_Message interface {
 	isAgentMessage_Message()
 }
@@ -412,6 +438,10 @@ type AgentMessage_ClusterUsage struct {
 	ClusterUsage *ClusterUsage `protobuf:"bytes,9,opt,name=cluster_usage,json=clusterUsage,proto3,oneof"`
 }
 
+type AgentMessage_TelemetryResult struct {
+	TelemetryResult *TelemetryResult `protobuf:"bytes,10,opt,name=telemetry_result,json=telemetryResult,proto3,oneof"`
+}
+
 func (*AgentMessage_Hello) isAgentMessage_Message() {}
 
 func (*AgentMessage_FetchBundle) isAgentMessage_Message() {}
@@ -429,6 +459,8 @@ func (*AgentMessage_NetworkPolicies) isAgentMessage_Message() {}
 func (*AgentMessage_ScanResult) isAgentMessage_Message() {}
 
 func (*AgentMessage_ClusterUsage) isAgentMessage_Message() {}
+
+func (*AgentMessage_TelemetryResult) isAgentMessage_Message() {}
 
 // Challenge opens every connection. The agent proves it holds its key by signing it.
 type Challenge struct {
@@ -2995,11 +3027,221 @@ func (x *LogChunk) GetTime() string {
 	return ""
 }
 
+// TelemetryQuery asks the agent to run one query against the ClickHouse its cluster writes
+// telemetry to, which the platform may not be able to reach itself. It's signed, so only
+// the platform can make an agent query. Agents before 0.14.0 ignore it.
+type TelemetryQuery struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Payload       []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`     // Serialized TelemetryQueryPayload, exactly as signed
+	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519 over "aduana-query-v1" + SHA-256 of payload
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TelemetryQuery) Reset() {
+	*x = TelemetryQuery{}
+	mi := &file_agent_v1_agent_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TelemetryQuery) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TelemetryQuery) ProtoMessage() {}
+
+func (x *TelemetryQuery) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TelemetryQuery.ProtoReflect.Descriptor instead.
+func (*TelemetryQuery) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *TelemetryQuery) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *TelemetryQuery) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+type TelemetryQueryPayload struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	QueryId   string                 `protobuf:"bytes,1,opt,name=query_id,json=queryId,proto3" json:"query_id,omitempty"`
+	ClusterId string                 `protobuf:"bytes,2,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	Sql       string                 `protobuf:"bytes,3,opt,name=sql,proto3" json:"sql,omitempty"`                                                                                 // Values are never spliced in: they are {name:Type} placeholders
+	Params    map[string]string      `protobuf:"bytes,4,rep,name=params,proto3" json:"params,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // The placeholders' values, by name
+	IssuedAt  int64                  `protobuf:"varint,5,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`                                                      // Unix seconds. The agent refuses a query more than two minutes old.
+	// as_writer runs the query with the collectors' login instead of the read login, to
+	// check that login works. The agent then accepts only "SELECT 1".
+	AsWriter      bool `protobuf:"varint,6,opt,name=as_writer,json=asWriter,proto3" json:"as_writer,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TelemetryQueryPayload) Reset() {
+	*x = TelemetryQueryPayload{}
+	mi := &file_agent_v1_agent_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TelemetryQueryPayload) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TelemetryQueryPayload) ProtoMessage() {}
+
+func (x *TelemetryQueryPayload) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TelemetryQueryPayload.ProtoReflect.Descriptor instead.
+func (*TelemetryQueryPayload) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *TelemetryQueryPayload) GetQueryId() string {
+	if x != nil {
+		return x.QueryId
+	}
+	return ""
+}
+
+func (x *TelemetryQueryPayload) GetClusterId() string {
+	if x != nil {
+		return x.ClusterId
+	}
+	return ""
+}
+
+func (x *TelemetryQueryPayload) GetSql() string {
+	if x != nil {
+		return x.Sql
+	}
+	return ""
+}
+
+func (x *TelemetryQueryPayload) GetParams() map[string]string {
+	if x != nil {
+		return x.Params
+	}
+	return nil
+}
+
+func (x *TelemetryQueryPayload) GetIssuedAt() int64 {
+	if x != nil {
+		return x.IssuedAt
+	}
+	return 0
+}
+
+func (x *TelemetryQueryPayload) GetAsWriter() bool {
+	if x != nil {
+		return x.AsWriter
+	}
+	return false
+}
+
+// TelemetryResult answers one TelemetryQuery.
+type TelemetryResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	QueryId       string                 `protobuf:"bytes,1,opt,name=query_id,json=queryId,proto3" json:"query_id,omitempty"`
+	Ok            bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
+	Body          []byte                 `protobuf:"bytes,3,opt,name=body,proto3" json:"body,omitempty"`   // ClickHouse's answer in its JSONCompact format
+	Error         string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"` // Why it failed, in words an operator can act on
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TelemetryResult) Reset() {
+	*x = TelemetryResult{}
+	mi := &file_agent_v1_agent_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TelemetryResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TelemetryResult) ProtoMessage() {}
+
+func (x *TelemetryResult) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TelemetryResult.ProtoReflect.Descriptor instead.
+func (*TelemetryResult) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *TelemetryResult) GetQueryId() string {
+	if x != nil {
+		return x.QueryId
+	}
+	return ""
+}
+
+func (x *TelemetryResult) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *TelemetryResult) GetBody() []byte {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+func (x *TelemetryResult) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
 var File_agent_v1_agent_proto protoreflect.FileDescriptor
 
 const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x14agent/v1/agent.proto\x12\x0faduana.agent.v1\"\x8b\x05\n" +
+	"\x14agent/v1/agent.proto\x12\x0faduana.agent.v1\"\xd7\x05\n" +
 	"\rServerMessage\x12:\n" +
 	"\tchallenge\x18\x01 \x01(\v2\x1a.aduana.agent.v1.ChallengeH\x00R\tchallenge\x124\n" +
 	"\awelcome\x18\x02 \x01(\v2\x18.aduana.agent.v1.WelcomeH\x00R\awelcome\x12S\n" +
@@ -3015,8 +3257,9 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"start_scan\x18\t \x01(\v2\x1a.aduana.agent.v1.StartScanH\x00R\tstartScan\x12;\n" +
 	"\n" +
 	"stop_build\x18\n" +
-	" \x01(\v2\x1a.aduana.agent.v1.StopBuildH\x00R\tstopBuildB\t\n" +
-	"\amessage\"\xeb\x04\n" +
+	" \x01(\v2\x1a.aduana.agent.v1.StopBuildH\x00R\tstopBuild\x12J\n" +
+	"\x0ftelemetry_query\x18\v \x01(\v2\x1f.aduana.agent.v1.TelemetryQueryH\x00R\x0etelemetryQueryB\t\n" +
+	"\amessage\"\xba\x05\n" +
 	"\fAgentMessage\x12.\n" +
 	"\x05hello\x18\x01 \x01(\v2\x16.aduana.agent.v1.HelloH\x00R\x05hello\x12A\n" +
 	"\ffetch_bundle\x18\x02 \x01(\v2\x1c.aduana.agent.v1.FetchBundleH\x00R\vfetchBundle\x12A\n" +
@@ -3027,7 +3270,9 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x10network_policies\x18\a \x01(\v2$.aduana.agent.v1.NetworkPolicyReportH\x00R\x0fnetworkPolicies\x12>\n" +
 	"\vscan_result\x18\b \x01(\v2\x1b.aduana.agent.v1.ScanResultH\x00R\n" +
 	"scanResult\x12D\n" +
-	"\rcluster_usage\x18\t \x01(\v2\x1d.aduana.agent.v1.ClusterUsageH\x00R\fclusterUsageB\t\n" +
+	"\rcluster_usage\x18\t \x01(\v2\x1d.aduana.agent.v1.ClusterUsageH\x00R\fclusterUsage\x12M\n" +
+	"\x10telemetry_result\x18\n" +
+	" \x01(\v2 .aduana.agent.v1.TelemetryResultH\x00R\x0ftelemetryResultB\t\n" +
 	"\amessage\"!\n" +
 	"\tChallenge\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"\x97\x02\n" +
@@ -3268,7 +3513,26 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1a\n" +
 	"\binstance\x18\x02 \x01(\tR\binstance\x12\x12\n" +
 	"\x04text\x18\x03 \x01(\tR\x04text\x12\x12\n" +
-	"\x04time\x18\x04 \x01(\tR\x04timeB\x1fZ\x1daduana/proto/agent/v1;agentv1b\x06proto3"
+	"\x04time\x18\x04 \x01(\tR\x04time\"H\n" +
+	"\x0eTelemetryQuery\x12\x18\n" +
+	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\"\xa4\x02\n" +
+	"\x15TelemetryQueryPayload\x12\x19\n" +
+	"\bquery_id\x18\x01 \x01(\tR\aqueryId\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x02 \x01(\tR\tclusterId\x12\x10\n" +
+	"\x03sql\x18\x03 \x01(\tR\x03sql\x12J\n" +
+	"\x06params\x18\x04 \x03(\v22.aduana.agent.v1.TelemetryQueryPayload.ParamsEntryR\x06params\x12\x1b\n" +
+	"\tissued_at\x18\x05 \x01(\x03R\bissuedAt\x12\x1b\n" +
+	"\tas_writer\x18\x06 \x01(\bR\basWriter\x1a9\n" +
+	"\vParamsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"f\n" +
+	"\x0fTelemetryResult\x12\x19\n" +
+	"\bquery_id\x18\x01 \x01(\tR\aqueryId\x12\x0e\n" +
+	"\x02ok\x18\x02 \x01(\bR\x02ok\x12\x12\n" +
+	"\x04body\x18\x03 \x01(\fR\x04body\x12\x14\n" +
+	"\x05error\x18\x04 \x01(\tR\x05errorB\x1fZ\x1daduana/proto/agent/v1;agentv1b\x06proto3"
 
 var (
 	file_agent_v1_agent_proto_rawDescOnce sync.Once
@@ -3282,7 +3546,7 @@ func file_agent_v1_agent_proto_rawDescGZIP() []byte {
 	return file_agent_v1_agent_proto_rawDescData
 }
 
-var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
+var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 48)
 var file_agent_v1_agent_proto_goTypes = []any{
 	(*ServerMessage)(nil),         // 0: aduana.agent.v1.ServerMessage
 	(*AgentMessage)(nil),          // 1: aduana.agent.v1.AgentMessage
@@ -3321,13 +3585,17 @@ var file_agent_v1_agent_proto_goTypes = []any{
 	(*StopLogs)(nil),              // 34: aduana.agent.v1.StopLogs
 	(*StopBuild)(nil),             // 35: aduana.agent.v1.StopBuild
 	(*LogChunk)(nil),              // 36: aduana.agent.v1.LogChunk
-	nil,                           // 37: aduana.agent.v1.SecretRef.LabelsEntry
-	nil,                           // 38: aduana.agent.v1.SecretRef.EntriesEntry
-	nil,                           // 39: aduana.agent.v1.SecretValues.ValuesEntry
-	nil,                           // 40: aduana.agent.v1.ApplyResult.ResolvedImagesEntry
-	nil,                           // 41: aduana.agent.v1.NamespaceLabels.LabelsEntry
-	nil,                           // 42: aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
-	nil,                           // 43: aduana.agent.v1.BuildPayload.BuildArgsEntry
+	(*TelemetryQuery)(nil),        // 37: aduana.agent.v1.TelemetryQuery
+	(*TelemetryQueryPayload)(nil), // 38: aduana.agent.v1.TelemetryQueryPayload
+	(*TelemetryResult)(nil),       // 39: aduana.agent.v1.TelemetryResult
+	nil,                           // 40: aduana.agent.v1.SecretRef.LabelsEntry
+	nil,                           // 41: aduana.agent.v1.SecretRef.EntriesEntry
+	nil,                           // 42: aduana.agent.v1.SecretValues.ValuesEntry
+	nil,                           // 43: aduana.agent.v1.ApplyResult.ResolvedImagesEntry
+	nil,                           // 44: aduana.agent.v1.NamespaceLabels.LabelsEntry
+	nil,                           // 45: aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
+	nil,                           // 46: aduana.agent.v1.BuildPayload.BuildArgsEntry
+	nil,                           // 47: aduana.agent.v1.TelemetryQueryPayload.ParamsEntry
 }
 var file_agent_v1_agent_proto_depIdxs = []int32{
 	2,  // 0: aduana.agent.v1.ServerMessage.challenge:type_name -> aduana.agent.v1.Challenge
@@ -3340,42 +3608,45 @@ var file_agent_v1_agent_proto_depIdxs = []int32{
 	34, // 7: aduana.agent.v1.ServerMessage.stop_logs:type_name -> aduana.agent.v1.StopLogs
 	29, // 8: aduana.agent.v1.ServerMessage.start_scan:type_name -> aduana.agent.v1.StartScan
 	35, // 9: aduana.agent.v1.ServerMessage.stop_build:type_name -> aduana.agent.v1.StopBuild
-	3,  // 10: aduana.agent.v1.AgentMessage.hello:type_name -> aduana.agent.v1.Hello
-	8,  // 11: aduana.agent.v1.AgentMessage.fetch_bundle:type_name -> aduana.agent.v1.FetchBundle
-	15, // 12: aduana.agent.v1.AgentMessage.apply_result:type_name -> aduana.agent.v1.ApplyResult
-	18, // 13: aduana.agent.v1.AgentMessage.status_update:type_name -> aduana.agent.v1.StatusUpdate
-	28, // 14: aduana.agent.v1.AgentMessage.build_update:type_name -> aduana.agent.v1.BuildUpdate
-	36, // 15: aduana.agent.v1.AgentMessage.log_chunk:type_name -> aduana.agent.v1.LogChunk
-	22, // 16: aduana.agent.v1.AgentMessage.network_policies:type_name -> aduana.agent.v1.NetworkPolicyReport
-	31, // 17: aduana.agent.v1.AgentMessage.scan_result:type_name -> aduana.agent.v1.ScanResult
-	17, // 18: aduana.agent.v1.AgentMessage.cluster_usage:type_name -> aduana.agent.v1.ClusterUsage
-	5,  // 19: aduana.agent.v1.Hello.applied:type_name -> aduana.agent.v1.AppliedRevision
-	4,  // 20: aduana.agent.v1.Hello.capabilities:type_name -> aduana.agent.v1.Capabilities
-	5,  // 21: aduana.agent.v1.Welcome.desired:type_name -> aduana.agent.v1.AppliedRevision
-	13, // 22: aduana.agent.v1.Bundle.secrets:type_name -> aduana.agent.v1.SealedSecrets
-	12, // 23: aduana.agent.v1.BundlePayload.secret_refs:type_name -> aduana.agent.v1.SecretRef
-	37, // 24: aduana.agent.v1.SecretRef.labels:type_name -> aduana.agent.v1.SecretRef.LabelsEntry
-	38, // 25: aduana.agent.v1.SecretRef.entries:type_name -> aduana.agent.v1.SecretRef.EntriesEntry
-	39, // 26: aduana.agent.v1.SecretValues.values:type_name -> aduana.agent.v1.SecretValues.ValuesEntry
-	16, // 27: aduana.agent.v1.ApplyResult.errors:type_name -> aduana.agent.v1.ResourceError
-	40, // 28: aduana.agent.v1.ApplyResult.resolved_images:type_name -> aduana.agent.v1.ApplyResult.ResolvedImagesEntry
-	19, // 29: aduana.agent.v1.StatusUpdate.workloads:type_name -> aduana.agent.v1.WorkloadStatus
-	21, // 30: aduana.agent.v1.WorkloadStatus.instances:type_name -> aduana.agent.v1.Instance
-	20, // 31: aduana.agent.v1.WorkloadStatus.volumes:type_name -> aduana.agent.v1.VolumeUsage
-	25, // 32: aduana.agent.v1.NetworkPolicyReport.policies:type_name -> aduana.agent.v1.ObservedNetworkPolicy
-	23, // 33: aduana.agent.v1.NetworkPolicyReport.namespaces:type_name -> aduana.agent.v1.NamespaceLabels
-	24, // 34: aduana.agent.v1.NetworkPolicyReport.pod_labels:type_name -> aduana.agent.v1.LabelValues
-	41, // 35: aduana.agent.v1.NamespaceLabels.labels:type_name -> aduana.agent.v1.NamespaceLabels.LabelsEntry
-	42, // 36: aduana.agent.v1.ObservedNetworkPolicy.namespace_labels:type_name -> aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
-	13, // 37: aduana.agent.v1.StartBuild.secrets:type_name -> aduana.agent.v1.SealedSecrets
-	43, // 38: aduana.agent.v1.BuildPayload.build_args:type_name -> aduana.agent.v1.BuildPayload.BuildArgsEntry
-	13, // 39: aduana.agent.v1.StartScan.secrets:type_name -> aduana.agent.v1.SealedSecrets
-	32, // 40: aduana.agent.v1.ScanResult.secrets:type_name -> aduana.agent.v1.SecretFinding
-	41, // [41:41] is the sub-list for method output_type
-	41, // [41:41] is the sub-list for method input_type
-	41, // [41:41] is the sub-list for extension type_name
-	41, // [41:41] is the sub-list for extension extendee
-	0,  // [0:41] is the sub-list for field type_name
+	37, // 10: aduana.agent.v1.ServerMessage.telemetry_query:type_name -> aduana.agent.v1.TelemetryQuery
+	3,  // 11: aduana.agent.v1.AgentMessage.hello:type_name -> aduana.agent.v1.Hello
+	8,  // 12: aduana.agent.v1.AgentMessage.fetch_bundle:type_name -> aduana.agent.v1.FetchBundle
+	15, // 13: aduana.agent.v1.AgentMessage.apply_result:type_name -> aduana.agent.v1.ApplyResult
+	18, // 14: aduana.agent.v1.AgentMessage.status_update:type_name -> aduana.agent.v1.StatusUpdate
+	28, // 15: aduana.agent.v1.AgentMessage.build_update:type_name -> aduana.agent.v1.BuildUpdate
+	36, // 16: aduana.agent.v1.AgentMessage.log_chunk:type_name -> aduana.agent.v1.LogChunk
+	22, // 17: aduana.agent.v1.AgentMessage.network_policies:type_name -> aduana.agent.v1.NetworkPolicyReport
+	31, // 18: aduana.agent.v1.AgentMessage.scan_result:type_name -> aduana.agent.v1.ScanResult
+	17, // 19: aduana.agent.v1.AgentMessage.cluster_usage:type_name -> aduana.agent.v1.ClusterUsage
+	39, // 20: aduana.agent.v1.AgentMessage.telemetry_result:type_name -> aduana.agent.v1.TelemetryResult
+	5,  // 21: aduana.agent.v1.Hello.applied:type_name -> aduana.agent.v1.AppliedRevision
+	4,  // 22: aduana.agent.v1.Hello.capabilities:type_name -> aduana.agent.v1.Capabilities
+	5,  // 23: aduana.agent.v1.Welcome.desired:type_name -> aduana.agent.v1.AppliedRevision
+	13, // 24: aduana.agent.v1.Bundle.secrets:type_name -> aduana.agent.v1.SealedSecrets
+	12, // 25: aduana.agent.v1.BundlePayload.secret_refs:type_name -> aduana.agent.v1.SecretRef
+	40, // 26: aduana.agent.v1.SecretRef.labels:type_name -> aduana.agent.v1.SecretRef.LabelsEntry
+	41, // 27: aduana.agent.v1.SecretRef.entries:type_name -> aduana.agent.v1.SecretRef.EntriesEntry
+	42, // 28: aduana.agent.v1.SecretValues.values:type_name -> aduana.agent.v1.SecretValues.ValuesEntry
+	16, // 29: aduana.agent.v1.ApplyResult.errors:type_name -> aduana.agent.v1.ResourceError
+	43, // 30: aduana.agent.v1.ApplyResult.resolved_images:type_name -> aduana.agent.v1.ApplyResult.ResolvedImagesEntry
+	19, // 31: aduana.agent.v1.StatusUpdate.workloads:type_name -> aduana.agent.v1.WorkloadStatus
+	21, // 32: aduana.agent.v1.WorkloadStatus.instances:type_name -> aduana.agent.v1.Instance
+	20, // 33: aduana.agent.v1.WorkloadStatus.volumes:type_name -> aduana.agent.v1.VolumeUsage
+	25, // 34: aduana.agent.v1.NetworkPolicyReport.policies:type_name -> aduana.agent.v1.ObservedNetworkPolicy
+	23, // 35: aduana.agent.v1.NetworkPolicyReport.namespaces:type_name -> aduana.agent.v1.NamespaceLabels
+	24, // 36: aduana.agent.v1.NetworkPolicyReport.pod_labels:type_name -> aduana.agent.v1.LabelValues
+	44, // 37: aduana.agent.v1.NamespaceLabels.labels:type_name -> aduana.agent.v1.NamespaceLabels.LabelsEntry
+	45, // 38: aduana.agent.v1.ObservedNetworkPolicy.namespace_labels:type_name -> aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
+	13, // 39: aduana.agent.v1.StartBuild.secrets:type_name -> aduana.agent.v1.SealedSecrets
+	46, // 40: aduana.agent.v1.BuildPayload.build_args:type_name -> aduana.agent.v1.BuildPayload.BuildArgsEntry
+	13, // 41: aduana.agent.v1.StartScan.secrets:type_name -> aduana.agent.v1.SealedSecrets
+	32, // 42: aduana.agent.v1.ScanResult.secrets:type_name -> aduana.agent.v1.SecretFinding
+	47, // 43: aduana.agent.v1.TelemetryQueryPayload.params:type_name -> aduana.agent.v1.TelemetryQueryPayload.ParamsEntry
+	44, // [44:44] is the sub-list for method output_type
+	44, // [44:44] is the sub-list for method input_type
+	44, // [44:44] is the sub-list for extension type_name
+	44, // [44:44] is the sub-list for extension extendee
+	0,  // [0:44] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }
@@ -3394,6 +3665,7 @@ func file_agent_v1_agent_proto_init() {
 		(*ServerMessage_StopLogs)(nil),
 		(*ServerMessage_StartScan)(nil),
 		(*ServerMessage_StopBuild)(nil),
+		(*ServerMessage_TelemetryQuery)(nil),
 	}
 	file_agent_v1_agent_proto_msgTypes[1].OneofWrappers = []any{
 		(*AgentMessage_Hello)(nil),
@@ -3405,6 +3677,7 @@ func file_agent_v1_agent_proto_init() {
 		(*AgentMessage_NetworkPolicies)(nil),
 		(*AgentMessage_ScanResult)(nil),
 		(*AgentMessage_ClusterUsage)(nil),
+		(*AgentMessage_TelemetryResult)(nil),
 	}
 	file_agent_v1_agent_proto_msgTypes[17].OneofWrappers = []any{}
 	file_agent_v1_agent_proto_msgTypes[19].OneofWrappers = []any{}
@@ -3414,7 +3687,7 @@ func file_agent_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_v1_agent_proto_rawDesc), len(file_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   44,
+			NumMessages:   48,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

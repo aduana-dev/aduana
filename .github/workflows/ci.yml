@@ -27,6 +27,16 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 2s --health-timeout 3s --health-retries 30
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.8-distroless
+        env:
+          CLICKHOUSE_USER: aduana
+          CLICKHOUSE_PASSWORD: aduana_dev
+          CLICKHOUSE_DB: aduana
+        ports: ["8123:8123"]
+        options: >-
+          --health-cmd "/usr/bin/clickhouse client --user aduana --password aduana_dev --query 'SELECT 1'"
+          --health-interval 2s --health-timeout 3s --health-retries 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -41,6 +51,7 @@ jobs:
         working-directory: backend
         env:
           ADUANA_TEST_ADMIN_URL: postgres://postgres:postgres_dev@127.0.0.1:5432/postgres
+          ADUANA_TEST_CLICKHOUSE_URL: http://aduana:aduana_dev@127.0.0.1:8123
 
   agent:
     runs-on: ubuntu-latest

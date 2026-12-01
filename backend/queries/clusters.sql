@@ -88,3 +88,10 @@ GROUP BY e.cluster_id;
 
 -- name: SetClusterProduction :exec
 UPDATE clusters SET production = $2, updated_at = now() WHERE id = $1;
+
+-- name: SetClusterTelemetry :exec
+UPDATE clusters SET telemetry = $2, updated_at = now() WHERE id = $1;
+
+-- name: SetClusterTelemetrySecrets :exec
+UPDATE clusters SET telemetry_secrets_cipher = $2, telemetry_secrets_dek = $3,
+  telemetry_secrets_version = telemetry_secrets_version + 1, updated_at = now() WHERE id = $1;

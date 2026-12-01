@@ -159,26 +159,30 @@ type CanvasLayout struct {
 }
 
 type Cluster struct {
-	ID                uuid.UUID  `json:"id"`
-	Name              string     `json:"name"`
-	Role              string     `json:"role"`
-	GatewayClass      string     `json:"gatewayClass"`
-	GatewayNamespace  string     `json:"gatewayNamespace"`
-	ClusterIssuer     string     `json:"clusterIssuer"`
-	BuildClusterID    *uuid.UUID `json:"buildClusterId"`
-	AgentSigningKey   []byte     `json:"agentSigningKey"`
-	AgentSealingKey   []byte     `json:"agentSealingKey"`
-	AgentVersion      string     `json:"agentVersion"`
-	KubernetesVersion string     `json:"kubernetesVersion"`
-	HasGatewayApi     bool       `json:"hasGatewayApi"`
-	HasCertManager    bool       `json:"hasCertManager"`
-	LastSeenAt        *time.Time `json:"lastSeenAt"`
-	CreatedAt         time.Time  `json:"createdAt"`
-	UpdatedAt         time.Time  `json:"updatedAt"`
-	CreatedBy         *uuid.UUID `json:"createdBy"`
-	Usage             []byte     `json:"usage"`
-	UsageAt           *time.Time `json:"usageAt"`
-	Production        bool       `json:"production"`
+	ID                      uuid.UUID  `json:"id"`
+	Name                    string     `json:"name"`
+	Role                    string     `json:"role"`
+	GatewayClass            string     `json:"gatewayClass"`
+	GatewayNamespace        string     `json:"gatewayNamespace"`
+	ClusterIssuer           string     `json:"clusterIssuer"`
+	BuildClusterID          *uuid.UUID `json:"buildClusterId"`
+	AgentSigningKey         []byte     `json:"agentSigningKey"`
+	AgentSealingKey         []byte     `json:"agentSealingKey"`
+	AgentVersion            string     `json:"agentVersion"`
+	KubernetesVersion       string     `json:"kubernetesVersion"`
+	HasGatewayApi           bool       `json:"hasGatewayApi"`
+	HasCertManager          bool       `json:"hasCertManager"`
+	LastSeenAt              *time.Time `json:"lastSeenAt"`
+	CreatedAt               time.Time  `json:"createdAt"`
+	UpdatedAt               time.Time  `json:"updatedAt"`
+	CreatedBy               *uuid.UUID `json:"createdBy"`
+	Usage                   []byte     `json:"usage"`
+	UsageAt                 *time.Time `json:"usageAt"`
+	Production              bool       `json:"production"`
+	Telemetry               []byte     `json:"telemetry"`
+	TelemetrySecretsCipher  []byte     `json:"telemetrySecretsCipher"`
+	TelemetrySecretsDek     []byte     `json:"telemetrySecretsDek"`
+	TelemetrySecretsVersion int32      `json:"telemetrySecretsVersion"`
 }
 
 type ClusterDomain struct {

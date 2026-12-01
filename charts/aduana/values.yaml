@@ -71,6 +71,12 @@ config:
     storageRequest: 2Gi
     storageLimit: 10Gi
   auditRetentionMonths: ""
+  # Observability: what observed clusters run on every node. Where each cluster stores what
+  # they gather is set per cluster, on the Clusters page.
+  telemetry:
+    # The eBPF engine and the collector beside it.
+    obiImage: otel/ebpf-instrument:v1.0.0
+    collectorImage: otel/opentelemetry-collector-contrib:0.166.0
 
 # Any other environment variables for the backend.
 extraEnv: []

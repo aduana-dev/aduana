@@ -37,6 +37,10 @@ type clusterView struct {
 	UsageAt *time.Time    `json:"usageAt,omitempty"`
 	// Storage is the space the cluster's app volumes use. Nil when it has none.
 	Storage *clusterStorage `json:"storage"`
+	// Telemetry shadows the stored JSON: the observability switch and sampling, with defaults.
+	Telemetry render.Telemetry `json:"telemetry"`
+	// TelemetryPasswords says whether the store's passwords are saved. They are never sent.
+	TelemetryPasswords bool `json:"telemetryPasswords"`
 }
 
 type clusterStorage struct {
@@ -72,6 +76,9 @@ func toClusterView(c store.Cluster, domains []store.ListAllClusterDomainsRow) cl
 		}
 	}
 	v.Cluster.Usage = nil
+	v.Telemetry = render.ParseTelemetry(c.Telemetry)
+	v.Cluster.Telemetry, v.Cluster.TelemetrySecretsCipher, v.Cluster.TelemetrySecretsDek = nil, nil, nil
+	v.TelemetryPasswords = len(c.TelemetrySecretsCipher) > 0
 	return v
 }
 
@@ -108,7 +115,7 @@ func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
 		out[i].Storage = storage[c.ID]
 		out[i].Outdated = c.AgentVersion != "" && c.AgentVersion != s.cfg.AgentVersion
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"clusters": out})
+	writeJSON(w, http.StatusOK, map[string]any{"clusters": out, "telemetryAgent": minTelemetryAgent})
 }
 
 // environmentClusters lists the clusters a new environment can run on, by name only, so
@@ -550,6 +557,10 @@ rules:
   - apiGroups: [apps]
     resources: [deployments, statefulsets]
     verbs: [get, list, watch, create, update, patch, delete]
+  # Only the telemetry DaemonSet, which the agent accepts in no namespace but its own.
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [apps]
     resources: [replicasets]
     verbs: [get, list, watch]
@@ -654,6 +665,33 @@ subjects:
   - kind: ServiceAccount
     name: aduana-agent
     namespace: aduana-system
+---
+# What the telemetry pod reads to tell which app a process or a log file belongs to. The
+# agent creates that pod's namespace and ServiceAccount when observability is turned on.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: aduana-telemetry
+rules:
+  - apiGroups: [""]
+    resources: [pods, namespaces, nodes, services]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: aduana-telemetry
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: aduana-telemetry
+subjects:
+  - kind: ServiceAccount
+    name: aduana-telemetry
+    namespace: aduana-telemetry
 ---
 {{- if .PullSecret}}
 apiVersion: v1

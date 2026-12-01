@@ -7,7 +7,7 @@ sidebar:
 
 import { Aside, Steps } from "@astrojs/starlight/components"
 
-Each backend release expects one agent version, `ADUANA_AGENT_VERSION` (0.12.0 today). When a cluster's agent reports a different version, its card shows **Update available**. Features that need a newer agent are refused on that cluster with a message such as:
+Each backend release expects one agent version, `ADUANA_AGENT_VERSION` (0.14.0 today). When a cluster's agent reports a different version, its card shows **Update available**. Features that need a newer agent are refused on that cluster with a message such as:
 
 > volumes need the cluster agent at version 0.7.0 or later. Ask an admin to upgrade eu-prod-1
 
@@ -18,8 +18,8 @@ Each backend release expects one agent version, `ADUANA_AGENT_VERSION` (0.12.0 t
 1. Build and push the new agent image under a new tag, and point the backend at it:
 
    ```sh
-   docker build -f agent/Dockerfile -t registry.example.com/aduana/aduana-agent:0.12.0 .
-   docker push registry.example.com/aduana/aduana-agent:0.12.0
+   docker build -f agent/Dockerfile -t registry.example.com/aduana/aduana-agent:0.14.0 .
+   docker push registry.example.com/aduana/aduana-agent:0.14.0
    ```
 
    Set `ADUANA_AGENT_IMAGE` to that tag and `ADUANA_AGENT_VERSION` to the version in `agent/cmd/aduana-agent/main.go`, then restart the backend. Normally you upgrade the backend and the agent image from the same checkout, and the default `ADUANA_AGENT_VERSION` already matches.
@@ -57,6 +57,8 @@ Keep the Secret `aduana-system/aduana-agent-enrollment`. The Deployment reads it
 | 0.10.0 | Build context folder and target stage for repo apps | |
 | 0.11.0 | Two replicas with leader election, so losing a pod or node doesn't take the cluster offline | Yes. Adds the `aduana-agent-leader` Role for Leases, the second replica and a PodDisruptionBudget. Without it, 0.11.0 runs as a single unelected pod. |
 | 0.12.0 | Clones public repos without credentials, for Git connections with no token, and cancels a build someone stopped by deleting its Job | |
+| 0.13.0 | Accepts the telemetry DaemonSet (eBPF and log collection on every node) in the cluster's own bundle | Yes. Adds `daemonsets` to the agent's role, and the read-only `aduana-telemetry` ClusterRole the telemetry pod uses. |
+| 0.14.0 | Observability: runs aduana's read-only queries against the ClickHouse its cluster writes telemetry to, so aduana needs no connection to it | |
 
 If you skip versions, apply the manifest of the newest one. It includes every earlier permission.
 

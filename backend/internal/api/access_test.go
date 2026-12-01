@@ -16,7 +16,7 @@ import (
 )
 
 // developerPermissions are what the old Developer group held in every project.
-var developerPermissions = []string{"app:read", "app:write", "app:delete", "app:deploy", "app:logs",
+var developerPermissions = []string{"app:read", "app:write", "app:delete", "app:deploy", "app:observability",
 	"secret:write", "domain:custom"}
 
 // addUser creates an IdP user with a live full session. "Admin" and "Platform" set the

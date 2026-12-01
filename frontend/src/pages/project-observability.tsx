@@ -1,0 +1,913 @@
+import { useQuery } from "@tanstack/react-query"
+import { ArrowDownToLine, Clock, Filter, Pause, Play, Search, Waypoints, X } from "lucide-react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { Area, AreaChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
+import { Link, useSearchParams } from "react-router-dom"
+
+import { LogRow, levelStyle, parseLine, type Level } from "@/components/app-inspector"
+import { ErrorNotice } from "@/components/page"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import {
+  api, ApiError, type App, type Environment, type ObservabilityLogs, type ObservabilityRed, type ObservabilityStatus,
+  type ObservabilityTrace, type ObservabilityTraces, type RedStats, type TraceSpan, type TraceSummary,
+} from "@/lib/api"
+import { cn } from "@/lib/utils"
+
+const ranges = [
+  { value: "15m", label: "Last 15 min" },
+  { value: "1h", label: "Last 1 hr" },
+  { value: "3h", label: "Last 3 hr" },
+  { value: "24h", label: "Last 24 hr" },
+  { value: "7d", label: "Last 7 days" },
+]
+const defaultRange = "15m"
+
+const allApps = "all"
+type Section = "metrics" | "logs" | "traces"
+
+// The view's state lives in the URL, so a link opens the same app, range, section and trace.
+function useView() {
+  const [params, setParams] = useSearchParams()
+  const set = useCallback((changes: Record<string, string | null>) => setParams((p) => {
+    for (const [k, v] of Object.entries(changes)) {
+      if (v === null || v === "") p.delete(k)
+      else p.set(k, v)
+    }
+    return p
+  }, { replace: true }), [setParams])
+  const section = params.get("section")
+  return {
+    section: (section === "logs" || section === "traces" ? section : "metrics") as Section,
+    range: ranges.some((r) => r.value === params.get("range")) ? params.get("range")! : defaultRange,
+    app: params.get("oapp") ?? allApps,
+    trace: params.get("trace"),
+    traceAt: params.get("at"),
+    traceLogs: params.get("tlog"), // Logs narrowed to one trace's lines
+    set,
+  }
+}
+
+// How often each range is read again while it isn't paused.
+const refreshEvery = (range: string) => (range === "15m" || range === "1h" ? 15_000 : 60_000)
+
+function rate(requests: number, seconds: number) {
+  if (seconds <= 0 || requests === 0) return "0"
+  const perSecond = requests / seconds
+  if (perSecond >= 100) return `${Math.round(perSecond)}/s`
+  if (perSecond >= 1) return `${perSecond.toFixed(1)}/s`
+  return `${(perSecond * 60).toFixed(perSecond * 60 >= 10 ? 0 : 1)}/min`
+}
+
+function duration(seconds: number | null | undefined) {
+  if (seconds == null) return "—"
+  if (seconds === 0) return "0"
+  if (seconds >= 1) return `${seconds.toFixed(seconds >= 10 ? 0 : 2)} s`
+  const ms = seconds * 1000
+  if (ms >= 1) return `${ms.toFixed(ms >= 100 ? 0 : 1)} ms`
+  return `${Math.max(1, Math.round(ms * 1000))} µs`
+}
+
+const errorShare = (r: Pick<RedStats, "requests" | "errors">) => (r.requests > 0 ? (r.errors / r.requests) * 100 : 0)
+const percent = (p: number) => `${p >= 10 || p === 0 ? p.toFixed(0) : p.toFixed(1)}%`
+// Above 5% of requests failing is the default alert threshold; above 1% is worth a look.
+const errorTone = (p: number) => (p >= 5 ? "text-destructive" : p >= 1 ? "text-warning" : "text-muted-foreground")
+
+function Notice({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="text-muted-foreground flex flex-col items-center justify-center rounded-xl border border-dashed px-6 py-16 text-center text-sm">
+      <p className="text-foreground font-medium">{title}</p>
+      <p className="mt-1 max-w-md">{children}</p>
+    </div>
+  )
+}
+
+function SettingsLink({ env }: { env: Environment }) {
+  return <Link to={`/clusters/${env.clusterId}?tab=observability`} className="text-foreground underline underline-offset-2">{env.clusterName}'s settings</Link>
+}
+
+// Unread says why a cluster's telemetry couldn't be read: its agent is offline, or its
+// ClickHouse refused. Both are in the server's own words.
+function Unread({ error, clusterName }: { error: Error; clusterName: string }) {
+  if (!(error instanceof ApiError) || (error.code !== "unreachable" && error.code !== "store_error")) return <ErrorNotice error={error} />
+  return (
+    <Notice title={error.code === "unreachable" ? `${clusterName} can't be reached right now` : `${clusterName}'s store refused the query`}>
+      {error.code === "unreachable"
+        ? "This environment's telemetry is read through its cluster's agent, which isn't connected. The cluster keeps recording; it shows here once the agent is back."
+        : error.message}
+    </Notice>
+  )
+}
+
+function Panel({ title, value, children }: { title: string; value?: string; children: ReactNode }) {
+  return (
+    <div className="rounded-xl border p-4">
+      <div className="mb-3 flex items-baseline justify-between gap-2">
+        <p className="text-sm font-medium">{title}</p>
+        {value && <p className="text-muted-foreground text-sm tabular-nums">{value}</p>}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+const durationConfig = {
+  p50: { label: "p50", color: "var(--ctp-green)" },
+  p95: { label: "p95", color: "var(--ctp-blue)" },
+  p99: { label: "p99", color: "var(--ctp-mauve)" },
+} satisfies ChartConfig
+const requestConfig = { rps: { label: "Requests per second", color: "var(--ctp-blue)" } } satisfies ChartConfig
+const errorConfig = { errorPct: { label: "Requests that failed", color: "var(--ctp-red)" } } satisfies ChartConfig
+const splitLabel: Record<string, string> = { app: "App", route: "Route", status: "Status" }
+
+function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
+  base: string; app: string; range: string; paused: boolean; names: Map<string, string>; onApp: (id: string) => void; clusterName: string
+}) {
+  // With every app shown, the split defaults to apps; within one, to its routes.
+  const [chosen, setBy] = useState<string | null>(null)
+  const by = chosen === "app" && app !== allApps ? "route" : chosen ?? (app === allApps ? "app" : "route")
+  const red = useQuery({
+    queryKey: ["observability", "red", base, app, range, by],
+    queryFn: () => api.get<ObservabilityRed>(`${base}/observability/red?range=${range}&by=${by}${app === allApps ? "" : `&app=${app}`}`),
+    refetchInterval: paused ? false : refreshEvery(range),
+    placeholderData: (prev) => prev,
+  })
+  const d = red.data
+  const rows = useMemo(() => (d?.total?.points ?? []).map((p) => ({
+    t: Date.parse(p.t),
+    rps: p.requests / (d?.stepSeconds || 60),
+    errorPct: p.requests > 0 ? (p.errors / p.requests) * 100 : 0,
+    p50: p.p50 == null ? null : p.p50 * 1000, p95: p.p95 == null ? null : p.p95 * 1000, p99: p.p99 == null ? null : p.p99 * 1000,
+  })), [d])
+  if (red.isError) return <Unread error={red.error} clusterName={clusterName} />
+  if (!d) return <Skeleton className="h-96" />
+  if (!d.total) return <Notice title="No requests in this time">Requests the {app === allApps ? "environment's apps" : "app"} served show up here about a minute after they happen.</Notice>
+  const from = Date.parse(d.from), to = Date.parse(d.to)
+  const seconds = (to - from) / 1000
+  const tick = (t: number) => new Date(t).toLocaleString([], seconds > 86_400 ? { month: "short", day: "numeric" } : { hour: "2-digit", minute: "2-digit" })
+  const axis = <XAxis dataKey="t" type="number" scale="time" domain={[from, to]} tickLine={false} axisLine={false} tickMargin={8} minTickGap={40} tickFormatter={tick} />
+  const tooltip = (format: (v: number) => string, config: ChartConfig) => (
+    <ChartTooltip content={<ChartTooltipContent
+      labelFormatter={(_, payload) => (payload?.[0] ? new Date(payload[0].payload.t as number).toLocaleString() : "")}
+      formatter={(value, name) => (
+        <span className="flex w-full justify-between gap-4">
+          <span className="text-muted-foreground">{config[name as string]?.label ?? name}</span>
+          <span className="font-mono tabular-nums">{format(Number(value))}</span>
+        </span>
+      )} />} />
+  )
+  const peak = Math.max(1, ...d.groups.map((g) => g.requests))
+  return (
+    <div className="grid gap-4">
+      <div className="grid gap-4 xl:grid-cols-3">
+        <Panel title="Requests" value={rate(d.total.requests, seconds)}>
+          <ChartContainer config={requestConfig} className="aspect-auto h-52 w-full">
+            <AreaChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
+              <CartesianGrid vertical={false} />
+              {axis}
+              <YAxis tickLine={false} axisLine={false} width={44} tickFormatter={(v: number) => (v >= 10 ? v.toFixed(0) : v.toFixed(1))} />
+              {tooltip((v) => `${v.toFixed(v >= 10 ? 0 : 2)}/s`, requestConfig)}
+              <Area dataKey="rps" type="monotone" stroke="var(--color-rps)" fill="var(--color-rps)" fillOpacity={0.15} strokeWidth={2} isAnimationActive={false} />
+            </AreaChart>
+          </ChartContainer>
+        </Panel>
+        <Panel title="Errors" value={percent(errorShare(d.total))}>
+          <ChartContainer config={errorConfig} className="aspect-auto h-52 w-full">
+            <AreaChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
+              <CartesianGrid vertical={false} />
+              {axis}
+              <YAxis tickLine={false} axisLine={false} width={44} domain={[0, (max: number) => Math.max(5, Math.ceil(max))]} tickFormatter={(v: number) => `${v}%`} />
+              {tooltip((v) => percent(v), errorConfig)}
+              <Area dataKey="errorPct" type="monotone" stroke="var(--color-errorPct)" fill="var(--color-errorPct)" fillOpacity={0.2} strokeWidth={2} isAnimationActive={false} />
+            </AreaChart>
+          </ChartContainer>
+        </Panel>
+        <Panel title="Duration" value={`p95 ${duration(d.total.p95)}`}>
+          <ChartContainer config={durationConfig} className="aspect-auto h-52 w-full">
+            <LineChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
+              <CartesianGrid vertical={false} />
+              {axis}
+              <YAxis tickLine={false} axisLine={false} width={56} tickFormatter={(v: number) => duration(v / 1000)} />
+              {tooltip((v) => duration(v / 1000), durationConfig)}
+              {(["p50", "p95", "p99"] as const).map((k) => (
+                <Line key={k} dataKey={k} type="monotone" stroke={`var(--color-${k})`} strokeWidth={k === "p95" ? 2 : 1.5} dot={false} connectNulls={false} isAnimationActive={false} />
+              ))}
+            </LineChart>
+          </ChartContainer>
+        </Panel>
+      </div>
+      <div className="rounded-xl border">
+        <div className="flex items-center justify-between gap-2 border-b px-4 py-2.5">
+          <p className="text-sm font-medium">By {splitLabel[by].toLowerCase()}</p>
+          <Select value={by} onValueChange={setBy}>
+            <SelectTrigger size="sm" className="w-auto" aria-label="Split requests by"><SelectValue /></SelectTrigger>
+            <SelectContent align="end">
+              {app === allApps && <SelectItem value="app">Split by app</SelectItem>}
+              <SelectItem value="route">Split by route</SelectItem>
+              <SelectItem value="status">Split by status</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{splitLabel[by]}</TableHead>
+              <TableHead className="w-1/4">Share of requests</TableHead>
+              <TableHead className="text-right">Requests</TableHead>
+              <TableHead className="text-right">Errors</TableHead>
+              <TableHead className="text-right">p50</TableHead>
+              <TableHead className="text-right">p95</TableHead>
+              <TableHead className="text-right">p99</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {d.groups.map((g) => {
+              const share = errorShare(g)
+              const label = by === "app" ? names.get(g.key) ?? "deleted app" : g.key
+              return (
+                <TableRow key={g.key} className={cn(by === "app" && "cursor-pointer")} onClick={by === "app" ? () => onApp(g.key) : undefined}
+                  title={by === "app" ? `Show ${label} only` : g.key}>
+                  <TableCell className={cn("max-w-0 truncate", by === "app" ? "font-medium" : "font-mono text-xs")}>{label}</TableCell>
+                  <TableCell><div className="bg-muted h-1.5 overflow-hidden rounded-full"><div className="bg-primary h-full rounded-full" style={{ width: `${(g.requests / peak) * 100}%` }} /></div></TableCell>
+                  <TableCell className="text-right tabular-nums">{rate(g.requests, seconds)}</TableCell>
+                  <TableCell className={cn("text-right tabular-nums", errorTone(share))}>{percent(share)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{duration(g.p50)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{duration(g.p95)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{duration(g.p99)}</TableCell>
+                </TableRow>
+              )
+            })}
+          </TableBody>
+        </Table>
+        {d.moreGroups > 0 && <p className="text-muted-foreground border-t px-4 py-2 text-xs">The {d.groups.length} busiest are shown. {d.moreGroups} more had requests.</p>}
+      </div>
+      <p className="text-muted-foreground text-xs">Requests the apps served, counted in full whatever the trace sampling. A request fails when it's answered with a 5xx or an RPC error.</p>
+    </div>
+  )
+}
+
+// ---- Logs
+
+const shownLevels: (Level | "unknown")[] = ["fatal", "error", "warn", "info", "debug", "trace", "unknown"]
+const instanceColors = ["text-ctp-sky", "text-ctp-mauve", "text-ctp-green", "text-ctp-yellow", "text-ctp-pink", "text-ctp-teal", "text-ctp-peach", "text-ctp-lavender"]
+type Line = ObservabilityLogs["lines"][number]
+type FieldFilter = { key: string; value: string; not: boolean }
+
+// How many lines the view keeps; older ones are read again when scrolled back to.
+const maxLines = 5000
+const pageSize = 200
+const followEvery = 4000
+const lineKey = (l: Line) => `${l.cursor}:${l.instance}:${l.body.length}`
+
+// useLogStream reads a search's newest lines, then keeps adding newer ones while it
+// isn't paused, and reads older ones on request. Lines are kept oldest first.
+function useLogStream(base: string, query: string, paused: boolean) {
+  const [lines, setLines] = useState<Line[]>([])
+  const [facets, setFacets] = useState<Pick<ObservabilityLogs, "levels" | "instances" | "fields">>({})
+  const [hasOlder, setHasOlder] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const [error, setError] = useState<Error | null>(null)
+  const [arrived, setArrived] = useState(0) // Lines added at the bottom by the last read
+  const generation = useRef(0)
+  const linesRef = useRef<Line[]>([])
+  linesRef.current = lines
+
+  const reset = useCallback(async () => {
+    const gen = ++generation.current
+    setLoading(true)
+    try {
+      const r = await api.get<ObservabilityLogs>(`${base}/observability/logs?${query}&limit=${pageSize}`)
+      if (gen !== generation.current) return
+      setLines([...r.lines].reverse())
+      setFacets({ levels: r.levels, instances: r.instances, fields: r.fields })
+      setHasOlder(r.more)
+      setError(null)
+      setArrived(0)
+    } catch (e) {
+      if (gen === generation.current) setError(e as Error)
+    } finally {
+      if (gen === generation.current) setLoading(false)
+    }
+  }, [base, query])
+
+  useEffect(() => { void reset() }, [reset])
+
+  useEffect(() => {
+    if (paused || loading || error) return
+    const timer = setInterval(async () => {
+      const gen = generation.current
+      const newest = linesRef.current[linesRef.current.length - 1]
+      if (!newest) return void reset()
+      try {
+        const r = await api.get<ObservabilityLogs>(`${base}/observability/logs?${query}&limit=500&after=${newest.cursor}`)
+        if (gen !== generation.current) return
+        if (r.more) return void reset() // Too far behind to catch up line by line.
+        if (r.lines.length === 0) return
+        const seen = new Set(linesRef.current.slice(-1000).map(lineKey))
+        const fresh = r.lines.filter((l) => !seen.has(lineKey(l)))
+        setLines((cur) => {
+          const next = [...cur, ...fresh]
+          if (next.length > maxLines) setHasOlder(true)
+          return next.slice(-maxLines)
+        })
+        setArrived(fresh.length)
+      } catch (e) {
+        if (gen === generation.current) setError(e as Error)
+      }
+    }, followEvery)
+    return () => clearInterval(timer)
+  }, [base, query, paused, loading, error, reset])
+
+  const loadOlder = useCallback(async () => {
+    const oldest = linesRef.current[0]
+    if (!oldest || loadingOlder || !hasOlder) return
+    const gen = generation.current
+    setLoadingOlder(true)
+    try {
+      const r = await api.get<ObservabilityLogs>(`${base}/observability/logs?${query}&limit=${pageSize}&before=${oldest.cursor}`)
+      if (gen !== generation.current) return
+      setLines((cur) => [...[...r.lines].reverse(), ...cur])
+      setHasOlder(r.more)
+      setArrived(0)
+    } catch (e) {
+      if (gen === generation.current) setError(e as Error)
+    } finally {
+      setLoadingOlder(false)
+    }
+  }, [base, query, hasOlder, loadingOlder])
+
+  return { lines, facets, hasOlder, loading, loadingOlder, error, arrived, loadOlder, retry: reset }
+}
+
+// jsonFields are a JSON line's properties as dotted paths with plain values, for filtering.
+function jsonFields(value: unknown, prefix = "", out: [string, string][] = []): [string, string][] {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const path = prefix ? `${prefix}.${k}` : k
+      if (!/^[A-Za-z0-9_@$-]+$/.test(k) || path.split(".").length > 4) continue
+      if (v && typeof v === "object" && !Array.isArray(v)) jsonFields(v, path, out)
+      else if (v === null || typeof v !== "object") out.push([path, v === null ? "null" : String(v)])
+    }
+  }
+  return out
+}
+
+// logfmtFields are a plain line's key=value pairs.
+function logfmtFields(raw: string): [string, string][] {
+  return [...raw.matchAll(/(?:^|\s)([A-Za-z_][A-Za-z0-9_.-]*)=("([^"]*)"|[^\s"]+)/g)].slice(0, 30).map((m) => [m[1], m[3] ?? m[2]])
+}
+
+function FieldFilterForm({ fields, onAdd }: { fields: string[]; onAdd: (f: FieldFilter) => void }) {
+  const [open, setOpen] = useState(false)
+  const [key, setKey] = useState("")
+  const [value, setValue] = useState("")
+  const [not, setNot] = useState(false)
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    if (!key.trim()) return
+    onAdd({ key: key.trim(), value, not })
+    setKey(""); setValue(""); setNot(false); setOpen(false)
+  }
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild><Button variant="outline" size="sm"><Filter /> Add filter</Button></PopoverTrigger>
+      <PopoverContent align="end" className="w-80">
+        <form onSubmit={submit} className="grid gap-3">
+          <p className="text-muted-foreground text-xs">Match a property of the line: a JSON field (nested with dots, like <code>http.status</code>) or a <code>key=value</code> pair.</p>
+          <div className="grid gap-1.5">
+            <Label htmlFor="field-key">Property</Label>
+            <Input id="field-key" list="field-keys" autoFocus required value={key} onChange={(e) => setKey(e.target.value)} placeholder="user_id" />
+            <datalist id="field-keys">{fields.map((f) => <option key={f} value={f} />)}</datalist>
+          </div>
+          <div className="grid grid-cols-[auto_1fr] items-end gap-2">
+            <Select value={not ? "ne" : "eq"} onValueChange={(v) => setNot(v === "ne")}>
+              <SelectTrigger aria-label="Comparison" className="w-20"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="eq">is</SelectItem><SelectItem value="ne">isn't</SelectItem></SelectContent>
+            </Select>
+            <Input aria-label="Value" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Value" />
+          </div>
+          <Button type="submit" size="sm">Add filter</Button>
+        </form>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+// LineDetails is what an open line adds to the log row: its properties, each one a filter,
+// and a way to its trace.
+function LineDetails({ line, onFilter, onTrace }: { line: Line; onFilter: (f: FieldFilter) => void; onTrace?: () => void }) {
+  const parsed = useMemo(() => parseLine(0, line.instance, line.time, line.body), [line])
+  const props = parsed.json ? jsonFields(parsed.json) : logfmtFields(parsed.raw)
+  if (props.length === 0 && !onTrace) return null
+  return (
+    <div className="bg-ctp-mantle border-ctp-surface0/70 grid gap-2 border-b px-3 pb-3 pl-[8.5rem] font-sans text-xs">
+      {onTrace && (
+        <div><Button variant="outline" size="xs" className="h-6 px-2 text-[11px]" onClick={onTrace}><Waypoints /> Open trace {line.traceId?.slice(0, 8)}</Button></div>
+      )}
+      {props.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {props.slice(0, 40).map(([k, v]) => (
+            <span key={k} className="border-ctp-surface1 inline-flex max-w-full items-center overflow-hidden rounded border font-mono text-[11px]">
+              <span className="text-ctp-sky bg-ctp-surface0/60 px-1.5 py-0.5">{k}</span>
+              <span className="text-ctp-subtext1 max-w-64 truncate px-1.5 py-0.5" title={v}>{v}</span>
+              <button type="button" title={`Only lines where ${k} is ${v}`} aria-label={`Filter ${k} is ${v}`} className="hover:bg-ctp-surface0 text-ctp-green px-1.5 py-0.5" onClick={() => onFilter({ key: k, value: v, not: false })}>=</button>
+              <button type="button" title={`Leave out lines where ${k} is ${v}`} aria-label={`Filter ${k} isn't ${v}`} className="hover:bg-ctp-surface0 text-ctp-red px-1.5 py-0.5" onClick={() => onFilter({ key: k, value: v, not: true })}>≠</button>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, onClearTrace }: {
+  base: string; app: string; range: string; paused: boolean; names: Map<string, string>; clusterName: string; onTrace: (traceId: string, at: string) => void
+  traceId: string | null; onClearTrace: () => void
+}) {
+  const [typed, setTyped] = useState("")
+  const [text, setText] = useState("")
+  const [levels, setLevels] = useState<string[]>([])
+  const [instance, setInstance] = useState(allApps)
+  const [fields, setFields] = useState<FieldFilter[]>([])
+  const [open, setOpen] = useState<Set<string>>(new Set())
+  const [follow, setFollow] = useState(true)
+  const [unseen, setUnseen] = useState(0)
+  const followRef = useRef(true)
+  followRef.current = follow
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const t = setTimeout(() => setText(typed.trim()), 300)
+    return () => clearTimeout(t)
+  }, [typed])
+  // An instance belongs to one app, so changing the app clears it.
+  useEffect(() => setInstance(allApps), [app])
+  const params = new URLSearchParams({ range })
+  if (app !== allApps) params.set("app", app)
+  if (instance !== allApps) params.set("instance", instance)
+  if (levels.length > 0) params.set("level", levels.join(","))
+  if (text) params.set("q", text)
+  for (const f of fields) params.append("field", `${f.key}${f.not ? "!" : ""}=${f.value}`)
+  if (traceId) params.set("trace", traceId)
+  const query = params.toString()
+  const stream = useLogStream(base, query, paused)
+  const { lines, facets } = stream
+
+  // A new search starts at its newest lines.
+  useEffect(() => { followRef.current = true; setFollow(true); setUnseen(0); setOpen(new Set()) }, [query])
+
+  // Following keeps the newest line in view; otherwise new lines are counted.
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    if (followRef.current) el.scrollTop = el.scrollHeight
+    else if (stream.arrived) setUnseen((n) => n + stream.arrived)
+  }, [lines, stream.arrived])
+
+  // Older lines go in above, so the view keeps its place while they do.
+  const heightBefore = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    const el = box.current
+    if (el && heightBefore.current !== null) {
+      el.scrollTop += el.scrollHeight - heightBefore.current
+      heightBefore.current = null
+    }
+  }, [lines])
+
+  function onScroll() {
+    const el = box.current
+    if (!el) return
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 16
+    if (atBottom !== followRef.current) {
+      followRef.current = atBottom
+      setFollow(atBottom)
+      if (atBottom) setUnseen(0)
+    }
+    if (el.scrollTop < 48 && stream.hasOlder && !stream.loadingOlder) {
+      heightBefore.current = el.scrollHeight
+      void stream.loadOlder()
+    }
+  }
+
+  function toggleFollow() {
+    const next = !follow
+    followRef.current = next
+    setFollow(next)
+    if (next) {
+      setUnseen(0)
+      const el = box.current
+      if (el) el.scrollTop = el.scrollHeight
+    }
+  }
+
+  // Opening a line stops following, so new lines don't push it out of view.
+  function toggle(key: string) {
+    if (!open.has(key)) { followRef.current = false; setFollow(false) }
+    setOpen((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n })
+  }
+  const addField = (f: FieldFilter) => setFields((cur) => [...cur.filter((x) => x.key !== f.key), f].slice(-8))
+
+  // With every app listed, a line is told apart by its app; within one app, by its instance.
+  const mixed = app === allApps
+  const colorOf = useMemo(() => {
+    const keys = [...new Set(lines.map((l) => (mixed ? l.appId : l.instance)))].sort()
+    return (key: string) => instanceColors[keys.indexOf(key) % instanceColors.length]
+  }, [lines, mixed])
+  const toggleLevel = (l: string) => setLevels((cur) => (cur.includes(l) ? cur.filter((x) => x !== l) : [...cur, l]))
+  if (stream.error) return <Unread error={stream.error} clusterName={clusterName} />
+  const filtered = text || levels.length > 0 || instance !== allApps || fields.length > 0 || traceId
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-48 flex-1">
+          <Search className="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
+          <Input aria-label="Search logs" placeholder="Search logs" className="pl-8" value={typed} onChange={(e) => setTyped(e.target.value)} />
+        </div>
+        {(facets.instances?.length ?? 0) > 1 && (
+          <Select value={instance} onValueChange={setInstance}>
+            <SelectTrigger size="sm" className="w-auto max-w-56" aria-label="Instance"><SelectValue /></SelectTrigger>
+            <SelectContent align="end">
+              <SelectItem value={allApps}>All instances</SelectItem>
+              {facets.instances?.map((i) => <SelectItem key={i} value={i}>{i}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        )}
+        <FieldFilterForm fields={facets.fields ?? []} onAdd={addField} />
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {shownLevels.filter((l) => (facets.levels?.[l] ?? 0) > 0 || levels.includes(l)).map((l) => (
+          <button key={l} type="button" aria-pressed={levels.includes(l)} onClick={() => toggleLevel(l)}
+            className={cn("dark rounded px-2 py-0.5 text-[11px] font-semibold uppercase transition-opacity",
+              l === "unknown" ? "bg-ctp-surface0 text-ctp-subtext0" : levelStyle[l],
+              levels.length > 0 && !levels.includes(l) && "opacity-40")}>
+            {l === "unknown" ? "no level" : l} <span className="font-normal tabular-nums opacity-80">{(facets.levels?.[l] ?? 0).toLocaleString()}</span>
+          </button>
+        ))}
+        {traceId && (
+          <Badge variant="secondary" className="gap-1 font-mono">
+            trace = {traceId.slice(0, 12)}…
+            <button type="button" aria-label="Show every trace's lines" className="hover:bg-muted rounded p-0.5" onClick={onClearTrace}><X className="size-3" /></button>
+          </Badge>
+        )}
+        {fields.map((f) => (
+          <Badge key={f.key} variant="secondary" className="gap-1 font-mono">
+            {f.key} {f.not ? "≠" : "="} {f.value || '""'}
+            <button type="button" aria-label={`Remove the filter on ${f.key}`} className="hover:bg-muted rounded p-0.5" onClick={() => setFields((cur) => cur.filter((x) => x.key !== f.key))}><X className="size-3" /></button>
+          </Badge>
+        ))}
+        {(levels.length > 0 || fields.length > 0) && <Button variant="ghost" size="xs" onClick={() => { setLevels([]); setFields([]) }}>Clear</Button>}
+        <span className="text-muted-foreground ml-auto flex items-center gap-2 text-xs">
+          <span className={cn("size-2 rounded-full", paused ? "bg-muted-foreground" : "bg-success")} />
+          {paused ? "Paused" : "Live"} <span className="tabular-nums">· {lines.length.toLocaleString()} lines</span>
+        </span>
+        <Button variant={follow ? "default" : "outline"} size="sm" aria-pressed={follow} onClick={toggleFollow}>
+          <ArrowDownToLine />{follow ? "Following" : unseen ? `Follow (${unseen} new)` : "Follow logs"}
+        </Button>
+      </div>
+      <div ref={box} onScroll={onScroll}
+        className="dark bg-ctp-crust text-foreground border-border min-h-80 min-w-0 flex-1 overflow-y-auto rounded-lg border font-mono text-[12.5px] leading-5 shadow-inner">
+        {stream.loading && lines.length === 0 ? (
+          <p className="text-ctp-overlay1 px-4 py-6 text-center">Loading…</p>
+        ) : lines.length === 0 ? (
+          <p className="text-ctp-overlay1 px-4 py-6 text-center">{filtered ? "Nothing matches these filters in this time." : "No log lines in this time."}</p>
+        ) : (
+          <>
+            <p className="text-ctp-overlay1 px-4 py-2 text-center font-sans text-xs">
+              {stream.loadingOlder ? "Loading older lines…" : stream.hasOlder ? "Scroll up for older lines" : "That's every line in this time."}
+            </p>
+            {lines.map((l) => {
+              const key = lineKey(l)
+              const isOpen = open.has(key)
+              return (
+                <div key={key}>
+                  <LogRow line={parseLine(0, l.instance, l.time, l.body)} open={isOpen} onToggle={() => toggle(key)}
+                    query={text.toLowerCase()} color={colorOf(mixed ? l.appId : l.instance)} label={mixed ? names.get(l.appId) ?? "deleted app" : undefined} />
+                  {isOpen && <LineDetails line={l} onFilter={addField} onTrace={l.traceId ? () => onTrace(l.traceId!, l.cursor) : undefined} />}
+                </div>
+              )
+            })}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ---- Traces
+
+const minDurations = [
+  { value: "0", label: "Any duration" },
+  { value: "100", label: "Slower than 100 ms" },
+  { value: "500", label: "Slower than 500 ms" },
+  { value: "1000", label: "Slower than 1 s" },
+  { value: "5000", label: "Slower than 5 s" },
+]
+
+const ms = (v: number) => duration(v / 1000)
+
+function StatusChip({ status, error }: { status: string; error: boolean }) {
+  return <span className={cn("rounded px-1.5 py-0.5 font-mono text-[11px]", error ? "bg-destructive/15 text-destructive" : "bg-muted text-muted-foreground")}>{status || (error ? "error" : "ok")}</span>
+}
+
+function Traces({ base, app, range, paused, names, clusterName, onOpen }: {
+  base: string; app: string; range: string; paused: boolean; names: Map<string, string>; clusterName: string; onOpen: (t: TraceSummary) => void
+}) {
+  const [typed, setTyped] = useState("")
+  const [text, setText] = useState("")
+  const [errorsOnly, setErrorsOnly] = useState(false)
+  const [minMs, setMinMs] = useState("0")
+  const [older, setOlder] = useState<TraceSummary[]>([])
+  const [more, setMore] = useState<boolean | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+  useEffect(() => {
+    const t = setTimeout(() => setText(typed.trim()), 300)
+    return () => clearTimeout(t)
+  }, [typed])
+  const params = new URLSearchParams({ range })
+  if (app !== allApps) params.set("app", app)
+  if (text) params.set("q", text)
+  if (errorsOnly) params.set("errors", "true")
+  if (minMs !== "0") params.set("minMs", minMs)
+  const query = params.toString()
+  useEffect(() => { setOlder([]); setMore(null) }, [query])
+  const traces = useQuery({
+    queryKey: ["observability", "traces", base, query],
+    queryFn: () => api.get<ObservabilityTraces>(`${base}/observability/traces?${query}`),
+    // Pages read further back stop the refresh, so they don't shift underneath.
+    refetchInterval: paused || older.length > 0 ? false : refreshEvery(range),
+    placeholderData: (prev) => prev,
+  })
+  const list = [...(traces.data?.traces ?? []), ...older]
+  const hasMore = more ?? traces.data?.more ?? false
+  async function loadMore() {
+    const last = list[list.length - 1]
+    if (!last) return
+    setLoadingMore(true)
+    try {
+      const r = await api.get<ObservabilityTraces>(`${base}/observability/traces?${query}&before=${last.cursor}`)
+      setOlder((cur) => [...cur, ...r.traces])
+      setMore(r.more)
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+  if (traces.isError) return <Unread error={traces.error} clusterName={clusterName} />
+  const slowest = Math.max(1, ...list.map((t) => t.durationMs))
+  return (
+    <div className="grid gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-48 flex-1">
+          <Search className="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
+          <Input aria-label="Search requests" placeholder="Search by route or name" className="pl-8" value={typed} onChange={(e) => setTyped(e.target.value)} />
+        </div>
+        <Select value={minMs} onValueChange={setMinMs}>
+          <SelectTrigger size="sm" className="w-auto" aria-label="Minimum duration"><SelectValue /></SelectTrigger>
+          <SelectContent align="end">{minDurations.map((d) => <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>)}</SelectContent>
+        </Select>
+        <div className="flex items-center gap-2">
+          <Switch id="errors-only" checked={errorsOnly} onCheckedChange={setErrorsOnly} />
+          <Label htmlFor="errors-only" className="font-normal">Failed only</Label>
+        </div>
+      </div>
+      {!traces.data ? <Skeleton className="h-64" /> : list.length === 0 ? (
+        <Notice title="No traces in this time">
+          Requests show up here a minute or so after they happen. Only a share of requests is traced; it's set per cluster.
+        </Notice>
+      ) : (
+        <div className="rounded-xl border">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-28">Time</TableHead>
+                <TableHead className="w-40">App</TableHead>
+                <TableHead>Request</TableHead>
+                <TableHead className="w-20">Status</TableHead>
+                <TableHead className="w-64">Duration</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {list.map((t) => (
+                <TableRow key={t.traceId} className="cursor-pointer" onClick={() => onOpen(t)}>
+                  <TableCell className="text-muted-foreground font-mono text-xs tabular-nums" title={t.time}>{new Date(t.time).toLocaleTimeString([], { hour12: false })}</TableCell>
+                  <TableCell className="max-w-0 truncate">{names.get(t.appId) ?? "deleted app"}</TableCell>
+                  <TableCell className="max-w-0 truncate font-mono text-xs" title={t.name}>{t.method && t.route ? `${t.method} ${t.route}` : t.name}</TableCell>
+                  <TableCell><StatusChip status={t.status} error={t.error} /></TableCell>
+                  <TableCell>
+                    <div className="flex items-center gap-2">
+                      <div className="bg-muted h-1.5 flex-1 overflow-hidden rounded-full">
+                        <div className={cn("h-full rounded-full", t.error ? "bg-destructive" : "bg-primary")} style={{ width: `${Math.max(2, (t.durationMs / slowest) * 100)}%` }} />
+                      </div>
+                      <span className="w-16 text-right text-xs tabular-nums">{ms(t.durationMs)}</span>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <div className="text-muted-foreground flex justify-center border-t px-4 py-2 text-xs">
+            {hasMore ? <Button variant="ghost" size="sm" disabled={loadingMore} onClick={loadMore}>{loadingMore ? "Loading…" : "Load older"}</Button> : "That's every traced request in this time."}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// spanTree orders a trace's spans so each follows its parent, and says how deep each is.
+// A span whose parent this environment didn't record starts a tree of its own.
+function spanTree(spans: TraceSpan[]): { span: TraceSpan; depth: number }[] {
+  const ids = new Set(spans.map((s) => s.spanId))
+  const children = new Map<string, TraceSpan[]>()
+  const roots: TraceSpan[] = []
+  for (const s of spans) {
+    if (s.parentId && ids.has(s.parentId)) children.set(s.parentId, [...(children.get(s.parentId) ?? []), s])
+    else roots.push(s)
+  }
+  const out: { span: TraceSpan; depth: number }[] = []
+  const walk = (s: TraceSpan, depth: number) => {
+    out.push({ span: s, depth })
+    for (const c of (children.get(s.spanId) ?? []).sort((a, b) => a.startNs - b.startNs)) walk(c, Math.min(depth + 1, 12))
+  }
+  roots.sort((a, b) => a.startNs - b.startNs).forEach((r) => walk(r, 0))
+  return out
+}
+
+const kindStyle: Record<string, string> = { Server: "bg-ctp-blue", Client: "bg-ctp-mauve", Producer: "bg-ctp-teal", Consumer: "bg-ctp-teal", Internal: "bg-ctp-overlay1" }
+
+function TraceDrawer({ base, traceId, at, names, onClose, onLogs }: {
+  base: string; traceId: string | null; at: string | null; names: Map<string, string>; onClose: () => void; onLogs: (traceId: string) => void
+}) {
+  const [selected, setSelected] = useState<string | null>(null)
+  useEffect(() => setSelected(null), [traceId])
+  const trace = useQuery({
+    queryKey: ["observability", "trace", base, traceId],
+    queryFn: () => api.get<ObservabilityTrace>(`${base}/observability/traces/${traceId}${at ? `?at=${at}` : ""}`),
+    enabled: !!traceId,
+  })
+  const logs = useQuery({
+    queryKey: ["observability", "trace-logs", base, traceId],
+    queryFn: () => api.get<ObservabilityLogs>(`${base}/observability/logs?range=7d&trace=${traceId}&limit=200`),
+    enabled: !!traceId,
+  })
+  const spans = useMemo(() => spanTree(trace.data?.spans ?? []), [trace.data])
+  const start = Math.min(...(trace.data?.spans ?? []).map((s) => s.startNs))
+  const end = Math.max(...(trace.data?.spans ?? []).map((s) => s.startNs + s.durationMs * 1e6))
+  const total = Math.max(1, end - start)
+  const root = spans[0]?.span
+  const chosen = trace.data?.spans.find((s) => s.spanId === selected) ?? root
+  const traceLines = [...(logs.data?.lines ?? [])].reverse()
+  return (
+    <Sheet open={!!traceId} onOpenChange={(v) => { if (!v) onClose() }}>
+      <SheetContent className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-4xl">
+        <SheetHeader>
+          <SheetTitle className="font-mono text-base">{root ? root.name : "Trace"}</SheetTitle>
+          <SheetDescription className="font-mono text-xs">
+            {traceId}{root && <> · {new Date(root.start).toLocaleString()} · {ms(total / 1e6)} · {spans.length} span{spans.length === 1 ? "" : "s"}</>}
+          </SheetDescription>
+        </SheetHeader>
+        <div className="grid gap-4 px-4 pb-6">
+          {trace.isError ? <ErrorNotice error={trace.error} /> : !trace.data ? <Skeleton className="h-48" /> : spans.length === 0 ? (
+            <Notice title="This trace isn't here">It may have expired, or only reached apps of other environments.</Notice>
+          ) : (
+            <>
+              <div className="rounded-lg border">
+                <div className="text-muted-foreground grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-3 border-b px-3 py-1.5 text-[11px]">
+                  <span>Span</span>
+                  <span className="flex justify-between"><span>0</span><span>{ms(total / 2e6)}</span><span>{ms(total / 1e6)}</span></span>
+                </div>
+                {spans.map(({ span, depth }) => (
+                  <button key={span.spanId} type="button" onClick={() => setSelected(span.spanId)}
+                    className={cn("hover:bg-muted/60 grid w-full grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-center gap-3 px-3 py-1 text-left text-xs", chosen?.spanId === span.spanId && "bg-muted")}>
+                    <span className="flex min-w-0 items-center gap-1.5" style={{ paddingLeft: depth * 14 }}>
+                      <span className={cn("size-2 shrink-0 rounded-full", span.error ? "bg-destructive" : kindStyle[span.kind] ?? "bg-ctp-overlay1")} title={span.kind} />
+                      <span className="truncate font-mono" title={span.name}>{span.name}</span>
+                      <span className="text-muted-foreground shrink-0 truncate">{names.get(span.appId) ?? ""}</span>
+                      <span className="text-muted-foreground ml-auto shrink-0 pl-2 text-[10px] tabular-nums">{ms(span.durationMs)}</span>
+                    </span>
+                    <span className="relative h-4">
+                      <span className={cn("absolute top-1 h-2 rounded-sm", span.error ? "bg-destructive" : kindStyle[span.kind] ?? "bg-ctp-overlay1")}
+                        style={{ left: `${((span.startNs - start) / total) * 100}%`, width: `max(2px, ${((span.durationMs * 1e6) / total) * 100}%)` }} />
+                    </span>
+                  </button>
+                ))}
+                {trace.data.truncated && <p className="text-muted-foreground border-t px-3 py-1.5 text-xs">Only the first 2,000 spans are shown.</p>}
+              </div>
+              {chosen && (
+                <div className="grid gap-2 rounded-lg border p-3">
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <span className="font-mono font-medium">{chosen.name}</span>
+                    <Badge variant="outline">{chosen.kind}</Badge>
+                    <StatusChip status={chosen.status} error={chosen.error} />
+                    <span className="text-muted-foreground text-xs">{names.get(chosen.appId) ?? "deleted app"} · {chosen.instance} · {ms(chosen.durationMs)}</span>
+                  </div>
+                  {chosen.message && <p className="text-destructive text-xs">{chosen.message}</p>}
+                  <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-4 gap-y-1 font-mono text-xs">
+                    {Object.entries(chosen.attributes).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => (
+                      <div key={k} className="contents"><dt className="text-muted-foreground truncate" title={k}>{k}</dt><dd className="break-all">{v}</dd></div>
+                    ))}
+                  </dl>
+                </div>
+              )}
+            </>
+          )}
+          <div className="grid gap-2">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium">Logs of this request</p>
+              {traceId && traceLines.length > 0 && <Button variant="ghost" size="sm" onClick={() => onLogs(traceId)}>Show in Logs</Button>}
+            </div>
+            <div className="dark bg-ctp-crust text-foreground border-border max-h-80 overflow-x-hidden overflow-y-auto rounded-lg border font-mono text-[12.5px] leading-5">
+              {logs.isError ? <p className="text-ctp-overlay1 px-4 py-3">The logs couldn't be read.</p>
+                : !logs.data ? <p className="text-ctp-overlay1 px-4 py-3">Loading…</p>
+                : traceLines.length === 0 ? <p className="text-ctp-overlay1 px-4 py-3">No log line carries this trace. Lines get one when the app writes them while serving the request, on nodes that support it.</p>
+                : traceLines.map((l) => (
+                  <LogRow key={lineKey(l)} line={parseLine(0, l.instance, l.time, l.body)} open={false} onToggle={() => undefined} query=""
+                    color="text-ctp-sky" label={names.get(l.appId) ?? "deleted app"} />
+                ))}
+            </div>
+          </div>
+        </div>
+      </SheetContent>
+    </Sheet>
+  )
+}
+
+// ProjectObservability shows what the cluster observed of an environment's apps: the
+// requests they served, the lines they logged and the traces of their requests, with
+// nothing added to the apps.
+export function ProjectObservability({ projectId, env, apps }: { projectId: string; env: Environment; apps: App[] }) {
+  const view = useView()
+  const [paused, setPaused] = useState(false)
+  const base = `/projects/${projectId}/environments/${env.id}`
+  const status = useQuery({
+    queryKey: ["observability", "status", base],
+    queryFn: () => api.get<ObservabilityStatus>(`${base}/observability/status`),
+    refetchInterval: 30_000,
+  })
+  const section = view.section
+  const app = apps.some((a) => a.id === view.app) ? view.app : allApps
+  const names = useMemo(() => new Map(apps.map((a) => [a.id, a.name])), [apps])
+  const s = status.data
+  const sections: [Section, string, boolean][] = [["metrics", "Metrics", true], ["logs", "Logs", true], ["traces", "Traces", true]]
+  const signal = { metrics: "metrics", logs: "logs", traces: "traces" } as const
+  const openTrace = (traceId: string, at: string | null) => view.set({ trace: traceId, at })
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
+        <nav aria-label="Observability sections" className="flex items-center gap-1">
+          {sections.filter(([, , show]) => show).map(([value, label]) => (
+            <Button key={value} variant={section === value ? "secondary" : "ghost"} size="sm" aria-current={section === value ? "page" : undefined}
+              onClick={() => view.set({ section: value === "metrics" ? null : value })}>{label}</Button>
+          ))}
+        </nav>
+        <div className="ml-auto flex items-center gap-2">
+          <Select value={app} onValueChange={(v) => view.set({ oapp: v === allApps ? null : v })}>
+            <SelectTrigger size="sm" className="w-auto max-w-56" aria-label="App"><SelectValue /></SelectTrigger>
+            <SelectContent align="end">
+              <SelectItem value={allApps}>All apps</SelectItem>
+              {[...apps].sort((a, b) => a.name.localeCompare(b.name)).map((a) => <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={view.range} onValueChange={(v) => view.set({ range: v === defaultRange ? null : v })}>
+            <SelectTrigger size="sm" className="w-auto gap-2" aria-label="Time range"><Clock className="size-4" /><SelectValue /></SelectTrigger>
+            <SelectContent align="end">{ranges.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}</SelectContent>
+          </Select>
+          <Button variant="outline" size="icon" className="size-8" onClick={() => setPaused((p) => !p)}
+            aria-label={paused ? "Resume live updates" : "Pause live updates"} title={paused ? "Resume live updates" : "Pause live updates"}>
+            {paused ? <Play className="size-4" /> : <Pause className="text-success size-4" />}
+          </Button>
+        </div>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col p-4">
+        {status.isError ? <ErrorNotice error={status.error} />
+          : !s ? <Skeleton className="h-64" />
+          : !s.enabled ? (
+            <Notice title={`${env.clusterName} isn't observed`}>
+              Observability is turned on per cluster, in <SettingsLink env={env} />. Once it's on, this environment's apps show up here without any change to them.
+            </Notice>
+          ) : !s.signals[signal[section]] ? (
+            <Notice title={`${section[0].toUpperCase()}${section.slice(1)} are off for this cluster`}>
+              They're turned on in <SettingsLink env={env} />.{section === "logs" && " Live logs are still in each app's panel."}
+            </Notice>
+          ) : section === "metrics" ? (
+            <Metrics base={base} app={app} range={view.range} paused={paused} names={names} onApp={(id) => view.set({ oapp: id })} clusterName={env.clusterName} />
+          ) : section === "logs" ? (
+            <Logs base={base} app={app} range={view.range} paused={paused} names={names} clusterName={env.clusterName} onTrace={openTrace}
+              traceId={view.traceLogs && /^[0-9a-f]{32}$/.test(view.traceLogs) ? view.traceLogs : null} onClearTrace={() => view.set({ tlog: null })} />
+          ) : (
+            <Traces base={base} app={app} range={view.range} paused={paused} names={names} clusterName={env.clusterName} onOpen={(t) => openTrace(t.traceId, t.cursor)} />
+          )}
+      </div>
+      <TraceDrawer base={base} traceId={view.trace} at={view.traceAt} names={names} onClose={() => view.set({ trace: null, at: null })}
+        onLogs={(id) => view.set({ trace: null, at: null, section: "logs", range: "7d", tlog: id })} />
+    </div>
+  )
+}

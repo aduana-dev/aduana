@@ -3,11 +3,12 @@
 package bundle
 
 import (
-	"strings"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"golang.org/x/crypto/nacl/box"
 	"google.golang.org/protobuf/proto"
@@ -19,6 +20,7 @@ const (
 	bundleDomain = "aduana-bundle-v1"
 	buildDomain  = "aduana-build-v1"
 	scanDomain   = "aduana-scan-v1"
+	queryDomain  = "aduana-query-v1"
 	sealDomain   = "aduana-secrets-v1"
 	helloDomain  = "aduana-agent-hello-v1"
 )
@@ -151,4 +153,27 @@ func VerifyScan(id *Identity, b *agentv1.StartScan) (*agentv1.ScanPayload, map[s
 		return nil, nil, err
 	}
 	return p, values.Values, nil
+}
+
+// queryMaxAge is how old a telemetry query may be, so a recorded one can't be replayed later.
+const queryMaxAge = 2 * time.Minute
+
+// VerifyQuery checks that a telemetry query was signed by the platform for this cluster,
+// just now.
+func VerifyQuery(id *Identity, q *agentv1.TelemetryQuery, now time.Time) (*agentv1.TelemetryQueryPayload, error) {
+	sum := sha256.Sum256(q.Payload)
+	if !ed25519.Verify(id.PlatformKey, append([]byte(queryDomain), sum[:]...), q.Signature) {
+		return nil, errors.New("query signature did not verify")
+	}
+	p := &agentv1.TelemetryQueryPayload{}
+	if err := proto.Unmarshal(q.Payload, p); err != nil {
+		return nil, err
+	}
+	if p.ClusterId != id.ClusterID {
+		return nil, errors.New("query is for another cluster")
+	}
+	if age := now.Sub(time.Unix(p.IssuedAt, 0)); age > queryMaxAge || age < -queryMaxAge {
+		return nil, errors.New("query is too old")
+	}
+	return p, nil
 }

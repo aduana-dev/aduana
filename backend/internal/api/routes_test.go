@@ -99,8 +99,8 @@ func TestSeededPermissionsAreInCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Permissions a later migration took away from everyone who held them.
-	retired := map[string]bool{"app:network_policies": true} // 00038
+	// Permissions a later migration took away from everyone who held them, or renamed.
+	retired := map[string]bool{"app:network_policies": true, "app:logs": true} // 00038; 00059 made app:logs app:observability
 	seen := 0
 	for _, m := range regexp.MustCompile(`'([a-z]+:[a-z_]+)'`).FindAllStringSubmatch(string(sql), -1) {
 		seen++

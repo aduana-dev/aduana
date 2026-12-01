@@ -16,10 +16,10 @@ import (
 
 // Keys derives purpose-specific keys from the master key.
 type Keys struct {
-	seal    cipher.AEAD
-	csrf    []byte
-	peer    []byte
-	signing ed25519.PrivateKey
+	seal      cipher.AEAD
+	csrf      []byte
+	peer      []byte
+	signing   ed25519.PrivateKey
 }
 
 func NewKeys(master []byte) (*Keys, error) {

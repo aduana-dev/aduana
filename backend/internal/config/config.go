@@ -94,6 +94,14 @@ type Scan struct {
 	StorageRequest, StorageLimit string
 }
 
+// Telemetry names what observed clusters run on every node: OBIImage is the eBPF engine and
+// CollectorImage the collector beside it. Where a cluster stores what they gather is set
+// per cluster, not here.
+type Telemetry struct {
+	OBIImage       string
+	CollectorImage string
+}
+
 type Config struct {
 	HTTPAddr             string
 	DatabaseURL          string // aduana_app: serves requests
@@ -108,6 +116,7 @@ type Config struct {
 	TrustProxyHeaders    bool
 	AuditRetentionMonths int
 	Scan                 Scan
+	Telemetry            Telemetry
 	PeerAddr             string // Where other replicas reach this one, for forwarded logs; empty listens nowhere
 	PeerURL              string // How other replicas address this one; empty turns forwarding off
 }
@@ -124,7 +133,7 @@ func Load() (Config, error) {
 		AgentURL:           strings.TrimRight(os.Getenv("ADUANA_AGENT_URL"), "/"),
 		AgentImage:         env("ADUANA_AGENT_IMAGE", "aduana-agent:dev"),
 		AgentPullSecret:    os.Getenv("ADUANA_AGENT_PULL_SECRET"),
-		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.12.0"),
+		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.14.0"),
 		OIDC: OIDC{
 			Issuer:       os.Getenv("ADUANA_OIDC_ISSUER"),
 			ClientID:     os.Getenv("ADUANA_OIDC_CLIENT_ID"),
@@ -140,6 +149,10 @@ func Load() (Config, error) {
 			ServerToken:    os.Getenv("ADUANA_TRIVY_SERVER_TOKEN"),
 			StorageRequest: env("ADUANA_SCAN_STORAGE_REQUEST", "2Gi"),
 			StorageLimit:   env("ADUANA_SCAN_STORAGE_LIMIT", "10Gi"),
+		},
+		Telemetry: Telemetry{
+			OBIImage:       env("ADUANA_OBI_IMAGE", "otel/ebpf-instrument:v1.0.0"),
+			CollectorImage: env("ADUANA_OTELCOL_IMAGE", "otel/opentelemetry-collector-contrib:0.166.0"),
 		},
 		TrustProxyHeaders: os.Getenv("ADUANA_TRUST_PROXY_HEADERS") == "true",
 	}

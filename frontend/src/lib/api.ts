@@ -295,6 +295,38 @@ export interface Cluster {
   domains: ClusterDomain[] | null
   usage: ClusterUsage | null // Null before agent 0.9.0 reports, or when its report is stale
   storage: { usedBytes: number; capacityBytes: number } | null // App volumes; null when the cluster has none
+  telemetry: ClusterTelemetry
+  telemetryPasswords: boolean // Whether the store's passwords are saved. They are never sent back.
+}
+
+// ClusterTelemetry is a cluster's observability switch, where it stores what it observes,
+// and each signal's sampling.
+export interface ClusterTelemetry {
+  enabled: boolean
+  // The ClickHouse the cluster writes to. The cluster must reach it; the platform needn't.
+  store: {
+    address: string // Its HTTP interface, such as https://clickhouse.internal:8443
+    database: string // The cluster's own database
+    writeUser: string // The collectors' login
+    readUser: string // The agent's login, for the platform's queries
+    retentionDays: number // One value for logs, metrics and traces
+  }
+  traces: { on: boolean; percent: number } // Share of requests traced
+  logs: { on: boolean; percent: number; minLevel: "" | "debug" | "info" | "warn" | "error" } // "" keeps every line
+  // Metrics count every request, so they have an interval and no share.
+  metrics: { on: boolean; intervalSeconds: 15 | 30 | 60; routes: boolean }
+}
+
+// TelemetryCheck is what the cluster's agent found when it tried each login.
+export interface TelemetryCheck {
+  read: { ok: boolean; error?: string }
+  write: { ok: boolean; error?: string }
+  lastDataAt: string | null // When the newest log line, metric or span was written
+}
+
+export interface ClusterList {
+  clusters: Cluster[]
+  telemetryAgent: string // The first agent version that can run the telemetry pod and read its data
 }
 
 // ClusterUsage covers every node and pod in the cluster, not only aduana's.
@@ -1282,4 +1314,85 @@ export interface TemplateGrant {
   name: string
   email?: string
   level: "use" | "manage"
+}
+
+// RedStats is the requests apps served over some time: how many, how many failed, and
+// how long they took. Durations are in seconds, and null without requests.
+export interface RedStats {
+  requests: number
+  errors: number
+  p50: number | null
+  p95: number | null
+  p99: number | null
+}
+
+export interface RedPoint extends RedStats {
+  t: string
+}
+
+export interface ObservabilityStatus {
+  enabled: boolean // The environment's cluster is observed
+  connected: boolean // Its agent is connected, so its telemetry can be read
+  signals: { traces: boolean; logs: boolean; metrics: boolean }
+}
+
+export interface ObservabilityRed {
+  from: string
+  to: string
+  stepSeconds: number
+  by: "app" | "route" | "status" // With app, each group's key is an app's ID
+  total: (RedStats & { points: RedPoint[] }) | null // Null without requests
+  groups: (RedStats & { key: string; points: RedPoint[] })[] // Busiest first
+  moreGroups: number // Groups with requests that aren't listed
+}
+
+export interface ObservabilityLogs {
+  lines: { time: string; cursor: string; appId: string; instance: string; severity: string; body: string; traceId?: string; spanId?: string }[]
+  more: boolean
+  // Only on the first page: what the filters could be narrowed to.
+  levels?: Record<string, number>
+  instances?: string[]
+  fields?: string[] // Top-level properties of matching JSON lines, most common first
+}
+
+// TraceSummary is one request an app served: where its trace entered the environment.
+export interface TraceSummary {
+  traceId: string
+  time: string
+  cursor: string // Passed back as before to read older ones
+  appId: string
+  instance: string
+  name: string
+  method: string
+  route: string
+  status: string // The HTTP or RPC status, when there is one
+  error: boolean
+  durationMs: number
+}
+
+export interface ObservabilityTraces {
+  traces: TraceSummary[] // Newest first
+  more: boolean
+}
+
+export interface TraceSpan {
+  spanId: string
+  parentId: string
+  appId: string
+  instance: string
+  name: string
+  kind: string // Server, Client, Internal, Producer or Consumer
+  start: string
+  startNs: number
+  durationMs: number
+  status: string // Ok, Error or Unset
+  message: string
+  error: boolean
+  attributes: Record<string, string>
+}
+
+export interface ObservabilityTrace {
+  traceId: string
+  spans: TraceSpan[] // In start order, only this environment's apps'
+  truncated: boolean
 }

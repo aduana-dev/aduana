@@ -92,6 +92,10 @@ spec:
             - name: ADUANA_SCANNING
               value: "off"
             {{- end }}
+            - name: ADUANA_OBI_IMAGE
+              value: {{ $c.telemetry.obiImage | quote }}
+            - name: ADUANA_OTELCOL_IMAGE
+              value: {{ $c.telemetry.collectorImage | quote }}
             {{- with $c.auditRetentionMonths }}
             - name: ADUANA_AUDIT_RETENTION_MONTHS
               value: {{ . | quote }}

@@ -103,7 +103,7 @@ func (q *Queries) CountClusterEnvironments(ctx context.Context, clusterID uuid.U
 }
 
 const createCluster = `-- name: CreateCluster :one
-INSERT INTO clusters (name, gateway_class, gateway_namespace, cluster_issuer, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production
+INSERT INTO clusters (name, gateway_class, gateway_namespace, cluster_issuer, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production, telemetry, telemetry_secrets_cipher, telemetry_secrets_dek, telemetry_secrets_version
 `
 
 type CreateClusterParams struct {
@@ -144,6 +144,10 @@ func (q *Queries) CreateCluster(ctx context.Context, arg CreateClusterParams) (C
 		&i.Usage,
 		&i.UsageAt,
 		&i.Production,
+		&i.Telemetry,
+		&i.TelemetrySecretsCipher,
+		&i.TelemetrySecretsDek,
+		&i.TelemetrySecretsVersion,
 	)
 	return i, err
 }
@@ -215,7 +219,7 @@ func (q *Queries) ExpireEnrollmentTokens(ctx context.Context, clusterID uuid.UUI
 }
 
 const getCluster = `-- name: GetCluster :one
-SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production FROM clusters WHERE id = $1
+SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production, telemetry, telemetry_secrets_cipher, telemetry_secrets_dek, telemetry_secrets_version FROM clusters WHERE id = $1
 `
 
 func (q *Queries) GetCluster(ctx context.Context, id uuid.UUID) (Cluster, error) {
@@ -242,6 +246,10 @@ func (q *Queries) GetCluster(ctx context.Context, id uuid.UUID) (Cluster, error)
 		&i.Usage,
 		&i.UsageAt,
 		&i.Production,
+		&i.Telemetry,
+		&i.TelemetrySecretsCipher,
+		&i.TelemetrySecretsDek,
+		&i.TelemetrySecretsVersion,
 	)
 	return i, err
 }
@@ -268,7 +276,7 @@ func (q *Queries) GetClusterDomain(ctx context.Context, arg GetClusterDomainPara
 }
 
 const getClusterForUpdate = `-- name: GetClusterForUpdate :one
-SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production FROM clusters WHERE id = $1 FOR UPDATE
+SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production, telemetry, telemetry_secrets_cipher, telemetry_secrets_dek, telemetry_secrets_version FROM clusters WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetClusterForUpdate(ctx context.Context, id uuid.UUID) (Cluster, error) {
@@ -295,6 +303,10 @@ func (q *Queries) GetClusterForUpdate(ctx context.Context, id uuid.UUID) (Cluste
 		&i.Usage,
 		&i.UsageAt,
 		&i.Production,
+		&i.Telemetry,
+		&i.TelemetrySecretsCipher,
+		&i.TelemetrySecretsDek,
+		&i.TelemetrySecretsVersion,
 	)
 	return i, err
 }
@@ -448,7 +460,7 @@ func (q *Queries) ListClusterEnvironments(ctx context.Context, clusterID uuid.UU
 }
 
 const listClusters = `-- name: ListClusters :many
-SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production FROM clusters ORDER BY lower(name)
+SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production, telemetry, telemetry_secrets_cipher, telemetry_secrets_dek, telemetry_secrets_version FROM clusters ORDER BY lower(name)
 `
 
 func (q *Queries) ListClusters(ctx context.Context) ([]Cluster, error) {
@@ -481,6 +493,10 @@ func (q *Queries) ListClusters(ctx context.Context) ([]Cluster, error) {
 			&i.Usage,
 			&i.UsageAt,
 			&i.Production,
+			&i.Telemetry,
+			&i.TelemetrySecretsCipher,
+			&i.TelemetrySecretsDek,
+			&i.TelemetrySecretsVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -570,6 +586,36 @@ type SetClusterProductionParams struct {
 
 func (q *Queries) SetClusterProduction(ctx context.Context, arg SetClusterProductionParams) error {
 	_, err := q.db.Exec(ctx, setClusterProduction, arg.ID, arg.Production)
+	return err
+}
+
+const setClusterTelemetry = `-- name: SetClusterTelemetry :exec
+UPDATE clusters SET telemetry = $2, updated_at = now() WHERE id = $1
+`
+
+type SetClusterTelemetryParams struct {
+	ID        uuid.UUID `json:"id"`
+	Telemetry []byte    `json:"telemetry"`
+}
+
+func (q *Queries) SetClusterTelemetry(ctx context.Context, arg SetClusterTelemetryParams) error {
+	_, err := q.db.Exec(ctx, setClusterTelemetry, arg.ID, arg.Telemetry)
+	return err
+}
+
+const setClusterTelemetrySecrets = `-- name: SetClusterTelemetrySecrets :exec
+UPDATE clusters SET telemetry_secrets_cipher = $2, telemetry_secrets_dek = $3,
+  telemetry_secrets_version = telemetry_secrets_version + 1, updated_at = now() WHERE id = $1
+`
+
+type SetClusterTelemetrySecretsParams struct {
+	ID                     uuid.UUID `json:"id"`
+	TelemetrySecretsCipher []byte    `json:"telemetrySecretsCipher"`
+	TelemetrySecretsDek    []byte    `json:"telemetrySecretsDek"`
+}
+
+func (q *Queries) SetClusterTelemetrySecrets(ctx context.Context, arg SetClusterTelemetrySecretsParams) error {
+	_, err := q.db.Exec(ctx, setClusterTelemetrySecrets, arg.ID, arg.TelemetrySecretsCipher, arg.TelemetrySecretsDek)
 	return err
 }
 

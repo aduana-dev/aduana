@@ -14,8 +14,8 @@ watch: .env ## Run the whole stack in Docker and reload on save
 .env:
 	sed "s|^ADUANA_MASTER_KEY=.*|ADUANA_MASTER_KEY=$$(openssl rand -base64 32)|" .env.example > .env
 
-deps: .env ## Start only Postgres and Dex
-	docker compose up -d --wait postgres
+deps: .env ## Start only Postgres, ClickHouse and Dex
+	docker compose up -d --wait postgres clickhouse
 	docker compose up -d dex
 
 backend: ## Run the API on :8080 (reads .env)
@@ -64,15 +64,15 @@ clean: ## Delete the local minikube clusters and their registry
 
 agent-image: ## Build aduana-agent and load it into the local clusters that are running
 	docker build -f agent/Dockerfile -t aduana-agent:dev .
-	minikube -p $(DEV_CLUSTER) image load aduana-agent:dev
-	@for c in $(PROD_CLUSTER) $(MIN_CLUSTER); do \
+	@for c in -p $(DEV_CLUSTER) $(PROD_CLUSTER) $(MIN_CLUSTER); do \
 	  if [ "$$(minikube status -p $$c --format '{{.Host}}' 2>/dev/null)" = "Running" ]; then \
 	    echo "Loading into $$c"; minikube -p $$c image load aduana-agent:dev; \
 	  fi; \
 	done
 
-test: ## Run backend tests against the Compose Postgres
-	cd backend && ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres go test ./...
+test: ## Run backend tests against the Compose Postgres and ClickHouse
+	cd backend && ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres \
+	  ADUANA_TEST_CLICKHOUSE_URL=http://aduana:aduana_dev@127.0.0.1:8123 go test ./...
 	cd agent && go test ./...
 	cd frontend && pnpm build
 	cd docs && pnpm build

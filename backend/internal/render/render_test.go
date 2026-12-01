@@ -129,8 +129,8 @@ func TestAutoscalingOwnsReplicas(t *testing.T) {
 }
 
 func TestClusterBundleListenerNamesAreStable(t *testing.T) {
-	one, _ := ClusterBundle("c1", "gc", "issuer", []string{"a.test"}, nil, 1)
-	two, _ := ClusterBundle("c1", "gc", "issuer", []string{"b.test", "a.test"}, nil, 2)
+	one, _ := ClusterBundle("c1", "gc", "issuer", []string{"a.test"}, nil, nil, 1)
+	two, _ := ClusterBundle("c1", "gc", "issuer", []string{"b.test", "a.test"}, nil, nil, 2)
 	first := decodeAll(t, one.Manifests)["Gateway/aduana"]
 	second := decodeAll(t, two.Manifests)["Gateway/aduana"]
 	name := first["spec"].(map[string]any)["listeners"].([]any)[0].(map[string]any)["name"]

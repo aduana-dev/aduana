@@ -52,10 +52,12 @@ type hub struct {
 	conns map[uuid.UUID]*agentConn
 	subs  map[uuid.UUID]map[chan struct{}]struct{}
 	logs  map[string]chan *agentv1.LogChunk
+	// queries are the telemetry queries waiting for their agent's answer, by query ID.
+	queries map[string]chan *agentv1.TelemetryResult
 }
 
 func newHub() *hub {
-	return &hub{conns: map[uuid.UUID]*agentConn{}, subs: map[uuid.UUID]map[chan struct{}]struct{}{}, logs: map[string]chan *agentv1.LogChunk{}}
+	return &hub{conns: map[uuid.UUID]*agentConn{}, subs: map[uuid.UUID]map[chan struct{}]struct{}{}, logs: map[string]chan *agentv1.LogChunk{}, queries: map[string]chan *agentv1.TelemetryResult{}}
 }
 
 // subscribe returns a channel that fires when an Environment changes.
@@ -99,6 +101,31 @@ func (h *hub) openLogs(id string) (<-chan *agentv1.LogChunk, func()) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		delete(h.logs, id)
+	}
+}
+
+// openQuery registers a telemetry query that is about to be sent, and returns where its
+// answer will arrive.
+func (h *hub) openQuery(id string) (<-chan *agentv1.TelemetryResult, func()) {
+	ch := make(chan *agentv1.TelemetryResult, 1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.queries[id] = ch
+	return ch, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(h.queries, id)
+	}
+}
+
+// deliverQuery hands an agent's answer to whoever asked. An answer nobody waits for any
+// more, because the asker gave up, is dropped.
+func (h *hub) deliverQuery(r *agentv1.TelemetryResult) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	select {
+	case h.queries[r.QueryId] <- r:
+	default:
 	}
 }
 

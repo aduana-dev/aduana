@@ -1,10 +1,10 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Background, BaseEdge, ControlButton, Controls, EdgeLabelRenderer, getBezierPath, Handle, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState,
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { Hammer, LoaderCircle, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, History, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert } from "lucide-react"
+import { ChartLine, Workflow, Hammer, LoaderCircle, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, History, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -12,6 +12,7 @@ import { toast } from "@yusufceng1z/ding-react"
 import { ActivityPanel, activityKey } from "@/components/activity-panel"
 import { AgentPanel } from "@/components/agent-panel"
 import { AppInspector } from "@/components/app-inspector"
+import { ProjectObservability } from "@/pages/project-observability"
 import type { FocusTarget, PolicyFocus } from "@/components/network-policies"
 import { ChangesBar, ChangesDialog, countChanges, useChanges } from "@/components/changes"
 import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
@@ -370,6 +371,24 @@ function appState(app: App): AppState {
   const scanning = scan === "queued" || scan === "scanning" || scan === "pending" || scan === "matching"
   if (app.status?.phase === "healthy") return scanning ? { badge: "Scanning", tone: "progress", detail: "running" } : { badge: "Running", tone: "ok" }
   return { badge: "Starting", tone: "progress" }
+}
+
+// The environment's health is its worst app's: failing, then needing attention, then
+// changing. Apps shut down or not deployed yet don't count.
+const healthOrder: StatusTone[] = ["bad", "warn", "progress", "ok"]
+const healthDot: Record<StatusTone, string> = {
+  ok: "bg-success", progress: "bg-info", warn: "bg-warning", bad: "bg-destructive", muted: "bg-muted-foreground/40",
+}
+
+function environmentHealth(apps: App[]): { tone: StatusTone; label: string } {
+  const states = apps.map((a) => ({ name: a.name, state: appState(a) })).filter((x) => x.state.tone !== "muted")
+  if (states.length === 0) return { tone: "muted", label: apps.length === 0 ? "No apps yet" : "No app is running" }
+  const tone = healthOrder.find((t) => states.some((x) => x.state.tone === t)) ?? "ok"
+  if (tone === "ok") return { tone, label: `All ${states.length} running app${states.length === 1 ? "" : "s"} healthy` }
+  const these = states.filter((x) => x.state.tone === tone)
+  const names = these.slice(0, 3).map((x) => `${x.name} (${x.state.badge.toLowerCase()})`).join(", ")
+  const more = these.length > 3 ? ` and ${these.length - 3} more` : ""
+  return { tone, label: `${tone === "bad" ? "Failing" : tone === "warn" ? "Needs attention" : "Changing"}: ${names}${more}` }
 }
 
 // StateBadge shows what an app is doing, with a spinner while it's under way.
@@ -893,14 +912,43 @@ function referencesFor(apps: App[], secretNames: Record<string, string[]>, self:
   return out.sort()
 }
 
+function fetchApps(projectId: string, envId: string) {
+  return api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, RepoSource>; builds?: Record<string, LatestBuild>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; autoDeploy?: Record<string, AutoDeployStatus>; security?: Record<string, ScanSummary>; positions: Positions; templateInstances?: TemplateInstance[]; endpoints?: EndpointNotice[] }>(`/projects/${projectId}/environments/${envId}/apps`)
+      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id], build: r.builds?.[a.id], autoDeploy: r.autoDeploy?.[a.id], security: r.security?.[a.id], endpointNotices: r.endpoints?.filter((n) => n.appId === a.id) })) }))
+}
+
 function useApps(projectId: string, envId: string | undefined) {
   return useQuery({
     queryKey: ["apps", envId],
     enabled: !!envId,
-    queryFn: () => api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, RepoSource>; builds?: Record<string, LatestBuild>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; autoDeploy?: Record<string, AutoDeployStatus>; security?: Record<string, ScanSummary>; positions: Positions; templateInstances?: TemplateInstance[]; endpoints?: EndpointNotice[] }>(`/projects/${projectId}/environments/${envId}/apps`)
-      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id], build: r.builds?.[a.id], autoDeploy: r.autoDeploy?.[a.id], security: r.security?.[a.id], endpointNotices: r.endpoints?.filter((n) => n.appId === a.id) })) })),
+    queryFn: () => fetchApps(projectId, envId!),
     refetchInterval: 15_000, // A safety net; live events do the real work.
   })
+}
+
+// useEnvironmentHealth is each environment's health, for the dots in the environment
+// picker. The current environment's apps are read anyway; the others' once a minute.
+function useEnvironmentHealth(projectId: string, envs: Environment[] | undefined) {
+  const results = useQueries({
+    queries: (envs ?? []).map((e) => ({
+      queryKey: ["apps", e.id],
+      queryFn: () => fetchApps(projectId, e.id),
+      refetchInterval: 60_000,
+      staleTime: 30_000,
+    })),
+  })
+  const out = new Map<string, { tone: StatusTone; label: string }>()
+  ;(envs ?? []).forEach((e, i) => {
+    const apps = results[i]?.data?.apps
+    if (apps) out.set(e.id, environmentHealth(apps))
+  })
+  return out
+}
+
+// HealthDot is an environment's health as a dot, named for screen readers and on hover.
+function HealthDot({ health }: { health?: { tone: StatusTone; label: string } }) {
+  if (!health) return <span aria-hidden className="bg-muted-foreground/30 size-2 shrink-0 rounded-full" />
+  return <span role="img" aria-label={health.label} title={health.label} className={cn("size-2 shrink-0 rounded-full", healthDot[health.tone], health.tone === "progress" && "animate-pulse")} />
 }
 
 // Refreshes as soon as the backend reports a change, at most a few times a second.
@@ -1293,7 +1341,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
   if (data.isError) return <div className="p-6"><ErrorNotice error={data.error} /></div>
   const apps = data.data?.apps ?? []
   const selected = apps.find((a) => a.id === selectedId) ?? null
-  const canLogs = can(me, "app:logs", projectId, env?.name)
+  const canLogs = can(me, "app:observability", projectId, env?.name)
   const canDelete = can(me, "app:delete", projectId, env?.name)
   const canDeploy = can(me, "app:deploy", projectId, env?.name)
   const start = async (a: App) => {
@@ -1911,6 +1959,15 @@ export function CanvasPage({ me }: { me: Me }) {
     else p.delete("env")
     return p
   }, { replace: true }), [setSearchParams])
+  // The project page has two views of an environment: the canvas, and what was observed.
+  // Only people who may see an environment's telemetry get the second view.
+  const canObserve = (envName?: string) => can(me, "app:observability", projectId, envName)
+  const wantsObserving = searchParams.get("view") === "observability"
+  const setObserving = useCallback((on: boolean) => setSearchParams((p) => {
+    if (on) p.set("view", "observability")
+    else for (const k of ["view", "section", "oapp", "range"]) p.delete(k)
+    return p
+  }), [setSearchParams])
   const [creating, setCreating] = useState(false)
   const [creatingEnv, setCreatingEnv] = useState(false)
   const [createStep, setCreateStep] = useState<CreateStep>("source")
@@ -1935,9 +1992,11 @@ export function CanvasPage({ me }: { me: Me }) {
   useEffect(() => {
     if (env && envParam !== env.name) chooseEnv(env.name)
   }, [env, envParam, chooseEnv])
+  const observing = wantsObserving && !!env && canObserve(env.name)
   const canEnv = can(me, "environment:manage", projectId)
   const canWrite = can(me, "app:write", projectId, env?.name)
   const apps = useApps(projectId, env?.id)
+  const health = useEnvironmentHealth(projectId, envs.data)
   const appCount = apps.data?.apps.length
   const changes = useChanges(env ? `/projects/${projectId}/environments/${env.id}` : undefined, apps.dataUpdatedAt)
   const changeTotal = countChanges(changes.data).total
@@ -1976,18 +2035,19 @@ export function CanvasPage({ me }: { me: Me }) {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       const target = e.target as HTMLElement
-      if (e.key.toLowerCase() === "n" && !e.metaKey && !e.ctrlKey && !target.closest("input, textarea, [role=dialog]") && env && canWrite) {
+      if (e.key.toLowerCase() === "n" && !e.metaKey && !e.ctrlKey && !target.closest("input, textarea, [role=dialog]") && env && canWrite && !observing) {
         e.preventDefault()
         startCreate()
       }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [env, canWrite, startCreate])
+  }, [env, canWrite, startCreate, observing])
 
   return (
     <div className="bg-sidebar flex h-svh flex-col">
-      <header className="flex flex-wrap items-center gap-1.5 px-3 py-2">
+      <header className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-1.5">
         <SidebarTrigger />
         <span aria-hidden className="bg-border mx-1 h-4 w-px" />
         <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-sm">
@@ -2003,14 +2063,14 @@ export function CanvasPage({ me }: { me: Me }) {
               <SelectContent>
                 <SelectGroup>
                   <SelectLabel>Environments</SelectLabel>
-                  {envs.data.filter((e) => !e.pullRequest).map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
+                  {envs.data.filter((e) => !e.pullRequest).map((e) => <SelectItem key={e.id} value={e.id}><HealthDot health={health.get(e.id)} />{e.name}</SelectItem>)}
                 </SelectGroup>
                 {envs.data.some((e) => e.pullRequest) && (
                   <SelectGroup>
                     <SelectLabel>Pull requests</SelectLabel>
                     {envs.data.filter((e) => e.pullRequest).map((e) => (
                       <SelectItem key={e.id} value={e.id} title={`#${e.pullRequest?.number} ${e.pullRequest?.title}`}>
-                        <GitPullRequest className="text-muted-foreground" />{e.name}
+                        <HealthDot health={health.get(e.id)} /><GitPullRequest className="text-muted-foreground" />{e.name}
                       </SelectItem>
                     ))}
                   </SelectGroup>
@@ -2052,9 +2112,23 @@ export function CanvasPage({ me }: { me: Me }) {
           <EnvironmentSettings base={envBase} projectId={projectId} env={env} requests={requests.data}
             canManage={can(me, "environment:manage", projectId, env?.name)} canSecure={can(me, "environment:security", projectId, env?.name)} />
         )}
-        {env && !env.connected && <Badge variant="destructive">Unreachable, deploys will wait</Badge>}
+        {env && !env.connected && <Badge variant="destructive" title="The cluster's agent isn't connected. Deploys wait until it is.">Unreachable</Badge>}
+        </div>
+        {/* The two views of the environment, centred so they read as the page's tabs. */}
+        <div className="flex justify-center">
+          {env && canObserve(env.name) && (
+            <div role="tablist" aria-label="View" className="bg-muted flex items-center rounded-lg p-0.5">
+              <Button role="tab" aria-selected={!observing} variant={observing ? "ghost" : "outline"} size="sm" className="h-7" onClick={() => setObserving(false)}>
+                <Workflow /> <span className="hidden md:inline">Canvas</span>
+              </Button>
+              <Button role="tab" aria-selected={observing} variant={observing ? "outline" : "ghost"} size="sm" className="h-7" onClick={() => setObserving(true)}>
+                <ChartLine /> <span className="hidden md:inline">Observability</span>
+              </Button>
+            </div>
+          )}
+        </div>
 
-        <div className="ml-auto flex items-center gap-1">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
           {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={(e) => chooseEnv(e.name)} open={creatingEnv} onOpenChange={setCreatingEnv} />}
           <ProjectAccessDialog me={me} projectId={projectId} projectName={project?.name} />
           {can(me, "project:webhooks", projectId) && <ProjectWebhooksDialog projectId={projectId} projectName={project?.name} />}
@@ -2086,7 +2160,8 @@ export function CanvasPage({ me }: { me: Me }) {
           />
         </div>
       )}
-      {env && (
+      {env && observing && <ProjectObservability key={env.id} projectId={projectId} env={env} apps={apps.data?.apps ?? []} />}
+      {env && !observing && (
         <div className="relative flex min-h-0 flex-1 flex-col">
           {env.pullRequest && <PullRequestBanner env={env} />}
           {(apps.data?.templateInstances ?? []).filter((i) => newerVersion(i) > 0 && i.latestImportance === "urgent").slice(0, 1).map((i) => (

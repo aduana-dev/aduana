@@ -48,7 +48,7 @@ const (
 	AppDelete           Permission = "app:delete"
 	AppDeploy           Permission = "app:deploy"
 	AppApprove          Permission = "app:approve"
-	AppLogs             Permission = "app:logs"
+	AppObservability    Permission = "app:observability"
 	AppManifests        Permission = "app:manifests"
 	SecretWrite         Permission = "secret:write"
 	DomainCustom        Permission = "domain:custom"
@@ -95,7 +95,7 @@ var Catalog = []Definition{
 	{AppDelete, ScopeProject, true, "Delete apps"},
 	{AppDeploy, ScopeProject, true, "Deploy apps"},
 	{AppApprove, ScopeProject, true, "Approve deploy requests"},
-	{AppLogs, ScopeProject, true, "Read app logs"},
+	{AppObservability, ScopeProject, true, "Read apps' live logs, and see the Observability view: metrics, stored logs and traces"},
 	{AppManifests, ScopeProject, true, "View rendered manifests"},
 	{SecretWrite, ScopeProject, true, "Set app secrets"},
 	{DomainCustom, ScopeProject, true, "Add custom domains"},

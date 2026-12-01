@@ -158,6 +158,7 @@ func peerRequest(method, path, query string) string {
 func (s *Server) PeerHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+peerLogsPath, s.peerLogs)
+	mux.HandleFunc("POST "+peerQueryPath, s.peerTelemetryQuery)
 	return mux
 }
 
