@@ -831,6 +831,8 @@ export interface App {
   security?: ScanSummary
   // Its external endpoints that don't serve yet.
   endpointNotices?: EndpointNotice[]
+  // Its open RED alerts.
+  alerts?: AlertFlag[]
   // The template deploy the app came from, and its service in that template.
   templateInstance?: string | null
   templateService?: string
@@ -1328,6 +1330,53 @@ export interface RedStats {
 
 export interface RedPoint extends RedStats {
   t: string
+}
+
+// RED alerts: every app has one of each kind, with thresholds set per environment or app.
+export type AlertKind = "errors" | "duration" | "traffic"
+export const alertKinds: AlertKind[] = ["errors", "duration", "traffic"]
+
+// AlertFlag is an open alert as the canvas shows it on an app's card.
+export interface AlertFlag {
+  id: string
+  kind: AlertKind
+  value: number // errors: percent failed; duration: p95 in ms; traffic: requests a minute before it stopped
+  threshold: number
+  openedAt: string
+  acknowledged: boolean
+}
+
+export interface Alert {
+  id: string
+  appId: string
+  kind: AlertKind
+  threshold: number
+  windowMinutes: number
+  value: number
+  peak: number
+  openedAt: string
+  resolvedAt: string | null
+  acknowledgedAt: string | null
+  acknowledgedLabel: string
+}
+
+export interface Alerts {
+  alerts: Alert[] // Open first, then resolved in the last 7 days
+  status: { observed: boolean; checkedAt: string | null; error: string }
+}
+
+export interface AlertRule {
+  kind: AlertKind
+  enabled: boolean
+  threshold: number // errors: percent; duration: p95 in ms; traffic: unused
+  windowMinutes: number
+  minRequests: number // errors and duration: requests needed to judge; traffic: requests the hour before needs
+}
+
+export interface AlertRules {
+  defaults: AlertRule[]
+  environment: AlertRule[]
+  apps: (AlertRule & { appId: string })[]
 }
 
 export interface ObservabilityStatus {

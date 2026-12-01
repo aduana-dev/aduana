@@ -33,7 +33,7 @@ type activityItem struct {
 }
 
 // activityDetails are the change fields safe to show anyone who can read the project.
-var activityDetails = []string{"apps", "app", "name", "toRevision", "host", "summary", "commit", "secret", "revision", "abortedRevision", "stopped", "step", "pullRequest"}
+var activityDetails = []string{"apps", "app", "name", "toRevision", "host", "summary", "commit", "secret", "revision", "abortedRevision", "stopped", "step", "pullRequest", "kind"}
 
 // activityRow is an audit event as the activity queries select it.
 type activityRow struct {

@@ -1,11 +1,12 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { Box, Braces, Check, ChevronRight, CircleX, FolderPlus, GitBranch, GitPullRequest, Globe, Hammer, History, LoaderCircle, Network, Pencil, Plus, Power, Rocket, RotateCcw, Settings2, Shield, Trash2, Undo2, X, type LucideIcon } from "lucide-react"
+import { BellOff, BellRing, Box, Braces, Check, ChevronRight, CircleX, FolderPlus, GitBranch, GitPullRequest, Globe, Hammer, History, LoaderCircle, Network, Pencil, Plus, Power, Rocket, RotateCcw, Settings2, Shield, Trash2, Undo2, X, type LucideIcon } from "lucide-react"
 
 import { ItemIcon, Value, opStyle, type AppChanges } from "@/components/changes"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api } from "@/lib/api"
+import { alertTitle } from "@/components/alerts"
+import { api, type AlertKind } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { useState } from "react"
 
@@ -22,7 +23,7 @@ export interface ActivityEvent {
   environmentId: string | null
   environmentName: string
   failed: boolean
-  details: { apps?: string[]; app?: string; name?: string; pullRequest?: number; toRevision?: number; host?: string; summary?: string; commit?: string
+  details: { apps?: string[]; app?: string; name?: string; pullRequest?: number; toRevision?: number; host?: string; summary?: string; commit?: string; kind?: AlertKind
     revision?: number; abortedRevision?: number; stopped?: number; step?: string }
 }
 
@@ -81,6 +82,10 @@ export function describe(e: ActivityEvent): { text: string; icon: LucideIcon } {
     case "domain.verify": return { text: `Verified ${d.host ?? "a domain"}`, icon: Globe }
     case "domain.delete": return { text: `Removed ${d.host ?? "a domain"}`, icon: Globe }
     case "endpoint.approve": return { text: `Approved the endpoint ${d.host ?? ""}`.trim(), icon: Check }
+    case "alert.open": return { text: `${d.kind ? alertTitle[d.kind] : "An"} alert opened${d.summary ? `: ${d.summary}` : ""}`, icon: BellRing }
+    case "alert.resolve": return { text: `${d.kind ? alertTitle[d.kind] : "An"} alert resolved${d.summary ? `: ${d.summary.toLowerCase()}` : ""}`, icon: BellOff }
+    case "alert.acknowledge": return { text: `Acknowledged the ${d.kind ? alertTitle[d.kind].toLowerCase() : ""} alert`.replace("  ", " "), icon: Check }
+    case "environment.alert_rules_update": return { text: "Changed alert rules", icon: BellRing }
     case "endpoint.reject": return { text: `Rejected the endpoint ${d.host ?? ""}`.trim(), icon: X }
   }
   // Anything newer reads well enough from its name: app.foo_bar is "Foo bar".

@@ -728,7 +728,13 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "endpoints": endpoints, "templateInstances": instances, "repoApps": repoApps, "repoSources": sources, "builds": builds, "secretNames": secretNames, "links": links, "external": external, "autoDeploy": autoDeploy, "security": security, "positions": json.RawMessage(positions)})
+	// Open alerts, so the canvas can flag the apps they're about.
+	alerts, err := s.environmentAlertFlags(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "alerts": alerts, "endpoints": endpoints, "templateInstances": instances, "repoApps": repoApps, "repoSources": sources, "builds": builds, "secretNames": secretNames, "links": links, "external": external, "autoDeploy": autoDeploy, "security": security, "positions": json.RawMessage(positions)})
 }
 
 func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {

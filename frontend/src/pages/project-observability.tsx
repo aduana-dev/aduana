@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Area, AreaChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
 import { Link, useSearchParams } from "react-router-dom"
 
+import { AlertsSection } from "@/components/alerts"
 import { LogRow, levelStyle, parseLine, type Level } from "@/components/app-inspector"
 import { ErrorNotice } from "@/components/page"
 import { Badge } from "@/components/ui/badge"
@@ -33,7 +34,7 @@ const ranges = [
 const defaultRange = "15m"
 
 const allApps = "all"
-type Section = "metrics" | "logs" | "traces"
+type Section = "metrics" | "logs" | "traces" | "alerts"
 
 // The view's state lives in the URL, so a link opens the same app, range, section and trace.
 function useView() {
@@ -47,7 +48,7 @@ function useView() {
   }, { replace: true }), [setParams])
   const section = params.get("section")
   return {
-    section: (section === "logs" || section === "traces" ? section : "metrics") as Section,
+    section: (section === "logs" || section === "traces" || section === "alerts" ? section : "metrics") as Section,
     range: ranges.some((r) => r.value === params.get("range")) ? params.get("range")! : defaultRange,
     app: params.get("oapp") ?? allApps,
     trace: params.get("trace"),
@@ -843,7 +844,7 @@ function TraceDrawer({ base, traceId, at, names, onClose, onLogs }: {
 // ProjectObservability shows what the cluster observed of an environment's apps: the
 // requests they served, the lines they logged and the traces of their requests, with
 // nothing added to the apps.
-export function ProjectObservability({ projectId, env, apps }: { projectId: string; env: Environment; apps: App[] }) {
+export function ProjectObservability({ projectId, env, apps, canAlert }: { projectId: string; env: Environment; apps: App[]; canAlert: boolean }) {
   const view = useView()
   const [paused, setPaused] = useState(false)
   const base = `/projects/${projectId}/environments/${env.id}`
@@ -856,8 +857,11 @@ export function ProjectObservability({ projectId, env, apps }: { projectId: stri
   const app = apps.some((a) => a.id === view.app) ? view.app : allApps
   const names = useMemo(() => new Map(apps.map((a) => [a.id, a.name])), [apps])
   const s = status.data
-  const sections: [Section, string, boolean][] = [["metrics", "Metrics", true], ["logs", "Logs", true], ["traces", "Traces", true]]
-  const signal = { metrics: "metrics", logs: "logs", traces: "traces" } as const
+  const sections: [Section, string, boolean][] = [["metrics", "Metrics", true], ["logs", "Logs", true], ["traces", "Traces", true], ["alerts", "Alerts", true]]
+  // Alerts are judged on the request metrics.
+  const signal = { metrics: "metrics", logs: "logs", traces: "traces", alerts: "metrics" } as const
+  // Like the switch above, the count is of alerts nobody has acknowledged yet.
+  const openAlerts = apps.reduce((n, a) => n + (a.alerts?.filter((f) => !f.acknowledged).length ?? 0), 0)
   const openTrace = (traceId: string, at: string | null) => view.set({ trace: traceId, at })
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-auto">
@@ -865,7 +869,12 @@ export function ProjectObservability({ projectId, env, apps }: { projectId: stri
         <nav aria-label="Observability sections" className="flex items-center gap-1">
           {sections.filter(([, , show]) => show).map(([value, label]) => (
             <Button key={value} variant={section === value ? "secondary" : "ghost"} size="sm" aria-current={section === value ? "page" : undefined}
-              onClick={() => view.set({ section: value === "metrics" ? null : value })}>{label}</Button>
+              onClick={() => view.set({ section: value === "metrics" ? null : value })}>
+              {label}
+              {value === "alerts" && openAlerts > 0 && (
+                <span className="bg-destructive text-destructive-foreground rounded-full px-1.5 text-[10px] leading-4 font-medium tabular-nums" aria-label={`${openAlerts} open`}>{openAlerts}</span>
+              )}
+            </Button>
           ))}
         </nav>
         <div className="ml-auto flex items-center gap-2">
@@ -876,10 +885,12 @@ export function ProjectObservability({ projectId, env, apps }: { projectId: stri
               {[...apps].sort((a, b) => a.name.localeCompare(b.name)).map((a) => <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>)}
             </SelectContent>
           </Select>
-          <Select value={view.range} onValueChange={(v) => view.set({ range: v === defaultRange ? null : v })}>
-            <SelectTrigger size="sm" className="w-auto gap-2" aria-label="Time range"><Clock className="size-4" /><SelectValue /></SelectTrigger>
-            <SelectContent align="end">{ranges.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}</SelectContent>
-          </Select>
+          {section !== "alerts" && (
+            <Select value={view.range} onValueChange={(v) => view.set({ range: v === defaultRange ? null : v })}>
+              <SelectTrigger size="sm" className="w-auto gap-2" aria-label="Time range"><Clock className="size-4" /><SelectValue /></SelectTrigger>
+              <SelectContent align="end">{ranges.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}</SelectContent>
+            </Select>
+          )}
           <Button variant="outline" size="icon" className="size-8" onClick={() => setPaused((p) => !p)}
             aria-label={paused ? "Resume live updates" : "Pause live updates"} title={paused ? "Resume live updates" : "Pause live updates"}>
             {paused ? <Play className="size-4" /> : <Pause className="text-success size-4" />}
@@ -894,9 +905,11 @@ export function ProjectObservability({ projectId, env, apps }: { projectId: stri
               Observability is turned on per cluster, in <SettingsLink env={env} />. Once it's on, this environment's apps show up here without any change to them.
             </Notice>
           ) : !s.signals[signal[section]] ? (
-            <Notice title={`${section[0].toUpperCase()}${section.slice(1)} are off for this cluster`}>
+            <Notice title={section === "alerts" ? "Alerts need this cluster's metrics, which are off" : `${section[0].toUpperCase()}${section.slice(1)} are off for this cluster`}>
               They're turned on in <SettingsLink env={env} />.{section === "logs" && " Live logs are still in each app's panel."}
             </Notice>
+          ) : section === "alerts" ? (
+            <AlertsSection base={base} app={app === allApps ? null : app} names={names} canWrite={canAlert} paused={paused} />
           ) : section === "metrics" ? (
             <Metrics base={base} app={app} range={view.range} paused={paused} names={names} onApp={(id) => view.set({ oapp: id })} clusterName={env.clusterName} />
           ) : section === "logs" ? (

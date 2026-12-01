@@ -108,7 +108,7 @@ FROM audit_events
 WHERE project_id = $1
   AND ($2::bigint IS NULL OR seq < $2)
   AND outcome IN ('success', 'failed')
-  AND action NOT IN ('canvas.layout_update', 'app.logs_view', 'secret.reveal', 'project.favorite', 'project.unfavorite')
+  AND action NOT IN ('canvas.layout_update', 'app.logs_view', 'environment.logs_search', 'environment.traces_view', 'secret.reveal', 'project.favorite', 'project.unfavorite')
   AND NOT changes ? 'unchanged' -- Saving the same settings again changed nothing
 ORDER BY seq DESC
 LIMIT $3

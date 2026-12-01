@@ -19,6 +19,7 @@ import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog
 import { DeployTemplateDialog, TemplatePicker } from "@/components/deploy-template-dialog"
 import { TemplateUpgradeDialog, importanceStyle } from "@/components/template-upgrade-dialog"
 import { DeleteAppDialog, restoreApp } from "@/components/delete-app-dialog"
+import { AlertFlag, alertTitle, useAlertToasts } from "@/components/alerts"
 import { SecurityFlag } from "@/components/security"
 import { InstanceDot } from "@/components/instance-dot"
 import { AddDestinationDialog } from "@/components/destination-dialog"
@@ -42,7 +43,7 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
+import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, type AlertFlag as AlertFlagData, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { ProjectAccessDialog } from "@/components/project-access"
 import { ProjectWebhooksDialog } from "@/components/project-webhooks"
@@ -381,6 +382,15 @@ const healthDot: Record<StatusTone, string> = {
 }
 
 function environmentHealth(apps: App[]): { tone: StatusTone; label: string } {
+  // An open alert says more than any instance count: requests are failing, slow or gone.
+  // Once acknowledged, someone is on it, so it no longer turns the dot red.
+  const alerting = apps.filter((a) => a.alerts?.length)
+  if (alerting.length > 0) {
+    const fresh = alerting.some((a) => a.alerts!.some((f) => !f.acknowledged))
+    const names = alerting.slice(0, 3).map((a) => `${a.name} (${a.alerts!.map((f) => alertTitle[f.kind].toLowerCase()).join(", ")})`).join(", ")
+    const more = alerting.length > 3 ? ` and ${alerting.length - 3} more` : ""
+    return { tone: fresh ? "bad" : "warn", label: `Open alerts: ${names}${more}` }
+  }
   const states = apps.map((a) => ({ name: a.name, state: appState(a) })).filter((x) => x.state.tone !== "muted")
   if (states.length === 0) return { tone: "muted", label: apps.length === 0 ? "No apps yet" : "No app is running" }
   const tone = healthOrder.find((t) => states.some((x) => x.state.tone === t)) ?? "ok"
@@ -518,7 +528,12 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
         ) : (
           <StateBadge state={appState(app)} />
         )}
-        {app.security && <SecurityFlag scan={app.security} compact className="ml-auto" />}
+        {(app.alerts?.length || app.security) && (
+          <span className="ml-auto flex shrink-0 items-center gap-1">
+            {app.alerts && <AlertFlag alerts={app.alerts} />}
+            {app.security && <SecurityFlag scan={app.security} compact />}
+          </span>
+        )}
       </div>
       {(app.spec.volume || configFiles.length > 0) && (
         <div className="relative z-20 -mx-3 -mb-3 mt-3 divide-y overflow-hidden rounded-b-[10px] border-t">
@@ -913,8 +928,8 @@ function referencesFor(apps: App[], secretNames: Record<string, string[]>, self:
 }
 
 function fetchApps(projectId: string, envId: string) {
-  return api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, RepoSource>; builds?: Record<string, LatestBuild>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; autoDeploy?: Record<string, AutoDeployStatus>; security?: Record<string, ScanSummary>; positions: Positions; templateInstances?: TemplateInstance[]; endpoints?: EndpointNotice[] }>(`/projects/${projectId}/environments/${envId}/apps`)
-      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id], build: r.builds?.[a.id], autoDeploy: r.autoDeploy?.[a.id], security: r.security?.[a.id], endpointNotices: r.endpoints?.filter((n) => n.appId === a.id) })) }))
+  return api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, RepoSource>; builds?: Record<string, LatestBuild>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; autoDeploy?: Record<string, AutoDeployStatus>; security?: Record<string, ScanSummary>; alerts?: Record<string, AlertFlagData[]>; positions: Positions; templateInstances?: TemplateInstance[]; endpoints?: EndpointNotice[] }>(`/projects/${projectId}/environments/${envId}/apps`)
+      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id], build: r.builds?.[a.id], autoDeploy: r.autoDeploy?.[a.id], security: r.security?.[a.id], alerts: r.alerts?.[a.id], endpointNotices: r.endpoints?.filter((n) => n.appId === a.id) })) }))
 }
 
 function useApps(projectId: string, envId: string | undefined) {
@@ -1997,6 +2012,8 @@ export function CanvasPage({ me }: { me: Me }) {
   const canWrite = can(me, "app:write", projectId, env?.name)
   const apps = useApps(projectId, env?.id)
   const health = useEnvironmentHealth(projectId, envs.data)
+  useAlertToasts(env?.id, apps.data?.apps)
+  const openAlerts = (apps.data?.apps ?? []).reduce((n, a) => n + (a.alerts?.filter((f) => !f.acknowledged).length ?? 0), 0)
   const appCount = apps.data?.apps.length
   const changes = useChanges(env ? `/projects/${projectId}/environments/${env.id}` : undefined, apps.dataUpdatedAt)
   const changeTotal = countChanges(changes.data).total
@@ -2123,6 +2140,10 @@ export function CanvasPage({ me }: { me: Me }) {
               </Button>
               <Button role="tab" aria-selected={observing} variant={observing ? "outline" : "ghost"} size="sm" className="h-7" onClick={() => setObserving(true)}>
                 <ChartLine /> <span className="hidden md:inline">Observability</span>
+                {openAlerts > 0 && (
+                  <span className="bg-destructive text-destructive-foreground rounded-full px-1.5 text-[10px] leading-4 font-medium tabular-nums"
+                    title={`${openAlerts} open ${openAlerts === 1 ? "alert" : "alerts"} nobody has acknowledged`} aria-label={`${openAlerts} open alerts`}>{openAlerts}</span>
+                )}
               </Button>
             </div>
           )}
@@ -2160,7 +2181,7 @@ export function CanvasPage({ me }: { me: Me }) {
           />
         </div>
       )}
-      {env && observing && <ProjectObservability key={env.id} projectId={projectId} env={env} apps={apps.data?.apps ?? []} />}
+      {env && observing && <ProjectObservability key={env.id} projectId={projectId} env={env} apps={apps.data?.apps ?? []} canAlert={can(me, "app:alerts-write", projectId, env.name)} />}
       {env && !observing && (
         <div className="relative flex min-h-0 flex-1 flex-col">
           {env.pullRequest && <PullRequestBanner env={env} />}

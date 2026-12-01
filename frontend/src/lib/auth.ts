@@ -22,13 +22,17 @@ export function useMe() {
 // Project permissions come from teams; every other permission comes from the role.
 const projectPermissions = new Set([
   "project:delete", "project:teams", "project:webhooks", "environment:manage", "environment:security", "app:read", "app:write", "app:delete", "app:deploy",
-  "app:approve", "app:observability", "app:manifests", "secret:write", "domain:custom",
+  "app:approve", "app:observability", "app:alerts-write", "app:manifests", "secret:write", "domain:custom",
 ])
 
 // The UI hides what a user can't do. The backend is what actually enforces it.
 // For a project permission, a missing project asks whether the user holds it anywhere,
 // and a missing environment whether they hold it in any environment of the project.
-export function can(me: Me | null | undefined, permission: string, projectId?: string, environment?: string) {
+// includedIn names the permission that carries another along, as the backend's does.
+const includedIn: Record<string, string> = { "app:alerts-write": "app:write" }
+
+export function can(me: Me | null | undefined, permission: string, projectId?: string, environment?: string): boolean {
+  if (includedIn[permission] && can(me, includedIn[permission], projectId, environment)) return true
   const a = me?.access
   if (!a) return false
   if (!projectPermissions.has(permission)) return a.permissions.includes(permission)

@@ -17,6 +17,41 @@ type AgentOwner struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+type Alert struct {
+	ID                uuid.UUID  `json:"id"`
+	ProjectID         uuid.UUID  `json:"projectId"`
+	EnvironmentID     uuid.UUID  `json:"environmentId"`
+	AppID             uuid.UUID  `json:"appId"`
+	Kind              string     `json:"kind"`
+	Threshold         float64    `json:"threshold"`
+	WindowMinutes     int32      `json:"windowMinutes"`
+	Value             float64    `json:"value"`
+	Peak              float64    `json:"peak"`
+	OpenedAt          time.Time  `json:"openedAt"`
+	ResolvedAt        *time.Time `json:"resolvedAt"`
+	AcknowledgedAt    *time.Time `json:"acknowledgedAt"`
+	AcknowledgedBy    *uuid.UUID `json:"acknowledgedBy"`
+	AcknowledgedLabel string     `json:"acknowledgedLabel"`
+}
+
+type AlertCheck struct {
+	ClusterID   uuid.UUID  `json:"clusterId"`
+	NextCheckAt time.Time  `json:"nextCheckAt"`
+	CheckedAt   *time.Time `json:"checkedAt"`
+	Error       string     `json:"error"`
+}
+
+type AlertRule struct {
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	AppID         *uuid.UUID `json:"appId"`
+	Kind          string     `json:"kind"`
+	Enabled       bool       `json:"enabled"`
+	Threshold     float64    `json:"threshold"`
+	WindowMinutes int32      `json:"windowMinutes"`
+	MinRequests   int32      `json:"minRequests"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+}
+
 type App struct {
 	ID                 uuid.UUID  `json:"id"`
 	EnvironmentID      uuid.UUID  `json:"environmentId"`

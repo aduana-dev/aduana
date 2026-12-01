@@ -6,7 +6,7 @@ FROM audit_events
 WHERE project_id = @project_id
   AND (sqlc.narg(before_seq)::bigint IS NULL OR seq < sqlc.narg(before_seq))
   AND outcome IN ('success', 'failed')
-  AND action NOT IN ('canvas.layout_update', 'app.logs_view', 'secret.reveal', 'project.favorite', 'project.unfavorite')
+  AND action NOT IN ('canvas.layout_update', 'app.logs_view', 'environment.logs_search', 'environment.traces_view', 'secret.reveal', 'project.favorite', 'project.unfavorite')
   AND NOT changes ? 'unchanged' -- Saving the same settings again changed nothing
 ORDER BY seq DESC
 LIMIT @page_size;

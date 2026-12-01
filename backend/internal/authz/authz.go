@@ -49,6 +49,7 @@ const (
 	AppDeploy           Permission = "app:deploy"
 	AppApprove          Permission = "app:approve"
 	AppObservability    Permission = "app:observability"
+	AppAlertsWrite      Permission = "app:alerts-write"
 	AppManifests        Permission = "app:manifests"
 	SecretWrite         Permission = "secret:write"
 	DomainCustom        Permission = "domain:custom"
@@ -96,6 +97,7 @@ var Catalog = []Definition{
 	{AppDeploy, ScopeProject, true, "Deploy apps"},
 	{AppApprove, ScopeProject, true, "Approve deploy requests"},
 	{AppObservability, ScopeProject, true, "Read apps' live logs, and see the Observability view: metrics, stored logs and traces"},
+	{AppAlertsWrite, ScopeProject, true, "Acknowledge alerts and change alert rules (app:write includes this)"},
 	{AppManifests, ScopeProject, true, "View rendered manifests"},
 	{SecretWrite, ScopeProject, true, "Set app secrets"},
 	{DomainCustom, ScopeProject, true, "Add custom domains"},
@@ -111,6 +113,10 @@ const (
 	// RoleUser is the base role: own projects and their teams' projects.
 	RoleUser Role = "user"
 )
+
+// includedIn names the permission that carries another along: whoever may change apps
+// may also tune their alerts.
+var includedIn = map[Permission]Permission{AppAlertsWrite: AppWrite}
 
 // Reserved permissions belong to admin alone and can't be given to another role, so no
 // role but admin can grant itself more.
@@ -314,6 +320,9 @@ func (e *Effective) full(project uuid.UUID) bool { return e.external || e.owned[
 // Can answers for one permission. For a project permission, a nil project asks whether
 // the user holds it in any project, and an environment limit counts as holding it.
 func (e *Effective) Can(p Permission, project *uuid.UUID) bool {
+	if wider, ok := includedIn[p]; ok && e.Can(wider, project) {
+		return true
+	}
 	d, ok := define(p)
 	if !ok {
 		return false
@@ -337,6 +346,9 @@ func (e *Effective) Can(p Permission, project *uuid.UUID) bool {
 
 // CanIn answers for a project permission in one environment of the project.
 func (e *Effective) CanIn(p Permission, project uuid.UUID, env string) bool {
+	if wider, ok := includedIn[p]; ok && e.CanIn(wider, project, env) {
+		return true
+	}
 	if e.full(project) {
 		return e.Can(p, &project)
 	}

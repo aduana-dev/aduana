@@ -234,6 +234,11 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: envPath + "/observability/logs", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.observabilityLogs},
 		{Method: "GET", Path: envPath + "/observability/traces", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.observabilityTraces},
 		{Method: "GET", Path: envPath + "/observability/traces/{traceID}", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.observabilityTrace},
+		// Alerts are read with the view; acknowledging and tuning them takes app:alerts-write, which app:write includes.
+		{Method: "GET", Path: envPath + "/alerts", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.listAlerts},
+		{Method: "POST", Path: envPath + "/alerts/{alertID}/acknowledge", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.acknowledgeAlert},
+		{Method: "GET", Path: envPath + "/alert-rules", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.getAlertRules},
+		{Method: "PUT", Path: envPath + "/alert-rules", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.setAlertRules},
 		{Method: "POST", Path: envPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployEnvironment},
 		{Method: "GET", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listApps},
 		{Method: "POST", Path: envPath + "/templates/{templateID}/deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.deployTemplate}, // And the template's use grant
@@ -305,6 +310,7 @@ func (s *Server) Run(ctx context.Context) {
 	go s.RunImageSizes(ctx)
 	go s.PurgeDeletedApps(ctx)
 	go s.RunPREnvironments(ctx)
+	go s.RunAlerts(ctx)
 	s.hub.listen(ctx, s.pool)
 	close(s.done)
 }

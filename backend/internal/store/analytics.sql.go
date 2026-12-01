@@ -359,7 +359,7 @@ WHERE project_id = ANY($1::uuid[])
   AND ($4::text IS NULL OR target_id = $4)
   AND ($5::uuid IS NULL OR actor_id = $5)
   AND outcome IN ('success', 'failed')
-  AND action NOT IN ('canvas.layout_update', 'app.logs_view', 'secret.reveal', 'project.favorite', 'project.unfavorite')
+  AND action NOT IN ('canvas.layout_update', 'app.logs_view', 'environment.logs_search', 'environment.traces_view', 'secret.reveal', 'project.favorite', 'project.unfavorite')
   AND NOT changes ? 'unchanged'
 ORDER BY seq DESC
 LIMIT $6

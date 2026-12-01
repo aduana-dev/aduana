@@ -50,7 +50,7 @@ WHERE project_id = ANY(@project_ids::uuid[])
   AND (sqlc.narg(target_id)::text IS NULL OR target_id = sqlc.narg(target_id))
   AND (sqlc.narg(actor_id)::uuid IS NULL OR actor_id = sqlc.narg(actor_id))
   AND outcome IN ('success', 'failed')
-  AND action NOT IN ('canvas.layout_update', 'app.logs_view', 'secret.reveal', 'project.favorite', 'project.unfavorite')
+  AND action NOT IN ('canvas.layout_update', 'app.logs_view', 'environment.logs_search', 'environment.traces_view', 'secret.reveal', 'project.favorite', 'project.unfavorite')
   AND NOT changes ? 'unchanged'
 ORDER BY seq DESC
 LIMIT @page_size;
