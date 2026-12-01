@@ -5,7 +5,7 @@ import { ItemIcon, Value, opStyle, type AppChanges } from "@/components/changes"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
-import { alertTitle } from "@/components/alerts"
+import { alertName } from "@/components/alerts"
 import { api, type AlertKind } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { useState } from "react"
@@ -82,10 +82,13 @@ export function describe(e: ActivityEvent): { text: string; icon: LucideIcon } {
     case "domain.verify": return { text: `Verified ${d.host ?? "a domain"}`, icon: Globe }
     case "domain.delete": return { text: `Removed ${d.host ?? "a domain"}`, icon: Globe }
     case "endpoint.approve": return { text: `Approved the endpoint ${d.host ?? ""}`.trim(), icon: Check }
-    case "alert.open": return { text: `${d.kind ? alertTitle[d.kind] : "An"} alert opened${d.summary ? `: ${d.summary}` : ""}`, icon: BellRing }
-    case "alert.resolve": return { text: `${d.kind ? alertTitle[d.kind] : "An"} alert resolved${d.summary ? `: ${d.summary.toLowerCase()}` : ""}`, icon: BellOff }
-    case "alert.acknowledge": return { text: `Acknowledged the ${d.kind ? alertTitle[d.kind].toLowerCase() : ""} alert`.replace("  ", " "), icon: Check }
-    case "environment.alert_rules_update": return { text: "Changed alert rules", icon: BellRing }
+    case "alert.open": return { text: `${d.kind ? alertName({ kind: d.kind, name: d.name }) : "An"} alert opened${d.summary ? `: ${d.summary}` : ""}`, icon: BellRing }
+    case "alert.resolve": return { text: `${d.kind ? alertName({ kind: d.kind, name: d.name }) : "An"} alert resolved${d.summary ? `: ${d.summary.toLowerCase()}` : ""}`, icon: BellOff }
+    case "alert.acknowledge": return { text: d.kind ? `Acknowledged the alert "${alertName({ kind: d.kind, name: d.name })}"` : "Acknowledged an alert", icon: Check }
+    case "environment.alert_rules_update": return { text: "Changed the built-in alert rules", icon: BellRing }
+    case "environment.alert_rule_create": return { text: d.name ? `Added the alert rule "${d.name}"` : "Added an alert rule", icon: BellRing }
+    case "environment.alert_rule_update": return { text: d.name ? `Changed the alert rule "${d.name}"` : "Changed an alert rule", icon: BellRing }
+    case "environment.alert_rule_delete": return { text: d.name ? `Deleted the alert rule "${d.name}"` : "Deleted an alert rule", icon: Trash2 }
     case "endpoint.reject": return { text: `Rejected the endpoint ${d.host ?? ""}`.trim(), icon: X }
   }
   // Anything newer reads well enough from its name: app.foo_bar is "Foo bar".

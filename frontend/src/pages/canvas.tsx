@@ -19,7 +19,7 @@ import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog
 import { DeployTemplateDialog, TemplatePicker } from "@/components/deploy-template-dialog"
 import { TemplateUpgradeDialog, importanceStyle } from "@/components/template-upgrade-dialog"
 import { DeleteAppDialog, restoreApp } from "@/components/delete-app-dialog"
-import { AlertFlag, alertTitle, useAlertToasts } from "@/components/alerts"
+import { AlertFlag, alertName, useAlertToasts } from "@/components/alerts"
 import { SecurityFlag } from "@/components/security"
 import { InstanceDot } from "@/components/instance-dot"
 import { AddDestinationDialog } from "@/components/destination-dialog"
@@ -387,7 +387,7 @@ function environmentHealth(apps: App[]): { tone: StatusTone; label: string } {
   const alerting = apps.filter((a) => a.alerts?.length)
   if (alerting.length > 0) {
     const fresh = alerting.some((a) => a.alerts!.some((f) => !f.acknowledged))
-    const names = alerting.slice(0, 3).map((a) => `${a.name} (${a.alerts!.map((f) => alertTitle[f.kind].toLowerCase()).join(", ")})`).join(", ")
+    const names = alerting.slice(0, 3).map((a) => `${a.name} (${a.alerts!.map((f) => alertName(f).toLowerCase()).join(", ")})`).join(", ")
     const more = alerting.length > 3 ? ` and ${alerting.length - 3} more` : ""
     return { tone: fresh ? "bad" : "warn", label: `Open alerts: ${names}${more}` }
   }

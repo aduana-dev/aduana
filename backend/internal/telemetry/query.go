@@ -212,20 +212,79 @@ const failed = "if(Attributes['http.response.status_code'] != '', toUInt16OrZero
 // Only delta histograms are read: cumulative ones can't be summed over a window, and the
 // collector turns everything into deltas before writing.
 func RedBy(ctx context.Context, run Runner, sc Scope, w Window, grouping string) ([]RedSeries, error) {
+	return RedFiltered(ctx, run, sc, w, grouping, RequestFilter{})
+}
+
+// RequestFilter narrows request metrics to some requests. Empty fields match any.
+type RequestFilter struct {
+	Route  string `json:"route"`  // The route template, such as /orders/*
+	Method string `json:"method"` // GET, POST and so on
+	Status string `json:"status"` // An exact code such as 503, or a class such as 5xx
+}
+
+// statusCode is a row's response code, over HTTP or RPC.
+const statusCode = "if(Attributes['http.response.status_code'] != '', Attributes['http.response.status_code'], Attributes['rpc.response.status_code'])"
+
+// clause adds the filter's conditions to a query, its values as params.
+func (f RequestFilter) clause(params map[string]string) string {
+	var out strings.Builder
+	if f.Route != "" {
+		params["route"] = stringParam(f.Route)
+		out.WriteString(" AND Attributes['http.route'] = {route:String}")
+	}
+	if f.Method != "" {
+		params["method"] = strings.ToUpper(f.Method)
+		out.WriteString(" AND Attributes['http.request.method'] = {method:String}")
+	}
+	if f.Status != "" {
+		if class, ok := strings.CutSuffix(strings.ToLower(f.Status), "xx"); ok {
+			params["status_class"] = class
+			out.WriteString(" AND intDiv(toUInt16OrZero(" + statusCode + "), 100) = {status_class:UInt16}")
+		} else {
+			params["status"] = f.Status
+			out.WriteString(" AND " + statusCode + " = {status:String}")
+		}
+	}
+	return out.String()
+}
+
+var (
+	statusFilter = regexp.MustCompile(`^[1-5]([0-9]{2}|xx)$`)
+	methodFilter = regexp.MustCompile(`^[A-Za-z]{1,12}$`)
+)
+
+// Validate checks a filter someone wrote.
+func (f RequestFilter) Validate() error {
+	if len(f.Route) > 300 || strings.ContainsAny(f.Route, "\n\r\t") {
+		return fmt.Errorf("a route is at most 300 characters on one line")
+	}
+	if f.Method != "" && !methodFilter.MatchString(f.Method) {
+		return fmt.Errorf("a method is a word such as GET or POST")
+	}
+	if f.Status != "" && !statusFilter.MatchString(strings.ToLower(f.Status)) {
+		return fmt.Errorf("a status is a code such as 503, or a class such as 5xx")
+	}
+	return nil
+}
+
+// RedFiltered is RedBy for only the requests a filter matches.
+func RedFiltered(ctx context.Context, run Runner, sc Scope, w Window, grouping string, f RequestFilter) ([]RedSeries, error) {
 	if len(sc.Apps) == 0 {
 		return nil, nil
 	}
+	params := map[string]string{
+		"apps": sc.apps(), "step": strconv.Itoa(int(w.Step.Seconds())),
+		"from": strconv.FormatInt(w.From.Unix(), 10), "to": strconv.FormatInt(w.To.Unix(), 10),
+	}
+	filter := f.clause(params)
 	q := `SELECT ` + grouping + ` AS g, toUnixTimestamp(toStartOfInterval(TimeUnix, toIntervalSecond({step:UInt32}))) AS t, ExplicitBounds AS bounds,
   sum(Count) AS requests, sumIf(Count, ` + failed + `) AS errors, sumForEach(BucketCounts) AS b
 FROM otel_metrics_histogram
 WHERE ServiceName IN {apps:Array(String)} AND ` + served + `
   AND TimeUnix >= toDateTime({from:UInt32}) AND TimeUnix < toDateTime({to:UInt32})
-  AND AggregationTemporality = 1 AND length(BucketCounts) = length(ExplicitBounds) + 1
+  AND AggregationTemporality = 1 AND length(BucketCounts) = length(ExplicitBounds) + 1` + filter + `
 GROUP BY g, t, bounds ORDER BY t`
-	raw, err := run(ctx, q, map[string]string{
-		"apps": sc.apps(), "step": strconv.Itoa(int(w.Step.Seconds())),
-		"from": strconv.FormatInt(w.From.Unix(), 10), "to": strconv.FormatInt(w.To.Unix(), 10),
-	})
+	raw, err := run(ctx, q, params)
 	if err != nil {
 		return nil, err
 	}

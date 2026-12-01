@@ -239,6 +239,9 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: envPath + "/alerts/{alertID}/acknowledge", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.acknowledgeAlert},
 		{Method: "GET", Path: envPath + "/alert-rules", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.getAlertRules},
 		{Method: "PUT", Path: envPath + "/alert-rules", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.setAlertRules},
+		{Method: "POST", Path: envPath + "/alert-rules/custom", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.createCustomAlertRule},
+		{Method: "PUT", Path: envPath + "/alert-rules/custom/{ruleID}", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.updateCustomAlertRule},
+		{Method: "DELETE", Path: envPath + "/alert-rules/custom/{ruleID}", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.deleteCustomAlertRule},
 		{Method: "POST", Path: envPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployEnvironment},
 		{Method: "GET", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listApps},
 		{Method: "POST", Path: envPath + "/templates/{templateID}/deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.deployTemplate}, // And the template's use grant

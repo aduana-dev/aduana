@@ -22,6 +22,7 @@ type alertsResponse struct {
 		ResolvedAt        *time.Time
 		AcknowledgedAt    *time.Time
 		AcknowledgedLabel string
+		RuleName          string
 	}
 	Status alertsStatus
 }
@@ -185,5 +186,108 @@ func (s *Server) forceAlertCheck(t *testing.T, cluster uuid.UUID) {
 	t.Helper()
 	if _, err := s.pool.Exec(context.Background(), "UPDATE alert_checks SET next_check_at = now() WHERE cluster_id = $1", cluster); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A rule on one route's p99 opens only when that route is slow.
+func TestCustomAlertRules(t *testing.T) {
+	st := newTestStore(t)
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	web := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1"})
+	worker := e.createApp(admin, c, "worker", render.AppSpec{Image: "nginx:1"})
+	admin.must(204, "PUT", "/clusters/"+c.ID.String()+"/telemetry", st.settings())
+	e.connectAgent(c).serveQueries(st)
+	ctx := audit.WithActor(context.Background(), audit.System)
+	base := c.envPath() + "/alert-rules/custom"
+
+	// web's /orders/* takes 1 to 5 s; its /health and worker's requests are fast.
+	end := time.Now().UTC().Add(-metricsLag).Truncate(time.Minute)
+	var rows []map[string]any
+	for i := 1; i <= 5; i++ {
+		at := end.Add(-time.Duration(i)*time.Minute + 10*time.Second)
+		slow := histogramRow(web.ID.String(), at, 1, "200", 20, nil)
+		slow["ExplicitBounds"], slow["BucketCounts"] = []float64{0.1, 1, 5}, []int{0, 0, 20, 0}
+		health := histogramRow(web.ID.String(), at, 1, "200", 200, []int{200, 0, 0})
+		health["Attributes"] = map[string]string{"http.request.method": "GET", "http.route": "/health", "http.response.status_code": "200"}
+		rows = append(rows, slow, health, histogramRow(worker.ID.String(), at, 1, "200", 50, []int{50, 0, 0}))
+	}
+	st.insert("otel_metrics_histogram", rows...)
+
+	type rule struct {
+		ID uuid.UUID
+		telemetry.CustomRule
+		AppID *uuid.UUID
+	}
+	orders := map[string]any{"name": "Slow orders", "enabled": true, "measure": "p99", "comparison": "above", "threshold": 800, "windowMinutes": 5,
+		"minRequests": 10, "route": "/orders/*", "method": "get", "status": ""}
+	var created rule
+	admin.must(201, "POST", base, orders).json(t, &created)
+	if created.Method != "GET" || created.Route != "/orders/*" {
+		t.Fatalf("created: %+v", created)
+	}
+	health := map[string]any{"name": "Slow health", "enabled": true, "measure": "p99", "comparison": "above", "threshold": 800, "windowMinutes": 5,
+		"minRequests": 10, "route": "/health", "method": "", "status": "", "appId": web.ID}
+	var healthRule rule
+	admin.must(201, "POST", base, health).json(t, &healthRule)
+	bad := map[string]any{"name": "x", "enabled": true, "measure": "p99", "comparison": "above", "threshold": 1, "windowMinutes": 5, "minRequests": 0, "status": "6xx"}
+	if r := admin.do("POST", base, bad); r.Status != 400 {
+		t.Fatalf("a bad status filter: %d %s", r.Status, r.Body)
+	}
+
+	e.srv.forceAlertCheck(t, c.ID)
+	e.srv.checkAlerts(ctx)
+	var a alertsResponse
+	admin.must(200, "GET", c.envPath()+"/alerts", nil).json(t, &a)
+	var open []string
+	for _, x := range a.Alerts {
+		if x.ResolvedAt == nil {
+			open = append(open, x.AppID.String()[:4]+"/"+x.Kind+"/"+x.RuleName)
+		}
+	}
+	// Only web's orders route is slow: no alert for /health, and none for worker, which
+	// the rule for every app covers but which serves no such route. The built-in duration
+	// alert doesn't open either: web's p95 over all its requests is fast.
+	if len(open) != 1 || open[0] != web.ID.String()[:4]+"/custom/Slow orders" {
+		t.Fatalf("open alerts: %v", open)
+	}
+	if events := admin.audit("&action=alert.open"); len(events) != 1 {
+		t.Fatalf("%d alert.open events", len(events))
+	}
+	var rules struct{ Custom []rule }
+	admin.must(200, "GET", c.envPath()+"/alert-rules", nil).json(t, &rules)
+	if len(rules.Custom) != 2 {
+		t.Fatalf("custom rules listed: %+v", rules.Custom)
+	}
+
+	// Without app:alerts-write, rules can't be written.
+	_, devID := e.signIn("dev@test.local", "user")
+	e.addTeam(admin, "Watchers", []uuid.UUID{c.Project.ID}, devID, "app:observability")
+	dev, _ := e.signIn("dev@test.local", "user")
+	if r := dev.do("POST", base, orders); r.Status != 403 {
+		t.Fatalf("creating without permission: %d", r.Status)
+	}
+	if r := dev.do("DELETE", base+"/"+created.ID.String(), nil); r.Status != 403 {
+		t.Fatalf("deleting without permission: %d", r.Status)
+	}
+
+	// Raising the threshold closes the alert at once; the next check finds it holds no more.
+	orders["threshold"] = 10000
+	admin.must(200, "PUT", base+"/"+created.ID.String(), orders)
+	e.srv.forceAlertCheck(t, c.ID)
+	e.srv.checkAlerts(ctx)
+	admin.must(200, "GET", c.envPath()+"/alerts", nil).json(t, &a)
+	if len(a.Alerts) != 1 || a.Alerts[0].ResolvedAt == nil || a.Alerts[0].RuleName != "Slow orders" {
+		t.Fatalf("after raising the threshold: %+v", a.Alerts)
+	}
+	// Deleting a rule keeps its resolved alerts, by name.
+	admin.must(204, "DELETE", base+"/"+created.ID.String(), nil)
+	if r := admin.do("DELETE", base+"/"+created.ID.String(), nil); r.Status != 404 {
+		t.Fatalf("deleting twice: %d", r.Status)
+	}
+	admin.must(200, "GET", c.envPath()+"/alerts", nil).json(t, &a)
+	if len(a.Alerts) != 1 || a.Alerts[0].RuleName != "Slow orders" {
+		t.Fatalf("after deleting the rule: %+v", a.Alerts)
 	}
 }

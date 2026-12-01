@@ -32,6 +32,10 @@ type Alert struct {
 	AcknowledgedAt    *time.Time `json:"acknowledgedAt"`
 	AcknowledgedBy    *uuid.UUID `json:"acknowledgedBy"`
 	AcknowledgedLabel string     `json:"acknowledgedLabel"`
+	RuleID            *uuid.UUID `json:"ruleId"`
+	RuleName          string     `json:"ruleName"`
+	Measure           string     `json:"measure"`
+	Comparison        string     `json:"comparison"`
 }
 
 type AlertCheck struct {
@@ -225,6 +229,24 @@ type ClusterDomain struct {
 	ClusterID uuid.UUID `json:"clusterId"`
 	IsDefault bool      `json:"isDefault"`
 	DomainID  uuid.UUID `json:"domainId"`
+}
+
+type CustomAlertRule struct {
+	ID            uuid.UUID  `json:"id"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	AppID         *uuid.UUID `json:"appId"`
+	Name          string     `json:"name"`
+	Enabled       bool       `json:"enabled"`
+	Measure       string     `json:"measure"`
+	Comparison    string     `json:"comparison"`
+	Threshold     float64    `json:"threshold"`
+	WindowMinutes int32      `json:"windowMinutes"`
+	MinRequests   int32      `json:"minRequests"`
+	Route         string     `json:"route"`
+	Method        string     `json:"method"`
+	Status        string     `json:"status"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
 }
 
 type CustomDomain struct {

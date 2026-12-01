@@ -10,6 +10,7 @@ const (
 	AlertErrors   = "errors"   // Share of requests that failed, in percent
 	AlertDuration = "duration" // p95 request duration, in milliseconds
 	AlertTraffic  = "traffic"  // Requests stopped after steady traffic
+	AlertCustom   = "custom"   // From a rule someone wrote
 )
 
 var AlertKinds = []string{AlertErrors, AlertDuration, AlertTraffic}
@@ -134,4 +135,82 @@ func last(points []RedPoint, n int) []RedPoint {
 		return points
 	}
 	return points[len(points)-n:]
+}
+
+// Measures a custom rule can compare.
+const (
+	MeasureRate      = "rate"       // Requests a minute
+	MeasureErrorRate = "error_rate" // Percent of requests that failed
+	MeasureP50       = "p50"        // Milliseconds
+	MeasureP95       = "p95"
+	MeasureP99       = "p99"
+)
+
+var measures = map[string]bool{MeasureRate: true, MeasureErrorRate: true, MeasureP50: true, MeasureP95: true, MeasureP99: true}
+
+// CustomRule is a rule someone wrote: a measure of the requests the filter matches,
+// above or below a threshold over a window.
+type CustomRule struct {
+	Name          string  `json:"name"`
+	Enabled       bool    `json:"enabled"`
+	Measure       string  `json:"measure"`
+	Comparison    string  `json:"comparison"` // above or below
+	Threshold     float64 `json:"threshold"`
+	WindowMinutes int     `json:"windowMinutes"`
+	MinRequests   int     `json:"minRequests"` // Requests needed before a measure other than rate is judged
+	RequestFilter
+}
+
+// Validate checks a rule someone wrote.
+func (r CustomRule) Validate() error {
+	switch {
+	case r.Name == "" || len([]rune(r.Name)) > 80:
+		return fmt.Errorf("a rule needs a name of up to 80 characters")
+	case !measures[r.Measure]:
+		return fmt.Errorf("a rule measures rate, error_rate, p50, p95 or p99")
+	case r.Comparison != "above" && r.Comparison != "below":
+		return fmt.Errorf("a rule opens above or below its threshold")
+	case r.WindowMinutes < 1 || r.WindowMinutes > MaxAlertWindow:
+		return fmt.Errorf("a rule's window is 1 to %d minutes", MaxAlertWindow)
+	case r.MinRequests < 0 || r.MinRequests > 1_000_000:
+		return fmt.Errorf("the minimum request count is 0 to 1,000,000")
+	case r.Threshold < 0 || r.Threshold > 1e9:
+		return fmt.Errorf("the threshold can't be negative")
+	case r.Measure == MeasureErrorRate && r.Threshold > 100:
+		return fmt.Errorf("an error rate is a percentage up to 100")
+	}
+	return r.RequestFilter.Validate()
+}
+
+// HigherIsWorse says which way a reading gets worse.
+func (r CustomRule) HigherIsWorse() bool { return r.Comparison == "above" }
+
+// Judge applies the rule to the totals of its window. Without requests, only a rate can
+// be judged, and then only for a rule on one app, or one already open: a rule for every
+// app would otherwise open for each app that never serves its route.
+func (r CustomRule) Judge(st RedStats, oneApp, open bool) Reading {
+	var value float64
+	switch r.Measure {
+	case MeasureRate:
+		if st.Requests == 0 && !oneApp && !open {
+			return Reading{}
+		}
+		value = float64(st.Requests) / float64(r.WindowMinutes)
+	case MeasureErrorRate:
+		if st.Requests == 0 || st.Requests < uint64(r.MinRequests) {
+			return Reading{}
+		}
+		value = 100 * float64(st.Errors) / float64(st.Requests)
+	default:
+		p := map[string]*float64{MeasureP50: st.P50, MeasureP95: st.P95, MeasureP99: st.P99}[r.Measure]
+		if p == nil || st.Requests < uint64(r.MinRequests) {
+			return Reading{}
+		}
+		value = *p * 1000
+	}
+	firing := value > r.Threshold
+	if r.Comparison == "below" {
+		firing = value < r.Threshold
+	}
+	return Reading{Firing: firing, Value: value}
 }

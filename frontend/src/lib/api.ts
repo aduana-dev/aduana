@@ -1333,8 +1333,10 @@ export interface RedPoint extends RedStats {
 }
 
 // RED alerts: every app has one of each kind, with thresholds set per environment or app.
-export type AlertKind = "errors" | "duration" | "traffic"
-export const alertKinds: AlertKind[] = ["errors", "duration", "traffic"]
+export type BuiltinAlertKind = "errors" | "duration" | "traffic"
+export type AlertKind = BuiltinAlertKind | "custom" // custom: from a rule someone wrote
+export const alertKinds: BuiltinAlertKind[] = ["errors", "duration", "traffic"]
+export type AlertMeasure = "rate" | "error_rate" | "p50" | "p95" | "p99"
 
 // AlertFlag is an open alert as the canvas shows it on an app's card.
 export interface AlertFlag {
@@ -1344,6 +1346,9 @@ export interface AlertFlag {
   threshold: number
   openedAt: string
   acknowledged: boolean
+  name: string // A custom rule's, and its measure and comparison
+  measure: AlertMeasure | ""
+  comparison: "above" | "below" | ""
 }
 
 export interface Alert {
@@ -1358,6 +1363,10 @@ export interface Alert {
   resolvedAt: string | null
   acknowledgedAt: string | null
   acknowledgedLabel: string
+  ruleId: string | null // A custom rule's, while it exists; its name, measure and comparison are kept
+  ruleName: string
+  measure: AlertMeasure | ""
+  comparison: "above" | "below" | ""
 }
 
 export interface Alerts {
@@ -1366,7 +1375,7 @@ export interface Alerts {
 }
 
 export interface AlertRule {
-  kind: AlertKind
+  kind: BuiltinAlertKind
   enabled: boolean
   threshold: number // errors: percent; duration: p95 in ms; traffic: unused
   windowMinutes: number
@@ -1377,6 +1386,28 @@ export interface AlertRules {
   defaults: AlertRule[]
   environment: AlertRule[]
   apps: (AlertRule & { appId: string })[]
+  custom: CustomAlertRule[]
+}
+
+// CustomAlertRule is a rule someone wrote: a measure of the requests the filter matches,
+// above or below a threshold over a window, for one app or each app of the environment.
+export interface CustomAlertRuleInput {
+  appId: string | null
+  name: string
+  enabled: boolean
+  measure: AlertMeasure
+  comparison: "above" | "below"
+  threshold: number // rate: requests a minute; error_rate: percent; p50 to p99: ms
+  windowMinutes: number
+  minRequests: number
+  route: string // Empty matches any
+  method: string
+  status: string // 503, or a class such as 5xx
+}
+
+export interface CustomAlertRule extends CustomAlertRuleInput {
+  id: string
+  updatedAt: string
 }
 
 export interface ObservabilityStatus {
