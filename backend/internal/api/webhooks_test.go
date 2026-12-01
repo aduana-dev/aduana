@@ -123,14 +123,19 @@ func (h *hookHarness) apply(ok bool) {
 
 func (h *hookHarness) report(app uuid.UUID, desired, ready int32, phase string) {
 	h.t.Helper()
+	// The same status may already be recorded, as after a restart, so wait for this
+	// report itself to land rather than for its values.
+	var before time.Time
+	_ = h.e.app.QueryRow(context.Background(), "SELECT observed_at FROM workload_status WHERE app_id = $1", app).Scan(&before)
 	h.agent.send(&agentv1.AgentMessage{Message: &agentv1.AgentMessage_StatusUpdate{StatusUpdate: &agentv1.StatusUpdate{
 		Workloads: []*agentv1.WorkloadStatus{{AppId: app.String(), Desired: desired, Ready: ready, Updated: ready, Phase: phase}},
 	}}})
 	h.e.eventually("status recorded", func() bool {
 		var got int32
 		var p string
-		_ = h.e.app.QueryRow(context.Background(), "SELECT desired, phase FROM workload_status WHERE app_id = $1", app).Scan(&got, &p)
-		return got == desired && p == phase
+		var at time.Time
+		_ = h.e.app.QueryRow(context.Background(), "SELECT desired, phase, observed_at FROM workload_status WHERE app_id = $1", app).Scan(&got, &p, &at)
+		return got == desired && p == phase && at.After(before)
 	})
 }
 
