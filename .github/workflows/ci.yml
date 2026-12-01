@@ -34,10 +34,16 @@ jobs:
           CLICKHOUSE_PASSWORD: aduana_dev
           CLICKHOUSE_DB: aduana
         ports: ["8123:8123"]
-        options: >-
-          --health-cmd "/usr/bin/clickhouse client --user aduana --password aduana_dev --query 'SELECT 1'"
-          --health-interval 2s --health-timeout 3s --health-retries 30
+        # No health check here: a service's --health-cmd runs through /bin/sh, which the
+        # distroless image doesn't have. The step below waits for it instead.
     steps:
+      - name: Wait for ClickHouse
+        run: |
+          for i in $(seq 60); do
+            curl -sf -u aduana:aduana_dev 'http://127.0.0.1:8123/?query=SELECT%201' && exit 0
+            sleep 2
+          done
+          echo "ClickHouse didn't start"; exit 1
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
