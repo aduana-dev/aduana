@@ -49,3 +49,6 @@ export function ErrorNotice({ error, onRetry }: { error: unknown; onRetry?: () =
     </div>
   )
 }
+
+// h2 makes a card title a level-2 heading, so the h3s inside cards nest under it.
+export const h2 = { role: "heading", "aria-level": 2 } as const

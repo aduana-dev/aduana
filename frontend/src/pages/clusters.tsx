@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, Check, Copy, Download, Plus, RefreshCw, Settings2, Trash2, X } from "lucide-react"
+import { ArrowLeft, Check, Copy, Download, Minus, Plus, RefreshCw, Settings2, Trash2, X } from "lucide-react"
 import { useState, type FormEvent, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { ConfirmDialog } from "@/components/name-dialog"
-import { EmptyState, ErrorNotice, Page } from "@/components/page"
+import { EmptyState, ErrorNotice, h2, Page } from "@/components/page"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -13,13 +13,16 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, type Cluster, type ClusterList, type ClusterTelemetry, type Me, type Registry, type TelemetryCheck } from "@/lib/api"
 import { can } from "@/lib/auth"
+
+// Technical values: no autofill, auto-capitalising or spell-checking.
+const tech = { autoComplete: "off", autoCapitalize: "none", spellCheck: false } as const
 
 // applyCommand wraps the manifest in a heredoc that can be pasted into a shell. The
 // quoted delimiter stops the shell from expanding anything inside the YAML.
@@ -36,6 +39,7 @@ function InstallDialog({ manifest, onClose }: { manifest: string | null; onClose
     try {
       await navigator.clipboard.writeText(what === "command" ? command : manifest ?? "")
       setCopied(what)
+      setTimeout(() => setCopied((c) => (c === what ? null : c)), 2000)
     } catch {
       toast.error("Couldn't copy. Use the download instead.")
     }
@@ -57,11 +61,12 @@ function InstallDialog({ manifest, onClose }: { manifest: string | null; onClose
             Paste this command into a terminal whose kubectl points at the cluster. Any token inside is single-use and expires in one hour.
           </DialogDescription>
         </DialogHeader>
-        <pre className="bg-muted max-h-64 overflow-auto rounded-md p-3 text-xs">{command}</pre>
+        <pre tabIndex={0} aria-label="Install command" className="bg-muted max-h-64 overflow-auto rounded-md p-3 text-xs">{command}</pre>
+        <p role="status" className="sr-only">{copied ? "Copied to clipboard" : ""}</p>
         <p className="text-muted-foreground text-xs">Or download the YAML and run <code>kubectl apply -f aduana-agent.yaml</code>.</p>
         <DialogFooter>
           <Button variant="outline" onClick={download}><Download /> Download YAML</Button>
-          <Button variant="outline" onClick={() => copy("yaml")}>{copied === "yaml" ? <Check /> : <Copy />} Copy YAML</Button>
+          <Button variant="outline" onClick={() => copy("yaml")}>{copied === "yaml" ? <Check /> : <Copy />} {copied === "yaml" ? "Copied" : "Copy YAML"}</Button>
           <Button onClick={() => copy("command")}>{copied === "command" ? <Check /> : <Copy />} {copied === "command" ? "Copied" : "Copy command"}</Button>
         </DialogFooter>
       </DialogContent>
@@ -84,9 +89,9 @@ export function NewClusterPage() {
   })
   const field = (key: keyof typeof form, label: string, hint?: string, required = true) => (
     <div className="grid gap-2">
-      <Label htmlFor={key}>{label}</Label>
-      <Input id={key} required={required} value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
-      {hint && <p className="text-muted-foreground text-xs">{hint}</p>}
+      <Label htmlFor={key}>{label}{!required && <span className="text-muted-foreground font-normal"> (optional)</span>}</Label>
+      <Input id={key} required={required} {...tech} aria-describedby={hint ? `${key}-hint` : undefined} value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
+      {hint && <p id={`${key}-hint`} className="text-muted-foreground text-xs">{hint}</p>}
     </div>
   )
   function submit(e: FormEvent) {
@@ -102,7 +107,7 @@ export function NewClusterPage() {
         {save.error && <Alert variant="destructive"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
         <Card>
           <CardHeader>
-            <CardTitle>Cluster</CardTitle>
+            <CardTitle {...h2}>Cluster</CardTitle>
             <CardDescription>How aduana and people will know it.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4">
@@ -112,7 +117,7 @@ export function NewClusterPage() {
         </Card>
         <Card>
           <CardHeader>
-            <CardTitle>Gateway and certificates</CardTitle>
+            <CardTitle {...h2}>Gateway and certificates</CardTitle>
             <CardDescription>What's already installed on the cluster for public addresses.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4">
@@ -140,11 +145,6 @@ function Domains({ cluster, manage }: { cluster: Cluster; manage: boolean }) {
     onSuccess: () => { setDomain(""); return refresh() },
     onError: (e) => toast.error(e.message),
   })
-  const remove = useMutation({
-    mutationFn: (id: string) => api.delete(`/clusters/${cluster.id}/domains/${id}`),
-    onSuccess: refresh,
-    onError: (e) => toast.error(e.message),
-  })
   function submit(e: FormEvent) {
     e.preventDefault()
     add.mutate()
@@ -157,16 +157,20 @@ function Domains({ cluster, manage }: { cluster: Cluster; manage: boolean }) {
             {d.domain}
             {d.isDefault && <span className="text-muted-foreground">default</span>}
             {manage && !d.isDefault && (
-              <button type="button" aria-label={`Remove ${d.domain}`} onClick={() => remove.mutate(d.id)} className="hover:bg-muted rounded p-0.5">
-                <X className="size-3" />
-              </button>
+              <ConfirmDialog
+                trigger={<button type="button" aria-label={`Remove ${d.domain}`} className="hover:bg-muted focus-visible:ring-ring/50 -my-1 -mr-1 inline-flex size-6 items-center justify-center rounded outline-none focus-visible:ring-3"><X aria-hidden="true" className="size-3.5" /></button>}
+                title={`Remove ${d.domain}?`}
+                description="Apps with an address under this domain lose it. Nothing on the cluster is deleted."
+                confirmLabel="Remove domain"
+                onConfirm={() => api.delete(`/clusters/${cluster.id}/domains/${d.id}`).then(refresh)}
+              />
             )}
           </Badge>
         ))}
       </div>
       {manage && (
         <form onSubmit={submit} className="flex max-w-sm gap-2">
-          <Input aria-label="New base domain" placeholder="internal.example.com" required value={domain} onChange={(e) => setDomain(e.target.value)} />
+          <Input aria-label="New base domain" placeholder="internal.example.com" required {...tech} value={domain} onChange={(e) => setDomain(e.target.value)} />
           <Button type="submit" variant="outline" disabled={add.isPending}>Add</Button>
         </form>
       )}
@@ -177,32 +181,34 @@ function Domains({ cluster, manage }: { cluster: Cluster; manage: boolean }) {
 function GatewaySetting({ cluster, manage }: { cluster: Cluster; manage: boolean }) {
   const queryClient = useQueryClient()
   const [form, setForm] = useState({ gatewayClass: cluster.gatewayClass, gatewayNamespace: cluster.gatewayNamespace })
-  const save = useMutation({
-    mutationFn: () => api.patch(`/clusters/${cluster.id}`, form),
-    onSuccess: () => {
-      toast.success("Saved. Public URLs on this cluster are being updated.")
-      return queryClient.invalidateQueries({ queryKey: ["clusters"] })
-    },
-    onError: (e) => toast.error(e.message),
+  const [confirm, setConfirm] = useState(false)
+  // Changing either moves public traffic, so saving asks first.
+  const apply = () => api.patch(`/clusters/${cluster.id}`, form).then(() => {
+    toast.success("Saved. Public URLs on this cluster are being updated.")
+    return queryClient.invalidateQueries({ queryKey: ["clusters"] })
   })
   function submit(e: FormEvent) {
     e.preventDefault()
-    save.mutate()
+    setConfirm(true)
   }
   const unchanged = form.gatewayClass === cluster.gatewayClass && form.gatewayNamespace === cluster.gatewayNamespace
+  const gwc = `gwc-${cluster.id}`, gw = `gw-${cluster.id}`
   return (
     <form onSubmit={submit} className="grid max-w-sm gap-3">
       <div className="grid gap-2">
-        <Label htmlFor={`gwc-${cluster.id}`}>Gateway class</Label>
-        <Input id={`gwc-${cluster.id}`} required disabled={!manage} value={form.gatewayClass} onChange={(e) => setForm({ ...form, gatewayClass: e.target.value })} />
-        <p className="text-muted-foreground text-xs">The GatewayClass that serves this cluster's Gateway. Changing it moves all public traffic to the new class.</p>
+        <Label htmlFor={gwc}>Gateway class</Label>
+        <Input id={gwc} required disabled={!manage} {...tech} aria-describedby={`${gwc}-hint`} value={form.gatewayClass} onChange={(e) => setForm({ ...form, gatewayClass: e.target.value })} />
+        <p id={`${gwc}-hint`} className="text-muted-foreground text-xs">The GatewayClass that serves this cluster's Gateway. Changing it moves all public traffic to the new class.</p>
       </div>
       <div className="grid gap-2">
-        <Label htmlFor={`gw-${cluster.id}`}>Gateway proxy namespace</Label>
-        <Input id={`gw-${cluster.id}`} required disabled={!manage} value={form.gatewayNamespace} onChange={(e) => setForm({ ...form, gatewayNamespace: e.target.value })} />
-        <p className="text-muted-foreground text-xs">Only traffic from this namespace can reach apps with a Public URL.</p>
+        <Label htmlFor={gw}>Gateway proxy namespace</Label>
+        <Input id={gw} required disabled={!manage} {...tech} aria-describedby={`${gw}-hint`} value={form.gatewayNamespace} onChange={(e) => setForm({ ...form, gatewayNamespace: e.target.value })} />
+        <p id={`${gw}-hint`} className="text-muted-foreground text-xs">Only traffic from this namespace can reach apps with a Public URL.</p>
       </div>
-      {manage && <div><Button type="submit" variant="outline" disabled={save.isPending || unchanged}>Save</Button></div>}
+      {manage && <div><Button type="submit" variant="outline" disabled={unchanged}>Save</Button></div>}
+      <ConfirmDialog open={confirm} onOpenChange={setConfirm} title="Change the gateway?"
+        description="Public traffic to every app on this cluster moves to these settings. Addresses can be unreachable for a moment while it updates."
+        confirmLabel="Change gateway" onConfirm={apply} />
     </form>
   )
 }
@@ -243,7 +249,7 @@ function ago(at: string) {
 function Share({ id, label, value, disabled, onChange }: { id: string; label: string; value: number; disabled: boolean; onChange: (v: number) => void }) {
   return (
     <div className="flex items-center gap-2">
-      <Input id={id} aria-label={label} type="number" min={1} max={100} required disabled={disabled} className="w-20" value={value}
+      <Input id={id} aria-label={`Percent ${label}`} type="number" min={1} max={100} required disabled={disabled} className="w-20" value={value}
         onChange={(e) => onChange(Number(e.target.value))} />
       <span className="text-muted-foreground text-xs">% {label}</span>
     </div>
@@ -322,14 +328,14 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
           <Input aria-label="Write login's password" type="password" autoComplete="new-password" disabled={!manage} required={form.enabled && !saved}
             placeholder={saved ? "Saved. Enter to replace" : "Password"} value={form.writePassword} onChange={(e) => setForm({ ...form, writePassword: e.target.value })} />
         </div>
-        <p className="text-muted-foreground text-xs">The node pods use it to create their tables and insert.</p>
+        <p className="text-muted-foreground text-xs">The node pods use it to create their tables and insert.{saved && " A password is saved; leave it blank to keep it."}</p>
         <Label htmlFor={id("ru")}>Read login</Label>
         <div className="grid grid-cols-2 gap-2">
           <Input id={id("ru")} placeholder="Login" autoComplete="off" disabled={!manage} required={form.enabled} value={form.store.readUser} onChange={(e) => store({ readUser: e.target.value })} />
           <Input aria-label="Read login's password" type="password" autoComplete="new-password" disabled={!manage} required={form.enabled && !saved}
             placeholder={saved ? "Saved. Enter to replace" : "Password"} value={form.readPassword} onChange={(e) => setForm({ ...form, readPassword: e.target.value })} />
         </div>
-        <p className="text-muted-foreground text-xs">The agent uses it to answer aduana's queries. It should only be able to read.</p>
+        <p className="text-muted-foreground text-xs">The agent uses it to answer aduana's queries. It should only be able to read.{saved && " A password is saved; leave it blank to keep it."}</p>
         <Label htmlFor={id("keep")}>Keep data for</Label>
         <div className="flex items-center gap-2">
           <Input id={id("keep")} type="number" min={1} max={365} required disabled={!manage} className="w-20" value={form.store.retentionDays}
@@ -341,7 +347,7 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
             {showSQL ? "Hide" : "Show"} the SQL that creates the database and logins
           </Button>
         </div>
-        {showSQL && <pre className="bg-muted overflow-auto rounded-md p-2 text-[11px] leading-5">{setupSQL(form.store)}</pre>}
+        {showSQL && <pre tabIndex={0} aria-label="Setup SQL" className="bg-muted overflow-auto rounded-md p-2 text-xs leading-5">{setupSQL(form.store)}</pre>}
       </div>
       {form.enabled && (
         <>
@@ -407,7 +413,7 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
         </div>
       )}
       {test.data && (
-        <div className="grid gap-1 text-xs">
+        <div role="status" className="grid gap-1 text-xs">
           {([["Write login", test.data.write], ["Read login", test.data.read]] as const).map(([label, r]) => (
             <p key={label} className={r.ok ? "text-success" : "text-destructive"}>{label}: {r.ok ? "connected from the cluster" : r.error}</p>
           ))}
@@ -439,7 +445,10 @@ function BuildSettings({ cluster, all, registry, manage, canRegistry }: {
   })
   const setTarget = useMutation({
     mutationFn: (buildClusterId: string) => api.patch(`/clusters/${cluster.id}`, { gatewayNamespace: cluster.gatewayNamespace, buildClusterId }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["clusters"] }),
+    onSuccess: () => {
+      toast.success("Build target saved")
+      return queryClient.invalidateQueries({ queryKey: ["clusters"] })
+    },
     onError: (e) => toast.error(e.message),
   })
   function submit(e: FormEvent) {
@@ -449,9 +458,9 @@ function BuildSettings({ cluster, all, registry, manage, canRegistry }: {
   return (
     <div className="grid max-w-sm gap-3">
       <div className="grid gap-2">
-        <Label>Run builds on</Label>
+        <Label htmlFor={`build-${cluster.id}`}>Run builds on</Label>
         <Select value={cluster.buildClusterId ?? noCluster} disabled={!manage} onValueChange={(v) => setTarget.mutate(v)}>
-          <SelectTrigger aria-label="Run builds on"><SelectValue /></SelectTrigger>
+          <SelectTrigger id={`build-${cluster.id}`}><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value={noCluster}>This cluster</SelectItem>
             {all.filter((c) => c.id !== cluster.id).map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
@@ -461,10 +470,12 @@ function BuildSettings({ cluster, all, registry, manage, canRegistry }: {
       {canRegistry && (
         <form onSubmit={submit} className="grid gap-2">
           <Label htmlFor={`reg-${cluster.id}`}>Image registry</Label>
-          <Input id={`reg-${cluster.id}`} required placeholder="registry.example.com" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} />
-          <Input aria-label="Registry username" required placeholder="Username" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+          <Input id={`reg-${cluster.id}`} required {...tech} placeholder="registry.example.com" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} />
+          <Input aria-label="Registry username" required {...tech} placeholder="Username" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
           <Input aria-label="Registry password" required type="password" autoComplete="off" placeholder={registry ? "Enter to replace the saved password" : "Password"}
+            aria-describedby={registry ? `regpw-${cluster.id}` : undefined}
             value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+          {registry && <p id={`regpw-${cluster.id}`} className="text-muted-foreground text-xs">A password is saved. Enter a new one only to replace it.</p>}
           <div className="flex items-center gap-2">
             <Switch id={`ins-${cluster.id}`} checked={form.insecure} onCheckedChange={(insecure) => setForm({ ...form, insecure })} />
             <Label htmlFor={`ins-${cluster.id}`} className="font-normal">Plain HTTP (development only)</Label>
@@ -495,8 +506,8 @@ const levelBar: Record<Level, string> = { ok: "bg-success", warn: "bg-warning", 
 function Meter({ label, value, whole, detail }: { label: string; value: number | null; whole: number; detail: (v: number) => string }) {
   if (value == null) {
     return (
-      <div className="grid gap-1" title="Install metrics-server to see usage">
-        <div className="flex justify-between text-xs"><span className="text-muted-foreground">{label}</span><span className="text-muted-foreground">—</span></div>
+      <div className="grid gap-1">
+        <div className="flex justify-between gap-2 text-xs"><span className="text-muted-foreground">{label}</span><span className="text-muted-foreground">Needs metrics-server</span></div>
         <div className="bg-muted h-1.5 rounded-full" />
       </div>
     )
@@ -506,15 +517,18 @@ function Meter({ label, value, whole, detail }: { label: string; value: number |
   return (
     <div className="grid gap-1" title={detail(value)}>
       <div className="flex justify-between text-xs">
-        <span className="text-muted-foreground">{label}</span>
-        <span className={`font-medium tabular-nums ${levelText[l]}`}>{p}%</span>
+        <span className="text-muted-foreground" aria-hidden="true">{label}</span>
+        <span className={`font-medium tabular-nums ${levelText[l]}`} aria-hidden="true">{p}%</span>
       </div>
-      <div className="bg-muted h-1.5 overflow-hidden rounded-full">
+      <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(p, 100)} aria-valuetext={`${p}%, ${detail(value)}`}
+        className="bg-muted h-1.5 overflow-hidden rounded-full">
         <div className={`h-full rounded-full ${levelBar[l]}`} style={{ width: `${Math.min(p, 100)}%` }} />
       </div>
     </div>
   )
 }
+
+const healthText: Record<Level, string> = { ok: "Healthy", warn: "Getting full", bad: "Nearly full or nodes down" }
 
 // health is the worst of what the card shows, for the dot beside the name.
 function health(c: Cluster): Level | null {
@@ -535,25 +549,62 @@ function DomainChips({ domains }: { domains: Cluster["domains"] }) {
   const rest = all.slice(2)
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1">
-      {all.slice(0, 2).map((d) => <Badge key={d.id} variant="secondary" className="max-w-[12rem] truncate">{d.domain}</Badge>)}
+      {all.slice(0, 2).map((d) => <Badge key={d.id} variant="secondary" className="max-w-[12rem] truncate" title={d.domain}>{d.domain}</Badge>)}
       {rest.length > 0 && (
-        <Tooltip>
-          <TooltipTrigger asChild><Badge variant="outline" className="cursor-default">+{rest.length}</Badge></TooltipTrigger>
-          <TooltipContent>{rest.map((d) => <div key={d.id}>{d.domain}</div>)}</TooltipContent>
-        </Tooltip>
+        <Popover>
+          <PopoverTrigger asChild>
+            <button type="button" aria-label={`${rest.length} more ${rest.length === 1 ? "domain" : "domains"}`} className="focus-visible:ring-ring/50 rounded-full outline-none focus-visible:ring-3">
+              <Badge variant="outline">+{rest.length}</Badge>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent className="w-auto text-sm">{rest.map((d) => <div key={d.id}>{d.domain}</div>)}</PopoverContent>
+        </Popover>
       )}
     </div>
   )
 }
 
-function ClusterCard({ c, manage, onEdit, onUpgrade }: { c: Cluster; manage: boolean; onEdit: () => void; onUpgrade: () => void }) {
+// Capacity is a cluster's nodes, pods and how full it is, for the card and the details page.
+function Capacity({ c }: { c: Cluster }) {
   const u = c.usage
+  return (
+    <>
+      {u ? (
+        <>
+          <div className="flex gap-4 text-sm">
+            <span><span className="font-medium tabular-nums">{u.nodes}</span> <span className="text-muted-foreground">nodes</span>
+              {u.readyNodes < u.nodes && <span className="text-destructive"> ({u.nodes - u.readyNodes} not ready)</span>}</span>
+            <span><span className="font-medium tabular-nums">{u.pods}</span> <span className="text-muted-foreground">pods</span></span>
+          </div>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+            <Meter label="CPU requested" value={u.cpuRequested} whole={u.cpuAllocatable}
+              detail={(v) => `${cores(v)} of ${cores(u.cpuAllocatable)} cores requested, ${cores(Math.max(u.cpuAllocatable - v, 0))} free`} />
+            <Meter label="Memory requested" value={u.memoryRequested} whole={u.memoryAllocatable}
+              detail={(v) => `${gib(v)} of ${gib(u.memoryAllocatable)} requested, ${gib(Math.max(u.memoryAllocatable - v, 0))} free`} />
+            <Meter label="CPU used" value={u.cpuUsed} whole={u.cpuAllocatable} detail={(v) => `${cores(v)} of ${cores(u.cpuAllocatable)} cores in use`} />
+            <Meter label="Memory used" value={u.memoryUsed} whole={u.memoryAllocatable} detail={(v) => `${gib(v)} of ${gib(u.memoryAllocatable)} in use`} />
+            {c.storage && (
+              <Meter label="Storage used" value={c.storage.usedBytes} whole={c.storage.capacityBytes}
+                detail={(v) => `${gib(v)} of ${gib(c.storage!.capacityBytes)} of app volumes in use`} />
+            )}
+          </div>
+        </>
+      ) : (
+        <p className="text-muted-foreground text-xs">
+          {!c.connected ? "No capacity while the agent is offline." : c.outdated ? "Update the agent to see capacity." : "Waiting for the first capacity report."}
+        </p>
+      )}
+    </>
+  )
+}
+
+function ClusterCard({ c, manage, onUpgrade }: { c: Cluster; manage: boolean; onUpgrade: () => void }) {
   const h = health(c)
   return (
     <Card className="gap-4">
       <CardHeader>
-        <CardTitle className="flex min-w-0 items-center gap-2">
-          {h && <span className={`size-2 shrink-0 rounded-full ${levelBar[h]}`} title={{ ok: "Healthy", warn: "Getting full", bad: "Nearly full or nodes down" }[h]} />}
+        <CardTitle {...h2} className="flex min-w-0 items-center gap-2">
+          {h && <span className={`size-2 shrink-0 rounded-full ${levelBar[h]}`} title={healthText[h]}><span className="sr-only">{healthText[h]}: </span></span>}
           <Link to={`/clusters/${c.id}`} className="truncate hover:underline">{c.name}</Link>
           {c.production && <Badge variant="destructive">Production</Badge>}
         </CardTitle>
@@ -563,42 +614,46 @@ function ClusterCard({ c, manage, onEdit, onUpgrade }: { c: Cluster; manage: boo
           {c.agentVersion && <span>agent {c.agentVersion}</span>}
           {c.telemetry.enabled && <Badge variant="secondary">Observed</Badge>}
           {c.outdated && (manage
-            ? <button type="button" onClick={onUpgrade}><Badge className="bg-warning text-warning-foreground hover:bg-warning/80">Update available</Badge></button>
+            ? <button type="button" onClick={onUpgrade} aria-label={`Update agent on ${c.name}`} className="focus-visible:ring-ring/50 rounded-full outline-none focus-visible:ring-3"><Badge className="bg-warning text-warning-foreground hover:bg-warning/80">Update available</Badge></button>
             : <Badge className="bg-warning text-warning-foreground">Update available</Badge>)}
         </CardDescription>
         <CardAction>
-          <Button variant="ghost" size="icon" aria-label={`${manage ? "Settings of" : "View"} ${c.name}`} onClick={onEdit}><Settings2 /></Button>
+          <Button variant="ghost" size="icon" aria-label={`${manage ? "Settings of" : "View"} ${c.name}`} asChild>
+            <Link to={`/clusters/${c.id}`}><Settings2 aria-hidden="true" /></Link>
+          </Button>
         </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <DomainChips domains={c.domains} />
-        {u ? (
-          <>
-            <div className="flex gap-4 text-sm">
-              <span><span className="font-medium tabular-nums">{u.nodes}</span> <span className="text-muted-foreground">nodes</span>
-                {u.readyNodes < u.nodes && <span className="text-destructive"> ({u.nodes - u.readyNodes} not ready)</span>}</span>
-              <span><span className="font-medium tabular-nums">{u.pods}</span> <span className="text-muted-foreground">pods</span></span>
-            </div>
-            <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-              <Meter label="CPU requested" value={u.cpuRequested} whole={u.cpuAllocatable}
-                detail={(v) => `${cores(v)} of ${cores(u.cpuAllocatable)} cores requested, ${cores(Math.max(u.cpuAllocatable - v, 0))} free`} />
-              <Meter label="Memory requested" value={u.memoryRequested} whole={u.memoryAllocatable}
-                detail={(v) => `${gib(v)} of ${gib(u.memoryAllocatable)} requested, ${gib(Math.max(u.memoryAllocatable - v, 0))} free`} />
-              <Meter label="CPU used" value={u.cpuUsed} whole={u.cpuAllocatable} detail={(v) => `${cores(v)} of ${cores(u.cpuAllocatable)} cores in use`} />
-              <Meter label="Memory used" value={u.memoryUsed} whole={u.memoryAllocatable} detail={(v) => `${gib(v)} of ${gib(u.memoryAllocatable)} in use`} />
-              {c.storage && (
-                <Meter label="Storage used" value={c.storage.usedBytes} whole={c.storage.capacityBytes}
-                  detail={(v) => `${gib(v)} of ${gib(c.storage!.capacityBytes)} of app volumes in use`} />
-              )}
-            </div>
-          </>
-        ) : (
-          <p className="text-muted-foreground text-xs">
-            {!c.connected ? "No capacity while the agent is offline." : c.outdated ? "Update the agent to see capacity." : "Waiting for the first capacity report."}
-          </p>
-        )}
+        <Capacity c={c} />
       </CardContent>
     </Card>
+  )
+}
+
+// Readiness lists what a cluster needs before apps can run and be reached on it. Each
+// line says its state in words, so none depends on color.
+function Readiness({ c }: { c: Cluster }) {
+  const off = !c.connected
+  const items: { label: string; ok: boolean | null; note: string }[] = [
+    { label: "Agent connected", ok: c.connected, note: c.connected ? "Connected now" : c.enrolled ? "Unreachable. Check that the agent's pod is running." : "Waiting for the install command to be applied." },
+    { label: "Gateway API", ok: off ? null : c.hasGatewayApi, note: off ? "Unknown while the agent is offline" : c.hasGatewayApi ? "Installed" : "Missing. Apps can't get public addresses." },
+    { label: "cert-manager", ok: off ? null : c.hasCertManager, note: off ? "Unknown while the agent is offline" : c.hasCertManager ? "Installed" : "Missing. Public addresses get no certificates." },
+    { label: "metrics-server", ok: off || !c.usage ? null : c.usage.cpuUsed != null, note: off || !c.usage ? "Unknown until the agent reports" : c.usage.cpuUsed != null ? "Installed" : "Not found. Live CPU and memory use isn't shown." },
+    { label: "Agent up to date", ok: c.agentVersion ? !c.outdated : null, note: c.agentVersion ? (c.outdated ? "An update is available" : `Version ${c.agentVersion}`) : "Unknown" },
+  ]
+  return (
+    <ul className="grid gap-2 text-sm">
+      {items.map(({ label, ok, note }) => {
+        const Icon = ok === null ? Minus : ok ? Check : X
+        return (
+          <li key={label} className="flex items-start gap-2">
+            <Icon aria-hidden="true" className={`mt-0.5 size-4 shrink-0 ${ok === null ? "text-muted-foreground" : ok ? "text-success" : "text-destructive"}`} />
+            <span><span className="font-medium">{label}</span><span className="text-muted-foreground"> · {note}</span></span>
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 
@@ -606,7 +661,7 @@ function Section({ title, description, children, className }: { title: string; d
   return (
     <Card className={className}>
       <CardHeader>
-        <CardTitle>{title}</CardTitle>
+        <CardTitle {...h2}>{title}</CardTitle>
         {description && <CardDescription>{description}</CardDescription>}
       </CardHeader>
       <CardContent>{children}</CardContent>
@@ -614,7 +669,7 @@ function Section({ title, description, children, className }: { title: string; d
   )
 }
 
-const tabs = [["connection", "Connection"], ["domains", "Domains"], ["builds", "Builds"], ["observability", "Observability"]] as const
+const tabs = [["overview", "Overview"], ["connection", "Connection"], ["domains", "Domains"], ["builds", "Builds"], ["observability", "Observability"]] as const
 
 // ClusterPage is one cluster's settings, a tab per concern. Each section saves by itself.
 export function ClusterPage({ me }: { me: Me }) {
@@ -638,8 +693,8 @@ export function ClusterPage({ me }: { me: Me }) {
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["clusters"] })
   // The tab lives in the URL, so a link or a refresh opens the same one.
   const [params, setParams] = useSearchParams()
-  const tab = tabs.some(([v]) => v === params.get("tab")) ? params.get("tab")! : "connection"
-  const setTab = (v: string) => setParams((p) => { if (v === "connection") p.delete("tab"); else p.set("tab", v); return p }, { replace: true })
+  const tab = tabs.some(([v]) => v === params.get("tab")) ? params.get("tab")! : "overview"
+  const setTab = (v: string) => setParams((p) => { if (v === "overview") p.delete("tab"); else p.set("tab", v); return p }, { replace: true })
   const c = list.data?.clusters.find((x) => x.id === clusterId)
   const back = (
     <Button variant="ghost" size="sm" className="-mt-4 w-fit" asChild>
@@ -650,37 +705,21 @@ export function ClusterPage({ me }: { me: Me }) {
     return (
       <Page title="Cluster">
         {back}
-        {list.isPending ? <Skeleton className="h-64" />
-          : list.isError ? <ErrorNotice error={list.error} />
+        {list.isPending ? <Skeleton className="h-64" role="status" aria-busy="true" aria-label="Loading cluster" />
+          : list.isError ? <ErrorNotice error={list.error} onRetry={() => list.refetch()} />
           : <EmptyState title="No such cluster" body="It may have been deleted." />}
       </Page>
     )
   }
-  const actions = manage ? (
+  const actions = manage && c.outdated ? (
     <div className="flex flex-wrap gap-2">
-      {c.outdated && (
-        <Button variant="outline" onClick={() => api.get<{ manifest: string }>(`/clusters/${c.id}/upgrade`).then((r) => setManifest(r.manifest), (e) => toast.error(e.message))}>
-          Update agent
-        </Button>
-      )}
-      <ConfirmDialog
-        trigger={<Button variant="outline"><RefreshCw /> Re-enroll</Button>}
-        title={`Re-enroll ${c.name}?`}
-        description="This disconnects the current agent straight away and creates a new install file. Running apps aren't affected."
-        confirmLabel="Re-enroll"
-        onConfirm={() => api.post<{ installManifest: string }>(`/clusters/${c.id}/reenroll`).then((r) => { setManifest(r.installManifest); return refresh() })}
-      />
-      <ConfirmDialog
-        trigger={<Button variant="outline" className="text-destructive"><Trash2 /> Delete</Button>}
-        title={`Delete ${c.name}?`}
-        description="aduana forgets this cluster. Nothing on the cluster is removed."
-        confirmLabel="Delete cluster"
-        onConfirm={() => api.delete(`/clusters/${c.id}`).then(async () => { await refresh(); navigate("/clusters") })}
-      />
+      <Button variant="outline" onClick={() => api.get<{ manifest: string }>(`/clusters/${c.id}/upgrade`).then((r) => setManifest(r.manifest), (e) => toast.error(e.message))}>
+        Update agent
+      </Button>
     </div>
   ) : undefined
   return (
-    <Page title={c.name} description={c.kubernetesVersion ? `Kubernetes ${c.kubernetesVersion}, agent ${c.agentVersion}` : `Gateway class ${c.gatewayClass}`} action={actions}>
+    <Page title={c.name} description={c.kubernetesVersion ? `Kubernetes ${c.kubernetesVersion}${c.agentVersion ? `, agent ${c.agentVersion}` : ""}` : `Gateway class ${c.gatewayClass}`} action={actions}>
       {back}
       <div className="flex flex-wrap items-center gap-2">
         {agentState(c)}
@@ -703,9 +742,20 @@ export function ClusterPage({ me }: { me: Me }) {
         </Alert>
       )}
       <Tabs value={tab} onValueChange={setTab}>
-        <TabsList variant="line" className="w-full justify-start gap-6 border-b">
-          {tabs.map(([value, label]) => <TabsTrigger key={value} value={value} className="flex-none px-0">{label}</TabsTrigger>)}
-        </TabsList>
+        {/* The active tab's underline sits just below the list, so the scroller needs room under it or it grows a vertical bar. */}
+        <div className="overflow-x-auto pb-1.5">
+          <TabsList variant="line" className="w-full min-w-max justify-start gap-4 border-b sm:gap-6">
+            {tabs.map(([value, label]) => <TabsTrigger key={value} value={value} className="flex-none px-0">{label}</TabsTrigger>)}
+          </TabsList>
+        </div>
+        <TabsContent value="overview" className="mt-4 grid max-w-2xl gap-4">
+          <Section title="Capacity" description="Nodes and pods across the whole cluster, not only aduana's apps.">
+            <div className="flex flex-col gap-4"><Capacity c={c} /></div>
+          </Section>
+          <Section title="Readiness" description="What the cluster needs before apps can run and be reached on it.">
+            <Readiness c={c} />
+          </Section>
+        </TabsContent>
         <TabsContent value="connection" className="mt-4 grid max-w-2xl gap-4">
           <Section title="Agent" description="The agent runs in the cluster and connects out to aduana. aduana never calls the cluster.">
             <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
@@ -721,6 +771,40 @@ export function ClusterPage({ me }: { me: Me }) {
           <Section title="Gateway" description="How public traffic reaches apps.">
             <GatewaySetting key={c.id} cluster={c} manage={manage} />
           </Section>
+          {manage && (
+            <Section title="Danger zone" description="Re-enrolling replaces the agent's credentials. Deleting removes the cluster from aduana." className="ring-destructive/30">
+              <div className="flex flex-wrap gap-2">
+                <ConfirmDialog
+
+                  trigger={<Button variant="outline"><RefreshCw /> Re-enroll</Button>}
+
+                  title={`Re-enroll ${c.name}?`}
+
+                  description="This disconnects the current agent straight away and creates a new install file. Running apps aren't affected."
+
+                  confirmLabel="Re-enroll"
+
+                  onConfirm={() => api.post<{ installManifest: string }>(`/clusters/${c.id}/reenroll`).then((r) => { setManifest(r.installManifest); return refresh() })}
+
+                />
+
+                <ConfirmDialog
+
+                  trigger={<Button variant="outline" className="text-destructive"><Trash2 /> Delete</Button>}
+
+                  title={`Delete ${c.name}?`}
+
+                  description="aduana forgets this cluster. Nothing on the cluster is removed."
+
+                  confirmLabel="Delete cluster"
+
+                  onConfirm={() => api.delete(`/clusters/${c.id}`).then(async () => { await refresh(); navigate("/clusters") })}
+
+                />
+
+              </div>
+            </Section>
+          )}
         </TabsContent>
         <TabsContent value="domains" className="mt-4 max-w-2xl">
           <Section title="Domains" description="The base domains apps on this cluster get addresses under.">
@@ -729,7 +813,7 @@ export function ClusterPage({ me }: { me: Me }) {
         </TabsContent>
         <TabsContent value="builds" className="mt-4 max-w-2xl">
           <Section title="Builds" description="Where repo apps are built and where their images are kept.">
-            <BuildSettings key={`${c.id}-${registries.dataUpdatedAt}`} cluster={c} all={list.data?.clusters ?? []} manage={manage} canRegistry={can(me, "registry:manage")}
+            <BuildSettings key={`${c.id}-${registries.isSuccess}`} cluster={c} all={list.data?.clusters ?? []} manage={manage} canRegistry={can(me, "registry:manage")}
               registry={registries.data?.find((r) => r.clusterId === c.id)} />
           </Section>
         </TabsContent>
@@ -746,7 +830,6 @@ export function ClusterPage({ me }: { me: Me }) {
 
 export function ClustersPage({ me }: { me: Me }) {
   const manage = can(me, "cluster:manage")
-  const navigate = useNavigate()
   const [manifest, setManifest] = useState<string | null>(null)
   const list = useQuery({
     queryKey: ["clusters"],
@@ -758,14 +841,14 @@ export function ClustersPage({ me }: { me: Me }) {
   const register = manage ? <Button asChild><Link to="/clusters/new"><Plus /> Register cluster</Link></Button> : undefined
   return (
     <Page title="Clusters" description="Existing clusters that apps can run on." action={register}>
-      {clusters.isPending && <Skeleton className="h-40" />}
-      {clusters.isError && <ErrorNotice error={clusters.error} />}
+      {clusters.isPending && <Skeleton className="h-40" role="status" aria-busy="true" aria-label="Loading clusters" />}
+      {clusters.isError && <ErrorNotice error={clusters.error} onRetry={() => list.refetch()} />}
       {clusters.data?.length === 0 && (
         <EmptyState title="No clusters yet" body="Register an existing cluster, then install the agent with one command." action={register} />
       )}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {clusters.data?.map((c) => (
-          <ClusterCard key={c.id} c={c} manage={manage} onEdit={() => navigate(`/clusters/${c.id}`)} onUpgrade={() => upgrade(c.id)} />
+          <ClusterCard key={c.id} c={c} manage={manage} onUpgrade={() => upgrade(c.id)} />
         ))}
       </div>
       <InstallDialog manifest={manifest} onClose={() => setManifest(null)} />

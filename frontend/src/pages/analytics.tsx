@@ -6,7 +6,7 @@ import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
 
 import { describe, timeAgo, type ActivityEvent } from "@/components/activity-panel"
 import { SeverityPill } from "@/components/security"
-import { ErrorNotice, Page } from "@/components/page"
+import { ErrorNotice, h2, Page } from "@/components/page"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -55,9 +55,6 @@ function duration(seconds: number | null) {
   if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`
   return `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`
 }
-
-// CardHeading renders a card title as an h2, so the h3s inside cards nest under it.
-const h2 = { role: "heading", "aria-level": 2 } as const
 
 const srOnly = (text: string) => <span className="sr-only">{text}</span>
 
