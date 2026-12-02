@@ -707,3 +707,93 @@ func TestPatchAppKeepsWhatItIsNotTold(t *testing.T) {
 		t.Fatal("not audited")
 	}
 }
+
+func TestMCPDebugTools(t *testing.T) {
+	st := newTestStore(t)
+	e := newMCPEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	web := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1.27", Port: 8080})
+	admin.must(202, "POST", c.envPath()+"/apps/"+web.ID.String()+"/deploy", map[string]any{})
+	admin.must(204, "PUT", "/clusters/"+c.ID.String()+"/telemetry", st.settings())
+	e.connectAgent(c).serveQueries(st)
+	dev, _ := e.addUser("dev@test.local", "Developer")
+	s := e.mcpSession(dev.mcpConnect("read").access)
+	at := time.Now().Add(-5 * time.Minute)
+	id := web.ID.String()
+	st.insert("otel_metrics_histogram",
+		histogramRow(id, at, 1, "500", 10, []int{7, 2, 1}),
+		histogramRow(id, at, 1, "200", 30, []int{30, 0, 0}))
+	st.insert("otel_logs",
+		logRow(id, at, "error", "BOOM: connection to db refused"),
+		logRow(id, at.Add(time.Second), "info", "started"))
+	trace := strings.Repeat("c", 32)
+	st.insert("otel_traces",
+		map[string]any{"TraceId": trace, "SpanId": "s1", "ParentSpanId": "", "SpanName": "GET /orders/*", "SpanKind": "Server", "ServiceName": id,
+			"Timestamp": at.UTC().Format("2006-01-02 15:04:05.000000000"), "Duration": 900 * 1_000_000, "StatusCode": "Error",
+			"ResourceAttributes": map[string]string{"k8s.pod.name": "web-abc"},
+			"SpanAttributes":     map[string]string{"http.request.method": "GET", "http.route": "/orders/*", "http.response.status_code": "503"}},
+		map[string]any{"TraceId": trace, "SpanId": "s2", "ParentSpanId": "s1", "SpanName": "SELECT orders", "SpanKind": "Client", "ServiceName": id,
+			"Timestamp": at.Add(10 * time.Millisecond).UTC().Format("2006-01-02 15:04:05.000000000"), "Duration": 700 * 1_000_000, "StatusCode": "Unset",
+			"ResourceAttributes": map[string]string{"k8s.pod.name": "web-abc"}, "SpanAttributes": map[string]string{}})
+	var alertID string
+	err := e.app.QueryRow(context.Background(), `INSERT INTO alerts (project_id, environment_id, app_id, kind, threshold, window_minutes, value, peak)
+		VALUES ($1, $2, $3, 'errors', 5, 5, 25, 30) RETURNING id`, c.Project.ID, c.Env.ID, web.ID).Scan(&alertID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := map[string]any{"project": "Shop", "environment": "staging", "app": "web"}
+
+	var status mcpsrv.AppStatusOut
+	callTool(t, s, "get_app_status", app, false, &status)
+	if status.LastDeploy == nil || len(status.OpenAlerts) != 1 || !strings.Contains(status.OpenAlerts[0].What, "25.0%") ||
+		len(status.RecentErrors) != 1 || !strings.Contains(status.RecentErrors[0].Text, "BOOM") {
+		t.Fatalf("status: %+v", status)
+	}
+
+	var logs mcpsrv.LogsOut
+	callTool(t, s, "get_logs", app, false, &logs)
+	if logs.Source != "stored" || len(logs.Lines) != 2 || logs.Lines[0].Level != "error" || logs.Lines[1].Text != "started" {
+		t.Fatalf("logs: %+v", logs)
+	}
+	callTool(t, s, "search_logs", map[string]any{"project": "Shop", "environment": "staging", "text": "refused"}, false, &logs)
+	if len(logs.Lines) != 1 || logs.Lines[0].App != "web" {
+		t.Fatalf("search: %+v", logs)
+	}
+
+	var metrics mcpsrv.MetricsOut
+	callTool(t, s, "get_metrics", map[string]any{"project": "Shop", "environment": "staging", "by": "status"}, false, &metrics)
+	if metrics.Total == nil || metrics.Total.Requests != 40 || metrics.Total.Errors != 10 || metrics.Total.ErrorPercent != 25 || len(metrics.Groups) != 2 || metrics.Worst == "" {
+		t.Fatalf("metrics: %+v", metrics)
+	}
+
+	var traces mcpsrv.TracesOut
+	callTool(t, s, "list_traces", map[string]any{"project": "Shop", "environment": "staging", "errorsOnly": true}, false, &traces)
+	if len(traces.Traces) != 1 || traces.Traces[0].Request != "GET /orders/*" || traces.Traces[0].App != "web" {
+		t.Fatalf("traces: %+v", traces)
+	}
+	var tr mcpsrv.TraceOut
+	callTool(t, s, "get_trace", map[string]any{"project": "Shop", "environment": "staging", "traceId": trace}, false, &tr)
+	if len(tr.Spans) != 2 || tr.Spans[1].Depth != 1 || tr.Spans[1].StartMs != 10 {
+		t.Fatalf("trace: %+v", tr)
+	}
+
+	var alerts mcpsrv.AlertsOut
+	callTool(t, s, "list_alerts", map[string]any{"project": "Shop", "environment": "staging"}, false, &alerts)
+	if len(alerts.Alerts) != 1 || !alerts.Alerts[0].Open || alerts.Alerts[0].App != "web" {
+		t.Fatalf("alerts: %+v", alerts)
+	}
+	// Acknowledging changes something: a read-only connection can't.
+	ws := e.mcpSession(dev.mcpConnect("write").access)
+	callTool(t, ws, "acknowledge_alert", map[string]any{"project": "Shop", "environment": "staging", "alertId": alertID}, false, nil)
+	callTool(t, s, "list_alerts", map[string]any{"project": "Shop", "environment": "staging"}, false, &alerts)
+	if !alerts.Alerts[0].Acknowledged {
+		t.Fatalf("not acknowledged: %+v", alerts)
+	}
+
+	// Live logs: the stand-in agent never streams, so the tail ends empty after its wait.
+	callTool(t, s, "get_logs", map[string]any{"project": "Shop", "environment": "staging", "app": "web", "source": "live"}, false, &logs)
+	if logs.Source != "live" || len(logs.Lines) != 0 || logs.Note == "" {
+		t.Fatalf("live logs: %+v", logs)
+	}
+}

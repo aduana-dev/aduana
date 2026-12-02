@@ -146,6 +146,15 @@ var mcpRoutes = map[string]mcpAccess{
 	"GET " + appPath + "/deploy-steps": mcpRead,
 	"GET " + appPath + "/builds":       mcpRead,
 	"GET " + envPath + "/requests":     mcpRead,
+	// Phase 3: debug.
+	"GET " + appPath + "/logs/tail":                      mcpRead,
+	"GET " + envPath + "/observability/status":           mcpRead,
+	"GET " + envPath + "/observability/red":              mcpRead,
+	"GET " + envPath + "/observability/logs":             mcpRead,
+	"GET " + envPath + "/observability/traces":           mcpRead,
+	"GET " + envPath + "/observability/traces/{traceID}": mcpRead,
+	"GET " + envPath + "/alerts":                         mcpRead,
+	"POST " + envPath + "/alerts/{alertID}/acknowledge":  mcpWrite,
 }
 
 // Routes MCP must never reach, whatever else changes: they can't be undone.
