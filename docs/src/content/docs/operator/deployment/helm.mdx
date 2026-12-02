@@ -15,18 +15,14 @@ The chart in `charts/aduana` runs two Deployments:
 
 An Ingress or an HTTPRoute sends your public host name to the web pods. PostgreSQL isn't included.
 
-## Images and the chart
+## Prerequisites
 
-CI publishes these to GHCR, under the account or organization that owns the repository it runs in, written `<owner>` here:
+- A Kubernetes cluster, with an Ingress controller or a Gateway API implementation.
+- A PostgreSQL database. The chart doesn't include one.
+- An OIDC identity provider.
+- Helm 3.8 or later, to install the chart from an OCI registry.
 
-| What | Where | Tags |
-| --- | --- | --- |
-| Backend | `ghcr.io/<owner>/aduana-backend` | `master`, `sha-<commit>`, and `1.2.3`, `1.2`, `latest` for release `v1.2.3` |
-| Web UI and docs | `ghcr.io/<owner>/aduana-web` | The same |
-| Agent | `ghcr.io/<owner>/aduana-agent` | The same |
-| Helm chart | `oci://ghcr.io/<owner>/charts/aduana` | `1.2.3` for release `v1.2.3` |
-
-Each release's chart defaults to that release's images. Each GitHub release also has the chart's `.tgz` attached.
+The chart is `oci://ghcr.io/<owner>/charts/aduana`, where `<owner>` is the account or organization that publishes aduana. Each release's chart defaults to that release's images.
 
 <Aside type="caution" title="Private packages">
 While these packages are private, both your Helm client and your clusters need credentials. Create a GitHub token that can only read packages (`read:packages`), and use it in steps 2 and 4.
