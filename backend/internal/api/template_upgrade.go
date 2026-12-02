@@ -142,6 +142,8 @@ func (s *Server) loadUpgrade(ctx context.Context, q *store.Queries, env store.En
 	if err != nil {
 		return st, err
 	}
+	// Versions published before keys were kept stable may have given a service another key.
+	to = tmpl.KeepKeys(from, to)
 	st.from, st.to = tmpl.Rename(from, names), tmpl.Rename(to, names)
 	return st, nil
 }

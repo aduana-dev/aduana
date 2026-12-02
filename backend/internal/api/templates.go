@@ -351,6 +351,14 @@ func (s *Server) saveTemplateDraft(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, badRequest(fmt.Sprintf("a template can have at most %d services", tmpl.MaxServices)))
 		return
 	}
+	// A service keeps the key it was published under, even if the draft was rebuilt.
+	if t.LatestVersion > 0 {
+		if v, err := s.q.GetTemplateVersion(r.Context(), store.GetTemplateVersionParams{TemplateID: t.ID, Version: t.LatestVersion}); err == nil {
+			if prev, err := tmpl.Decode(v.Doc); err == nil {
+				d = tmpl.KeepKeys(prev, d)
+			}
+		}
+	}
 	raw, err := json.Marshal(d)
 	if err != nil {
 		s.internal(w, r, err)
@@ -429,6 +437,96 @@ func (s *Server) publishTemplate(w http.ResponseWriter, r *http.Request) {
 	if len(problems) > 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid",
 			"message": "fix the template's problems before publishing it"}, "problems": problems})
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"version": version})
+}
+
+// rollbackTemplate publishes an earlier version's content again as the next version.
+// Versions are never rewritten or removed, because deploys record the one they run and
+// upgrades only move forward; a rollback is a new version, so deploys that took the bad
+// one are offered it as an upgrade. The draft is left alone, so work in progress isn't lost.
+func (s *Server) rollbackTemplate(w http.ResponseWriter, r *http.Request) {
+	t, err := s.managedTemplate(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	target, err := strconv.Atoi(chi.URLParam(r, "version"))
+	if err != nil {
+		s.fail(w, r, errNotFound)
+		return
+	}
+	var req struct {
+		Notes      string `json:"notes"`
+		Importance string `json:"importance"` // recommended (the default), normal or urgent
+	}
+	if err := decode(r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if req.Importance == "" {
+		req.Importance = "recommended"
+	}
+	if !validImportance(req.Importance) {
+		s.fail(w, r, badRequest("importance is normal, recommended or urgent"))
+		return
+	}
+	req.Notes = strings.TrimSpace(req.Notes)
+	if len(req.Notes) > 2000 {
+		s.fail(w, r, badRequest("notes can have at most 2000 characters"))
+		return
+	}
+	ctx := r.Context()
+	by := sessionFrom(ctx).UserID
+	var problems []tmpl.Problem
+	version := int32(0)
+	ev := audit.Event{Action: "template.rollback", TargetType: "template", TargetID: t.ID.String()}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		locked, err := q.GetTemplateForUpdate(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		if int32(target) == locked.LatestVersion {
+			return conflict("this is already the current version")
+		}
+		old, err := q.GetTemplateVersion(ctx, store.GetTemplateVersionParams{TemplateID: t.ID, Version: int32(target)})
+		if err != nil {
+			return err
+		}
+		d, err := tmpl.Decode(old.Doc)
+		if err != nil {
+			return err
+		}
+		// What was valid then may not be now.
+		problems = d.Validate()
+		if len(problems) > 0 {
+			return audit.ErrNoChange
+		}
+		raw, err := json.Marshal(d)
+		if err != nil {
+			return err
+		}
+		notes := req.Notes
+		if notes == "" {
+			notes = fmt.Sprintf("Rolled back to version %d", target)
+		}
+		version = locked.LatestVersion + 1
+		if err := q.PublishTemplateVersion(ctx, store.PublishTemplateVersionParams{TemplateID: t.ID, Version: version, Doc: raw,
+			Notes: notes, PublishedBy: &by, Importance: req.Importance}); err != nil {
+			return err
+		}
+		ev.Changes = map[string]any{"name": locked.Name, "version": version, "rolledBackTo": target, "from": locked.LatestVersion,
+			"services": d.ServiceNames(), "importance": req.Importance}
+		return q.SetTemplateLatestVersion(ctx, store.SetTemplateLatestVersionParams{ID: t.ID, Version: version})
+	})
+	if len(problems) > 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid",
+			"message": "that version no longer passes the template's checks, so it can't be published again"}, "problems": problems})
 		return
 	}
 	if err != nil {

@@ -108,3 +108,20 @@ func TestShortFormFollowsTheServiceName(t *testing.T) {
 		t.Fatalf("renamed: %s", got)
 	}
 }
+
+func TestKeepKeysKeepsAServicesIdentity(t *testing.T) {
+	prev := Doc{Services: []Service{{Key: "redis", Name: "redis-cluster"}, {Key: "w", Name: "worker"}}}
+	next := Doc{Services: []Service{{Key: "redis-cluster", Name: "redis-cluster"}, {Key: "w", Name: "worker"}, {Key: "m", Name: "monitor"}}}
+	got := KeepKeys(prev, next)
+	if got.Services[0].Key != "redis" || got.Services[1].Key != "w" || got.Services[2].Key != "m" {
+		t.Fatalf("keys: %+v", got.Services)
+	}
+	if next.Services[0].Key != "redis-cluster" {
+		t.Fatal("the draft passed in was changed")
+	}
+	// A name that two services share can't be matched, and a key in use isn't taken twice.
+	dup := Doc{Services: []Service{{Key: "a", Name: "x"}, {Key: "b", Name: "x"}}}
+	if got := KeepKeys(dup, Doc{Services: []Service{{Key: "c", Name: "x"}}}); got.Services[0].Key != "c" {
+		t.Fatalf("ambiguous: %+v", got.Services)
+	}
+}

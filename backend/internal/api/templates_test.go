@@ -118,3 +118,74 @@ func TestTemplatesArePublishedAndShared(t *testing.T) {
 		t.Fatalf("audit: %+v", entries)
 	}
 }
+
+func TestTemplateRollbackPublishesAnEarlierVersionAgain(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	dev, _ := e.addUser("dev@test.local")
+	var created templateView
+	admin.must(201, "POST", "/templates", templateInfoRequest{Name: "RabbitMQ"}).json(t, &created)
+	path := "/templates/" + created.ID.String()
+
+	admin.must(200, "PUT", path+"/draft", map[string]any{"doc": rabbitDoc()})
+	admin.must(201, "POST", path+"/publish", map[string]string{"notes": "First"})
+	v2 := rabbitDoc()
+	v2.Services[0].Image = "rabbitmq:5-management"
+	admin.must(200, "PUT", path+"/draft", map[string]any{"doc": v2})
+	admin.must(201, "POST", path+"/publish", map[string]string{"notes": "Broken"})
+
+	// Only managers roll back, only to a version that isn't the current one.
+	dev.must(404, "POST", path+"/versions/1/rollback", map[string]string{})
+	admin.must(409, "POST", path+"/versions/2/rollback", map[string]string{})
+	admin.must(404, "POST", path+"/versions/9/rollback", map[string]string{})
+	admin.must(400, "POST", path+"/versions/1/rollback", map[string]string{"importance": "loud"})
+
+	var out struct {
+		Version int32 `json:"version"`
+	}
+	admin.must(201, "POST", path+"/versions/1/rollback", map[string]string{}).json(t, &out)
+	if out.Version != 3 {
+		t.Fatalf("rollback published version %d", out.Version)
+	}
+	var got struct {
+		Template  templateView          `json:"template"`
+		Published *tmpl.Doc             `json:"published"`
+		Draft     *tmpl.Doc             `json:"draft"`
+		Versions  []templateVersionView `json:"versions"`
+	}
+	admin.must(200, "GET", path, nil).json(t, &got)
+	if got.Template.LatestVersion != 3 || len(got.Versions) != 3 || got.Published.Services[0].Image != "rabbitmq:4-management" {
+		t.Fatalf("after rollback: latest %d, %d versions, published %+v", got.Template.LatestVersion, len(got.Versions), got.Published)
+	}
+	if got.Versions[0].Importance != "recommended" || !strings.Contains(got.Versions[0].Notes, "version 1") {
+		t.Fatalf("rollback version: %+v", got.Versions[0])
+	}
+	if got.Draft.Services[0].Image != "rabbitmq:5-management" {
+		t.Fatalf("the rollback replaced the draft: %+v", got.Draft)
+	}
+	if events := admin.audit("&action=template.rollback"); !hasEvent(events, "template.rollback", "success") || !hasEvent(events, "template.rollback", "failed") {
+		t.Fatalf("audit: %+v", events)
+	}
+}
+
+func TestRebuiltDraftKeepsPublishedServiceKeys(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	var created templateView
+	admin.must(201, "POST", "/templates", templateInfoRequest{Name: "RabbitMQ"}).json(t, &created)
+	path := "/templates/" + created.ID.String()
+	admin.must(200, "PUT", path+"/draft", map[string]any{"doc": rabbitDoc()})
+	admin.must(201, "POST", path+"/publish", map[string]string{"notes": "First"})
+
+	// A draft rebuilt elsewhere with another key for the same service.
+	rebuilt := rabbitDoc()
+	rebuilt.Services[0].Key = "rabbitmq"
+	admin.must(200, "PUT", path+"/draft", map[string]any{"doc": rebuilt})
+	var got struct {
+		Draft *tmpl.Doc `json:"draft"`
+	}
+	admin.must(200, "GET", path, nil).json(t, &got)
+	if got.Draft.Services[0].Key != "s1" {
+		t.Fatalf("the service's key changed to %q", got.Draft.Services[0].Key)
+	}
+}

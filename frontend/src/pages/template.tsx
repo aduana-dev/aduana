@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ReactFlowProvider } from "@xyflow/react"
-import { Activity, Archive, ArchiveRestore, CalendarDays, ChevronRight, Download, FolderOpen, History, Pencil, Rocket, UserRound } from "lucide-react"
+import { Activity, Archive, ArchiveRestore, CalendarDays, ChevronRight, Download, FolderOpen, History, Pencil, Rocket, Undo2, UserRound } from "lucide-react"
 import { useState, type ReactNode } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -111,6 +111,16 @@ export function TemplatePage({ me }: { me: Me }) {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["template", id] }),
     onError: (e) => toast.error(e.message),
   })
+  const [rollingBack, setRollingBack] = useState<number | null>(null)
+  const rollback = useMutation({
+    mutationFn: (version: number) => api.post<{ version: number }>(`/templates/${id}/versions/${version}/rollback`, {}),
+    onSuccess: (r, version) => {
+      toast.success(`Version ${version} is now version ${r.version}`)
+      setRollingBack(null)
+      return Promise.all([queryClient.invalidateQueries({ queryKey: ["template", id] }), queryClient.invalidateQueries({ queryKey: ["templates"] })])
+    },
+    onError: (e) => toast.error(e.message),
+  })
   const archive = useMutation({
     mutationFn: (archived: boolean) => api.post(`/templates/${id}/${archived ? "archive" : "unarchive"}`),
     onSuccess: () => Promise.all([queryClient.invalidateQueries({ queryKey: ["template", id] }), queryClient.invalidateQueries({ queryKey: ["templates"] })]),
@@ -206,7 +216,12 @@ export function TemplatePage({ me }: { me: Me }) {
                             </SelectContent>
                           </Select>
                         ) : v.importance !== "normal" && <Badge variant="outline" className={cn("capitalize", importanceStyle[v.importance])}>{v.importance}</Badge>}
-                        <span className="text-muted-foreground ml-auto text-xs">{new Date(v.publishedAt).toLocaleDateString()}</span>
+                        <span className="text-muted-foreground ml-auto flex items-center gap-2 text-xs">
+                          {new Date(v.publishedAt).toLocaleDateString()}
+                          {t.canManage && v.version !== t.latestVersion && (
+                            <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => setRollingBack(v.version)}><Undo2 /> Roll back</Button>
+                          )}
+                        </span>
                       </span>
                       {v.notes && <span className="text-muted-foreground line-clamp-3">{v.notes}</span>}
                       {v.publishedBy && <span className="text-muted-foreground text-xs">{v.publishedBy}</span>}
@@ -215,6 +230,20 @@ export function TemplatePage({ me }: { me: Me }) {
                 </ol>
               </div>
             )}
+            <Dialog open={rollingBack !== null} onOpenChange={(open) => { if (!open) setRollingBack(null) }}>
+              <DialogContent className="sm:max-w-md">
+                <DialogHeader>
+                  <DialogTitle>Roll back to version {rollingBack}</DialogTitle>
+                  <DialogDescription>
+                    Publishes version {rollingBack} again as version {t.latestVersion + 1}, and new deploys use it. Apps on a later version are offered it as a recommended upgrade. Your draft stays as it is.
+                  </DialogDescription>
+                </DialogHeader>
+                <DialogFooter>
+                  <Button variant="outline" onClick={() => setRollingBack(null)}>Cancel</Button>
+                  <Button disabled={rollback.isPending} onClick={() => rollingBack !== null && rollback.mutate(rollingBack)}><Undo2 /> Roll back</Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
             {t.canManage && <WhereItRuns templateId={t.id} latest={t.latestVersion} />}
             {t.canManage && (
               <div className="border-t pt-6">

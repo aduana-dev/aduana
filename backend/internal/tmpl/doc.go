@@ -347,3 +347,35 @@ func (d Doc) ServiceNames() []string {
 func (d Doc) HasService(key string) bool {
 	return slices.ContainsFunc(d.Services, func(s Service) bool { return s.Key == key })
 }
+
+// KeepKeys gives the services of next the keys that prev has for services of the same
+// name, when next has them under another key. A key is a service's identity: deploys
+// find their apps by it, so a service that comes back under a new key looks like a new
+// one and an upgrade would add a second app with the same name. Callers that rebuild a
+// draft from scratch, such as the MCP server, derive keys from names and so can do this.
+// Services whose key already exists in prev, and names that are ambiguous, are left alone.
+func KeepKeys(prev, next Doc) Doc {
+	used := map[string]bool{}
+	for _, s := range next.Services {
+		used[s.Key] = true
+	}
+	out := Doc{Services: slices.Clone(next.Services)}
+	for i, s := range out.Services {
+		if prev.HasService(s.Key) {
+			continue
+		}
+		var match []Service
+		for _, p := range prev.Services {
+			if p.Name == s.Name && !used[p.Key] {
+				match = append(match, p)
+			}
+		}
+		if len(match) != 1 {
+			continue
+		}
+		delete(used, s.Key)
+		used[match[0].Key] = true
+		out.Services[i].Key = match[0].Key
+	}
+	return out
+}
