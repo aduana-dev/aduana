@@ -1,15 +1,17 @@
 import { useQuery } from "@tanstack/react-query"
 import { ArrowDownToLine, Clock, Filter, Pause, Play, Search, Waypoints, X } from "lucide-react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
-import { Area, AreaChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
+import { Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceLine, XAxis, YAxis } from "recharts"
 import { Link, useSearchParams } from "react-router-dom"
 
 import { AlertsSection } from "@/components/alerts"
+import { ItemIcon, Value, opStyle, type ChangeItem } from "@/components/changes"
 import { LogRow, levelStyle, parseLine, type Level } from "@/components/app-inspector"
 import { ErrorNotice } from "@/components/page"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -19,7 +21,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
-  api, ApiError, type App, type Environment, type ObservabilityLogs, type ObservabilityRed, type ObservabilityStatus,
+  api, ApiError, type App, type DeployMarker, type Environment, type ObservabilityLogs, type ObservabilityRed, type ObservabilityStatus,
   type ObservabilityTrace, type ObservabilityTraces, type RedStats, type TraceSpan, type TraceSummary,
 } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -128,6 +130,84 @@ const durationConfig = {
 } satisfies ChartConfig
 const requestConfig = { rps: { label: "Requests per second", color: "var(--ctp-blue)" } } satisfies ChartConfig
 const errorConfig = { errorPct: { label: "Requests that failed", color: "var(--ctp-red)" } } satisfies ChartConfig
+type Box = { x?: number; y?: number }
+const deployVerb: Record<string, string> = { deploy: "Deployed", rollback: "Rolled back", restart: "Restarted", stop: "Stopped", start: "Started" }
+
+// DeployFlag is the small flag at the top of a deployment's line, with its details on hover.
+function DeployFlag({ x, y, marker, appName, showApp, onOpen }: { x?: number; y?: number; marker: DeployMarker; appName?: string; showApp: boolean; onOpen: () => void }) {
+  if (x === undefined || y === undefined) return null
+  const verb = marker.failed ? "Failed to deploy" : deployVerb[marker.kind] ?? "Deployed"
+  const title = [
+    `${verb}${showApp ? ` ${appName ?? "deleted app"}` : ""} · revision ${marker.revision}`,
+    `${new Date(marker.time).toLocaleString()}${marker.author ? ` · ${marker.author}` : ""}`,
+    marker.commit && `${marker.commit}${marker.message ? ` ${marker.message}` : ""}`,
+  ].filter(Boolean).join("\n")
+  return (
+    <g transform={`translate(${x},${y})`} className="cursor-pointer" role="button" tabIndex={0} aria-label={`${verb}, revision ${marker.revision}. Show details`}
+      onClick={onOpen} onKeyDown={(k) => (k.key === "Enter" || k.key === " ") && onOpen()}>
+      <title>{title}</title>
+      <rect x={-8} y={-2} width={16} height={16} fill="transparent" />
+      <rect x={-3.5} y={-3.5} width={7} height={7} transform="translate(0 6) rotate(45)" fill={marker.failed ? "var(--ctp-red)" : "var(--ctp-overlay1)"} />
+    </g>
+  )
+}
+
+// DeployDialog tells what a deployment was and what it changed against the one before.
+function DeployDialog({ base, marker, appName, onClose }: { base: string; marker: DeployMarker | null; appName?: string; onClose: () => void }) {
+  const diff = useQuery({
+    queryKey: ["observability", "deployment-diff", base, marker?.appId, marker?.id],
+    queryFn: () => api.get<{ revision: number; fromRevision: number | null; items: ChangeItem[] }>(`${base}/apps/${marker!.appId}/deployments/${marker!.id}/diff`),
+    enabled: !!marker,
+  })
+  const verb = marker ? (marker.failed ? "Failed to deploy" : deployVerb[marker.kind] ?? "Deployed") : ""
+  return (
+    <Dialog open={!!marker} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        {marker && (
+          <>
+            <DialogHeader>
+              <DialogTitle>{verb} {appName ?? "deleted app"} · revision {marker.revision}</DialogTitle>
+              <DialogDescription>
+                {new Date(marker.time).toLocaleString()} · {marker.author ? `by ${marker.author}` : "no one in particular"}
+              </DialogDescription>
+            </DialogHeader>
+            {marker.commit && (
+              <p className="text-sm"><span className="font-mono text-xs">{marker.commit}</span>{marker.message && <span className="text-muted-foreground"> {marker.message}</span>}</p>
+            )}
+            <h3 className="text-sm font-medium">
+              Changes{diff.data ? (diff.data.fromRevision ? ` since revision ${diff.data.fromRevision}` : " (first deployment)") : ""}
+            </h3>
+            {diff.isError && <ErrorNotice error={diff.error} />}
+            {diff.isPending && <Skeleton className="h-24" />}
+            {diff.data && diff.data.items.length === 0 && <p className="text-muted-foreground text-sm">Nothing in the app's settings, variables or secrets changed. It was deployed again as it was.</p>}
+            {diff.data && diff.data.items.length > 0 && (
+              <div className="rounded-lg border px-3 pb-2">
+                <div className="text-muted-foreground grid grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-2 py-2 text-xs">
+                  <span>Change</span><span>Before</span><span>After</span>
+                </div>
+                {diff.data.items.map((it) => {
+                  const st = opStyle[it.op]
+                  return (
+                    <div key={it.key} className="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 py-1">
+                      <span className={cn("flex min-w-0 items-center gap-1.5 text-xs", st.text)}>
+                        <span aria-hidden className="w-2 font-mono">{st.sign}</span>
+                        <ItemIcon kind={it.kind} />
+                        <span className="text-foreground truncate font-mono" title={it.name}>{it.name}</span>
+                      </span>
+                      <Value text={it.from} kind={it.kind} className={it.op === "remove" ? "line-through decoration-destructive/60" : undefined} />
+                      {it.op === "remove" ? <div className="text-muted-foreground px-2 text-xs italic">removed</div> : <Value text={it.to} kind={it.kind} className={st.to} />}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 const splitLabel: Record<string, string> = { app: "App", route: "Route", status: "Status" }
 
 function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
@@ -139,6 +219,14 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
   const red = useQuery({
     queryKey: ["observability", "red", base, app, range, by],
     queryFn: () => api.get<ObservabilityRed>(`${base}/observability/red?range=${range}&by=${by}${app === allApps ? "" : `&app=${app}`}`),
+    refetchInterval: paused ? false : refreshEvery(range),
+    placeholderData: (prev) => prev,
+  })
+  const [picked, setPicked] = useState<DeployMarker | null>(null)
+  // Deployments in the range, drawn as markers on the charts. Charts still draw without them.
+  const deploys = useQuery({
+    queryKey: ["observability", "deployments", base, app, range],
+    queryFn: () => api.get<{ deployments: DeployMarker[] }>(`${base}/observability/deployments?range=${range}${app === allApps ? "" : `&app=${app}`}`),
     refetchInterval: paused ? false : refreshEvery(range),
     placeholderData: (prev) => prev,
   })
@@ -166,9 +254,17 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
         </span>
       )} />} />
   )
+  const markers = (deploys.data?.deployments ?? [])
+    .map((m) => ({ ...m, t: Date.parse(m.time) }))
+    .filter((m) => m.t >= from && m.t <= to)
+    .map((m) => (
+      <ReferenceLine key={m.id} x={m.t} ifOverflow="hidden" stroke={m.failed ? "var(--ctp-red)" : "var(--ctp-overlay1)"} strokeDasharray="4 3" strokeWidth={1.25}
+        label={{ position: "insideTopRight", content: (p: { viewBox?: unknown }) => <DeployFlag x={(p.viewBox as Box | undefined)?.x} y={(p.viewBox as Box | undefined)?.y} marker={m} appName={names.get(m.appId)} showApp={app === allApps} onOpen={() => setPicked(m)} /> }} />
+    ))
   const peak = Math.max(1, ...d.groups.map((g) => g.requests))
   return (
     <div className="grid gap-4">
+      <DeployDialog base={base} marker={picked} appName={picked ? names.get(picked.appId) : undefined} onClose={() => setPicked(null)} />
       <div className="grid gap-4 xl:grid-cols-3">
         <Panel title="Requests" value={rate(d.total.requests, seconds)}>
           <ChartContainer config={requestConfig} className="aspect-auto h-52 w-full">
@@ -177,6 +273,7 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
               {axis}
               <YAxis tickLine={false} axisLine={false} width={44} tickFormatter={(v: number) => (v >= 10 ? v.toFixed(0) : v.toFixed(1))} />
               {tooltip((v) => `${v.toFixed(v >= 10 ? 0 : 2)}/s`, requestConfig)}
+              {markers}
               <Area dataKey="rps" type="monotone" stroke="var(--color-rps)" fill="var(--color-rps)" fillOpacity={0.15} strokeWidth={2} isAnimationActive={false} />
             </AreaChart>
           </ChartContainer>
@@ -188,6 +285,7 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
               {axis}
               <YAxis tickLine={false} axisLine={false} width={44} domain={[0, (max: number) => Math.max(5, Math.ceil(max))]} tickFormatter={(v: number) => `${v}%`} />
               {tooltip((v) => percent(v), errorConfig)}
+              {markers}
               <Area dataKey="errorPct" type="monotone" stroke="var(--color-errorPct)" fill="var(--color-errorPct)" fillOpacity={0.2} strokeWidth={2} isAnimationActive={false} />
             </AreaChart>
           </ChartContainer>
@@ -199,6 +297,7 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
               {axis}
               <YAxis tickLine={false} axisLine={false} width={56} tickFormatter={(v: number) => duration(v / 1000)} />
               {tooltip((v) => duration(v / 1000), durationConfig)}
+              {markers}
               {(["p50", "p95", "p99"] as const).map((k) => (
                 <Line key={k} dataKey={k} type="monotone" stroke={`var(--color-${k})`} strokeWidth={k === "p95" ? 2 : 1.5} dot={false} connectNulls={false} isAnimationActive={false} />
               ))}
@@ -251,7 +350,7 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
         </Table>
         {d.moreGroups > 0 && <p className="text-muted-foreground border-t px-4 py-2 text-xs">The {d.groups.length} busiest are shown. {d.moreGroups} more had requests.</p>}
       </div>
-      <p className="text-muted-foreground text-xs">Requests the apps served, counted in full whatever the trace sampling. A request fails when it's answered with a 5xx or an RPC error.</p>
+      <p className="text-muted-foreground text-xs">Requests the apps served, counted in full whatever the trace sampling. A request fails when it's answered with a 5xx or an RPC error. Dashed lines mark deployments (red when one failed); click the flag at the top of one for its details and changes.</p>
     </div>
   )
 }

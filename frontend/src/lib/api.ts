@@ -1450,6 +1450,19 @@ export interface ObservabilityRed {
   moreGroups: number // Groups with requests that aren't listed
 }
 
+// DeployMarker is a deployment drawn on the Observability metrics charts.
+export interface DeployMarker {
+  id: string
+  appId: string
+  time: string
+  revision: number
+  author: string | null // Who triggered it
+  kind: "" | DeployKind
+  failed: boolean
+  commit: string // Short SHA, for repo apps
+  message: string
+}
+
 export interface ObservabilityLogs {
   lines: { time: string; cursor: string; appId: string; instance: string; severity: string; body: string; traceId?: string; spanId?: string }[]
   more: boolean

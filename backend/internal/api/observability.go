@@ -181,6 +181,55 @@ func (s *Server) observabilityRed(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	return truncate(line, 120)
+}
+
+// deployMarker is a deployment drawn on the metrics charts.
+type deployMarker struct {
+	ID       uuid.UUID `json:"id"`
+	AppID    uuid.UUID `json:"appId"`
+	Time     time.Time `json:"time"`
+	Revision int32     `json:"revision"`
+	Author   *string   `json:"author"` // Who triggered it; null when nobody did or they were removed
+	Kind     string    `json:"kind"`   // deploy, rollback, restart, stop or start; empty before deploy runs
+	Failed   bool      `json:"failed"`
+	Commit   string    `json:"commit"` // Short SHA of the commit a repo app's image was built from
+	Message  string    `json:"message"`
+}
+
+// observabilityDeployments lists the deployments in the view's time range, for markers on
+// the metrics charts. The Observability permission is enough: it is when and what, with
+// no logs or spans.
+func (s *Server) observabilityDeployments(w http.ResponseWriter, r *http.Request) {
+	o, ok := s.observed(w, r)
+	if !ok {
+		return
+	}
+	params := store.ListEnvironmentDeployMarkersParams{EnvironmentID: o.env.ID, Since: o.window.From}
+	if len(o.scope.Apps) == 1 && r.URL.Query().Get("app") != "" {
+		params.AppID = &o.scope.Apps[0]
+	}
+	rows, err := s.q.ListEnvironmentDeployMarkers(r.Context(), params)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out := make([]deployMarker, 0, len(rows))
+	for _, d := range rows {
+		sha := d.CommitSha
+		if len(sha) > 7 {
+			sha = sha[:7]
+		}
+		out = append(out, deployMarker{
+			ID: d.ID, AppID: d.AppID, Time: d.CreatedAt, Revision: d.AppRevision, Author: d.TriggeredByEmail, Kind: d.Kind,
+			Failed: d.Status == "failed", Commit: sha, Message: firstLine(d.CommitMessage),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deployments": out})
+}
+
 var logLevels = map[string]bool{"trace": true, "debug": true, "info": true, "warn": true, "error": true, "fatal": true, "unknown": true}
 
 // observabilityLogs searches an environment's stored logs, newest first.
@@ -348,4 +397,40 @@ func (s *Server) auditRead(r *http.Request, action string, env store.Environment
 		s.tel.mu.Unlock()
 	}
 	return err
+}
+
+// deploymentDiff lists what a deployment changed: the settings, variables and secrets of
+// its revision against the revision the app ran before it. Secret values never appear.
+func (s *Server) deploymentDiff(w http.ResponseWriter, r *http.Request) {
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "deploymentID"))
+	if err != nil {
+		s.fail(w, r, errNotFound)
+		return
+	}
+	ctx := r.Context()
+	base, err := s.q.GetDeploymentDiffBase(ctx, store.GetDeploymentDiffBaseParams{ID: id, AppID: app.ID})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	to, err := loadRevision(ctx, s.q, app.ID, base.AppRevision)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	from := revisionState{secrets: map[string]revisionSecret{}}
+	var fromRevision *int32
+	if base.BaseRevision > 0 {
+		fromRevision = &base.BaseRevision
+		if from, err = loadRevision(ctx, s.q, app.ID, base.BaseRevision); err != nil {
+			s.internal(w, r, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revision": base.AppRevision, "fromRevision": fromRevision, "items": diffRevisions(from, to)})
 }

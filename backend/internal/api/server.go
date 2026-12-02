@@ -256,6 +256,7 @@ func (s *Server) Routes() []Route {
 		// The whole Observability view takes app:observability: its logs and spans can carry request data.
 		{Method: "GET", Path: envPath + "/observability/status", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", MCP: mcpRead, Handler: s.observabilityStatus},
 		{Method: "GET", Path: envPath + "/observability/red", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", MCP: mcpRead, Handler: s.observabilityRed},
+		{Method: "GET", Path: envPath + "/observability/deployments", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.observabilityDeployments},
 		{Method: "GET", Path: envPath + "/observability/logs", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", MCP: mcpRead, Handler: s.observabilityLogs},
 		{Method: "GET", Path: envPath + "/observability/traces", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", MCP: mcpRead, Handler: s.observabilityTraces},
 		{Method: "GET", Path: envPath + "/observability/traces/{traceID}", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", MCP: mcpRead, Handler: s.observabilityTrace},
@@ -284,6 +285,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: envPath + "/deleted-apps/{appID}/restore", Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.restoreApp},
 		{Method: "POST", Path: appPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.deployApp},
 		{Method: "GET", Path: appPath + "/deployments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listDeployments},
+		{Method: "GET", Path: appPath + "/deployments/{deploymentID}/diff", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.deploymentDiff},
 		{Method: "GET", Path: appPath + "/volume/usage", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.volumeUsage}, // ?range=1h|3h|24h|7d
 		{Method: "GET", Path: appPath + "/deploy-steps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.deploySteps}, // ?deployment=, ?run= or ?build=
 		{Method: "GET", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listBuilds},

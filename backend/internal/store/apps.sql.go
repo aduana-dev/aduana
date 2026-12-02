@@ -565,6 +565,34 @@ func (q *Queries) GetCanvasLayout(ctx context.Context, environmentID uuid.UUID) 
 	return positions, err
 }
 
+const getDeploymentDiffBase = `-- name: GetDeploymentDiffBase :one
+SELECT d.app_revision, COALESCE((
+  SELECT p.app_revision FROM deployments p
+  WHERE p.app_id = d.app_id AND p.status = 'applied' AND p.created_at < d.created_at
+  ORDER BY p.created_at DESC LIMIT 1
+), 0)::integer AS base_revision
+FROM deployments d WHERE d.id = $1 AND d.app_id = $2
+`
+
+type GetDeploymentDiffBaseParams struct {
+	ID    uuid.UUID `json:"id"`
+	AppID uuid.UUID `json:"appId"`
+}
+
+type GetDeploymentDiffBaseRow struct {
+	AppRevision  int32 `json:"appRevision"`
+	BaseRevision int32 `json:"baseRevision"`
+}
+
+// A deployment's revision and the revision of the applied deployment before it, which is
+// what it changed from. The base is 0 for an app's first deployment.
+func (q *Queries) GetDeploymentDiffBase(ctx context.Context, arg GetDeploymentDiffBaseParams) (GetDeploymentDiffBaseRow, error) {
+	row := q.db.QueryRow(ctx, getDeploymentDiffBase, arg.ID, arg.AppID)
+	var i GetDeploymentDiffBaseRow
+	err := row.Scan(&i.AppRevision, &i.BaseRevision)
+	return i, err
+}
+
 const getEnvironment = `-- name: GetEnvironment :one
 SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval, default_egress_applied FROM environments WHERE id = $1 AND project_id = $2
 `
@@ -935,6 +963,81 @@ func (q *Queries) ListDeployments(ctx context.Context, appID uuid.UUID) ([]ListD
 			&i.RunID,
 			&i.Kind,
 			&i.RunStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEnvironmentDeployMarkers = `-- name: ListEnvironmentDeployMarkers :many
+SELECT d.id, d.app_id, d.app_revision, d.status, d.created_at, u.email AS triggered_by_email,
+  COALESCE(run.kind, '')::text AS kind,
+  COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message
+FROM deployments d
+JOIN apps a ON a.id = d.app_id
+LEFT JOIN users u ON u.id = d.triggered_by
+LEFT JOIN LATERAL (
+  SELECT x.kind FROM deploy_runs x WHERE x.app_id = d.app_id AND x.deployment_id = d.id
+  ORDER BY x.started_at DESC LIMIT 1
+) run ON true
+LEFT JOIN app_revisions r ON r.app_id = d.app_id AND r.number = d.app_revision
+LEFT JOIN LATERAL (
+  SELECT x.commit_sha, x.commit_message FROM builds x
+  WHERE x.app_id = d.app_id AND x.status = 'succeeded' AND x.image_digest <> ''
+    AND right(r.spec->>'image', length(x.image_digest) + 1) = '@' || x.image_digest
+  ORDER BY x.created_at DESC LIMIT 1
+) b ON true
+WHERE a.environment_id = $1 AND d.created_at >= $2 AND NOT d.in_place
+  AND d.status IN ('applied', 'failed')
+  AND ($3::uuid IS NULL OR d.app_id = $3)
+ORDER BY d.created_at
+`
+
+type ListEnvironmentDeployMarkersParams struct {
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	Since         time.Time  `json:"since"`
+	AppID         *uuid.UUID `json:"appId"`
+}
+
+type ListEnvironmentDeployMarkersRow struct {
+	ID               uuid.UUID `json:"id"`
+	AppID            uuid.UUID `json:"appId"`
+	AppRevision      int32     `json:"appRevision"`
+	Status           string    `json:"status"`
+	CreatedAt        time.Time `json:"createdAt"`
+	TriggeredByEmail *string   `json:"triggeredByEmail"`
+	Kind             string    `json:"kind"`
+	CommitSha        string    `json:"commitSha"`
+	CommitMessage    string    `json:"commitMessage"`
+}
+
+// Deployments that rolled something out in an environment since a time, for markers on the
+// Observability charts. In-place deployments leave the instances as they were, so they
+// aren't markers. The kind is empty for deployments from before deploy runs.
+func (q *Queries) ListEnvironmentDeployMarkers(ctx context.Context, arg ListEnvironmentDeployMarkersParams) ([]ListEnvironmentDeployMarkersRow, error) {
+	rows, err := q.db.Query(ctx, listEnvironmentDeployMarkers, arg.EnvironmentID, arg.Since, arg.AppID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListEnvironmentDeployMarkersRow{}
+	for rows.Next() {
+		var i ListEnvironmentDeployMarkersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AppID,
+			&i.AppRevision,
+			&i.Status,
+			&i.CreatedAt,
+			&i.TriggeredByEmail,
+			&i.Kind,
+			&i.CommitSha,
+			&i.CommitMessage,
 		); err != nil {
 			return nil, err
 		}

@@ -212,3 +212,39 @@ SELECT payload FROM bundles WHERE cluster_id = $1 AND scope = $2 ORDER BY revisi
 
 -- name: SetDeploymentInPlace :exec
 UPDATE deployments SET in_place = true WHERE id = $1;
+
+-- name: ListEnvironmentDeployMarkers :many
+-- Deployments that rolled something out in an environment since a time, for markers on the
+-- Observability charts. In-place deployments leave the instances as they were, so they
+-- aren't markers. The kind is empty for deployments from before deploy runs.
+SELECT d.id, d.app_id, d.app_revision, d.status, d.created_at, u.email AS triggered_by_email,
+  COALESCE(run.kind, '')::text AS kind,
+  COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message
+FROM deployments d
+JOIN apps a ON a.id = d.app_id
+LEFT JOIN users u ON u.id = d.triggered_by
+LEFT JOIN LATERAL (
+  SELECT x.kind FROM deploy_runs x WHERE x.app_id = d.app_id AND x.deployment_id = d.id
+  ORDER BY x.started_at DESC LIMIT 1
+) run ON true
+LEFT JOIN app_revisions r ON r.app_id = d.app_id AND r.number = d.app_revision
+LEFT JOIN LATERAL (
+  SELECT x.commit_sha, x.commit_message FROM builds x
+  WHERE x.app_id = d.app_id AND x.status = 'succeeded' AND x.image_digest <> ''
+    AND right(r.spec->>'image', length(x.image_digest) + 1) = '@' || x.image_digest
+  ORDER BY x.created_at DESC LIMIT 1
+) b ON true
+WHERE a.environment_id = @environment_id AND d.created_at >= @since AND NOT d.in_place
+  AND d.status IN ('applied', 'failed')
+  AND (sqlc.narg(app_id)::uuid IS NULL OR d.app_id = sqlc.narg(app_id))
+ORDER BY d.created_at;
+
+-- name: GetDeploymentDiffBase :one
+-- A deployment's revision and the revision of the applied deployment before it, which is
+-- what it changed from. The base is 0 for an app's first deployment.
+SELECT d.app_revision, COALESCE((
+  SELECT p.app_revision FROM deployments p
+  WHERE p.app_id = d.app_id AND p.status = 'applied' AND p.created_at < d.created_at
+  ORDER BY p.created_at DESC LIMIT 1
+), 0)::integer AS base_revision
+FROM deployments d WHERE d.id = @id AND d.app_id = @app_id;
