@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { Activity, ExternalLink, FolderKanban, Hammer, HeartPulse, Bug, KeyRound, ScanSearch, ShieldAlert, Timer, Wrench } from "lucide-react"
 import type { ReactNode } from "react"
-import { useNavigate, useSearchParams } from "react-router-dom"
+import { Link, useSearchParams } from "react-router-dom"
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
 
 import { describe, timeAgo, type ActivityEvent } from "@/components/activity-panel"
@@ -10,7 +10,7 @@ import { ErrorNotice, Page } from "@/components/page"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
+import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -18,7 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { api, severities, type AnalyticsDay, type AnalyticsSecurity, type AnalyticsStats, type DirectoryUser, type Project, type Severity } from "@/lib/api"
 
 const ALL = "all"
-const PAGE = 5
+const PAGE = 20
 const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 type AnalyticsEvent = ActivityEvent & { projectId: string; projectName: string }
@@ -56,6 +56,11 @@ function duration(seconds: number | null) {
   return `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`
 }
 
+// CardHeading renders a card title as an h2, so the h3s inside cards nest under it.
+const h2 = { role: "heading", "aria-level": 2 } as const
+
+const srOnly = (text: string) => <span className="sr-only">{text}</span>
+
 function FilterSelect({ label, value, onChange, options, disabled, className = "w-40" }: {
   label: string; value: string; onChange: (v: string) => void; options: [string, string][]; disabled?: boolean; className?: string
 }) {
@@ -91,7 +96,7 @@ function Stats() {
     queryFn: () => api.get<AnalyticsStats>("/analytics/stats?days=7"),
     refetchInterval: 30_000,
   })
-  if (stats.isError) return <ErrorNotice error={stats.error} />
+  if (stats.isError) return <ErrorNotice error={stats.error} onRetry={() => stats.refetch()} />
   const s = stats.data
   const services = s?.services
   const time = s?.deployTime
@@ -137,32 +142,50 @@ function DeploymentsChart({ projects }: { projects: Project[] }) {
     refetchInterval: 60_000,
   })
   const total = chart.data?.reduce((n, d) => n + d.total, 0) ?? 0
+  const failed = chart.data?.reduce((n, d) => n + d.failed, 0) ?? 0
+  const peak = chart.data?.reduce((best, d) => (d.total > best.total ? d : best), { day: "", total: 0, failed: 0 })
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Deployments</CardTitle>
+        <CardTitle {...h2}>Deployments</CardTitle>
         <CardDescription>{chart.data ? `${total} in the last ${days} days, per day` : "Per day"}</CardDescription>
         <CardAction className="flex flex-wrap justify-end gap-2">
-          <FilterSelect label="Project" value={project} onChange={(v) => f.set({ chartProject: v })} className="w-44"
+          <FilterSelect label="Deployments project" value={project} onChange={(v) => f.set({ chartProject: v })} className="w-44"
             options={[[ALL, "All projects"], ...projects.map((p): [string, string] => [p.id, p.name])]} />
-          <FilterSelect label="Time range" value={days} onChange={(v) => f.set({ chartDays: v })} className="w-36"
+          <FilterSelect label="Deployments time range" value={days} onChange={(v) => f.set({ chartDays: v })} className="w-36"
             options={[["7", "Last 7 days"], ["14", "Last 14 days"], ["30", "Last 30 days"], ["90", "Last 90 days"]]} />
         </CardAction>
       </CardHeader>
       <CardContent>
-        {chart.isError && <ErrorNotice error={chart.error} />}
-        {chart.isPending && <Skeleton className="h-64" />}
-        {chart.data && (
-          <ChartContainer config={chartConfig} className="aspect-auto h-64 w-full">
-            <LineChart data={chart.data} margin={{ left: 0, right: 12, top: 8 }}>
-              <CartesianGrid vertical={false} />
-              <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={24} tickFormatter={(d: string) => dayLabel(d)} />
-              <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={32} />
-              <ChartTooltip content={<ChartTooltipContent labelFormatter={(_, payload) => payload?.[0] ? dayLabel(payload[0].payload.day, true) : ""} />} />
-              <Line dataKey="total" type="monotone" stroke="var(--color-total)" strokeWidth={2} dot={Number(days) <= 14} />
-              <Line dataKey="failed" type="monotone" stroke="var(--color-failed)" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />
-            </LineChart>
-          </ChartContainer>
+        {chart.isError && <ErrorNotice error={chart.error} onRetry={() => chart.refetch()} />}
+        {chart.isPending && <Skeleton className="h-64" role="status" aria-busy="true" aria-label="Loading deployments" />}
+        {chart.data && total === 0 && (
+          <div className="text-muted-foreground flex h-64 items-center justify-center rounded-lg border border-dashed text-sm">
+            No deployments in the last {days} days.
+          </div>
+        )}
+        {chart.data && total > 0 && (
+          <>
+            <ChartContainer config={chartConfig} className="aspect-auto h-64 w-full"
+              role="img" aria-label={`Line chart of deployments per day over the last ${days} days: ${total} in total, ${failed} failed${peak?.total ? `, busiest on ${dayLabel(peak.day, true)} with ${peak.total}` : ""}. The data is in the table below.`}>
+              <LineChart accessibilityLayer data={chart.data} margin={{ left: 0, right: 12, top: 8 }}>
+                <CartesianGrid vertical={false} />
+                <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={24} tickFormatter={(d: string) => dayLabel(d)} />
+                <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={32} />
+                <ChartTooltip content={<ChartTooltipContent labelFormatter={(_, payload) => payload?.[0] ? dayLabel(payload[0].payload.day, true) : ""} />} />
+                <ChartLegend content={<ChartLegendContent />} />
+                <Line dataKey="total" type="monotone" stroke="var(--color-total)" strokeWidth={2} dot={Number(days) <= 14} />
+                <Line dataKey="failed" type="monotone" stroke="var(--color-failed)" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />
+              </LineChart>
+            </ChartContainer>
+            <table className="sr-only">
+              <caption>Deployments per day</caption>
+              <thead><tr><th scope="col">Day</th><th scope="col">Deployments</th><th scope="col">Failed</th></tr></thead>
+              <tbody>
+                {chart.data.map((d) => <tr key={d.day}><th scope="row">{dayLabel(d.day, true)}</th><td>{d.total}</td><td>{d.failed}</td></tr>)}
+              </tbody>
+            </table>
+          </>
         )}
       </CardContent>
     </Card>
@@ -193,7 +216,6 @@ function SeverityCounts({ counts }: { counts: Record<Severity, number> }) {
 // SecuritySection sums up what scans found in the images deployed services run now.
 function SecuritySection({ projects }: { projects: Project[] }) {
   const f = useFilters()
-  const navigate = useNavigate()
   const project = f.get("securityProject")
   const security = useQuery({
     queryKey: ["analytics", "security", project],
@@ -206,16 +228,16 @@ function SecuritySection({ projects }: { projects: Project[] }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2"><ShieldAlert className="size-4" />Security</CardTitle>
+        <CardTitle {...h2} className="flex items-center gap-2"><ShieldAlert className="size-4" />Security</CardTitle>
         <CardDescription>Known vulnerabilities and secrets in the images deployed services run now</CardDescription>
         <CardAction>
-          <FilterSelect label="Project" value={project} onChange={(v) => f.set({ securityProject: v })} className="w-44"
+          <FilterSelect label="Security project" value={project} onChange={(v) => f.set({ securityProject: v })} className="w-44"
             options={[[ALL, "All projects"], ...projects.map((p): [string, string] => [p.id, p.name])]} />
         </CardAction>
       </CardHeader>
       <CardContent className="grid gap-6">
-        {security.isError && <ErrorNotice error={security.error} />}
-        {security.isPending && <Skeleton className="h-28" />}
+        {security.isError && <ErrorNotice error={security.error} onRetry={() => security.refetch()} />}
+        {security.isPending && <Skeleton className="h-28" role="status" aria-busy="true" aria-label="Loading security summary" />}
         {d && (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
             <Figure title="Services at risk" icon={ShieldAlert} iconClass={exposed ? "text-destructive" : ""}
@@ -243,6 +265,7 @@ function SecuritySection({ projects }: { projects: Project[] }) {
               <h3 className="text-sm font-medium">Most exposed services</h3>
               <div className="overflow-x-auto rounded-lg border">
                 <Table>
+                  <caption className="sr-only">Most exposed services</caption>
                   <TableHeader>
                     <TableRow>
                       <TableHead>Service</TableHead>
@@ -256,11 +279,11 @@ function SecuritySection({ projects }: { projects: Project[] }) {
                       <TableRow><TableCell colSpan={4} className="text-muted-foreground py-8 text-center text-sm">No known vulnerabilities or secrets in scanned services.</TableCell></TableRow>
                     )}
                     {d.topServices.map((s) => {
-                      const open = () => navigate(`/projects/${s.projectId}?env=${s.environmentId}&app=${s.appId}&tab=security`)
                       return (
-                        <TableRow key={s.appId} className="cursor-pointer" tabIndex={0} onClick={open} onKeyDown={(k) => k.key === "Enter" && open()}>
+                        <TableRow key={s.appId} className="focus-within:bg-muted/50 relative">
                           <TableCell className="max-w-72">
-                            <p className="truncate text-sm font-medium">{s.appName}</p>
+                            <Link to={`/projects/${s.projectId}?env=${s.environmentId}&app=${s.appId}&tab=security`}
+                              className="block truncate text-sm font-medium outline-none after:absolute after:inset-0 hover:underline focus-visible:underline">{s.appName}</Link>
                             <p className="text-muted-foreground truncate text-xs">{s.projectName} · {s.environmentName}</p>
                           </TableCell>
                           <TableCell className="text-xs"><SeverityCounts counts={s.counts} /></TableCell>
@@ -277,6 +300,7 @@ function SecuritySection({ projects }: { projects: Project[] }) {
               <h3 className="text-sm font-medium">Most widespread vulnerabilities</h3>
               <div className="overflow-x-auto rounded-lg border">
                 <Table>
+                  <caption className="sr-only">Most widespread vulnerabilities</caption>
                   <TableHeader>
                     <TableRow>
                       <TableHead>Vulnerability</TableHead>
@@ -293,9 +317,9 @@ function SecuritySection({ projects }: { projects: Project[] }) {
                       <TableRow key={`${v.ruleId}-${v.package}`}>
                         <TableCell className="max-w-md">
                           {v.url ? (
-                            <a href={v.url} target="_blank" rel="noreferrer noopener" className="text-sm font-medium hover:underline">{v.ruleId}<ExternalLink className="ml-1 inline size-3 opacity-60" /></a>
+                            <a href={v.url} target="_blank" rel="noreferrer noopener" className="text-sm font-medium hover:underline">{v.ruleId}<ExternalLink aria-hidden="true" className="ml-1 inline size-3 opacity-60" />{srOnly(" (opens in new tab)")}</a>
                           ) : <span className="text-sm font-medium">{v.ruleId}</span>}
-                          <p className="text-muted-foreground truncate font-mono text-xs" title={v.title}>{v.package}{v.title && <span className="font-sans"> · {v.title}</span>}</p>
+                          <p className="text-muted-foreground font-mono text-xs break-words">{v.package}{v.title && <span className="font-sans"> · {v.title}</span>}</p>
                         </TableCell>
                         <TableCell className="text-xs"><SeverityPill severity={v.severity}>{v.severity}</SeverityPill></TableCell>
                         <TableCell className="text-right text-sm tabular-nums">{v.services}</TableCell>
@@ -315,7 +339,6 @@ function SecuritySection({ projects }: { projects: Project[] }) {
 
 function ActivityTable({ projects }: { projects: Project[] }) {
   const f = useFilters()
-  const navigate = useNavigate()
   const project = f.get("project")
   const service = f.get("service")
   const user = f.get("user")
@@ -347,25 +370,26 @@ function ActivityTable({ projects }: { projects: Project[] }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2"><Activity className="size-4" />Activity</CardTitle>
+        <CardTitle {...h2} className="flex items-center gap-2"><Activity className="size-4" />Activity</CardTitle>
         <CardDescription>Changes across your projects, newest first</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
         <div className="flex flex-wrap gap-2">
-          <FilterSelect label="Project" value={project} onChange={(v) => f.set({ project: v, service: ALL })} className="w-44"
+          <FilterSelect label="Activity project" value={project} onChange={(v) => f.set({ project: v, service: ALL })} className="w-44"
             options={[[ALL, "All projects"], ...projects.map((p): [string, string] => [p.id, p.name])]} />
-          <FilterSelect label="Service" value={service} onChange={(v) => f.set({ service: v })} className="w-48"
+          <FilterSelect label="Activity service" value={service} onChange={(v) => f.set({ service: v })} className="w-48"
             disabled={project === ALL} options={[[ALL, project === ALL ? "Pick a project first" : "All services"], ...services]} />
-          <FilterSelect label="User" value={user} onChange={(v) => f.set({ user: v })} className="w-44"
+          <FilterSelect label="Activity user" value={user} onChange={(v) => f.set({ user: v })} className="w-44"
             options={[[ALL, "Everyone"], ...(users.data ?? []).map((u): [string, string] => [u.id, u.displayName || u.email])]} />
-          <FilterSelect label="Time range" value={range} onChange={(v) => f.set({ range: v })} className="w-36"
+          <FilterSelect label="Activity time range" value={range} onChange={(v) => f.set({ range: v })} className="w-36"
             options={[["1", "Last 24 hours"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"]]} />
         </div>
-        {events.isError && <ErrorNotice error={events.error} />}
-        {events.isPending && <Skeleton className="h-64" />}
+        {events.isError && <ErrorNotice error={events.error} onRetry={() => events.refetch()} />}
+        {events.isPending && <Skeleton className="h-64" role="status" aria-busy="true" aria-label="Loading activity" />}
         {events.data && (
           <div className="overflow-x-auto rounded-lg border">
             <Table>
+              <caption className="sr-only">Activity across your projects, newest first</caption>
               <TableHeader>
                 <TableRow>
                   <TableHead>When</TableHead>
@@ -381,11 +405,12 @@ function ActivityTable({ projects }: { projects: Project[] }) {
                 )}
                 {rows.map((e) => {
                   const { text, icon: Icon } = describe(e)
-                  const open = () => navigate(`/projects/${e.projectId}`)
                   return (
-                    <TableRow key={e.id} className="cursor-pointer" tabIndex={0} onClick={open} onKeyDown={(k) => k.key === "Enter" && open()}>
-                      <TableCell className="text-muted-foreground text-sm whitespace-nowrap" title={new Date(e.occurredAt).toLocaleString()}>
-                        {timeAgo(e.occurredAt)}
+                    <TableRow key={e.id} className="focus-within:bg-muted/50 relative">
+                      <TableCell className="text-muted-foreground text-sm whitespace-nowrap">
+                        <time dateTime={e.occurredAt} title={new Date(e.occurredAt).toLocaleString()}>
+                          {timeAgo(e.occurredAt)}{srOnly(`, ${new Date(e.occurredAt).toLocaleString()}`)}
+                        </time>
                       </TableCell>
                       <TableCell className="max-w-48 truncate text-sm">{e.actor}</TableCell>
                       <TableCell className="text-sm">{e.projectName}</TableCell>
@@ -395,8 +420,8 @@ function ActivityTable({ projects }: { projects: Project[] }) {
                       </TableCell>
                       <TableCell className="text-sm">
                         <span className="flex items-center gap-2">
-                          <Icon className="text-muted-foreground size-4 shrink-0" />
-                          {text}
+                          <Icon aria-hidden="true" className="text-muted-foreground size-4 shrink-0" />
+                          <Link to={`/projects/${e.projectId}`} className="outline-none after:absolute after:inset-0 hover:underline focus-visible:underline">{text}</Link>
                           {e.failed && <Badge variant="destructive">Failed</Badge>}
                         </span>
                       </TableCell>
@@ -407,8 +432,9 @@ function ActivityTable({ projects }: { projects: Project[] }) {
             </Table>
           </div>
         )}
+        <p className="sr-only" role="status" aria-live="polite">{events.data ? `${rows.length} events shown` : ""}</p>
         {events.hasNextPage && (
-          <div><Button variant="outline" disabled={events.isFetchingNextPage} onClick={() => events.fetchNextPage()}>Load more</Button></div>
+          <div><Button variant="outline" disabled={events.isFetchingNextPage} onClick={() => events.fetchNextPage()}>{events.isFetchingNextPage ? "Loading…" : "Load more"}</Button></div>
         )}
       </CardContent>
     </Card>
@@ -422,7 +448,7 @@ export function AnalyticsPage() {
   const tab = tabs.includes(f.get("tab")) ? f.get("tab") : "overview"
   return (
     <Page title="Analytics" description="How your projects are doing, across every project you can see.">
-      {projects.isError && <ErrorNotice error={projects.error} />}
+      {projects.isError && <ErrorNotice error={projects.error} onRetry={() => projects.refetch()} />}
       <Tabs value={tab} onValueChange={(v) => f.set({ tab: v })} className="gap-6">
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>

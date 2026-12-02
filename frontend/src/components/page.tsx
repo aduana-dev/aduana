@@ -1,5 +1,6 @@
 import type { ReactNode } from "react"
 
+import { Button } from "@/components/ui/button"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 
 export function Page({
@@ -40,10 +41,11 @@ export function EmptyState({ title, body, action }: { title: string; body: strin
   )
 }
 
-export function ErrorNotice({ error }: { error: unknown }) {
+export function ErrorNotice({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   return (
-    <div role="alert" className="text-destructive rounded-lg border border-current/30 p-4 text-sm">
-      {error instanceof Error ? error.message : "Something went wrong. Try again."}
+    <div role="alert" className="text-destructive flex flex-wrap items-center justify-between gap-2 rounded-lg border border-current/30 p-4 text-sm">
+      <span>{error instanceof Error ? error.message : "Something went wrong. Try again."}</span>
+      {onRetry && <Button variant="outline" size="sm" onClick={onRetry}>Retry</Button>}
     </div>
   )
 }
