@@ -44,7 +44,7 @@ If **Wait for CI** is on, a commit builds only after every check the Git server 
 
 ### Is there a CLI or API token?
 
-No. The REST API at `/api/v1` uses the browser's session cookie and a CSRF token. There are no API tokens or CLI yet. For automation, projects can send [webhooks](/docs/user-guide/webhooks/) on deploys.
+There's no CLI and no API token. You can [connect Claude Code](/docs/user-guide/connect-claude-code/) through MCP: you sign in in the browser, and it acts as you. The REST API at `/api/v1` otherwise uses the browser's session cookie and a CSRF token. For automation, projects can send [webhooks](/docs/user-guide/webhooks/) on deploys.
 
 ## Operators
 

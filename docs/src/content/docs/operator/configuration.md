@@ -7,7 +7,7 @@ sidebar:
 
 aduana is configured only through environment variables. There are no config files and no command-line flags. The backend reads its settings in `backend/internal/config/config.go`. The agent reads its two in `agent/cmd/aduana-agent/main.go`.
 
-The backend checks its settings at startup and refuses to start, listing every problem, when a required value is missing or invalid. Boolean settings are on only when set to exactly `true`, except `ADUANA_SCANNING`, which is on unless set to exactly `off`.
+The backend checks its settings at startup and refuses to start, listing every problem, when a required value is missing or invalid. Boolean settings are on only when set to exactly `true`, except `ADUANA_SCANNING` and `ADUANA_MCP`, which are on unless set to exactly `off`.
 
 ## Core
 
@@ -64,6 +64,17 @@ See [Set up sign-in](/docs/operator/deployment/identity/).
 | `ADUANA_SCAN_STORAGE_LIMIT` | `10Gi` | Ephemeral storage limit of each scan pod. |
 
 See [Builds and scanning](/docs/operator/architecture/builds-and-scanning/).
+
+## MCP
+
+aduana serves MCP at `<ADUANA_PUBLIC_URL>/mcp`, so people can [connect Claude Code](/docs/user-guide/connect-claude-code/). It is its own OAuth server for that: people sign in through your IdP as usual and allow the client on a consent page; aduana issues the client's tokens. MCP needs `ADUANA_PUBLIC_URL` on HTTPS (or `localhost`) and without a path; otherwise it stays off and the backend logs why. Your proxy must send `/mcp` and `/.well-known/` to aduana; the web image and the Helm chart do.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ADUANA_MCP` | on | Set to `off` to turn off the MCP endpoint, its OAuth endpoints and the consent page. |
+| `ADUANA_MCP_CONNECTION_DAYS` | `7` | How long a connection lasts before the person signs in and allows the client again, 1 to 90. Roles come from IdP groups at sign-in, so this is also how long a role removed in the IdP can still be used over MCP. Disabling someone in aduana ends their connections at once. |
+
+The OAuth endpoints and `/mcp` are rate limited per client address, per backend replica. Behind a proxy, set `ADUANA_TRUST_PROXY_HEADERS` so the limit applies to callers, not to the proxy.
 
 ## Audit
 

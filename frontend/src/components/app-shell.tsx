@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { BookOpen, Boxes, ChartLine, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, KeyRound, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
+import { BookOpen, Bot, Boxes, ChartLine, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, KeyRound, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
+import { useState } from "react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
 
 import { Brand } from "@/components/brand"
+import { ConnectClaudeDialog } from "@/components/connect-claude"
 import { useTheme } from "@/components/theme"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import {
@@ -58,6 +60,7 @@ function initials(name: string) {
 export function AppShell({ me }: { me: Me }) {
   const queryClient = useQueryClient()
   const { theme, toggle } = useTheme()
+  const [connectOpen, setConnectOpen] = useState(false)
   const logout = useMutation({
     mutationFn: () => api.post("/auth/logout"),
     onSuccess: () => queryClient.clear(),
@@ -124,6 +127,13 @@ export function AppShell({ me }: { me: Me }) {
         </SidebarContent>
         <SidebarFooter>
           <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton className="h-9 gap-3 px-2.5" tooltip="Connect Claude Code" onClick={() => setConnectOpen(true)}>
+                <Bot />
+                <span>Connect Claude Code</span>
+              </SidebarMenuButton>
+              <ConnectClaudeDialog open={connectOpen} onOpenChange={setConnectOpen} />
+            </SidebarMenuItem>
             <SidebarMenuItem>
               <SidebarMenuButton asChild className="h-9 gap-3 px-2.5" tooltip="Documentation">
                 <a href="/docs/" target="_blank" rel="noreferrer">

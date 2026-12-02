@@ -1,0 +1,65 @@
+---
+title: Connect Claude Code
+description: Let Claude Code see and change your apps on aduana through MCP, as you, with your permissions.
+sidebar:
+  order: 17
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+aduana has an MCP server, so you can work with your apps from Claude Code: ask why an app is failing, create an app, change its settings, and deploy. Claude acts as you, with your permissions, and everything it changes is recorded in the audit log under your name, marked as coming from Claude Code.
+
+## Connect
+
+<Steps>
+
+1. In aduana, choose **Connect Claude Code** at the bottom of the sidebar, above **Documentation**. Copy the command it shows. It looks like this:
+
+   ```sh
+   claude mcp add --transport http aduana https://aduana.example.com/mcp
+   ```
+
+2. Run it in a terminal.
+
+3. In Claude Code, run `/mcp`, pick **aduana** and choose **Authenticate**. Your browser opens aduana. Sign in if you aren't already.
+
+4. aduana asks whether to allow Claude Code, and what it may do:
+   - **Read only**: it can see your projects, apps, settings, deploys, logs, metrics and traces. It can't change anything.
+   - **Read and change**: it can also create apps, change settings and variables, connect apps, and deploy, as far as your permissions allow.
+
+   Choose one and **Allow**. The page shows where it sends you back. For Claude Code that's a program on your own computer, such as `127.0.0.1` with a port.
+
+</Steps>
+
+Then ask Claude things like:
+
+- "Why is checkout failing in staging?"
+- "Add a Redis app called cache to Shop/staging with a 1 GiB volume, and let api call it on 6379."
+- "Deploy api in staging."
+- "Turn db and api into a template called Shop stack and publish it." (Only if your role lets you create templates.)
+
+## Deploys show their plan first
+
+Saving settings never deploys. Changes wait, as they do in the web app, until someone deploys them. When Claude deploys or rolls back, aduana first returns the plan: every change that would ship, with its current and new value. Claude shows it to you and only deploys once you agree. If the changes are different by then, nothing ships and you get the new plan.
+
+A deploy of a whole environment ships everyone's pending changes, not only yours. If the environment needs approval, the deploy becomes a request that someone approves in the web app.
+
+## What Claude can't do
+
+Some things are only done in the web app, on purpose:
+
+- deleting or restoring apps;
+- removing custom domains;
+- detaching volumes;
+- approving deploys;
+- anything an admin does: clusters, registries, Git servers, teams, roles, domains.
+
+Secrets can be written but never read back. For passwords and keys, ask Claude for a generated value (`${{ secret(32) }}`): aduana makes it, and nobody sees it, Claude included.
+
+## Connections end
+
+A connection lasts 7 days, unless your platform team set a different length. Then Claude Code asks you to sign in again. You can see and end your connections at any time under **Profile** → **Connected apps**. Admins can end anyone's from the **Users** page. Disabling someone ends their connections at once.
+
+<Aside type="caution">
+Claude reads things other people wrote: logs, commit messages, template text. Text there can try to steer it. Prefer **Read only** for looking into problems, and read each plan before you agree to it.
+</Aside>

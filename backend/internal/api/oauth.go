@@ -722,3 +722,64 @@ func (s *Server) deleteGrant(w http.ResponseWriter, r *http.Request) {
 
 // cleanOAuth is part of the hourly session cleanup.
 func (s *Server) cleanOAuth(ctx context.Context) error { return s.q.CleanOAuth(ctx) }
+
+// listUserGrants is someone's live connections, for admins on the Users page.
+func (s *Server) listUserGrants(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r, "userID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	rows, err := s.q.ListUserOAuthGrants(r.Context(), id)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out := make([]grantView, 0, len(rows))
+	for _, g := range rows {
+		host := ""
+		if u, err := url.Parse(g.RedirectUri); err == nil {
+			host = u.Host
+		}
+		out = append(out, grantView{ID: g.ID, ClientName: g.ClientName, Redirect: host, Scope: g.Scope,
+			CreatedAt: g.CreatedAt, LastUsedAt: g.LastUsedAt, ExpiresAt: g.ExpiresAt})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"grants": out})
+}
+
+// revokeUserGrant lets an admin end someone's connection.
+func (s *Server) revokeUserGrant(w http.ResponseWriter, r *http.Request) {
+	userID, err := pathUUID(r, "userID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	id, err := pathUUID(r, "grantID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	by := sessionFrom(ctx).UserID
+	ev := audit.Event{Action: "oauth.revoke", TargetType: "oauth_grant", TargetID: id.String()}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		g, err := q.GetOAuthGrant(ctx, id)
+		if err != nil {
+			return err
+		}
+		if g.UserID != userID {
+			return errNotFound
+		}
+		ev.Changes = map[string]any{"client": g.ClientName, "by": "admin", "user": userID}
+		n, err := q.RevokeOAuthGrant(ctx, store.RevokeOAuthGrantParams{ID: id, RevokedBy: &by})
+		if err == nil && n == 0 {
+			return audit.ErrNoChange
+		}
+		return err
+	})
+	if err != nil && !errors.Is(err, audit.ErrNoChange) {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

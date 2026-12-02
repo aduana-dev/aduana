@@ -1014,3 +1014,40 @@ func TestMCPCreatesTemplates(t *testing.T) {
 		t.Fatalf("deploy: %+v", deployed)
 	}
 }
+
+func TestMCPAdminRevokeAndRateLimits(t *testing.T) {
+	e := newMCPEnv(t)
+	admin, _ := e.signInAdmin()
+	dev, devID := e.addUser("dev@test.local", "Developer")
+	tok := dev.mcpConnect("read")
+
+	// Admins see someone's connections and can end one; nobody else can.
+	var list struct {
+		Grants []grantView `json:"grants"`
+	}
+	admin.must(200, "GET", "/users/"+devID.String()+"/oauth-grants", nil).json(t, &list)
+	if len(list.Grants) != 1 || list.Grants[0].ClientName != "Claude Code" {
+		t.Fatalf("grants: %+v", list)
+	}
+	dev.must(403, "GET", "/users/"+devID.String()+"/oauth-grants", nil)
+	adminID := uuid.Nil
+	_ = e.app.QueryRow(context.Background(), `SELECT id FROM users WHERE email = $1`, adminEmail).Scan(&adminID)
+	admin.must(404, "DELETE", "/users/"+adminID.String()+"/oauth-grants/"+list.Grants[0].ID.String(), nil) // Not that user's
+	admin.must(204, "DELETE", "/users/"+devID.String()+"/oauth-grants/"+list.Grants[0].ID.String(), nil)
+	if e.mcpStatus(tok.access) != 401 {
+		t.Fatal("revoked by an admin but still works")
+	}
+	if !hasEvent(admin.audit("&action=oauth.revoke"), "oauth.revoke", "success") {
+		t.Fatal("admin revoke not audited")
+	}
+
+	// Registration is limited per address: 10 at once, then 429. mcpConnect used one.
+	codes := map[int]int{}
+	for range 12 {
+		status, _ := e.registerClient("flood", testRedirect)
+		codes[status]++
+	}
+	if codes[201] != 9 || codes[429] != 3 {
+		t.Fatalf("register limit: %v", codes)
+	}
+}

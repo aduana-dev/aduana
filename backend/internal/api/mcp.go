@@ -304,7 +304,7 @@ func (s *Server) mcpHandler() http.Handler {
 		ResourceMetadataURL: s.cfg.PublicURL + "/.well-known/oauth-protected-resource/mcp",
 	})
 	// Refuses cross-origin browser requests: a web page must not drive a local client's token.
-	return http.NewCrossOriginProtection().Handler(bearer(h))
+	return http.NewCrossOriginProtection().Handler(s.limitMCP(bearer(h)))
 }
 
 func (s *Server) protectedResourceMetadata() http.Handler {

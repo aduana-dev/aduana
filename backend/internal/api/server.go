@@ -63,6 +63,7 @@ type Server struct {
 	}
 
 	apiMux     *chi.Mux // The /api/v1 routes, which MCP tools call in-process
+	limits     *limits  // Per-IP rate limits on the endpoints open to anyone
 	routesOnce sync.Once
 	routeIndex map[string]Route
 }
@@ -80,6 +81,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit
 	s.scanKick = make(chan struct{}, 1)
 	s.tel = newTelemetryState()
 	s.oidc = newOIDCClient(cfg)
+	s.limits = newLimits()
 	return s
 }
 
@@ -108,6 +110,8 @@ type Route struct {
 	MCP mcpAccess
 	// Form routes take application/x-www-form-urlencoded bodies (OAuth's token endpoint).
 	Form bool
+	// Limit names a per-IP rate limit (ratelimit.go): register, token or revoke.
+	Limit string
 }
 
 const (
@@ -131,14 +135,16 @@ func (s *Server) Routes() []Route {
 		// session; the client-facing endpoints are public and check what they're sent.
 		{Method: "GET", Path: "/oauth/authorize", Access: accessSelf, Handler: s.getAuthorize},
 		{Method: "POST", Path: "/oauth/authorize", Access: accessSelf, Handler: s.postAuthorize},
-		{Method: "POST", Path: "/oauth/register", Access: accessPublic, Handler: s.registerClient}, // Stores nothing
-		{Method: "POST", Path: "/oauth/token", Access: accessPublic, Form: true, Handler: s.token},
-		{Method: "POST", Path: "/oauth/revoke", Access: accessPublic, Form: true, Handler: s.revokeToken},
+		{Method: "POST", Path: "/oauth/register", Access: accessPublic, Limit: "register", Handler: s.registerClient}, // Stores nothing
+		{Method: "POST", Path: "/oauth/token", Access: accessPublic, Form: true, Limit: "token", Handler: s.token},
+		{Method: "POST", Path: "/oauth/revoke", Access: accessPublic, Form: true, Limit: "revoke", Handler: s.revokeToken},
 		{Method: "GET", Path: "/oauth/grants", Access: accessSelf, Handler: s.listGrants},
 		{Method: "DELETE", Path: "/oauth/grants/{grantID}", Access: accessSelf, Handler: s.deleteGrant},
 
 		{Method: "GET", Path: "/users", Access: accessPerm, Perm: authz.UserManage, Handler: s.listUsers},
 		{Method: "PATCH", Path: "/users/{userID}", Access: accessPerm, Perm: authz.UserManage, Handler: s.updateUser},
+		{Method: "GET", Path: "/users/{userID}/oauth-grants", Access: accessPerm, Perm: authz.UserManage, Handler: s.listUserGrants},
+		{Method: "DELETE", Path: "/users/{userID}/oauth-grants/{grantID}", Access: accessPerm, Perm: authz.UserManage, Handler: s.revokeUserGrant},
 		{Method: "GET", Path: "/templates", Access: accessSelf, MCP: mcpRead, Handler: s.listTemplates},                             // The ones the caller may use
 		{Method: "POST", Path: "/templates", Access: accessPerm, Perm: authz.TemplateCreate, MCP: mcpWrite, Handler: s.createTemplate},
 		{Method: "GET", Path: "/templates/{templateID}", Access: accessSelf, MCP: mcpRead, Handler: s.getTemplate},                             // The draft only for managers
@@ -447,6 +453,10 @@ func (s *Server) guard(rt Route) http.Handler {
 		}
 		if p := principalFrom(r.Context()); p != nil {
 			s.guardMCP(w, r, rt, p)
+			return
+		}
+		if rt.Limit != "" && !s.limitAllows(rt.Limit, r) {
+			s.tooMany(w)
 			return
 		}
 		if rt.Access == accessPublic {

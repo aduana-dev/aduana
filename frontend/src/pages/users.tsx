@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useState } from "react"
 import { toast } from "@yusufceng1z/ding-react"
 
+import { UserConnectionsDialog } from "@/components/connect-claude"
 import { ErrorNotice, Page } from "@/components/page"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -18,6 +20,7 @@ export function UsersPage({ me }: { me: Me }) {
     queryClient.invalidateQueries({ queryKey: ["users"] }),
     queryClient.invalidateQueries({ queryKey: ["me"] }),
   ])
+  const [connections, setConnections] = useState<User | null>(null)
   const toggle = useMutation({
     mutationFn: (u: User) => api.patch(`/users/${u.id}`, { disabled: !u.disabledAt }),
     onSuccess: refresh,
@@ -69,11 +72,14 @@ export function UsersPage({ me }: { me: Me }) {
                     {u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : "Never"}
                   </TableCell>
                   <TableCell className="text-right">
-                    {u.id !== me.user.id && (
-                      <Button variant="outline" size="sm" disabled={toggle.isPending} onClick={() => toggle.mutate(u)}>
-                        {u.disabledAt ? "Enable" : "Disable"}
-                      </Button>
-                    )}
+                    <div className="flex justify-end gap-2">
+                      <Button variant="ghost" size="sm" onClick={() => setConnections(u)}>Connected apps</Button>
+                      {u.id !== me.user.id && (
+                        <Button variant="outline" size="sm" disabled={toggle.isPending} onClick={() => toggle.mutate(u)}>
+                          {u.disabledAt ? "Enable" : "Disable"}
+                        </Button>
+                      )}
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
@@ -81,6 +87,7 @@ export function UsersPage({ me }: { me: Me }) {
           </Table>
         </div>
       )}
+      <UserConnectionsDialog user={connections} onClose={() => setConnections(null)} />
     </Page>
   )
 }

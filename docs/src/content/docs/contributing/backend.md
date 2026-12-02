@@ -115,7 +115,21 @@ WHERE name = 'platform' AND NOT 'domain:manage' = ANY (permissions);
 - a path takes `{projectID}` but doesn't set `Project`
 - a non-GET handler, or the OIDC callback, never calls `s.audit.Mutate` or `s.audit.Record` (`TestEveryMutatingRouteIsAudited`)
 
+- a route marked for MCP breaks the rules in the next section (`TestMCPRoutes`)
+
 These run without a database.
+
+## Make a route reachable from MCP
+
+MCP tools live in `backend/internal/mcpsrv`. They never touch the database: each calls REST routes in-process through `dispatch` (`backend/internal/api/mcp.go`), as the person who allowed the client, so `guard`, `permitted` and the audit run exactly as for the web app. A route is reachable this way only when its `Route` sets `MCP: mcpRead` (any connection) or `MCP: mcpWrite` (connections allowed to make changes).
+
+To add a tool:
+
+1. Write it in `mcpsrv` with `define(...)`, listing every route it calls as `"METHOD /path"`, the same pattern as in `Routes()`. Take project, environment and app names, not IDs, and return a trimmed view written for a model to read.
+2. Mark those routes in `Routes()`, and add them to `mcpRoutes` in `routes_test.go`.
+3. Add a test in `mcp_test.go` that calls the tool through a real MCP session (`e.mcpSession(c.mcpConnect("write").access)`).
+
+`TestMCPRoutes` fails when a marked route is public, under `/auth`, `/oauth`, `/agent` or `/git`, behind a role permission other than those in `mcpRolePermissions`, or one of the routes that can't be undone (deleting or restoring an app, removing a custom domain). It also fails when a read route is not a GET, when a tool calls a route that isn't marked, or when a marked route has no tool. Name tools and write their descriptions with the words people use: Claude Code finds MCP tools by searching them.
 
 ## Add a migration
 
