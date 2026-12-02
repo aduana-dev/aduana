@@ -325,6 +325,7 @@ type analyticsSecurityService struct {
 	AppName         string           `json:"appName"`
 	Counts          map[string]int64 `json:"counts"`
 	Fixable         int64            `json:"fixable"`
+	Secrets         int64            `json:"secrets"` // Open secrets found in the image's files
 	CheckedAt       *time.Time       `json:"checkedAt"`
 }
 
@@ -336,6 +337,7 @@ type analyticsSecurity struct {
 		Scanned      int `json:"scanned"`
 		WithCritical int `json:"withCritical"`
 		WithHigh     int `json:"withHigh"`
+		WithSecrets  int `json:"withSecrets"` // Run an image with secrets in its files
 	} `json:"services"`
 	// Vulnerabilities counts open findings once per image, however many apps run it.
 	Vulnerabilities struct {
@@ -343,6 +345,11 @@ type analyticsSecurity struct {
 		Fixable int64            `json:"fixable"`
 		Images  int              `json:"images"`
 	} `json:"vulnerabilities"`
+	// Secrets counts open secrets found in images' files, once per image.
+	Secrets struct {
+		Total  int64 `json:"total"`
+		Images int   `json:"images"` // Images with at least one secret
+	} `json:"secrets"`
 	TopServices []analyticsSecurityService      `json:"topServices"` // Most exposed first, at most 10
 	TopFindings []store.AnalyticsTopFindingsRow `json:"topFindings"`
 }
@@ -393,23 +400,38 @@ func (s *Server) analyticsSecurity(w http.ResponseWriter, r *http.Request) {
 			out.Services.WithHigh++
 		}
 		counts := map[string]int64{"critical": row.Critical, "high": row.High, "medium": row.Medium, "low": row.Low, "unknown": row.Unknown}
+		if row.Secrets > 0 {
+			out.Services.WithSecrets++
+		}
 		if !images[row.Digest] {
 			images[row.Digest] = true
 			for k, v := range counts {
 				out.Vulnerabilities.Counts[k] += v
 			}
 			out.Vulnerabilities.Fixable += row.Fixable
+			out.Secrets.Total += row.Secrets
+			if row.Secrets > 0 {
+				out.Secrets.Images++
+			}
 		}
-		if row.Critical+row.High+row.Medium+row.Low+row.Unknown > 0 {
+		if row.Critical+row.High+row.Medium+row.Low+row.Unknown+row.Secrets > 0 {
 			out.TopServices = append(out.TopServices, analyticsSecurityService{
 				ProjectID: row.ProjectID, ProjectName: sc.projects[row.ProjectID], EnvironmentID: row.EnvironmentID, EnvironmentName: row.EnvironmentName,
-				AppID: row.AppID, AppName: row.AppName, Counts: counts, Fixable: row.Fixable, CheckedAt: row.FinishedAt,
+				AppID: row.AppID, AppName: row.AppName, Counts: counts, Fixable: row.Fixable, Secrets: row.Secrets, CheckedAt: row.FinishedAt,
 			})
 		}
 	}
 	out.Vulnerabilities.Images = len(images)
 	slices.SortStableFunc(out.TopServices, func(a, b analyticsSecurityService) int {
-		for _, sev := range []string{"critical", "high", "medium", "low", "unknown"} {
+		for _, sev := range []string{"critical", "high"} {
+			if d := b.Counts[sev] - a.Counts[sev]; d != 0 {
+				return int(d)
+			}
+		}
+		if d := b.Secrets - a.Secrets; d != 0 { // A leaked secret ranks with the high ones
+			return int(d)
+		}
+		for _, sev := range []string{"medium", "low", "unknown"} {
 			if d := b.Counts[sev] - a.Counts[sev]; d != 0 {
 				return int(d)
 			}

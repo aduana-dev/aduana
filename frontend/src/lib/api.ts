@@ -1235,7 +1235,10 @@ export interface AnalyticsSecurity {
     scanned: number // With a scan result to show
     withCritical: number
     withHigh: number // High but no critical
+    withSecrets: number // Run an image with secrets in its files
   }
+  // Open secrets found in images' files, counted once per image.
+  secrets: { total: number; images: number }
   // Open findings, counted once per image however many services run it.
   vulnerabilities: { counts: Record<Severity, number>; fixable: number; images: number }
   topServices: {
@@ -1247,6 +1250,7 @@ export interface AnalyticsSecurity {
     appName: string
     counts: Record<Severity, number>
     fixable: number
+    secrets: number
     checkedAt: string | null
   }[]
   topFindings: { ruleId: string; package: string; severity: Severity; title: string; url: string; fixable: boolean; services: number }[]

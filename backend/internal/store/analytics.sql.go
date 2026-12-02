@@ -220,7 +220,8 @@ SELECT e.project_id, e.id AS environment_id, e.name AS environment_name, a.id AS
   coalesce(s.status, '')::text AS status, s.finished_at,
   coalesce(c.critical, 0)::bigint AS critical, coalesce(c.high, 0)::bigint AS high,
   coalesce(c.medium, 0)::bigint AS medium, coalesce(c.low, 0)::bigint AS low,
-  coalesce(c.unknown, 0)::bigint AS unknown, coalesce(c.fixable, 0)::bigint AS fixable
+  coalesce(c.unknown, 0)::bigint AS unknown, coalesce(c.fixable, 0)::bigint AS fixable,
+  coalesce(c.secrets, 0)::bigint AS secrets
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
 JOIN environments e ON e.id = a.environment_id
@@ -230,13 +231,14 @@ LEFT JOIN LATERAL (
   ORDER BY n.created_at DESC LIMIT 1
 ) s ON true
 LEFT JOIN LATERAL (
-  SELECT count(*) FILTER (WHERE f.severity = 'critical') AS critical,
-    count(*) FILTER (WHERE f.severity = 'high') AS high,
-    count(*) FILTER (WHERE f.severity = 'medium') AS medium,
-    count(*) FILTER (WHERE f.severity = 'low') AS low,
-    count(*) FILTER (WHERE f.severity = 'unknown') AS unknown,
-    count(*) FILTER (WHERE f.fixed <> '') AS fixable
-  FROM findings f WHERE f.subject = s.subject AND f.kind = 'vulnerability' AND f.resolved_at IS NULL
+  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical') AS critical,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high') AS high,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium') AS medium,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low') AS low,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown') AS unknown,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '') AS fixable,
+    count(*) FILTER (WHERE f.kind = 'secret') AS secrets
+  FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
 ) c ON s.subject IS NOT NULL
 `
 
@@ -255,10 +257,11 @@ type AnalyticsSecurityAppsRow struct {
 	Low             int64      `json:"low"`
 	Unknown         int64      `json:"unknown"`
 	Fixable         int64      `json:"fixable"`
+	Secrets         int64      `json:"secrets"`
 }
 
 // Every deployed app with the latest scan of its deployed image and that image's open
-// findings by severity. Apps whose image isn't pinned or scanned have an empty status.
+// vulnerabilities by severity and open secrets. Apps whose image isn't pinned or scanned have an empty status.
 func (q *Queries) AnalyticsSecurityApps(ctx context.Context) ([]AnalyticsSecurityAppsRow, error) {
 	rows, err := q.db.Query(ctx, analyticsSecurityApps)
 	if err != nil {
@@ -283,6 +286,7 @@ func (q *Queries) AnalyticsSecurityApps(ctx context.Context) ([]AnalyticsSecurit
 			&i.Low,
 			&i.Unknown,
 			&i.Fixable,
+			&i.Secrets,
 		); err != nil {
 			return nil, err
 		}

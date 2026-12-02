@@ -161,6 +161,9 @@ func TestSecurityAnalytics(t *testing.T) {
 		($2, 'vulnerability', 'CVE-2', 'curl', '8.0', '8.1', 'high'),
 		($2, 'vulnerability', 'CVE-3', 'zlib', '1.2', '', 'medium'),
 		($3, 'vulnerability', 'CVE-9', 'secret-lib', '1.0', '1.1', 'critical')`, d("1"), d("2"), d("3"))
+	exec(`INSERT INTO findings (subject, kind, rule_id, package, installed, severity) VALUES
+		($1, 'secret', 'aws-key', '/app/.env', '3', 'critical'),
+		($2, 'secret', 'token', '/srv/key', '1', 'high')`, d("2"), d("3"))
 	exec(`INSERT INTO findings (subject, kind, rule_id, package, installed, severity, resolved_at) VALUES
 		($1, 'vulnerability', 'CVE-OLD', 'old', '1', 'critical', now())`, d("1"))
 
@@ -175,6 +178,9 @@ func TestSecurityAnalytics(t *testing.T) {
 	v := sec.Vulnerabilities
 	if v.Images != 2 || v.Counts["critical"] != 1 || v.Counts["high"] != 2 || v.Counts["medium"] != 1 || v.Fixable != 2 {
 		t.Fatalf("vulnerabilities: %+v", v)
+	}
+	if sec.Secrets.Total != 1 || sec.Secrets.Images != 1 || sec.Services.WithSecrets != 1 || sec.TopServices[0].AppName == "worker" {
+		t.Fatalf("secrets: %+v %+v", sec.Secrets, sec.Services)
 	}
 	if len(sec.TopServices) != 3 || sec.TopServices[2].AppName != "worker" || sec.TopServices[0].ProjectName != "Shop" {
 		t.Fatalf("top services: %+v", sec.TopServices)

@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { Activity, ExternalLink, FolderKanban, Hammer, HeartPulse, Bug, ScanSearch, ShieldAlert, Timer, Wrench } from "lucide-react"
+import { Activity, ExternalLink, FolderKanban, Hammer, HeartPulse, Bug, KeyRound, ScanSearch, ShieldAlert, Timer, Wrench } from "lucide-react"
 import type { ReactNode } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
@@ -13,6 +13,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { api, severities, type AnalyticsDay, type AnalyticsSecurity, type AnalyticsStats, type DirectoryUser, type Project, type Severity } from "@/lib/api"
 
@@ -24,7 +25,7 @@ type AnalyticsEvent = ActivityEvent & { projectId: string; projectName: string }
 
 // Filters live in the URL so a filtered view can be shared. Each has a default that
 // leaves it out of the URL.
-const defaults = { chartProject: ALL, chartDays: "7", securityProject: ALL, project: ALL, service: ALL, user: ALL, range: "7" }
+const defaults = { tab: "overview", chartProject: ALL, chartDays: "7", securityProject: ALL, project: ALL, service: ALL, user: ALL, range: "7" }
 type Filter = keyof typeof defaults
 
 function useFilters() {
@@ -206,7 +207,7 @@ function SecuritySection({ projects }: { projects: Project[] }) {
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2"><ShieldAlert className="size-4" />Security</CardTitle>
-        <CardDescription>Known vulnerabilities in the images deployed services run now</CardDescription>
+        <CardDescription>Known vulnerabilities and secrets in the images deployed services run now</CardDescription>
         <CardAction>
           <FilterSelect label="Project" value={project} onChange={(v) => f.set({ securityProject: v })} className="w-44"
             options={[[ALL, "All projects"], ...projects.map((p): [string, string] => [p.id, p.name])]} />
@@ -216,7 +217,7 @@ function SecuritySection({ projects }: { projects: Project[] }) {
         {security.isError && <ErrorNotice error={security.error} />}
         {security.isPending && <Skeleton className="h-28" />}
         {d && (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
             <Figure title="Services at risk" icon={ShieldAlert} iconClass={exposed ? "text-destructive" : ""}
               value={d.services.scanned ? exposed : "—"}
               detail={d.services.scanned
@@ -224,6 +225,10 @@ function SecuritySection({ projects }: { projects: Project[] }) {
                 : "No scanned services yet"} />
             <Figure title="Open vulnerabilities" icon={Bug} value={vulns ?? 0}
               detail={vulns ? `${d.vulnerabilities.counts.critical} critical · ${d.vulnerabilities.counts.high} high, in ${d.vulnerabilities.images} ${d.vulnerabilities.images === 1 ? "image" : "images"}` : "Nothing found"} />
+            <Figure title="Exposed secrets" icon={KeyRound} iconClass={d.secrets.total ? "text-destructive" : ""} value={d.secrets.total}
+              detail={d.secrets.total
+                ? `in ${d.secrets.images} ${d.secrets.images === 1 ? "image" : "images"}, ${d.services.withSecrets} ${d.services.withSecrets === 1 ? "service" : "services"}`
+                : "None found in image files"} />
             <Figure title="Fixable" icon={Wrench} value={percent(d.vulnerabilities.fixable, vulns ?? 0)}
               detail={vulns ? `${d.vulnerabilities.fixable} of ${vulns} have a fixed version` : "Nothing to fix"} />
             <Figure title="Scan coverage" icon={ScanSearch} value={percent(d.services.scanned, d.services.deployed)}
@@ -242,12 +247,13 @@ function SecuritySection({ projects }: { projects: Project[] }) {
                     <TableRow>
                       <TableHead>Service</TableHead>
                       <TableHead>Vulnerabilities</TableHead>
+                      <TableHead className="text-right">Secrets</TableHead>
                       <TableHead className="text-right">Fixable</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {d.topServices.length === 0 && (
-                      <TableRow><TableCell colSpan={3} className="text-muted-foreground py-8 text-center text-sm">No known vulnerabilities in scanned services.</TableCell></TableRow>
+                      <TableRow><TableCell colSpan={4} className="text-muted-foreground py-8 text-center text-sm">No known vulnerabilities or secrets in scanned services.</TableCell></TableRow>
                     )}
                     {d.topServices.map((s) => {
                       const open = () => navigate(`/projects/${s.projectId}?env=${s.environmentId}&app=${s.appId}&tab=security`)
@@ -258,6 +264,7 @@ function SecuritySection({ projects }: { projects: Project[] }) {
                             <p className="text-muted-foreground truncate text-xs">{s.projectName} · {s.environmentName}</p>
                           </TableCell>
                           <TableCell className="text-xs"><SeverityCounts counts={s.counts} /></TableCell>
+                          <TableCell className={`text-right text-sm tabular-nums ${s.secrets ? "text-destructive font-medium" : ""}`}>{s.secrets}</TableCell>
                           <TableCell className="text-right text-sm tabular-nums">{s.fixable}</TableCell>
                         </TableRow>
                       )
@@ -410,13 +417,25 @@ function ActivityTable({ projects }: { projects: Project[] }) {
 
 export function AnalyticsPage() {
   const projects = useProjects()
+  const f = useFilters()
+  const tabs = ["overview", "security", "activity"]
+  const tab = tabs.includes(f.get("tab")) ? f.get("tab") : "overview"
   return (
     <Page title="Analytics" description="How your projects are doing, across every project you can see.">
-      <Stats />
       {projects.isError && <ErrorNotice error={projects.error} />}
-      <DeploymentsChart projects={projects.data ?? []} />
-      <SecuritySection projects={projects.data ?? []} />
-      <ActivityTable projects={projects.data ?? []} />
+      <Tabs value={tab} onValueChange={(v) => f.set({ tab: v })} className="gap-6">
+        <TabsList>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="security">Security</TabsTrigger>
+          <TabsTrigger value="activity">Activity</TabsTrigger>
+        </TabsList>
+        <TabsContent value="overview" className="grid gap-6">
+          <Stats />
+          <DeploymentsChart projects={projects.data ?? []} />
+        </TabsContent>
+        <TabsContent value="security"><SecuritySection projects={projects.data ?? []} /></TabsContent>
+        <TabsContent value="activity"><ActivityTable projects={projects.data ?? []} /></TabsContent>
+      </Tabs>
     </Page>
   )
 }
