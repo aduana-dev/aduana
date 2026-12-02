@@ -4,8 +4,8 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ChartLine, Workflow, Hammer, LoaderCircle, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, History, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert } from "lucide-react"
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import { ChartLine, Workflow, Hammer, LoaderCircle, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, History, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Webhook, Users } from "lucide-react"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
@@ -27,7 +27,7 @@ import { LinkAppsDialog } from "@/components/link-apps-dialog"
 import { VolumeDialog } from "@/components/volume-dialog"
 import { AppConfigFileDialog, ConfigFileRows, type ConfigFileAt } from "@/components/config-file-dialog"
 import { dotOrder, dotState, slotDot, slotName, type DotState } from "@/lib/instances"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { ConfirmDialog } from "@/components/name-dialog"
 import { EmptyState, ErrorNotice } from "@/components/page"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -295,7 +295,7 @@ function SlotRows({ app }: { app: App }) {
   return (
     <div className="mt-2 grid gap-1.5">
       {rows.map((row) => (
-        <div key={row.key} className="flex items-center gap-2 text-[11px]" aria-label={`${row.label}: ${row.note}`}>
+        <div key={row.key} className="flex items-center gap-2 text-xs" aria-label={`${row.label}: ${row.note}`}>
           <span className="flex w-14 shrink-0 items-center gap-1.5 font-medium">
             <span className={cn("size-2 shrink-0 rounded-full", row.slot ? slotDot[row.slot] : "bg-muted-foreground/50")} />
             {row.label}
@@ -405,7 +405,7 @@ function environmentHealth(apps: App[]): { tone: StatusTone; label: string } {
 function StateBadge({ state }: { state: AppState }) {
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-xs" title={state.detail ? `${state.badge}: ${state.detail}` : state.badge}>
-      <span className={cn("inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium", toneStyle[state.tone])}>
+      <span className={cn("inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs font-medium", toneStyle[state.tone])}>
         {state.tone === "progress" && <LoaderCircle className="size-3 animate-spin" />}
         {state.badge}
       </span>
@@ -428,7 +428,7 @@ function UsageMeter({ label, used, of, format, warnAt }: { label: string; used: 
   const share = of > 0 ? used / of : 0
   return (
     <div className="grid gap-1" title={of > 0 ? `${format(used)} of ${format(of)} (${Math.round(share * 100)}%)` : format(used)}>
-      <div className="flex items-baseline justify-between gap-1 text-[10px]">
+      <div className="flex items-baseline justify-between gap-1 text-xs">
         <span className="text-muted-foreground uppercase tracking-wide">{label}</span>
         <span className="tabular-nums">{format(used)}</span>
       </div>
@@ -444,6 +444,14 @@ function UsageMeter({ label, used, of, format, warnAt }: { label: string; used: 
 const ConnectContext = createContext(false)
 // VolumeContext opens the volume window of an app.
 const VolumeContext = createContext<(appId: string) => void>(() => {})
+// MenuHint says why a menu item is unavailable, since a disabled item can't carry a tooltip.
+function MenuHint({ children }: { children: ReactNode }) {
+  return <span className="text-muted-foreground ml-auto pl-2 text-xs">{children}</span>
+}
+
+// AppMenuContext opens an app's action menu below the element that asked for it, so the menu
+// has a button and a keyboard route as well as the right click.
+const AppMenuContext = createContext<(appId: string, from: HTMLElement) => void>(() => {})
 // ConfigFileContext opens one of an app's config files.
 const ConfigFileContext = createContext<(appId: string, at: ConfigFileAt) => void>(() => {})
 
@@ -452,6 +460,7 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
   const connectable = useContext(ConnectContext)
   const openVolume = useContext(VolumeContext)
   const openConfigFile = useContext(ConfigFileContext)
+  const openMenu = useContext(AppMenuContext)
   const configFiles = app.spec.configFiles ?? []
   // While a link is dragged: whether this app is where it started, or the app it would land on.
   const linking = useConnection((c) => !c.inProgress ? null : c.fromNode.id === id ? "from" : c.toNode?.id === id && c.isValid ? "over" : "idle")
@@ -472,7 +481,7 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
       linking === "over" && "ring-2 ring-primary ring-offset-2 ring-offset-background",
     )}>
       {changed && (
-        <span className="absolute -top-2.5 right-3 rounded border border-primary/40 bg-card px-1.5 py-px text-[10px] font-medium text-primary">
+        <span className="absolute -top-2.5 right-3 rounded border border-primary/40 bg-card px-1.5 py-px text-xs font-medium text-primary">
           {app.deployedRevision === null ? "New" : "Edited"}
         </span>
       )}
@@ -496,12 +505,18 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
         <Box className="text-muted-foreground size-4 shrink-0" />
         <span className="truncate font-medium">{app.name}</span>
         {app.rollout && (
-          <span className="text-muted-foreground ml-auto flex shrink-0 items-center gap-1 rounded border px-1.5 py-px text-[10px]" title="Deployed blue/green">
+          <span className="text-muted-foreground ml-auto flex shrink-0 items-center gap-1 rounded border px-1.5 py-px text-xs" title="Deployed blue/green">
             <span className={cn("size-1.5 rounded-full", slotDot.blue, app.rollout.activeSlot !== "blue" && !rolloutActive(app) && "opacity-30")} />
             <span className={cn("size-1.5 rounded-full", slotDot.green, app.rollout.activeSlot !== "green" && !rolloutActive(app) && "opacity-30")} />
             Blue/Green
           </span>
         )}
+        <button type="button" aria-label={`Actions for ${app.name}`} aria-haspopup="menu" title="Actions"
+          onClick={(e) => { e.stopPropagation(); openMenu(id, e.currentTarget) }}
+          className={cn("nodrag text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-ring/60 flex size-6 shrink-0 items-center justify-center rounded-md opacity-0 outline-none transition-opacity focus-visible:opacity-100 focus-visible:ring-2 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100",
+            !app.rollout && "ml-auto", selected && "opacity-100")}>
+          <Ellipsis className="size-4" aria-hidden="true" />
+        </button>
       </div>
       <p className="text-muted-foreground mt-1 truncate font-mono text-xs" title={app.source ? `${app.source.url} @ ${app.source.branch}` : app.spec.image}>
         {app.source ? <>{app.source.url.replace(/^https?:\/\//, "")} <span className="text-foreground/70">@ {app.source.branch}</span></> : app.fromRepo ? "Built from a repo" : app.spec.image}
@@ -509,7 +524,7 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
       {app.stoppedAt ? (
         <p className="text-muted-foreground mt-2 flex items-center gap-1.5 text-xs"><Power className="size-3.5" /> Shut down · no instances running</p>
       ) : rolloutActive(app) ? <SlotRows app={app} /> : (
-        <div className="mt-2 flex items-center gap-1.5" aria-label={`${ready} of ${desired} instances ready`}>
+        <div className="mt-2 flex items-center gap-1.5" role="img" aria-label={`${ready} of ${desired} instances ready`}>
           {replicaDots(app, rolling).map((d) => <InstanceDot key={d.key} state={d.state} className="size-2.5" />)}
         </div>
       )}
@@ -579,11 +594,11 @@ function ExternalNode({ data }: NodeProps<Node<ExternalNodeData>>) {
       <Handle type="source" position={Position.Right} className="!opacity-0" isConnectable={false} />
       <Icon className="text-muted-foreground mt-0.5 size-4 shrink-0" />
       <div className="grid min-w-0 flex-1">
-        <span className="text-muted-foreground text-[10px] uppercase tracking-wide">{externalKinds[data.node.kind]}</span>
+        <span className="text-muted-foreground text-xs uppercase tracking-wide">{externalKinds[data.node.kind]}</span>
         <span className="truncate font-mono">{data.node.label}</span>
         {data.node.detail && <span className="text-muted-foreground truncate">{data.node.detail}</span>}
         {dest && (
-          <span className="text-muted-foreground truncate font-mono text-[11px]" title={dest.cidrs.join("\n")}>
+          <span className="text-muted-foreground truncate font-mono text-xs" title={dest.cidrs.join("\n")}>
             {dest.cidrs.slice(0, 2).join(", ")}{dest.cidrs.length > 2 ? ` +${dest.cidrs.length - 2}` : ""}
           </span>
         )}
@@ -592,7 +607,7 @@ function ExternalNode({ data }: NodeProps<Node<ExternalNodeData>>) {
             {data.uses.map((u) => (
               <span key={u.app} className="flex min-w-0 items-center justify-between gap-2">
                 <span className="truncate">{u.app}</span>
-                <span className="text-muted-foreground shrink-0 font-mono text-[11px]">{u.ports}</span>
+                <span className="text-muted-foreground shrink-0 font-mono text-xs">{u.ports}</span>
               </span>
             ))}
           </div>
@@ -620,7 +635,7 @@ function TemplateGroupNode({ data }: NodeProps<Node<GroupNodeData>>) {
         <LayoutTemplate className="size-3.5 text-primary" /> {data.label}
         {data.newer > 0 && (
           <button type="button" onClick={(e) => { e.stopPropagation(); upgrade(data.instanceId) }}
-            className={cn("nodrag cursor-pointer rounded border px-1.5 py-px text-[10px] font-medium", importanceStyle[data.importance])}>
+            className={cn("nodrag focus-visible:ring-ring/60 min-h-6 cursor-pointer rounded-md border px-2 py-0.5 text-xs font-medium outline-none focus-visible:ring-2", importanceStyle[data.importance])}>
             v{data.newer} available{data.importance === "urgent" ? " · urgent" : ""}
           </button>
         )}
@@ -676,7 +691,7 @@ function endAt(st: ReactFlowState, edgeId: string, node: string, other: string) 
 const sameEnds = (a: Ends | null, b: Ends | null) =>
   a === b || (!!a && !!b && a.sx === b.sx && a.sy === b.sy && a.ss === b.ss && a.tx === b.tx && a.ty === b.ty && a.ts === b.ts)
 
-// HoverContext holds the node under the pointer. Its ingress and egress edges stand out
+// HoverContext holds the node under the pointer, or the one keyboard focus is on. Its ingress and egress edges stand out
 // and the rest fade, so you can see at a glance what talks to it and what it calls.
 const HoverContext = createContext<string | null>(null)
 
@@ -706,11 +721,11 @@ function LabeledEdge({ id, source, target, sourceX, sourceY, targetX, targetY, s
       <BaseEdge id={id} path={path} style={edgeStyle} markerEnd={markerEnd} interactionWidth={interactionWidth} />
       {(lines.length > 0 || lit) && (
         <EdgeLabelRenderer>
-          <div data-edge-label={id} className={cn("bg-card pointer-events-none absolute grid max-w-72 rounded border px-1.5 py-0.5 text-[10px] leading-snug shadow-sm transition-opacity",
+          <div data-edge-label={id} className={cn("bg-card pointer-events-none absolute grid max-w-72 rounded border px-1.5 py-0.5 text-xs leading-snug shadow-sm transition-opacity",
             lit && "ring-foreground/40 z-10 ring-1", role === "other" && "opacity-20")}
             style={{ transform: `translate(-50%, -50%) translate(${x}px, ${y}px)` }}>
             {lit && (
-              <span className="text-muted-foreground flex items-center gap-1 text-[9px] font-medium uppercase tracking-wide">
+              <span className="text-muted-foreground flex items-center gap-1 text-xs font-medium uppercase tracking-wide">
                 {role === "ingress" ? <ArrowDownToLine className="size-2.5" /> : <ArrowUpFromLine className="size-2.5" />}{role}
               </span>
             )}
@@ -1009,6 +1024,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
   const base = `/projects/${projectId}/environments/${env.id}`
   const { fitView, getNodes, getViewport, screenToFlowPosition } = useReactFlow()
   const [hoveredNode, setHoveredNode] = useState<string | null>(null)
+  const [focusedNode, setFocusedNode] = useState<string | null>(null)
   const data = useApps(projectId, env.id)
   // Apps deleted in the last days, which can still be restored.
   const deleted = useQuery({
@@ -1309,7 +1325,8 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
   const canPolicies = can(me, "app:write", projectId, env?.name)
   // Dropping a link from one app onto another asks how to let the first call the second.
   // The pair stays after closing, so the dialog keeps its text while it fades out.
-  const [destinationFor, setDestinationFor] = useState<string | null>(null) // An app whose link was dropped on empty canvas
+  const [destinationFor, setDestinationFor] = useState<string | null>(null) // An app whose link was dropped on empty canvas, or that asked to call a destination
+  const [destinationPick, setDestinationPick] = useState<string | null>(null) // The destination to start with ticked
   const [linking, setLinking] = useState<{ from: string; to: string; open: boolean } | null>(null)
   const isValidConnection = useCallback((c: Connection | Edge) =>
     c.source !== c.target && getNodes().find((n) => n.id === c.target)?.type === "app", [getNodes])
@@ -1318,6 +1335,42 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
   const [menuAt, setMenuAt] = useState<{ x: number; y: number; flow?: { x: number; y: number } } | null>(null)
   // The menu a right click on an app opens, and what its items lead to.
   const [appMenu, setAppMenu] = useState<{ x: number; y: number; appId: string } | null>(null)
+  // Where focus goes when a menu opened from the keyboard or a button closes.
+  const menuReturn = useRef<HTMLElement | null>(null)
+  const openAppMenuAt = useCallback((appId: string, from: HTMLElement) => {
+    const box = pane.current?.getBoundingClientRect()
+    const r = from.getBoundingClientRect()
+    menuReturn.current = from
+    setMenuAt(null)
+    setAppMenu({ x: r.left - (box?.left ?? 0), y: r.bottom - (box?.top ?? 0), appId })
+  }, [])
+  // The menu key, or Shift+F10, on a focused app opens its menu like a right click does.
+  const failed = data.isError
+  useEffect(() => {
+    const el = pane.current
+    if (!el) return
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return
+      const node = (e.target as HTMLElement).closest<HTMLElement>(".react-flow__node-app")
+      if (!node?.dataset.id) return
+      e.preventDefault()
+      openAppMenuAt(node.dataset.id, node)
+    }
+    el.addEventListener("keydown", onKey)
+    return () => el.removeEventListener("keydown", onKey)
+  }, [openAppMenuAt, failed])
+  // Keyboard focus on a node highlights its links like hovering it does. A click focuses a
+  // node too, but that isn't :focus-visible, so a clicked node doesn't stay lit.
+  useEffect(() => {
+    const el = pane.current
+    if (!el) return
+    const idOf = (t: EventTarget | null) => (t as HTMLElement | null)?.closest<HTMLElement>(".react-flow__node")?.dataset.id ?? null
+    const onIn = (e: FocusEvent) => setFocusedNode((e.target as HTMLElement).matches(":focus-visible") ? idOf(e.target) : null)
+    const onOut = () => setFocusedNode(null)
+    el.addEventListener("focusin", onIn)
+    el.addEventListener("focusout", onOut)
+    return () => { el.removeEventListener("focusin", onIn); el.removeEventListener("focusout", onOut) }
+  }, [failed])
   const [logsFor, setLogsFor] = useState<string | null>(null) // An app whose logs open once its panel is up
   const [duplicating, setDuplicating] = useState<App | null>(null)
   const [volumeFor, setVolumeFor] = useState<string | null>(null)
@@ -1369,6 +1422,11 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
     }
   }
   const menuApp = apps.find((a) => a.id === appMenu?.appId) ?? null
+  // What the open menu's app may be allowed to call: the other apps, and the named destinations.
+  const otherApps = menuApp ? apps.filter((a) => a.id !== menuApp.id) : []
+  const callable = destinationList.data ?? []
+  const reachedDestinations = new Set((menuApp?.spec.network?.egress ?? []).flatMap((r) => r.peers)
+    .filter((p) => p.kind === "destination" && !p.ports?.length).map((p) => p.destination))
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })
 
   return (
@@ -1401,32 +1459,89 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
           <span aria-hidden className="pointer-events-none absolute size-0" style={{ left: appMenu?.x ?? 0, top: appMenu?.y ?? 0 }} />
         </DropdownMenuTrigger>
         {menuApp && (
-          <DropdownMenuContent align="start" className="w-52">
+          <DropdownMenuContent align="start" className="w-60"
+            onCloseAutoFocus={(e) => { if (menuReturn.current?.isConnected) { e.preventDefault(); menuReturn.current.focus() } }}>
             <DropdownMenuLabel className="text-muted-foreground truncate text-xs font-normal">{menuApp.name}</DropdownMenuLabel>
-            <DropdownMenuItem disabled={!canLogs || menuApp.deployedRevision === null}
-              onSelect={() => { openApp(menuApp.id, "deploys"); setLogsFor(menuApp.id) }}>
-              <ScrollText /> View logs
-            </DropdownMenuItem>
-            {menuApp.fromRepo && <DropdownMenuItem onSelect={() => openApp(menuApp.id, "builds")}><Hammer /> View builds</DropdownMenuItem>}
-            <DropdownMenuItem onSelect={() => openApp(menuApp.id, "settings")}><Settings2 /> View settings</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => openApp(menuApp.id, "variables")}><Braces /> View variables</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => openApp(menuApp.id, "policies")}><Network /> View network policies</DropdownMenuItem>
-            {menuApp.spec.volume
-              ? <DropdownMenuItem onSelect={() => openVolume(menuApp.id)}><HardDrive /> View volume</DropdownMenuItem>
-              : <DropdownMenuItem disabled={!canWrite} onSelect={() => setVolumeFor(menuApp.id)}><HardDrive /> Attach volume</DropdownMenuItem>}
-            <DropdownMenuItem disabled={!canWrite} onSelect={() => openConfigFile(menuApp.id, "new")}><FileText /> Add config file</DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem disabled={!canWrite} onSelect={() => setDuplicating(menuApp)}><Copy /> Duplicate</DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem disabled={!canDeploy || menuApp.deployedRevision === null || !!menuApp.stoppedAt} onSelect={() => setRedeploying(menuApp)}>
-              <RefreshCw /> Redeploy
-            </DropdownMenuItem>
-            {menuApp.stoppedAt ? (
-              <DropdownMenuItem disabled={!canDeploy} onSelect={() => void start(menuApp)}><Power /> Start</DropdownMenuItem>
-            ) : (
-              <DropdownMenuItem disabled={!canDeploy || menuApp.deployedRevision === null} onSelect={() => setStopping(menuApp)}><Power /> Shutdown</DropdownMenuItem>
+            {/* Items someone can never use are left out; ones that wait on the app's state say why. */}
+            {canLogs && (
+              <DropdownMenuItem disabled={menuApp.deployedRevision === null}
+                onSelect={() => { openApp(menuApp.id, "deploys"); setLogsFor(menuApp.id) }}>
+                <ScrollText /> Logs
+                {menuApp.deployedRevision === null && <MenuHint>Not deployed yet</MenuHint>}
+              </DropdownMenuItem>
             )}
-            <DropdownMenuItem variant="destructive" disabled={!canDelete} onSelect={() => setDeleting(menuApp)}><Trash2 /> Delete service</DropdownMenuItem>
+            {menuApp.fromRepo && <DropdownMenuItem onSelect={() => openApp(menuApp.id, "builds")}><Hammer /> Builds</DropdownMenuItem>}
+            <DropdownMenuItem onSelect={() => openApp(menuApp.id, "settings")}><Settings2 /> Settings</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => openApp(menuApp.id, "variables")}><Braces /> Variables</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger><Network /> Network</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-60">
+                <DropdownMenuItem onSelect={() => { openApp(menuApp.id, "settings"); setNetworkingFocus({ id: "networking", nonce: Date.now() }) }}>
+                  <Globe /> Endpoints
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => openApp(menuApp.id, "policies")}><Network /> Policies</DropdownMenuItem>
+                {canPolicies && (otherApps.length > 0 || callable.length > 0) && (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger><ArrowRight /> Allow this app to call</DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="max-h-80 w-60 overflow-y-auto">
+                      {otherApps.length > 0 && <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">Apps</DropdownMenuLabel>}
+                      {otherApps.map((a) => (
+                        <DropdownMenuItem key={a.id} onSelect={() => setLinking({ from: menuApp.id, to: a.id, open: true })}>
+                          <span className="truncate">{a.name}</span>
+                        </DropdownMenuItem>
+                      ))}
+                      {otherApps.length > 0 && callable.length > 0 && <DropdownMenuSeparator />}
+                      {callable.length > 0 && <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">Destinations</DropdownMenuLabel>}
+                      {callable.map((d) => {
+                        const done = d.defaultEgress || reachedDestinations.has(d.id)
+                        return (
+                          <DropdownMenuItem key={d.id} disabled={done} onSelect={() => { setDestinationPick(d.id); setDestinationFor(menuApp.id) }}>
+                            <span className="truncate">{d.name}</span>
+                            {done && <MenuHint>{d.defaultEgress ? "Always allowed" : "Allowed"}</MenuHint>}
+                          </DropdownMenuItem>
+                        )
+                      })}
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                )}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            {(menuApp.spec.volume || canWrite) && (
+              <>
+                <DropdownMenuSeparator />
+                {menuApp.spec.volume
+                  ? <DropdownMenuItem onSelect={() => openVolume(menuApp.id)}><HardDrive /> Volume</DropdownMenuItem>
+                  : canWrite && <DropdownMenuItem onSelect={() => setVolumeFor(menuApp.id)}><HardDrive /> Attach volume</DropdownMenuItem>}
+                {canWrite && <DropdownMenuItem onSelect={() => openConfigFile(menuApp.id, "new")}><FileText /> Add config file</DropdownMenuItem>}
+              </>
+            )}
+            {(canWrite || canDeploy) && (
+              <>
+                <DropdownMenuSeparator />
+                {canWrite && <DropdownMenuItem onSelect={() => setDuplicating(menuApp)}><Copy /> Duplicate</DropdownMenuItem>}
+                {canDeploy && (
+                  <DropdownMenuItem disabled={menuApp.deployedRevision === null || !!menuApp.stoppedAt} onSelect={() => setRedeploying(menuApp)}>
+                    <RefreshCw /> Redeploy
+                    {menuApp.deployedRevision === null ? <MenuHint>Not deployed yet</MenuHint> : menuApp.stoppedAt ? <MenuHint>Shut down</MenuHint> : null}
+                  </DropdownMenuItem>
+                )}
+                {canDeploy && (menuApp.stoppedAt ? (
+                  <DropdownMenuItem onSelect={() => void start(menuApp)}><Power /> Start</DropdownMenuItem>
+                ) : (
+                  <DropdownMenuItem disabled={menuApp.deployedRevision === null} onSelect={() => setStopping(menuApp)}>
+                    <Power /> Shut down
+                    {menuApp.deployedRevision === null && <MenuHint>Not deployed yet</MenuHint>}
+                  </DropdownMenuItem>
+                ))}
+              </>
+            )}
+            {canDelete && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(menuApp)}><Trash2 /> Delete app</DropdownMenuItem>
+              </>
+            )}
           </DropdownMenuContent>
         )}
       </DropdownMenu>
@@ -1486,7 +1601,8 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
       <VolumeContext.Provider value={openVolume}>
       <ConfigFileContext.Provider value={openConfigFile}>
       <ConnectContext.Provider value={canPolicies}>
-      <HoverContext.Provider value={hoveredNode}>
+      <HoverContext.Provider value={hoveredNode ?? focusedNode}>
+      <AppMenuContext.Provider value={openAppMenuAt}>
       <ReactFlow
         nodes={shownNodes} edges={shownEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
         onNodeDragStart={onNodeDragStart} onNodeDrag={onNodeDrag} onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => {
@@ -1522,6 +1638,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
           e.preventDefault()
           const box = (e.currentTarget as HTMLElement).closest(".react-flow")?.getBoundingClientRect()
           setMenuAt(null)
+          menuReturn.current = null
           setAppMenu({ x: e.clientX - (box?.left ?? 0), y: e.clientY - (box?.top ?? 0), appId: n.id })
         }}
         onPaneContextMenu={(e) => {
@@ -1535,10 +1652,16 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
         onConnectEnd={(e, c) => {
           // Dropped on empty canvas: offer the named destinations instead of another app.
           if (c.isValid || c.toNode || !c.fromNode || c.fromNode.type !== "app") return
-          if ((e.target as HTMLElement | null)?.classList.contains("react-flow__pane")) setDestinationFor(c.fromNode.id)
+          if ((e.target as HTMLElement | null)?.classList.contains("react-flow__pane")) { setDestinationPick(null); setDestinationFor(c.fromNode.id) }
         }}
         connectionLineStyle={policyEdge("var(--primary)", 2)} connectionRadius={30} zoomOnDoubleClick={false}
-        deleteKeyCode={canWrite ? ["Backspace", "Delete"] : null}
+        deleteKeyCode={canDelete ? ["Backspace", "Delete"] : null}
+        // React Flow would only drop the card from the screen. Deleting an app asks first, like the menu does.
+        onBeforeDelete={async ({ nodes }) => {
+          const target = nodes.find((n) => n.type === "app")
+          if (target) setDeleting((target.data as AppNodeData).app)
+          return false
+        }}
         onDoubleClick={(e) => { if (canWrite && (e.target as HTMLElement).classList.contains("react-flow__pane")) onCreate() }}
         colorMode={dark ? "dark" : "light"} proOptions={{ hideAttribution: true }} minZoom={0.3} maxZoom={1.5}
         aria-label="Apps in this environment"
@@ -1560,13 +1683,14 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
         </Controls>
         {apps.length > 6 && <MiniMap pannable zoomable />}
       </ReactFlow>
+      </AppMenuContext.Provider>
       </HoverContext.Provider>
       </ConnectContext.Provider>
       </ConfigFileContext.Provider>
       </VolumeContext.Provider>
       </UpgradeContext.Provider>
       </DestinationsContext.Provider>
-      <AddDestinationDialog app={apps.find((a) => a.id === destinationFor) ?? null} base={base}
+      <AddDestinationDialog app={apps.find((a) => a.id === destinationFor) ?? null} base={base} preselect={destinationPick}
         onClose={() => setDestinationFor(null)} onDone={() => void refresh()} />
       <LinkAppsDialog open={!!linking?.open} from={apps.find((a) => a.id === linking?.from) ?? null} to={apps.find((a) => a.id === linking?.to) ?? null}
         link={data.data?.links.find((l) => l.from === linking?.from && l.to === linking?.to)} base={base} envId={env.id}
@@ -1734,8 +1858,9 @@ function DuplicateDialog({ app, base, onClose, onDone }: { app: App | null; base
 // EnvironmentSettings holds approval, for people who manage the environment, the
 // security gate, which everyone can read and only people with environment:security change,
 // and PR environments, which a PR environment can't have.
-function EnvironmentSettings({ base, projectId, env, requests, canManage, canSecure }: {
+function EnvironmentSettings({ base, projectId, env, requests, canManage, canSecure, appCount, onDelete }: {
   base: string; projectId: string; env: Environment; requests?: Requests; canManage: boolean; canSecure: boolean
+  appCount?: number; onDelete: () => Promise<unknown>
 }) {
   const queryClient = useQueryClient()
   const save = useMutation({
@@ -1813,6 +1938,33 @@ function EnvironmentSettings({ base, projectId, env, requests, canManage, canSec
         {env.production ? (
           <p className="text-muted-foreground border-t pt-4 text-xs">PR environments aren&apos;t available here: a production cluster only runs the {PROD} environment.</p>
         ) : !env.pullRequest && <PREnvironmentSettings base={base} projectId={projectId} canManage={canManage} />}
+        {canManage && (
+          <div className="grid gap-2 border-t pt-4">
+            <h3 className="text-destructive text-sm font-medium">Delete environment</h3>
+            {!env.pullRequest && appCount !== 0 ? (
+              <p className="text-muted-foreground text-xs">
+                {appCount === undefined ? "Checking for apps…" : "Delete this environment's apps first. An environment with apps can't be deleted."}
+              </p>
+            ) : (
+              <p className="text-muted-foreground text-xs">
+                {env.pullRequest
+                  ? `Its apps, secrets and volumes are removed from the cluster. It comes back if PR #${env.pullRequest.number} gets a new commit.`
+                  : "Everything aduana created for this environment is removed from the cluster. This can't be undone."}
+              </p>
+            )}
+            <div>
+              <ConfirmDialog
+                trigger={<Button variant="outline" size="sm" className="text-destructive hover:text-destructive" disabled={!env.pullRequest && appCount !== 0}><Trash2 /> Delete {env.name}</Button>}
+                title={`Delete ${env.name}?`}
+                description={env.pullRequest
+                  ? `Its apps, secrets and volumes are removed from the cluster. It comes back if PR #${env.pullRequest.number} gets a new commit.`
+                  : "Everything aduana created for this environment is removed from the cluster. This can't be undone."}
+                confirmLabel="Delete environment"
+                onConfirm={onDelete}
+              />
+            </div>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   )
@@ -1905,7 +2057,7 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
               <SelectContent>
                 {clusters.data?.map((c) => (
                   <SelectItem key={c.id} value={c.id}>
-                    {c.name}{c.production && <Badge variant="destructive" className="ml-1 px-1.5 py-0 text-[10px]">Production</Badge>}
+                    {c.name}{c.production && <Badge variant="destructive" className="ml-1 px-1.5 py-0 text-xs">Production</Badge>}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -1985,6 +2137,8 @@ export function CanvasPage({ me }: { me: Me }) {
   }), [setSearchParams])
   const [creating, setCreating] = useState(false)
   const [creatingEnv, setCreatingEnv] = useState(false)
+  const [accessOpen, setAccessOpen] = useState(false)
+  const [webhooksOpen, setWebhooksOpen] = useState(false)
   const [createStep, setCreateStep] = useState<CreateStep>("source")
   const [reviewing, setReviewing] = useState(false)
   const [palette, setPalette] = useState(false)
@@ -2052,7 +2206,9 @@ export function CanvasPage({ me }: { me: Me }) {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       const target = e.target as HTMLElement
-      if (e.key.toLowerCase() === "n" && !e.metaKey && !e.ctrlKey && !target.closest("input, textarea, [role=dialog]") && env && canWrite && !observing) {
+      // Keys typed into a field, a menu or the open environment list belong to it (type-ahead).
+      const typing = target.closest("input, textarea, select, [contenteditable], [role=dialog], [role=alertdialog], [role=listbox], [role=menu], [role=combobox]")
+      if (e.key.toLowerCase() === "n" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && !e.defaultPrevented && !typing && env && canWrite && !observing) {
         e.preventDefault()
         startCreate()
       }
@@ -2100,33 +2256,13 @@ export function CanvasPage({ me }: { me: Me }) {
                 )}
               </SelectContent>
             </Select>
+            {env?.production && (
+              <Badge variant="destructive" className="shrink-0 uppercase" title="This environment runs on a production cluster">Production</Badge>
+            )}
           </>
         )}
-        {env && can(me, "environment:manage", projectId, env.name) && (
-          env.pullRequest ? (
-            <ConfirmDialog
-              trigger={<Button variant="ghost" size="icon" className="size-8" aria-label={`Delete ${env.name}`}><Trash2 /></Button>}
-              title={`Delete ${env.name}?`}
-              description={`Its apps, secrets and volumes are removed from the cluster. It comes back if PR #${env.pullRequest.number} gets a new commit.`}
-              confirmLabel="Delete environment"
-              onConfirm={deleteEnvironment}
-            />
-          ) : appCount === 0 ? (
-            <ConfirmDialog
-              trigger={<Button variant="ghost" size="icon" className="size-8" aria-label={`Delete ${env.name}`}><Trash2 /></Button>}
-              title={`Delete ${env.name}?`}
-              description="Everything aduana created for this environment is removed from the cluster. This can't be undone."
-              confirmLabel="Delete environment"
-              onConfirm={deleteEnvironment}
-            />
-          ) : (
-            <span title="Delete this environment's apps first">
-              <Button variant="ghost" size="icon" className="size-8" disabled aria-label={`Delete ${env.name}, unavailable while it has apps`}><Trash2 /></Button>
-            </span>
-          )
-        )}
         {envBase && env && (can(me, "environment:manage", projectId, env.name) || can(me, "app:read", projectId, env.name)) && (
-          <EnvironmentSettings base={envBase} projectId={projectId} env={env} requests={requests.data}
+          <EnvironmentSettings key={env.id} base={envBase} projectId={projectId} env={env} requests={requests.data} appCount={appCount} onDelete={deleteEnvironment}
             canManage={can(me, "environment:manage", projectId, env?.name)} canSecure={can(me, "environment:security", projectId, env?.name)} />
         )}
         {env && !env.connected && <Badge variant="destructive" title="The cluster's agent isn't connected. Deploys wait until it is.">Unreachable</Badge>}
@@ -2134,15 +2270,16 @@ export function CanvasPage({ me }: { me: Me }) {
         {/* The two views of the environment, centred so they read as the page's tabs. */}
         <div className="flex justify-center">
           {env && canObserve(env.name) && (
-            <div role="tablist" aria-label="View" className="bg-muted flex items-center rounded-lg p-0.5">
-              <Button role="tab" aria-selected={!observing} variant={observing ? "ghost" : "outline"} size="sm" className="h-7" onClick={() => setObserving(false)}>
+            <div role="group" aria-label="View" className="bg-muted flex items-center rounded-lg p-0.5">
+              <Button aria-pressed={!observing} aria-label="Canvas" variant={observing ? "ghost" : "outline"} size="sm" className="h-7" onClick={() => setObserving(false)}>
                 <Workflow /> <span className="hidden md:inline">Canvas</span>
               </Button>
-              <Button role="tab" aria-selected={observing} variant={observing ? "outline" : "ghost"} size="sm" className="h-7" onClick={() => setObserving(true)}>
+              <Button aria-pressed={observing} aria-label={openAlerts > 0 ? `Observability, ${openAlerts} open ${openAlerts === 1 ? "alert" : "alerts"}` : "Observability"}
+                variant={observing ? "outline" : "ghost"} size="sm" className="h-7" onClick={() => setObserving(true)}>
                 <ChartLine /> <span className="hidden md:inline">Observability</span>
                 {openAlerts > 0 && (
-                  <span className="bg-destructive text-destructive-foreground rounded-full px-1.5 text-[10px] leading-4 font-medium tabular-nums"
-                    title={`${openAlerts} open ${openAlerts === 1 ? "alert" : "alerts"} nobody has acknowledged`} aria-label={`${openAlerts} open alerts`}>{openAlerts}</span>
+                  <span className="bg-destructive text-destructive-foreground rounded-full px-1.5 text-xs leading-4 font-medium tabular-nums"
+                    title={`${openAlerts} open ${openAlerts === 1 ? "alert" : "alerts"} nobody has acknowledged`} aria-hidden>{openAlerts}</span>
                 )}
               </Button>
             </div>
@@ -2151,19 +2288,40 @@ export function CanvasPage({ me }: { me: Me }) {
 
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
           {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={(e) => chooseEnv(e.name)} open={creatingEnv} onOpenChange={setCreatingEnv} />}
-          <ProjectAccessDialog me={me} projectId={projectId} projectName={project?.name} />
-          {can(me, "project:webhooks", projectId) && <ProjectWebhooksDialog projectId={projectId} projectName={project?.name} />}
+          {/* Access and webhooks are buttons from lg up, and live in the menu below that. */}
+          <ProjectAccessDialog me={me} projectId={projectId} projectName={project?.name}
+            open={accessOpen} onOpenChange={setAccessOpen} triggerClassName="max-lg:hidden" />
+          {can(me, "project:webhooks", projectId) && (
+            <ProjectWebhooksDialog projectId={projectId} projectName={project?.name}
+              open={webhooksOpen} onOpenChange={setWebhooksOpen} triggerClassName="max-lg:hidden" />
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" className="size-8 lg:hidden" aria-label="More project actions"><Ellipsis /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => setAccessOpen(true)}><Users /> Access</DropdownMenuItem>
+              {can(me, "project:webhooks", projectId) && (
+                <DropdownMenuItem onSelect={() => setWebhooksOpen(true)}><Webhook /> Webhooks</DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
           <SpotlightButton onClick={() => setPalette(true)} />
           {env && waiting > 0 && (
-            <Button size="sm" onClick={() => setReviewing(true)}>
+            <Button size="sm" variant="secondary" onClick={() => setReviewing(true)}>
               <Rocket /> {waiting} to approve
             </Button>
           )}
+          {env && canWrite && !observing && (
+            <Button size="sm" onClick={() => startCreate()} aria-label="New app" title="New app (N)">
+              <Plus /> <span className="hidden sm:inline">New app</span>
+            </Button>
+          )}
           <span aria-hidden className="bg-border mx-1 h-4 w-px" />
-          <Button variant={panel === "activity" ? "secondary" : "ghost"} size="sm" aria-pressed={panel === "activity"} onClick={() => togglePanel("activity")}>
+          <Button variant={panel === "activity" ? "secondary" : "ghost"} size="sm" aria-pressed={panel === "activity"} aria-label="Activity" onClick={() => togglePanel("activity")}>
             <History /> <span className="hidden sm:inline">Activity</span>
           </Button>
-          <Button variant={panel === "agent" ? "secondary" : "ghost"} size="sm" aria-pressed={panel === "agent"} onClick={() => togglePanel("agent")}>
+          <Button variant={panel === "agent" ? "secondary" : "ghost"} size="sm" aria-pressed={panel === "agent"} aria-label="Agent" onClick={() => togglePanel("agent")}>
             <Bot /> <span className="hidden sm:inline">Agent</span>
           </Button>
         </div>

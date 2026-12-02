@@ -18,8 +18,9 @@ const DEFAULT_PORTS = "443"
 // AddDestinationDialog opens when an app's link is dropped on empty canvas. It lets the app
 // call any of the named destinations an admin keeps, each on its own ports: one egress
 // rule, saved like any other edit and live with Apply.
-export function AddDestinationDialog({ app, base, onClose, onDone }: {
+export function AddDestinationDialog({ app, base, onClose, onDone, preselect }: {
   app: App | null; base: string; onClose: () => void; onDone: () => void
+  preselect?: string | null // A destination that starts ticked
 }) {
   const destinations = useQuery({
     queryKey: ["network-destinations"],
@@ -29,7 +30,7 @@ export function AddDestinationDialog({ app, base, onClose, onDone }: {
   })
   const [chosen, setChosen] = useState<Set<string>>(new Set())
   const [ports, setPorts] = useState<Record<string, string>>({})
-  useEffect(() => { if (app) { setChosen(new Set()); setPorts({}) } }, [app])
+  useEffect(() => { if (app) { setChosen(new Set(preselect ? [preselect] : [])); setPorts({}) } }, [app, preselect])
   const net: NetworkSpec = { ingress: [], egress: [], ...app?.spec.network, egressRestricted: true }
   // Destinations the app already reaches on every port are shown as done.
   const reached = new Set(net.egress.flatMap((r) => r.peers).filter((p) => p.kind === "destination" && !p.ports?.length).map((p) => p.destination))

@@ -462,7 +462,7 @@ export function RegistriesPage() {
   }, { replace: true })
   const add = <SourceDialog trigger={<Button><Plus /> Add registry</Button>} />
   return (
-    <Page title="Image Registries" description="The registries apps may run images from, and the credentials for private ones. An image from anywhere else can't be deployed."
+    <Page title="Image registries" description="The registries apps may run images from, and the credentials for private ones. An image from anywhere else can't be deployed."
       action={tab === "registries" ? add : undefined}>
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>

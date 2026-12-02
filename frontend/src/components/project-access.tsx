@@ -83,9 +83,14 @@ export function NewProjectDialog({ me, trigger, onCreated }: { me: Me; trigger: 
 
 // ProjectAccessDialog lists the teams working on a project, and lets people allowed to
 // choose them add or remove teams.
-export function ProjectAccessDialog({ me, projectId, projectName }: { me: Me; projectId: string; projectName?: string }) {
+// Pass open and onOpenChange to control it from elsewhere, and triggerClassName to restyle or hide its button.
+export function ProjectAccessDialog({ me, projectId, projectName, open: controlled, onOpenChange, triggerClassName }: {
+  me: Me; projectId: string; projectName?: string; open?: boolean; onOpenChange?: (v: boolean) => void; triggerClassName?: string
+}) {
   const queryClient = useQueryClient()
-  const [open, setOpen] = useState(false)
+  const [own, setOwn] = useState(false)
+  const open = controlled ?? own
+  const setOpen = onOpenChange ?? setOwn
   const manage = can(me, "project:teams", projectId)
   const current = useQuery({
     queryKey: ["project-teams", projectId], enabled: open,
@@ -110,7 +115,7 @@ export function ProjectAccessDialog({ me, projectId, projectName }: { me: Me; pr
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="ghost" size="sm" aria-label="Who has access"><Users /> <span className="hidden sm:inline">Access</span></Button>
+        <Button variant="ghost" size="sm" className={triggerClassName} aria-label="Who has access"><Users /> <span className="hidden sm:inline">Access</span></Button>
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>

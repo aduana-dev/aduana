@@ -41,8 +41,13 @@ function settings(h: Webhook) {
 type View = { mode: "list" } | { mode: "edit"; hook?: Webhook } | { mode: "deliveries"; hook: Webhook }
 
 // ProjectWebhooksDialog manages the project's outbound webhooks, which hear about its deploys.
-export function ProjectWebhooksDialog({ projectId, projectName }: { projectId: string; projectName?: string }) {
-  const [open, setOpen] = useState(false)
+// Pass open and onOpenChange to control it from elsewhere, and triggerClassName to restyle or hide its button.
+export function ProjectWebhooksDialog({ projectId, projectName, open: controlled, onOpenChange, triggerClassName }: {
+  projectId: string; projectName?: string; open?: boolean; onOpenChange?: (v: boolean) => void; triggerClassName?: string
+}) {
+  const [own, setOwn] = useState(false)
+  const open = controlled ?? own
+  const setOpen = onOpenChange ?? setOwn
   const [view, setView] = useState<View>({ mode: "list" })
   const [secret, setSecret] = useState<{ name: string; value: string } | null>(null)
   const base = `/projects/${projectId}/webhooks`
@@ -64,7 +69,7 @@ export function ProjectWebhooksDialog({ projectId, projectName }: { projectId: s
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogTrigger asChild>
-        <Button variant="ghost" size="sm" aria-label="Webhooks"><WebhookIcon /> <span className="hidden sm:inline">Webhooks</span></Button>
+        <Button variant="ghost" size="sm" className={triggerClassName} aria-label="Webhooks"><WebhookIcon /> <span className="hidden sm:inline">Webhooks</span></Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-2xl">
         {view.mode === "list" && (

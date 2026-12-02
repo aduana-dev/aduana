@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { BookOpen, Bot, Boxes, ChartLine, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, KeyRound, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
+import { BookOpen, Bot, Boxes, ChartLine, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, ExternalLink, KeyRound, LoaderCircle, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
 import { useState } from "react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
 
@@ -27,9 +27,10 @@ function NavItem({ to, icon: Icon, label, count = 0 }: { to: string; icon: typeo
           {/* The badge hides with the labels, so a collapsed sidebar gets a dot instead. */}
           {count > 0 && <span aria-hidden className="bg-primary absolute top-1 left-5 hidden size-2 rounded-full group-data-[collapsible=icon]:block" />}
           <span>{label}</span>
+          {count > 0 && <span className="sr-only">, {count} to approve</span>}
         </NavLink>
       </SidebarMenuButton>
-      {count > 0 && <SidebarMenuBadge className="bg-primary text-primary-foreground! top-2! rounded-full">{count}</SidebarMenuBadge>}
+      {count > 0 && <SidebarMenuBadge aria-hidden className="bg-primary text-primary-foreground! top-2! rounded-full">{count}</SidebarMenuBadge>}
     </SidebarMenuItem>
   )
 }
@@ -88,8 +89,8 @@ export function AppShell({ me }: { me: Me }) {
     {
       label: "Connections",
       items: [
-        { to: "/git", icon: GitBranch, label: "Git Sources", show: can(me, "git:connect") },
-        { to: "/registries", icon: Boxes, label: "Image Registries", show: can(me, "registry:manage") },
+        { to: "/git", icon: GitBranch, label: "Git sources", show: can(me, "git:connect") },
+        { to: "/registries", icon: Boxes, label: "Image registries", show: can(me, "registry:manage") },
       ],
     },
     {
@@ -105,11 +106,15 @@ export function AppShell({ me }: { me: Me }) {
 
   return (
     <SidebarProvider defaultOpen={sidebarOpen()}>
+      <a href="#main" className="bg-background text-foreground focus-visible:ring-ring sr-only z-50 rounded-md px-3 py-2 text-sm focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus-visible:ring-2">
+        Skip to content
+      </a>
       <Sidebar collapsible="icon">
         <SidebarHeader className="p-4 group-data-[collapsible=icon]:px-2.5">
           <Brand />
         </SidebarHeader>
         <SidebarContent>
+          <nav aria-label="Main" className="flex flex-col">
           {groups.map((group) => {
             const items = group.items.filter((item) => item.show)
             if (items.length === 0) return null
@@ -124,6 +129,7 @@ export function AppShell({ me }: { me: Me }) {
               </SidebarGroup>
             )
           })}
+          </nav>
         </SidebarContent>
         <SidebarFooter>
           <SidebarMenu>
@@ -139,6 +145,8 @@ export function AppShell({ me }: { me: Me }) {
                 <a href="/docs/" target="_blank" rel="noreferrer">
                   <BookOpen />
                   <span>Documentation</span>
+                  <ExternalLink className="ml-auto size-3.5 opacity-60" aria-hidden />
+                  <span className="sr-only">(opens in a new tab)</span>
                 </a>
               </SidebarMenuButton>
             </SidebarMenuItem>
@@ -157,7 +165,7 @@ export function AppShell({ me }: { me: Me }) {
                   </SidebarMenuButton>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="start" className="w-56">
-                  <DropdownMenuLabel className="truncate">{me.user.email}</DropdownMenuLabel>
+                  <DropdownMenuLabel className="truncate">{me.user.displayName}</DropdownMenuLabel>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem asChild>
                     <Link to="/profile"><UserRound /> Profile</Link>
@@ -166,8 +174,10 @@ export function AppShell({ me }: { me: Me }) {
                     {theme === "dark" ? <Sun /> : <Moon />}
                     {theme === "dark" ? "Light theme" : "Dark theme"}
                   </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => logout.mutate()}>
-                    <LogOut /> Sign out
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem variant="destructive" disabled={logout.isPending} onSelect={() => logout.mutate()}>
+                    {logout.isPending ? <LoaderCircle className="animate-spin" /> : <LogOut />}
+                    {logout.isPending ? "Signing out…" : "Sign out"}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -176,7 +186,7 @@ export function AppShell({ me }: { me: Me }) {
         </SidebarFooter>
         <SidebarRail />
       </Sidebar>
-      <SidebarInset>
+      <SidebarInset id="main" tabIndex={-1} className="outline-none">
         <Outlet />
       </SidebarInset>
     </SidebarProvider>
