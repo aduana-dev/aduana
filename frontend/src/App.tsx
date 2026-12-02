@@ -1,8 +1,9 @@
+import { useState } from "react"
 import { TemplatesPage } from "@/pages/templates"
 import { TemplatePage } from "@/pages/template"
 import { TemplateEditorPage } from "@/pages/template-editor"
 import { NetworkPage } from "@/pages/network"
-import { Navigate, Route, Routes } from "react-router-dom"
+import { Navigate, Route, Routes, useLocation } from "react-router-dom"
 
 import { AppShell } from "@/components/app-shell"
 import { ErrorNotice } from "@/components/page"
@@ -16,19 +17,29 @@ import { DomainsPage } from "@/pages/domains"
 import { GitPage } from "@/pages/git"
 import { RegistriesPage } from "@/pages/registries"
 import { LoginPage } from "@/pages/login"
+import { OAuthAuthorizePage, rememberAuthorize, takeAuthorize } from "@/pages/oauth-authorize"
 import { ProjectsPage } from "@/pages/projects"
 import { ProfilePage } from "@/pages/profile"
 import { TeamDetailPage, TeamsPage } from "@/pages/teams"
 import { RolesPage } from "@/pages/roles"
 import { UsersPage } from "@/pages/users"
 
+// Home is where sign-in lands. It goes back to an MCP client's consent page when that's
+// what sent the person to sign in.
+function Home() {
+  const [back] = useState(takeAuthorize)
+  return <Navigate to={back ?? "/projects"} replace />
+}
+
 export default function App() {
   const me = useMe()
+  const location = useLocation()
   if (me.isPending) return <div className="p-8"><Skeleton className="h-10 w-48" /></div>
   if (me.isError) return <div className="p-8"><ErrorNotice error={me.error} /></div>
 
   const user = me.data
   if (!user) {
+    if (location.pathname === "/oauth/authorize") rememberAuthorize(location.pathname + location.search)
     return (
       <Routes>
         <Route path="/login" element={<LoginPage />} />
@@ -39,8 +50,9 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Navigate to="/" replace />} />
+      <Route path="/oauth/authorize" element={<OAuthAuthorizePage me={user} />} />
       <Route element={<AppShell me={user} />}>
-        <Route index element={<Navigate to="/projects" replace />} />
+        <Route index element={<Home />} />
         <Route path="/projects" element={<ProjectsPage me={user} />} />
         <Route path="/projects/:projectId" element={<CanvasPage me={user} />} />
         <Route path="/profile" element={<ProfilePage />} />

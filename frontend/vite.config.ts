@@ -12,6 +12,9 @@ export default defineConfig({
     // Same origin as the UI, so the session cookie stays first-party.
     proxy: {
       "/api": { target: process.env.ADUANA_API_URL ?? "http://127.0.0.1:8080", changeOrigin: false },
+      // MCP clients such as Claude Code, and the OAuth discovery documents they read first.
+      "/mcp": { target: process.env.ADUANA_API_URL ?? "http://127.0.0.1:8080", changeOrigin: false },
+      "/.well-known": { target: process.env.ADUANA_API_URL ?? "http://127.0.0.1:8080", changeOrigin: false },
       // The docs site (docs/, Astro) is served at /docs by aduana itself.
       "/docs": { target: process.env.ADUANA_DOCS_URL ?? "http://127.0.0.1:4321", ws: true },
     },

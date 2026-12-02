@@ -59,6 +59,9 @@ func ActorFrom(ctx context.Context) Actor {
 	return Actor{Type: "anonymous", Label: "anonymous"}
 }
 
+// MetaFrom returns the request context set by WithMeta.
+func MetaFrom(ctx context.Context) Meta { return metaFrom(ctx) }
+
 func metaFrom(ctx context.Context) Meta {
 	m, _ := ctx.Value(metaKey).(Meta)
 	return m

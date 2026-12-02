@@ -61,6 +61,10 @@ type Server struct {
 		sync.Mutex
 		version string
 	}
+
+	apiMux     *chi.Mux // The /api/v1 routes, which MCP tools call in-process
+	routesOnce sync.Once
+	routeIndex map[string]Route
 }
 
 func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit.Jobs, keys *secure.Keys) *Server {
@@ -99,6 +103,11 @@ type Route struct {
 	Perm    authz.Permission
 	Project string // URL parameter naming the project that scopes Perm. An {environmentID} narrows it further.
 	Handler http.HandlerFunc
+	// MCP says whether MCP tools may call the route, and with which connections. Unset,
+	// they can't. Tests keep the list of such routes written out.
+	MCP mcpAccess
+	// Form routes take application/x-www-form-urlencoded bodies (OAuth's token endpoint).
+	Form bool
 }
 
 const (
@@ -117,6 +126,16 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: "/auth/profile", Access: accessSelf, Handler: s.profile},
 
 		{Method: "GET", Path: "/permissions", Access: accessSelf, Handler: s.listPermissions},
+
+		// aduana is the OAuth server for its MCP endpoint (oauth.go). The consent page needs a
+		// session; the client-facing endpoints are public and check what they're sent.
+		{Method: "GET", Path: "/oauth/authorize", Access: accessSelf, Handler: s.getAuthorize},
+		{Method: "POST", Path: "/oauth/authorize", Access: accessSelf, Handler: s.postAuthorize},
+		{Method: "POST", Path: "/oauth/register", Access: accessPublic, Handler: s.registerClient}, // Stores nothing
+		{Method: "POST", Path: "/oauth/token", Access: accessPublic, Form: true, Handler: s.token},
+		{Method: "POST", Path: "/oauth/revoke", Access: accessPublic, Form: true, Handler: s.revokeToken},
+		{Method: "GET", Path: "/oauth/grants", Access: accessSelf, Handler: s.listGrants},
+		{Method: "DELETE", Path: "/oauth/grants/{grantID}", Access: accessSelf, Handler: s.deleteGrant},
 
 		{Method: "GET", Path: "/users", Access: accessPerm, Perm: authz.UserManage, Handler: s.listUsers},
 		{Method: "PATCH", Path: "/users/{userID}", Access: accessPerm, Perm: authz.UserManage, Handler: s.updateUser},
@@ -153,7 +172,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/oidc-mappings/teams", Access: accessPerm, Perm: authz.TeamManage, Handler: s.createOIDCTeamMapping},
 		{Method: "DELETE", Path: "/oidc-mappings/teams/{mappingID}", Access: accessPerm, Perm: authz.TeamManage, Handler: s.deleteOIDCTeamMapping},
 
-		{Method: "GET", Path: "/projects", Access: accessSelf, Handler: s.listProjects}, // Filters by project:read itself
+		{Method: "GET", Path: "/projects", Access: accessSelf, MCP: mcpRead, Handler: s.listProjects}, // Filters by project:read itself
 		{Method: "POST", Path: "/projects", Access: accessPerm, Perm: authz.ProjectCreate, Handler: s.createProject},
 		{Method: "DELETE", Path: "/projects/{projectID}", Access: accessPerm, Perm: authz.ProjectDelete, Project: "projectID", Handler: s.deleteProject},
 		{Method: "PUT", Path: "/projects/{projectID}/favorite", Access: accessProject, Project: "projectID", Handler: s.setFavorite},
@@ -220,13 +239,13 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/projects/{projectID}/webhooks/{webhookID}/test", Access: accessPerm, Perm: authz.ProjectWebhooks, Project: "projectID", Handler: s.testWebhook},
 		{Method: "GET", Path: "/projects/{projectID}/webhooks/{webhookID}/deliveries", Access: accessPerm, Perm: authz.ProjectWebhooks, Project: "projectID", Handler: s.listDeliveries},
 		{Method: "POST", Path: "/projects/{projectID}/webhooks/{webhookID}/deliveries/{deliveryID}/redeliver", Access: accessPerm, Perm: authz.ProjectWebhooks, Project: "projectID", Handler: s.redeliverWebhook},
-		{Method: "GET", Path: "/projects/{projectID}/environments", Access: accessProject, Project: "projectID", Handler: s.listEnvironments},
+		{Method: "GET", Path: "/projects/{projectID}/environments", Access: accessProject, Project: "projectID", MCP: mcpRead, Handler: s.listEnvironments},
 		{Method: "GET", Path: "/projects/{projectID}/clusters", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.environmentClusters},
 		{Method: "POST", Path: "/projects/{projectID}/environments", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.createEnvironment},
 		{Method: "DELETE", Path: envPath, Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.deleteEnvironment},
 		{Method: "PUT", Path: envPath + "/layout", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.saveLayout},
 		{Method: "GET", Path: envPath + "/events", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.environmentEvents},
-		{Method: "GET", Path: envPath + "/changes", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listChanges},
+		{Method: "GET", Path: envPath + "/changes", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listChanges},
 		{Method: "POST", Path: appPath + "/discard", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.discardChanges},
 		// The whole Observability view takes app:observability: its logs and spans can carry request data.
 		{Method: "GET", Path: envPath + "/observability/status", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.observabilityStatus},
@@ -243,7 +262,7 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: envPath + "/alert-rules/custom/{ruleID}", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.updateCustomAlertRule},
 		{Method: "DELETE", Path: envPath + "/alert-rules/custom/{ruleID}", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.deleteCustomAlertRule},
 		{Method: "POST", Path: envPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.deployEnvironment},
-		{Method: "GET", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listApps},
+		{Method: "GET", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listApps},
 		{Method: "POST", Path: envPath + "/templates/{templateID}/deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.deployTemplate}, // And the template's use grant
 		{Method: "GET", Path: envPath + "/template-instances/{instanceID}/upgrade", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.templateUpgrade},
 		{Method: "POST", Path: envPath + "/template-instances/{instanceID}/upgrade", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.upgradeTemplate},
@@ -278,7 +297,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: appPath + "/restart", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.restartApp},
 		{Method: "POST", Path: appPath + "/stop", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.stopApp},
 		{Method: "POST", Path: appPath + "/start", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.startApp},
-		{Method: "GET", Path: appPath + "/domains", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDomains},
+		{Method: "GET", Path: appPath + "/domains", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listDomains},
 		{Method: "POST", Path: appPath + "/domains", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", Handler: s.addDomain},
 		{Method: "POST", Path: appPath + "/domains/{domainID}/verify", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", Handler: s.verifyDomain},
 		{Method: "DELETE", Path: appPath + "/domains/{domainID}", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", Handler: s.deleteDomain},
@@ -328,14 +347,16 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	r.Route("/api/v1", func(api chi.Router) {
+	api := chi.NewRouter()
 		api.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "not found")
 		})
 		for _, rt := range s.Routes() {
 			api.Method(rt.Method, rt.Path, s.guard(rt))
 		}
-	})
+	s.apiMux = api
+	r.Mount("/api/v1", api)
+	s.mountMCP(r)
 	return r
 }
 
@@ -346,7 +367,11 @@ func (s *Server) requestContext(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-		ctx := audit.WithMeta(r.Context(), audit.Meta{RequestID: id, IP: s.clientIP(r), UserAgent: truncate(r.UserAgent(), 512)})
+		ua := r.UserAgent()
+		if strings.HasPrefix(strings.ToLower(ua), "mcp/") {
+			ua = "claimed " + ua // "mcp/" marks records made through an MCP connection; only dispatch sets it
+		}
+		ctx := audit.WithMeta(r.Context(), audit.Meta{RequestID: id, IP: s.clientIP(r), UserAgent: truncate(ua, 512)})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -400,7 +425,7 @@ func (s *Server) loadSession(r *http.Request) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if u.DisabledAt != nil || u.Role == nil {
+	if !liveUser(u) {
 		return nil, nil // Disabled, or no role since the IdP stopped mapping one
 	}
 	return &session{Session: row, Token: c.Value, User: u}, nil
@@ -410,8 +435,16 @@ func (s *Server) loadSession(r *http.Request) (*session, error) {
 func (s *Server) guard(rt Route) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mutating := r.Method != http.MethodGet && r.Method != http.MethodHead
-		if mutating && r.ContentLength != 0 && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-			writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "send JSON")
+		want, what := "application/json", "send JSON"
+		if rt.Form {
+			want, what = "application/x-www-form-urlencoded", "send a form"
+		}
+		if mutating && r.ContentLength != 0 && !strings.HasPrefix(r.Header.Get("Content-Type"), want) {
+			writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", what)
+			return
+		}
+		if p := principalFrom(r.Context()); p != nil {
+			s.guardMCP(w, r, rt, p)
 			return
 		}
 		if rt.Access == accessPublic {

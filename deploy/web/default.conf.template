@@ -38,6 +38,26 @@ server {
         proxy_send_timeout 1h;
     }
 
+    # MCP clients such as Claude Code (POST /mcp), and the OAuth discovery documents they
+    # read first. Unknown /.well-known paths get the backend's 404, not the app's index.
+    location = /mcp {
+        proxy_pass ${ADUANA_BACKEND_URL};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+        proxy_buffering off;
+        proxy_read_timeout 5m;
+    }
+
+    location /.well-known/ {
+        proxy_pass ${ADUANA_BACKEND_URL};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+    }
+
     location = /docs {
         return 308 /docs/;
     }
@@ -58,6 +78,10 @@ server {
 
     location / {
         add_header Cache-Control "no-cache";
+        # No page of the app may be framed, so a button such as Allow on the MCP consent
+        # page can't be clicked through another site.
+        add_header Content-Security-Policy "frame-ancestors 'none'";
+        add_header X-Frame-Options "DENY";
         try_files $uri /index.html;
     }
 }

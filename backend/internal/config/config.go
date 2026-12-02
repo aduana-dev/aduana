@@ -119,6 +119,33 @@ type Config struct {
 	Telemetry            Telemetry
 	PeerAddr             string // Where other replicas reach this one, for forwarded logs; empty listens nowhere
 	PeerURL              string // How other replicas address this one; empty turns forwarding off
+	MCP                  MCP
+}
+
+// MCP is the endpoint that MCP clients such as Claude Code use, and aduana's OAuth
+// authorization server for them.
+type MCP struct {
+	Enabled        bool
+	ConnectionDays int // How long a connection lasts before the person allows the client again
+}
+
+// MCPUnavailable says why the MCP endpoint can't run with this public URL, or "" when it
+// can. OAuth issuers and resource URLs need HTTPS, except on the local machine, and the
+// well-known documents live at the host's root, so the URL can't have a path.
+func (c Config) MCPUnavailable() string {
+	u, err := url.Parse(c.PublicURL)
+	if err != nil {
+		return "ADUANA_PUBLIC_URL is not a valid URL"
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "ADUANA_PUBLIC_URL has a path; MCP needs aduana at the root of its host"
+	}
+	host := u.Hostname()
+	local := host == "localhost" || host == "127.0.0.1" || host == "::1"
+	if u.Scheme != "https" && !local {
+		return "ADUANA_PUBLIC_URL is not HTTPS; MCP needs HTTPS outside the local machine"
+	}
+	return ""
 }
 
 // SecureCookies is true unless the platform is served over plain HTTP in development.
@@ -199,6 +226,12 @@ func Load() (Config, error) {
 		errs = append(errs, fmt.Errorf("ADUANA_AUDIT_RETENTION_MONTHS must be a positive number"))
 	}
 	c.AuditRetentionMonths = months
+	c.MCP.Enabled = os.Getenv("ADUANA_MCP") != "off"
+	days, err := strconv.Atoi(env("ADUANA_MCP_CONNECTION_DAYS", "7"))
+	if err != nil || days < 1 || days > 90 {
+		errs = append(errs, fmt.Errorf("ADUANA_MCP_CONNECTION_DAYS must be a number of days from 1 to 90"))
+	}
+	c.MCP.ConnectionDays = days
 	return c, errors.Join(errs...)
 }
 

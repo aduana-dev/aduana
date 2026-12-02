@@ -1,11 +1,13 @@
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "react-router-dom"
 
+import { ConfirmDialog } from "@/components/name-dialog"
 import { ErrorNotice, Page } from "@/components/page"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { api, type Profile } from "@/lib/api"
+import { api, type OAuthGrant, type Profile } from "@/lib/api"
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -17,6 +19,73 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 const when = (t: string | null) => (t ? new Date(t).toLocaleString() : "Never")
+
+// ConnectedApps lists the MCP clients, such as Claude Code, the person allowed to act as
+// them, and lets them end any of those connections.
+function ConnectedApps() {
+  const qc = useQueryClient()
+  const grants = useQuery({
+    queryKey: ["oauth-grants"],
+    queryFn: () => api.get<{ grants: OAuthGrant[]; enabled: boolean; url: string }>("/oauth/grants"),
+  })
+  const g = grants.data
+  if (grants.isError) return <ErrorNotice error={grants.error} />
+  if (!g || (!g.enabled && g.grants.length === 0)) return null
+  return (
+    <section className="flex flex-col gap-3">
+      <div>
+        <h2 className="text-sm font-medium">Connected apps</h2>
+        <p className="text-muted-foreground text-sm">
+          MCP clients you allowed to act as you. To connect Claude Code, run{" "}
+          <code className="text-xs">claude mcp add --transport http aduana {g.url}</code>.
+        </p>
+      </div>
+      <div className="overflow-x-auto rounded-lg border">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>App</TableHead>
+              <TableHead>May</TableHead>
+              <TableHead>Last used</TableHead>
+              <TableHead>Ends</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {g.grants.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={5} className="text-muted-foreground text-sm">No apps are connected.</TableCell>
+              </TableRow>
+            )}
+            {g.grants.map((c) => (
+              <TableRow key={c.id}>
+                <TableCell>
+                  <div className="font-medium">{c.clientName}</div>
+                  <div className="text-muted-foreground font-mono text-xs">{c.redirectHost}</div>
+                </TableCell>
+                <TableCell>{c.scope === "write" ? "Read and change" : "Read only"}</TableCell>
+                <TableCell className="text-sm">{c.lastUsedAt ? new Date(c.lastUsedAt).toLocaleString() : "Not yet"}</TableCell>
+                <TableCell className="text-sm">{new Date(c.expiresAt).toLocaleDateString()}</TableCell>
+                <TableCell className="text-right">
+                  <ConfirmDialog
+                    trigger={<Button variant="outline" size="sm">Disconnect</Button>}
+                    title={`Disconnect ${c.clientName}?`}
+                    description="It stops working at once. To use it again, connect it again from the client."
+                    confirmLabel="Disconnect"
+                    onConfirm={async () => {
+                      await api.delete(`/oauth/grants/${c.id}`)
+                      await qc.invalidateQueries({ queryKey: ["oauth-grants"] })
+                    }}
+                  />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    </section>
+  )
+}
 
 // ProfilePage shows the signed-in person's record. It's read-only: it all comes from the
 // identity provider, or from the people who manage teams.
@@ -103,6 +172,8 @@ export function ProfilePage() {
               </div>
             )}
           </section>
+
+          <ConnectedApps />
         </div>
       )}
     </Page>

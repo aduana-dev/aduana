@@ -209,6 +209,9 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 				if err := q.SetUserRole(ctx, store.SetUserRoleParams{ID: user.ID, Role: nil}); err != nil {
 					return err
 				}
+				if err := q.RevokeUserOAuthGrants(ctx, store.RevokeUserOAuthGrantsParams{UserID: user.ID}); err != nil {
+					return err
+				}
 				return q.DeleteUserSessions(ctx, user.ID)
 			})
 			if err != nil {

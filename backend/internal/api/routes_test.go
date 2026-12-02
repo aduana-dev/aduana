@@ -8,10 +8,12 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"aduana/backend/internal/authz"
+	"aduana/backend/internal/mcpsrv"
 )
 
 func handlerName(h http.HandlerFunc) string {
@@ -77,10 +79,17 @@ func TestEveryMutatingRouteIsAudited(t *testing.T) {
 		})
 		return found
 	}
+	// Routes that change nothing although they aren't GETs, and why.
+	exempt := map[string]bool{
+		"POST /oauth/register": true, // Stores nothing: the client ID is the registration, sealed
+		// Issues tokens for a consent that was audited (oauth.grant). A reused code or refresh
+		// token ends the connection and is audited, in revokeForReuse.
+		"POST /oauth/token": true,
+	}
 	for _, rt := range (&Server{}).Routes() {
 		name := handlerName(rt.Handler)
 		mutating := rt.Method != "GET" || strings.HasSuffix(rt.Path, "/oidc/callback")
-		if !mutating {
+		if !mutating || exempt[rt.Method+" "+rt.Path] {
 			continue
 		}
 		fn := bodies[name]
@@ -110,5 +119,76 @@ func TestSeededPermissionsAreInCatalog(t *testing.T) {
 	}
 	if seen == 0 {
 		t.Fatal("found no seeded permissions")
+	}
+}
+
+// mcpRoutes is every route an MCP client may reach, written out so that opening one more
+// to MCP means changing this test. Keep it to what developers do day to day: no admin
+// routes, and nothing that can't be undone.
+var mcpRoutes = map[string]mcpAccess{
+	"GET /projects":                          mcpRead,
+	"GET /projects/{projectID}/environments": mcpRead,
+	"GET " + envPath + "/apps":               mcpRead,
+	"GET " + envPath + "/changes":            mcpRead,
+	"GET " + appPath + "/domains":            mcpRead,
+}
+
+// Routes MCP must never reach, whatever else changes: they can't be undone.
+var neverMCP = []string{
+	"DELETE " + appPath,
+	"POST " + envPath + "/deleted-apps/{appID}/restore",
+	"DELETE " + appPath + "/domains/{domainID}",
+}
+
+func TestMCPRoutes(t *testing.T) {
+	marked := map[string]mcpAccess{}
+	for _, rt := range (&Server{}).Routes() {
+		key := rt.Method + " " + rt.Path
+		if rt.MCP == mcpNone {
+			continue
+		}
+		marked[key] = rt.MCP
+		switch {
+		case rt.Access == accessPublic:
+			t.Errorf("%s is public but marked for MCP", key)
+		case rt.Access == accessPerm && !authz.ProjectPermission(string(rt.Perm)):
+			t.Errorf("%s needs %s, which isn't a project permission: admin routes stay off MCP", key, rt.Perm)
+		case rt.MCP == mcpRead && rt.Method != "GET":
+			t.Errorf("%s changes something but is marked read", key)
+		case slices.Contains(neverMCP, key):
+			t.Errorf("%s can't be undone and must stay off MCP", key)
+		}
+		for _, prefix := range []string{"/auth", "/oauth", "/agent", "/git"} {
+			if strings.HasPrefix(rt.Path, prefix) {
+				t.Errorf("%s is under %s and must stay off MCP", key, prefix)
+			}
+		}
+	}
+	for key, want := range mcpRoutes {
+		if marked[key] != want {
+			t.Errorf("%s: want MCP access %d, got %d", key, want, marked[key])
+		}
+	}
+	for key := range marked {
+		if _, ok := mcpRoutes[key]; !ok {
+			t.Errorf("%s is marked for MCP but isn't in mcpRoutes", key)
+		}
+	}
+	// Every route a tool calls is marked, read tools only call read routes, and nothing is
+	// marked that no tool calls.
+	used := mcpsrv.Routes()
+	for key, write := range used {
+		access, ok := marked[key]
+		switch {
+		case !ok:
+			t.Errorf("a tool calls %s, which isn't marked for MCP", key)
+		case !write && access == mcpWrite:
+			t.Errorf("a read-only tool calls %s, which changes something", key)
+		}
+	}
+	for key := range marked {
+		if _, ok := used[key]; !ok {
+			t.Errorf("%s is marked for MCP but no tool calls it", key)
+		}
 	}
 }

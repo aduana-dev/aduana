@@ -96,6 +96,12 @@ spec:
               value: {{ $c.telemetry.obiImage | quote }}
             - name: ADUANA_OTELCOL_IMAGE
               value: {{ $c.telemetry.collectorImage | quote }}
+            {{- if not $c.mcp.enabled }}
+            - name: ADUANA_MCP
+              value: "off"
+            {{- end }}
+            - name: ADUANA_MCP_CONNECTION_DAYS
+              value: {{ $c.mcp.connectionDays | quote }}
             {{- with $c.auditRetentionMonths }}
             - name: ADUANA_AUDIT_RETENTION_MONTHS
               value: {{ . | quote }}

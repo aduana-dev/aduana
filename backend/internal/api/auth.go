@@ -113,7 +113,8 @@ func (s *Server) profile(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// CleanSessions removes expired sessions until ctx ends.
+// CleanSessions removes expired sessions, and OAuth codes, tokens and connections that
+// ended, until ctx ends.
 func (s *Server) CleanSessions(ctx context.Context) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
@@ -124,6 +125,9 @@ func (s *Server) CleanSessions(ctx context.Context) {
 		case <-t.C:
 			if err := s.q.DeleteExpiredSessions(ctx); err != nil && ctx.Err() == nil {
 				slog.Error("cleaning sessions", "error", err)
+			}
+			if err := s.cleanOAuth(ctx); err != nil && ctx.Err() == nil {
+				slog.Error("cleaning OAuth tokens", "error", err)
 			}
 		}
 	}

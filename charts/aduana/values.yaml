@@ -71,6 +71,13 @@ config:
     storageRequest: 2Gi
     storageLimit: 10Gi
   auditRetentionMonths: ""
+  # MCP: lets developers connect Claude Code to aduana at <publicUrl>/mcp. It needs the
+  # public URL on HTTPS and without a path.
+  mcp:
+    enabled: true
+    # ADUANA_MCP_CONNECTION_DAYS: how long a connection lasts before the person signs in
+    # and allows the client again (1 to 90).
+    connectionDays: 7
   # Observability: what observed clusters run on every node. Where each cluster stores what
   # they gather is set per cluster, on the Clusters page.
   telemetry:

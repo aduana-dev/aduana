@@ -435,6 +435,38 @@ type NetworkDestination struct {
 	ExceptCidrs   []string   `json:"exceptCidrs"`
 }
 
+type OauthCode struct {
+	CodeHash      []byte     `json:"codeHash"`
+	GrantID       uuid.UUID  `json:"grantId"`
+	CodeChallenge string     `json:"codeChallenge"`
+	RedirectUri   string     `json:"redirectUri"`
+	ExpiresAt     time.Time  `json:"expiresAt"`
+	UsedAt        *time.Time `json:"usedAt"`
+}
+
+type OauthGrant struct {
+	ID           uuid.UUID  `json:"id"`
+	UserID       uuid.UUID  `json:"userId"`
+	ClientIDHash []byte     `json:"clientIdHash"`
+	ClientName   string     `json:"clientName"`
+	RedirectUri  string     `json:"redirectUri"`
+	Scope        string     `json:"scope"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	LastUsedAt   *time.Time `json:"lastUsedAt"`
+	ExpiresAt    time.Time  `json:"expiresAt"`
+	RevokedAt    *time.Time `json:"revokedAt"`
+	RevokedBy    *uuid.UUID `json:"revokedBy"`
+}
+
+type OauthToken struct {
+	TokenHash []byte     `json:"tokenHash"`
+	GrantID   uuid.UUID  `json:"grantId"`
+	Kind      string     `json:"kind"`
+	CreatedAt time.Time  `json:"createdAt"`
+	ExpiresAt time.Time  `json:"expiresAt"`
+	RotatedAt *time.Time `json:"rotatedAt"`
+}
+
 type ObservedNetworkPolicy struct {
 	ClusterID       uuid.UUID `json:"clusterId"`
 	Namespace       string    `json:"namespace"`

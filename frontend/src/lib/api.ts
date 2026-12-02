@@ -96,6 +96,26 @@ export interface Me {
   access: Access
 }
 
+// ConsentView is what the consent page shows about an MCP client asking to connect.
+export interface ConsentView {
+  clientName: string
+  redirectHost: string // Where aduana sends the browser back, with the code
+  loopback: boolean // A program on this computer, such as Claude Code
+  allowWrite: boolean // The client asked to make changes too
+  days: number // How long the connection lasts
+}
+
+// OAuthGrant is one connection from an MCP client, on the Profile page.
+export interface OAuthGrant {
+  id: string
+  clientName: string
+  redirectHost: string
+  scope: "read" | "write"
+  createdAt: string
+  lastUsedAt: string | null
+  expiresAt: string
+}
+
 export interface Profile {
   id: string
   email: string

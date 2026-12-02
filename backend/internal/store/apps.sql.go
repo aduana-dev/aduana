@@ -1170,11 +1170,7 @@ type UpsertSecretParams struct {
 }
 
 func (q *Queries) UpsertSecret(ctx context.Context, arg UpsertSecretParams) (Secret, error) {
-	row := q.db.QueryRow(ctx, upsertSecret,
-		arg.AppID,
-		arg.Name,
-		arg.UpdatedBy,
-	)
+	row := q.db.QueryRow(ctx, upsertSecret, arg.AppID, arg.Name, arg.UpdatedBy)
 	var i Secret
 	err := row.Scan(
 		&i.ID,

@@ -105,6 +105,10 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 			if err := q.DeleteUserSessions(ctx, id); err != nil {
 				return err
 			}
+			by := sessionFrom(ctx).UserID
+			if err := q.RevokeUserOAuthGrants(ctx, store.RevokeUserOAuthGrantsParams{UserID: id, RevokedBy: &by}); err != nil {
+				return err
+			}
 		}
 		ev.Changes = map[string]any{"email": u.Email, "disabled": *req.Disabled}
 		return q.SetUserDisabled(ctx, store.SetUserDisabledParams{ID: id, DisabledAt: at})
