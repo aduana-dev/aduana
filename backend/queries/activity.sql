@@ -1,7 +1,7 @@
 -- What happened in a project, newest first, for its Activity panel. Reads, layout moves,
 -- stars, and denied attempts are left out: they aren't changes to the project.
 -- name: ListProjectActivity :many
-SELECT id, seq, occurred_at, actor_type, actor_label, action, target_type, target_id, outcome, changes
+SELECT id, seq, occurred_at, actor_type, actor_label, action, target_type, target_id, outcome, changes, user_agent
 FROM audit_events
 WHERE project_id = @project_id
   AND (sqlc.narg(before_seq)::bigint IS NULL OR seq < sqlc.narg(before_seq))

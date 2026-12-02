@@ -301,7 +301,7 @@ func (s *Server) analyticsActivity(w http.ResponseWriter, r *http.Request) {
 		}
 		item := newActivityItem(activityRow{
 			ID: e.ID, Seq: e.Seq, OccurredAt: e.OccurredAt, ActorType: e.ActorType, ActorLabel: e.ActorLabel,
-			Action: e.Action, TargetType: e.TargetType, TargetID: e.TargetID, Outcome: e.Outcome, Changes: e.Changes,
+			Action: e.Action, TargetType: e.TargetType, TargetID: e.TargetID, Outcome: e.Outcome, Changes: e.Changes, UserAgent: e.UserAgent,
 		}, byID)
 		if item.EnvironmentID != nil && !sc.sees(*e.ProjectID, item.EnvironmentName) {
 			continue // In an environment the caller has no permissions in

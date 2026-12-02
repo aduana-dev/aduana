@@ -131,6 +131,21 @@ var mcpRoutes = map[string]mcpAccess{
 	"GET " + envPath + "/apps":               mcpRead,
 	"GET " + envPath + "/changes":            mcpRead,
 	"GET " + appPath + "/domains":            mcpRead,
+	// Phase 2: change and deploy.
+	"POST " + envPath + "/apps":        mcpWrite,
+	"PATCH " + appPath:                 mcpWrite,
+	"PATCH " + appPath + "/variables":  mcpWrite,
+	"POST " + appPath + "/discard":     mcpWrite,
+	"POST " + envPath + "/deploy":      mcpWrite,
+	"POST " + appPath + "/deploy":      mcpWrite,
+	"POST " + appPath + "/rollback":    mcpWrite,
+	"POST " + appPath + "/restart":     mcpWrite,
+	"POST " + appPath + "/stop":        mcpWrite,
+	"POST " + appPath + "/start":       mcpWrite,
+	"GET " + appPath + "/deployments":  mcpRead,
+	"GET " + appPath + "/deploy-steps": mcpRead,
+	"GET " + appPath + "/builds":       mcpRead,
+	"GET " + envPath + "/requests":     mcpRead,
 }
 
 // Routes MCP must never reach, whatever else changes: they can't be undone.

@@ -191,7 +191,7 @@ func TestBlueGreenRollout(t *testing.T) {
 	}
 
 	// Rolling back while blue still runs only switches back.
-	admin.must(202, "POST", h.appPath+"/rollback", rollbackRequest{1})
+	admin.must(202, "POST", h.appPath+"/rollback", rollbackRequest{Revision: 1})
 	objs = h.nextBundle()
 	if !strings.Contains(selectorOf(t, objs["Service/web"]), `"aduana.io/slot":"blue"`) {
 		t.Fatal("rollback didn't switch back to blue")

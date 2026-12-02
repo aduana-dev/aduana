@@ -103,7 +103,7 @@ func (q *Queries) GetProjectActivityEvent(ctx context.Context, arg GetProjectAct
 }
 
 const listProjectActivity = `-- name: ListProjectActivity :many
-SELECT id, seq, occurred_at, actor_type, actor_label, action, target_type, target_id, outcome, changes
+SELECT id, seq, occurred_at, actor_type, actor_label, action, target_type, target_id, outcome, changes, user_agent
 FROM audit_events
 WHERE project_id = $1
   AND ($2::bigint IS NULL OR seq < $2)
@@ -131,6 +131,7 @@ type ListProjectActivityRow struct {
 	TargetID   string    `json:"targetId"`
 	Outcome    string    `json:"outcome"`
 	Changes    []byte    `json:"changes"`
+	UserAgent  string    `json:"userAgent"`
 }
 
 // What happened in a project, newest first, for its Activity panel. Reads, layout moves,
@@ -155,6 +156,7 @@ func (q *Queries) ListProjectActivity(ctx context.Context, arg ListProjectActivi
 			&i.TargetID,
 			&i.Outcome,
 			&i.Changes,
+			&i.UserAgent,
 		); err != nil {
 			return nil, err
 		}

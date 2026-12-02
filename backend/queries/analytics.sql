@@ -42,7 +42,7 @@ GROUP BY 1, 2, 3;
 
 -- Activity across projects, newest first, as the project Activity panel lists it.
 -- name: ListAnalyticsActivity :many
-SELECT id, seq, occurred_at, actor_type, actor_label, action, target_type, target_id, project_id, outcome, changes
+SELECT id, seq, occurred_at, actor_type, actor_label, action, target_type, target_id, project_id, outcome, changes, user_agent
 FROM audit_events
 WHERE project_id = ANY(@project_ids::uuid[])
   AND occurred_at >= @since

@@ -528,3 +528,182 @@ func TestMCPGuard(t *testing.T) {
 		t.Fatalf("spoofed client recorded as %q", ua)
 	}
 }
+
+// planOf calls deploy or rollback and returns its plan.
+func planOf(t *testing.T, s *mcp.ClientSession, tool string, args map[string]any) mcpsrv.PlanOut {
+	t.Helper()
+	var p mcpsrv.PlanOut
+	callTool(t, s, tool, args, false, &p)
+	return p
+}
+
+func TestMCPChangeAndDeploy(t *testing.T) {
+	e := newMCPEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	if _, err := e.app.Exec(context.Background(), `UPDATE clusters SET agent_version = '0.14.0'`); err != nil {
+		t.Fatal(err)
+	}
+	dev, _ := e.addUser("dev@test.local", "Developer")
+	s := e.mcpSession(dev.mcpConnect("write").access)
+	at := map[string]any{"project": "Shop", "environment": "staging"}
+	app := func(extra map[string]any) map[string]any {
+		out := map[string]any{"project": "Shop", "environment": "staging", "app": "db"}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+
+	// A full app, piece by piece. Nothing deploys.
+	var saved mcpsrv.SavedOut
+	callTool(t, s, "create_app", map[string]any{"project": "Shop", "environment": "staging", "name": "db", "image": "postgres:17", "port": 5432}, false, &saved)
+	if len(saved.Pending) == 0 {
+		t.Fatalf("create: %+v", saved)
+	}
+	callTool(t, s, "set_volume", app(map[string]any{"mountPath": "/var/lib/postgresql/data", "sizeGi": 5}), false, nil)
+	callTool(t, s, "set_config_file", app(map[string]any{"path": "/etc/db/extra.conf", "content": "max_connections = 50\n"}), false, nil)
+	callTool(t, s, "set_config_file", app(map[string]any{"path": "/etc/db/other.conf", "content": "a\n"}), false, nil)
+	callTool(t, s, "remove_config_file", app(map[string]any{"path": "/etc/db/other.conf"}), false, nil)
+	callTool(t, s, "set_variables", app(map[string]any{"set": []map[string]any{
+		{"name": "POSTGRES_USER", "value": "shop"}, {"name": "POSTGRES_PASSWORD", "value": "${{ secret(32) }}", "secret": true}}}), false, nil)
+	callTool(t, s, "update_app_settings", app(map[string]any{"memory": "512Mi", "appSecurity": map[string]any{"user": 999, "group": 999}}), false, nil)
+
+	var got mcpsrv.AppOut
+	callTool(t, s, "get_app", app(nil), false, &got)
+	vol, _ := got.Settings["volume"].(map[string]any)
+	files, _ := got.Settings["configFiles"].([]any)
+	res, _ := got.Settings["resources"].(map[string]any)
+	if vol["mountPath"] != "/var/lib/postgresql/data" || vol["sizeGi"] != float64(5) || len(files) != 1 || res["memory"] != "512Mi" ||
+		!slices.Equal(got.Secrets, []string{"POSTGRES_PASSWORD"}) || got.DeployedRevision != nil {
+		t.Fatalf("app: %+v", got)
+	}
+	deploy, ok := got.Settings["deploy"].(map[string]any)
+	if !ok || deploy["workload"] != "stateful" {
+		t.Fatalf("a volume didn't make the app stateful: %v", got.Settings["deploy"])
+	}
+
+	// A never-deployed app can't be discarded here: that deletes it.
+	if msg := callTool(t, s, "discard_changes", app(nil), true, nil); !strings.Contains(msg, "never deployed") {
+		t.Fatalf("discard: %s", msg)
+	}
+
+	// The first call only plans.
+	plan := planOf(t, s, "deploy", app(nil))
+	if plan.Status != "needs_confirmation" || plan.Confirmation == "" || len(plan.Plan) != 1 || plan.Plan[0].App != "db" || len(plan.Plan[0].Changes) == 0 {
+		t.Fatalf("plan: %+v", plan)
+	}
+	if e.deployedRevision(uuid.MustParse(got.ID)) != nil {
+		t.Fatal("planning deployed")
+	}
+	// A change after the plan voids its code.
+	callTool(t, s, "set_variables", app(map[string]any{"set": []map[string]any{{"name": "TZ", "value": "UTC"}}}), false, nil)
+	stale := planOf(t, s, "deploy", app(map[string]any{"confirmation": plan.Confirmation}))
+	if stale.Status != "plan_changed" || stale.Confirmation == plan.Confirmation || e.deployedRevision(uuid.MustParse(got.ID)) != nil {
+		t.Fatalf("stale code: %+v", stale)
+	}
+	done := planOf(t, s, "deploy", app(map[string]any{"confirmation": stale.Confirmation}))
+	if done.Status != "deploying" || !slices.Equal(done.Deploying, []string{"db"}) || e.deployedRevision(uuid.MustParse(got.ID)) == nil {
+		t.Fatalf("deploy: %+v", done)
+	}
+	first := *e.deployedRevision(uuid.MustParse(got.ID))
+
+	// The API refuses a fingerprint that no longer matches, even if the tool's check passed.
+	appPath := c.envPath() + "/apps/" + got.ID
+	if r := dev.do("POST", appPath+"/deploy", map[string]any{"fingerprint": "app:" + got.ID + ":1"}); r.Status != 409 || r.Code() != "plan_changed" {
+		t.Fatalf("stale fingerprint: %d %s", r.Status, r.Body)
+	}
+
+	// A whole-environment deploy says it ships everyone's changes.
+	e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1.27", Port: 8080})
+	callTool(t, s, "update_app_settings", app(map[string]any{"cpu": "250m"}), false, nil)
+	envPlan := planOf(t, s, "deploy", at)
+	if envPlan.Status != "needs_confirmation" || len(envPlan.Plan) != 2 || !slices.ContainsFunc(envPlan.Notes, func(n string) bool { return strings.Contains(n, "other people") }) {
+		t.Fatalf("environment plan: %+v", envPlan)
+	}
+	args := map[string]any{"project": "Shop", "environment": "staging", "message": "from Claude", "confirmation": envPlan.Confirmation}
+	if r := planOf(t, s, "deploy", args); r.Status != "deploying" || len(r.Deploying) != 2 {
+		t.Fatalf("environment deploy: %+v", r)
+	}
+	if msg := callTool(t, s, "deploy", app(nil), true, nil); !strings.Contains(msg, "no changes waiting") {
+		t.Fatalf("nothing to deploy: %s", msg)
+	}
+
+	// Rollback plans too.
+	rb := planOf(t, s, "rollback", app(map[string]any{"revision": first}))
+	if rb.Status != "needs_confirmation" || len(rb.Notes) == 0 {
+		t.Fatalf("rollback plan: %+v", rb)
+	}
+	if r := planOf(t, s, "rollback", app(map[string]any{"revision": first, "confirmation": rb.Confirmation})); r.Status != "deploying" {
+		t.Fatalf("rollback: %+v", r)
+	}
+	var hist mcpsrv.DeploymentsOut
+	callTool(t, s, "list_deployments", app(nil), false, &hist)
+	if len(hist.Deployments) < 3 || hist.Deployments[0].Kind != "rollback" {
+		t.Fatalf("history: %+v", hist.Deployments)
+	}
+	var status mcpsrv.DeployStatusOut
+	callTool(t, s, "get_deploy_status", app(nil), false, &status)
+	if status.Status == "" || len(status.Steps) == 0 {
+		t.Fatalf("status: %+v", status)
+	}
+	var action mcpsrv.ActionOut
+	callTool(t, s, "restart", app(nil), false, &action)
+
+	// With approval on, confirming files a request.
+	admin.must(204, "PUT", c.envPath()+"/approval", approvalSettings{RequireApproval: true})
+	callTool(t, s, "set_variables", app(map[string]any{"set": []map[string]any{{"name": "TZ", "value": "Europe/Madrid"}}}), false, nil)
+	plan = planOf(t, s, "deploy", app(nil))
+	if !plan.RequiresApproval {
+		t.Fatalf("approval not shown: %+v", plan)
+	}
+	if r := planOf(t, s, "deploy", app(map[string]any{"confirmation": plan.Confirmation})); r.Status != "requested" {
+		t.Fatalf("approval: %+v", r)
+	}
+	var reqs mcpsrv.RequestsOut
+	callTool(t, s, "list_deploy_requests", at, false, &reqs)
+	if len(reqs.Requests) != 1 {
+		t.Fatalf("requests: %+v", reqs)
+	}
+
+	// Activity names the client.
+	var act struct {
+		Events []activityItem `json:"events"`
+	}
+	dev.must(200, "GET", "/projects/"+c.Project.ID.String()+"/activity", nil).json(t, &act)
+	via := 0
+	for _, ev := range act.Events {
+		if ev.Via == "Claude Code" {
+			via++
+		}
+	}
+	if via == 0 {
+		t.Fatalf("no activity via Claude Code: %+v", act.Events)
+	}
+}
+
+// A volume can't be detached through the partial update, which has no way to say so; the
+// web app's PUT does it.
+func TestPatchAppKeepsWhatItIsNotTold(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	if _, err := e.app.Exec(context.Background(), `UPDATE clusters SET agent_version = '0.14.0'`); err != nil {
+		t.Fatal(err)
+	}
+	a := e.createApp(admin, c, "db", render.AppSpec{Image: "postgres:17", Port: 5432, Variables: map[string]string{"A": "1"},
+		ConfigFiles: []render.ConfigFile{{Path: "/etc/a", Content: "a"}}})
+	path := c.envPath() + "/apps/" + a.ID.String()
+	admin.must(204, "PATCH", path, map[string]any{"volume": map[string]any{"mountPath": "/data", "sizeGi": 2}, "deploy": map[string]any{"workload": "stateful"}})
+	admin.must(204, "PATCH", path, map[string]any{"instances": map[string]any{"min": 2, "max": 2}})
+	admin.must(204, "PATCH", path, map[string]any{"volume": map[string]any{"sizeGi": 3}})
+	admin.must(400, "PATCH", path, map[string]any{"bogus": true})
+	_, spec := e.appState(a.ID)
+	if spec.Volume == nil || spec.Volume.SizeGi != 3 || spec.Volume.MountPath != "/data" || spec.Instances.Min != 2 ||
+		spec.Variables["A"] != "1" || len(spec.ConfigFiles) != 1 || spec.Image != "postgres:17" {
+		t.Fatalf("spec: %+v", spec)
+	}
+	if !hasEvent(admin.audit("&action=app.update"), "app.update", "success") {
+		t.Fatal("not audited")
+	}
+}

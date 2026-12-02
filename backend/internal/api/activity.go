@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,6 +31,9 @@ type activityItem struct {
 	EnvironmentName string         `json:"environmentName"`
 	Failed          bool           `json:"failed"`
 	Details         map[string]any `json:"details"`
+	// Via names the MCP client, such as Claude Code, the person acted through; empty for
+	// the web app.
+	Via string `json:"via,omitempty"`
 }
 
 // activityDetails are the change fields safe to show anyone who can read the project.
@@ -47,6 +51,18 @@ type activityRow struct {
 	TargetID   string
 	Outcome    string
 	Changes    []byte
+	UserAgent  string
+}
+
+// mcpClientOf reads the client from a record made through an MCP connection, whose user
+// agent dispatch sets to "mcp/<client> grant=<id> …".
+func mcpClientOf(userAgent string) string {
+	rest, ok := strings.CutPrefix(userAgent, "mcp/")
+	if !ok {
+		return ""
+	}
+	client, _, _ := strings.Cut(rest, " grant=")
+	return client
 }
 
 // activityName is what an activity target is called now, keyed by its ID.
@@ -63,7 +79,7 @@ func newActivityItem(e activityRow, names map[string]activityName) activityItem 
 	item := activityItem{
 		ID: e.ID, Seq: e.Seq, OccurredAt: e.OccurredAt, Actor: e.ActorLabel, ActorType: e.ActorType,
 		Action: e.Action, TargetType: e.TargetType, TargetID: e.TargetID, Failed: e.Outcome == "failed",
-		Details: map[string]any{},
+		Details: map[string]any{}, Via: mcpClientOf(e.UserAgent),
 	}
 	var changes map[string]any
 	_ = json.Unmarshal(e.Changes, &changes)

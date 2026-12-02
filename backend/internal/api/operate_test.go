@@ -234,7 +234,7 @@ func TestRollbackRestoresTheExactRevision(t *testing.T) {
 	admin.must(202, "POST", path+"/deploy", map[string]any{})
 	agent.mustRead()
 
-	admin.must(202, "POST", path+"/rollback", rollbackRequest{good})
+	admin.must(202, "POST", path+"/rollback", rollbackRequest{Revision: good})
 	nudge := agent.mustRead().GetRevisionAvailable()
 	payload, b := agent.fetch(nudge.Scope, nudge.Revision)
 	if !strings.Contains(string(joined(payload)), "nginx@sha256:aaa") {
@@ -248,7 +248,7 @@ func TestRollbackRestoresTheExactRevision(t *testing.T) {
 	if *e.deployedRevision(app.ID) <= good {
 		t.Fatal("history must only grow")
 	}
-	if r := admin.do("POST", path+"/rollback", rollbackRequest{999}); r.Status != 400 {
+	if r := admin.do("POST", path+"/rollback", rollbackRequest{Revision: 999}); r.Status != 400 {
 		t.Fatalf("unknown revision: %d", r.Status)
 	}
 }

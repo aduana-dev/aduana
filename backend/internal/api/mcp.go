@@ -281,6 +281,9 @@ Things to know before changing anything:
 - Secrets can be written but never read back.
 - Repo apps need a git server that an aduana admin connected; give the repo's clone URL.
 - Everything you do is recorded in the audit log under the signed-in person's name, marked as coming from this client.
+- deploy and rollback never act on their first call: they return a plan and a confirmation code. Show the person the whole plan and ask them; only when they agree, call again with the code. Never confirm on their behalf.
+- Some things are only done in the web app, on purpose: deleting or restoring apps, removing custom domains, detaching volumes, and approving deploys.
+- For passwords and keys, prefer a generated secret (value ${{ secret(32) }}): aduana makes it and nobody, you included, ever sees it.
 
 Tools take project, environment and app names. Start with list_projects when you don't know them.`
 

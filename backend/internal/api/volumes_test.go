@@ -84,7 +84,7 @@ func TestVolumesGrowButNeverShrinkAndSurviveRollbacks(t *testing.T) {
 	admin.must(204, "PUT", path, updateAppRequest{volumeSpec("/data", 10)})
 
 	// Rolling back to the revision from before the volume would drop its data.
-	if r := admin.do("POST", path+"/rollback", rollbackRequest{stateless}); r.Status != 409 {
+	if r := admin.do("POST", path+"/rollback", rollbackRequest{Revision: stateless}); r.Status != 409 {
 		t.Fatalf("rollback to stateless: %d %s", r.Status, r.Body)
 	}
 

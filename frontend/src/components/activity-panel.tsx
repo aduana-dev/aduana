@@ -23,11 +23,19 @@ export interface ActivityEvent {
   environmentId: string | null
   environmentName: string
   failed: boolean
+  via?: string // The MCP client, such as Claude Code, the person acted through
   details: { apps?: string[]; app?: string; name?: string; pullRequest?: number; toRevision?: number; host?: string; summary?: string; commit?: string; kind?: AlertKind
     revision?: number; abortedRevision?: number; stopped?: number; step?: string }
 }
 
 type Page = { events: ActivityEvent[]; next: number | null }
+
+// actorName is who did something, as Activity names them: "Ada via Claude Code" for a
+// change made through an MCP connection.
+function actorName(e: Pick<ActivityEvent, "actor" | "actorType" | "via">): string {
+  const who = e.actorType === "user" ? e.actor.replace(/\s*<[^>]*>$/, "") || e.actor : e.actorType === "agent" ? "Cluster agent" : "aduana"
+  return e.via ? `${who} via ${e.via}` : who
+}
 
 export const activityKey = (projectId: string) => ["activity", projectId]
 
@@ -104,7 +112,7 @@ function collapse(events: ActivityEvent[]): Row[] {
   for (const e of events) {
     const last = rows[rows.length - 1]
     const edit = e.action === "app.update" || e.action.endsWith("_update")
-    if (last && edit && !e.failed && !last.failed && last.action === e.action && last.targetId === e.targetId && last.actor === e.actor
+    if (last && edit && !e.failed && !last.failed && last.action === e.action && last.targetId === e.targetId && last.actor === e.actor && last.via === e.via
       && new Date(last.occurredAt).getTime() - new Date(e.occurredAt).getTime() < 30 * 60_000) {
       last.count++
       last.oldestId = e.id
@@ -172,7 +180,7 @@ export function ActivityPanel({ projectId, environmentId, appIds, onOpenApp, onC
                     {e.count > 1 && <span className="text-muted-foreground"> · {e.count} times</span>}
                   </span>
                   <span className="text-muted-foreground truncate text-xs">
-                    <span title={e.actor}>{e.actorType === "user" ? e.actor.replace(/\s*<[^>]*>$/, "") || e.actor : e.actorType === "agent" ? "Cluster agent" : "aduana"}</span> · <time dateTime={e.occurredAt} title={new Date(e.occurredAt).toLocaleString()}>{timeAgo(e.occurredAt)}</time>
+                    <span title={e.actor}>{actorName(e)}</span> · <time dateTime={e.occurredAt} title={new Date(e.occurredAt).toLocaleString()}>{timeAgo(e.occurredAt)}</time>
                   </span>
                 </span>
                 <ChevronRight className="text-muted-foreground/60 mt-2 size-4 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
@@ -230,7 +238,7 @@ function ActivityDialog({ projectId, row, onClose, onOpenApp }: {
             {row.targetName && row.targetType !== "project" && <span className="text-muted-foreground font-normal"> · {row.targetName}</span>}
           </DialogTitle>
           <DialogDescription>
-            {row.actorType === "user" ? row.actor.replace(/\s*<[^>]*>$/, "") || row.actor : row.actorType === "agent" ? "Cluster agent" : "aduana"}
+            {actorName(row)}
             {" · "}{new Date(row.occurredAt).toLocaleString()}
             {row.count > 1 && ` · ${row.count} edits, shown together`}
             {row.environmentName && row.targetType !== "environment" && ` · ${row.environmentName}`}

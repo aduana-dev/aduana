@@ -51,7 +51,7 @@ function Detail({ event, onClose }: { event: AuditEvent | null; onClose: () => v
                 ["Outcome", event.outcome],
                 ["Target", `${event.targetType} ${event.targetId}`],
                 ["IP address", event.ip],
-                ["Browser", event.userAgent],
+                ["Client", event.userAgent],
                 ["Request", event.requestId],
               ] as const).map(([k, v]) => (
                 <div key={k}>

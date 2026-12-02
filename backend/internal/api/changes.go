@@ -35,6 +35,9 @@ type appChanges struct {
 	Name  string       `json:"name"`
 	New   bool         `json:"new"` // Never deployed
 	Items []changeItem `json:"items"`
+	// Fingerprint is what a deploy of only this app would ship; sent back with the deploy,
+	// it makes sure nothing changed in between.
+	Fingerprint string `json:"fingerprint"`
 }
 
 type settingField struct {
@@ -203,7 +206,7 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) {
 		if a.DeployedRevision == nil && building[a.ID] {
 			continue
 		}
-		c := appChanges{AppID: a.ID.String(), Name: a.Name, Items: []changeItem{}}
+		c := appChanges{AppID: a.ID.String(), Name: a.Name, Items: []changeItem{}, Fingerprint: fmt.Sprintf("app:%s:%d", a.ID, a.LatestRevision)}
 		if a.DeployedRevision == nil || *a.DeployedRevision != a.LatestRevision {
 			latest, err := loadRevision(ctx, s.q, a.ID, a.LatestRevision)
 			if err != nil {
@@ -231,7 +234,13 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) {
 			out = append(out, c)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out})
+	// What a deploy of the whole environment would ship, for the same check.
+	fingerprint, _, err := environmentFingerprint(ctx, s.q, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "fingerprint": fingerprint, "requireApproval": env.RequireApproval})
 }
 
 type discardRequest struct {

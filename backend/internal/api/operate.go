@@ -23,6 +23,10 @@ import (
 const maxCustomDomains = 50 // A Gateway allows 64 listeners, and base domains need some.
 
 // appFingerprint describes exactly what one app's deploy would ship.
+// errPlanChanged refuses a deploy whose changes differ from the plan the caller confirmed.
+// MCP clients show people the plan first and send its fingerprint with the deploy.
+var errPlanChanged = &apiError{http.StatusConflict, "plan_changed", "The changes are no longer the ones in the plan you confirmed. Review the new plan and confirm again."}
+
 func appFingerprint(app store.App) string {
 	return fmt.Sprintf("app:%s:%d", app.ID, app.LatestRevision)
 }
@@ -325,6 +329,17 @@ func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// An optional plan fingerprint: the deploy goes ahead only if the app still has exactly
+	// the changes that plan showed.
+	var req struct {
+		Fingerprint string `json:"fingerprint"`
+	}
+	if r.ContentLength != 0 {
+		if err := decode(r, &req); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	ctx := r.Context()
 	by := sessionFrom(ctx).UserID
 	result := deployResult{Status: "deploying", shipped: shipped{Deploying: []string{}, Building: []string{}}}
@@ -338,6 +353,9 @@ func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
 		app, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: id, EnvironmentID: env.ID})
 		if err != nil {
 			return err
+		}
+		if req.Fingerprint != "" && req.Fingerprint != appFingerprint(app) {
+			return errPlanChanged
 		}
 		unbuilt, err := newRepoApp(ctx, q, app)
 		if err != nil {
@@ -392,7 +410,8 @@ func (s *Server) deployEnvironment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Message string `json:"message"`
+		Message     string `json:"message"`
+		Fingerprint string `json:"fingerprint"` // Optional: deploy only if the changes still match this plan
 	}
 	if r.ContentLength != 0 {
 		if err := decode(r, &req); err != nil {
@@ -413,6 +432,15 @@ func (s *Server) deployEnvironment(w http.ResponseWriter, r *http.Request) {
 		locked, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: env.ID, ProjectID: env.ProjectID})
 		if err != nil {
 			return err
+		}
+		if req.Fingerprint != "" {
+			current, _, err := environmentFingerprint(ctx, q, env.ID)
+			if err != nil {
+				return err
+			}
+			if current != req.Fingerprint {
+				return errPlanChanged
+			}
 		}
 		if locked.RequireApproval {
 			fingerprint, summary, err := environmentFingerprint(ctx, q, env.ID)
@@ -643,6 +671,9 @@ func (s *Server) setApproval(w http.ResponseWriter, r *http.Request) {
 
 type rollbackRequest struct {
 	Revision int32 `json:"revision"`
+	// Fingerprint is optional: the rollback goes ahead only if the app's latest revision is
+	// still the one the confirmed plan was made from.
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // rollback makes an old revision the newest one. History only ever grows, so a rollback
@@ -675,6 +706,9 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		app, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: id, EnvironmentID: env.ID})
 		if err != nil {
 			return err
+		}
+		if req.Fingerprint != "" && req.Fingerprint != appFingerprint(app) {
+			return errPlanChanged
 		}
 		if _, err := q.GetRevision(ctx, store.GetRevisionParams{AppID: id, Number: req.Revision}); err != nil {
 			return badRequest("that revision doesn't exist")

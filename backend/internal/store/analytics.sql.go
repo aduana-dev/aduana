@@ -351,7 +351,7 @@ func (q *Queries) AnalyticsTopFindings(ctx context.Context, appIds []uuid.UUID) 
 }
 
 const listAnalyticsActivity = `-- name: ListAnalyticsActivity :many
-SELECT id, seq, occurred_at, actor_type, actor_label, action, target_type, target_id, project_id, outcome, changes
+SELECT id, seq, occurred_at, actor_type, actor_label, action, target_type, target_id, project_id, outcome, changes, user_agent
 FROM audit_events
 WHERE project_id = ANY($1::uuid[])
   AND occurred_at >= $2
@@ -386,6 +386,7 @@ type ListAnalyticsActivityRow struct {
 	ProjectID  *uuid.UUID `json:"projectId"`
 	Outcome    string     `json:"outcome"`
 	Changes    []byte     `json:"changes"`
+	UserAgent  string     `json:"userAgent"`
 }
 
 // Activity across projects, newest first, as the project Activity panel lists it.
@@ -417,6 +418,7 @@ func (q *Queries) ListAnalyticsActivity(ctx context.Context, arg ListAnalyticsAc
 			&i.ProjectID,
 			&i.Outcome,
 			&i.Changes,
+			&i.UserAgent,
 		); err != nil {
 			return nil, err
 		}
