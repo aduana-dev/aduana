@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -795,5 +796,221 @@ func TestMCPDebugTools(t *testing.T) {
 	callTool(t, s, "get_logs", map[string]any{"project": "Shop", "environment": "staging", "app": "web", "source": "live"}, false, &logs)
 	if logs.Source != "live" || len(logs.Lines) != 0 || logs.Note == "" {
 		t.Fatalf("live logs: %+v", logs)
+	}
+}
+
+func TestMCPNetworkRules(t *testing.T) {
+	e := newMCPEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	web := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1.27", Port: 8080})
+	api := e.createApp(admin, c, "api", render.AppSpec{Image: "nginx:1.27", Port: 9000})
+	admin.must(201, "POST", "/network-destinations", destinationRequest{Name: "payments", Description: "Payment provider", CIDRs: []string{"203.0.113.0/24"}})
+	dev, _ := e.addUser("dev@test.local", "Developer")
+	s := e.mcpSession(dev.mcpConnect("write").access)
+	at := func(extra map[string]any) map[string]any {
+		out := map[string]any{"project": "Shop", "environment": "staging"}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+	spec := func(id uuid.UUID) render.NetworkSpec {
+		_, sp := e.appState(id)
+		return sp.Network
+	}
+
+	callTool(t, s, "connect_apps", at(map[string]any{"from": "web", "to": "api", "ports": []string{"9000"}}), false, nil)
+	callTool(t, s, "connect_apps", at(map[string]any{"from": "web", "to": "api", "ports": []string{"9001/TCP"}}), false, nil) // Widens the same rule
+	w, a := spec(web.ID), spec(api.ID)
+	if len(w.Egress) != 1 || w.Egress[0].Peers[0].App != "api" || len(w.Egress[0].Peers[0].Ports) != 2 {
+		t.Fatalf("web egress: %+v", w)
+	}
+	if len(a.Ingress) != 1 || a.Ingress[0].Peers[0].App != "web" || a.Ingress[0].Peers[0].Kind != render.PeerWorkload {
+		t.Fatalf("api ingress: %+v", a)
+	}
+
+	callTool(t, s, "allow_destination", at(map[string]any{"app": "web", "destination": "Payments", "ports": []string{"443"}}), false, nil)
+	var rules mcpsrv.NetworkOut
+	callTool(t, s, "get_network_rules", at(map[string]any{"app": "web"}), false, &rules)
+	if len(rules.Rules) != 2 || len(rules.Destinations) != 1 ||
+		!slices.ContainsFunc(rules.Rules, func(r mcpsrv.RuleOut) bool { return r.Peer == "destination payments" && r.Ports == "443/TCP" }) {
+		t.Fatalf("rules: %+v", rules)
+	}
+	if msg := callTool(t, s, "allow_destination", at(map[string]any{"app": "web", "destination": "nowhere"}), true, nil); !strings.Contains(msg, "These exist: payments") {
+		t.Fatalf("unknown destination: %s", msg)
+	}
+	if msg := callTool(t, s, "connect_apps", at(map[string]any{"from": "web", "to": "web"}), true, nil); !strings.Contains(msg, "itself") {
+		t.Fatalf("self: %s", msg)
+	}
+
+	callTool(t, s, "remove_destination", at(map[string]any{"app": "web", "destination": "payments"}), false, nil)
+	callTool(t, s, "disconnect_apps", at(map[string]any{"from": "web", "to": "api"}), false, nil)
+	w, a = spec(web.ID), spec(api.ID)
+	if len(w.Egress) != 0 || len(a.Ingress) != 0 {
+		t.Fatalf("after removing: web %+v, api %+v", w, a)
+	}
+	// Saved, not deployed: the changes list shows them.
+	var pending mcpsrv.PendingOut
+	callTool(t, s, "list_pending_changes", at(nil), false, &pending)
+	if len(pending.Apps) != 2 {
+		t.Fatalf("pending: %+v", pending)
+	}
+}
+
+func TestMCPTemplatesRoutesAndDomains(t *testing.T) {
+	e := newMCPEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	var tv templateView
+	admin.must(201, "POST", "/templates", templateInfoRequest{Name: "Queue", Description: "RabbitMQ and a worker"}).json(t, &tv)
+	admin.must(200, "PUT", "/templates/"+tv.ID.String()+"/draft", map[string]any{"doc": queueDoc()})
+	admin.must(201, "POST", "/templates/"+tv.ID.String()+"/publish", map[string]string{"notes": ""})
+	s := e.mcpSession(admin.mcpConnect("write").access)
+	at := func(extra map[string]any) map[string]any {
+		out := map[string]any{"project": "Shop", "environment": "staging"}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+
+	var list mcpsrv.TemplatesOut
+	callTool(t, s, "list_templates", nil, false, &list)
+	if len(list.Templates) != 1 || list.Templates[0].Name != "Queue" {
+		t.Fatalf("templates: %+v", list)
+	}
+	var detail mcpsrv.TemplateDetailOut
+	callTool(t, s, "get_template", map[string]any{"template": "queue"}, false, &detail)
+	q := detail.Services[0]
+	if q.Key != "q" || !q.TagInput || len(q.Inputs) != 1 || q.Inputs[0].Name != "RABBITMQ_DEFAULT_USER" || !slices.Equal(q.Generated, []string{"RABBITMQ_DEFAULT_PASS"}) {
+		t.Fatalf("template: %+v", detail)
+	}
+
+	// Missing inputs and taken names come back readable, and nothing is created.
+	if msg := callTool(t, s, "deploy_template", at(map[string]any{"template": "Queue"}), true, nil); !strings.Contains(msg, "service q needs RABBITMQ_DEFAULT_USER") {
+		t.Fatalf("missing: %s", msg)
+	}
+	e.createApp(admin, c, "worker", render.AppSpec{Image: "nginx:1"})
+	services := []map[string]any{{"key": "q", "name": "broker", "tag": "4.1-management", "variables": map[string]string{"RABBITMQ_DEFAULT_USER": "admin"}}}
+	if msg := callTool(t, s, "deploy_template", at(map[string]any{"template": "Queue", "services": services}), true, nil); !strings.Contains(msg, "service w: an app with that name already exists") {
+		t.Fatalf("taken: %s", msg)
+	}
+	services = append(services, map[string]any{"key": "w", "name": "consumer"})
+	var deployed mcpsrv.TemplateDeployedOut
+	callTool(t, s, "deploy_template", at(map[string]any{"template": "Queue", "services": services}), false, &deployed)
+	slices.Sort(deployed.Created)
+	if !slices.Equal(deployed.Created, []string{"broker", "consumer"}) {
+		t.Fatalf("deployed: %+v", deployed)
+	}
+
+	// External endpoints replace the list; a host off the environment's domains is refused.
+	web := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", Port: 80})
+	callTool(t, s, "set_routes", at(map[string]any{"app": "web", "routes": []map[string]any{{"host": "Shop.apps.test"}, {"host": "shop.apps.test", "path": "/api", "stripPrefix": true}}}), false, nil)
+	_, sp := e.appState(web.ID)
+	if len(sp.Routes) != 2 || sp.Routes[0].Host != "shop.apps.test" || sp.Routes[0].Path != "/" || !sp.Routes[1].StripPrefix {
+		t.Fatalf("routes: %+v", sp.Routes)
+	}
+	callTool(t, s, "set_routes", at(map[string]any{"app": "web", "routes": []map[string]any{{"host": "evil.example.com"}}}), true, nil)
+
+	// Custom domains: add, then verify once DNS points at the target.
+	admin.must(202, "POST", c.envPath()+"/apps/"+web.ID.String()+"/deploy", map[string]any{})
+	var doms mcpsrv.DomainsOut
+	callTool(t, s, "add_domain", at(map[string]any{"app": "web", "host": "www.example.com"}), false, &doms)
+	if len(doms.Domains) != 1 || doms.Domains[0].Verified || doms.Domains[0].Target == "" || doms.Next == "" {
+		t.Fatalf("add domain: %+v", doms)
+	}
+	target := doms.Domains[0].Target
+	e.srv.lookupCNAME = func(context.Context, string) (string, error) { return "", errors.New("no such host") }
+	if msg := callTool(t, s, "verify_domain", at(map[string]any{"app": "web", "host": "www.example.com"}), true, nil); !strings.Contains(msg, "doesn't point") {
+		t.Fatalf("verify without DNS: %s", msg)
+	}
+	e.srv.lookupCNAME = func(context.Context, string) (string, error) { return target + ".", nil }
+	callTool(t, s, "verify_domain", at(map[string]any{"app": "web", "host": "www.example.com"}), false, &doms)
+	if !doms.Domains[0].Verified {
+		t.Fatalf("not verified: %+v", doms)
+	}
+	callTool(t, s, "list_domains", at(map[string]any{"app": "web"}), false, &doms)
+	if len(doms.Domains) != 1 {
+		t.Fatalf("list domains: %+v", doms)
+	}
+}
+
+func TestMCPCreatesTemplates(t *testing.T) {
+	e := newMCPEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	if _, err := e.app.Exec(context.Background(), `UPDATE clusters SET agent_version = '0.14.0'`); err != nil {
+		t.Fatal(err)
+	}
+	dev, _ := e.addUser("dev@test.local", "Developer")
+	platform, platformID := e.addUser("platform@test.local", "Platform")
+	e.joinDevelopers(platformID) // To work on Shop's apps; the role gives template:create
+
+	// Two apps that talk to each other, one with a secret and a volume.
+	ps := e.mcpSession(platform.mcpConnect("write").access)
+	callTool(t, ps, "create_app", map[string]any{"project": "Shop", "environment": "staging", "name": "db", "image": "postgres:17", "port": 5432,
+		"variables": map[string]string{"POSTGRES_USER": "shop"}}, false, nil)
+	callTool(t, ps, "set_variables", map[string]any{"project": "Shop", "environment": "staging", "app": "db",
+		"set": []map[string]any{{"name": "POSTGRES_PASSWORD", "value": "hunter2", "secret": true}}}, false, nil)
+	callTool(t, ps, "set_volume", map[string]any{"project": "Shop", "environment": "staging", "app": "db", "mountPath": "/var/lib/postgresql/data", "sizeGi": 5}, false, nil)
+	callTool(t, ps, "create_app", map[string]any{"project": "Shop", "environment": "staging", "name": "api", "image": "nginx:1.27", "port": 8080,
+		"variables": map[string]string{"DB_USER": "${{ db.POSTGRES_USER }}"}}, false, nil)
+	callTool(t, ps, "connect_apps", map[string]any{"project": "Shop", "environment": "staging", "from": "api", "to": "db", "ports": []string{"5432"}}, false, nil)
+
+	args := map[string]any{"name": "Shop stack", "category": "Stacks", "fromApps": map[string]any{"project": "Shop", "environment": "staging", "apps": []string{"db", "api"}},
+		"connections": []map[string]any{{"from": "api", "to": "cache", "ports": []string{"6379"}}},
+		"services": []map[string]any{{"name": "cache", "image": "redis:7.4", "port": 6379, "tagInput": true},
+			{"name": "worker", "image": "busybox:1.37", "port": 0, "connectsTo": []map[string]any{{"to": "cache", "ports": []string{"6379"}}}}},
+	}
+	// A developer can't create templates.
+	ds := e.mcpSession(dev.mcpConnect("write").access)
+	if msg := callTool(t, ds, "create_template", args, true, nil); !strings.Contains(msg, "template:create") {
+		t.Fatalf("developer: %s", msg)
+	}
+	var draft mcpsrv.TemplateDraftOut
+	callTool(t, ps, "create_template", args, false, &draft)
+	if len(draft.Services) != 4 || len(draft.Problems) != 0 {
+		t.Fatalf("draft: %+v", draft)
+	}
+	// The draft copies settings and connections, and never a secret's value.
+	var tid uuid.UUID
+	var raw []byte
+	if err := e.app.QueryRow(context.Background(), `SELECT id, draft FROM templates WHERE name = 'Shop stack'`).Scan(&tid, &raw); err != nil {
+		t.Fatal(err)
+	}
+	doc := string(raw)
+	if strings.Contains(doc, "hunter2") || !strings.Contains(doc, "${{ secret(32) }}") || !strings.Contains(doc, "/var/lib/postgresql/data") ||
+		!strings.Contains(doc, `"app": "db"`) || strings.Contains(doc, "data-") || !strings.Contains(doc, "${{ db.POSTGRES_USER }}") {
+		t.Fatalf("draft doc: %s", doc)
+	}
+	// Only its managers can change it.
+	if msg := callTool(t, ds, "save_template_draft", map[string]any{"template": "Shop stack", "services": args["services"]}, true, nil); !strings.Contains(msg, "no template you manage") {
+		t.Fatalf("not a manager: %s", msg)
+	}
+	var detail mcpsrv.TemplateDetailOut
+	admin.must(201, "POST", "/templates/"+tid.String()+"/publish", map[string]string{"notes": "draft check"}) // So get_template, which reads published versions, sees it
+	callTool(t, ps, "get_template", map[string]any{"template": "Shop stack"}, false, &detail)
+	calls := map[string][]string{}
+	for _, svc := range detail.Services {
+		calls[svc.Name] = svc.Calls
+	}
+	if !slices.Equal(calls["worker"], []string{"cache on 6379/TCP"}) || !slices.Equal(calls["api"], []string{"db on 5432/TCP", "cache on 6379/TCP"}) {
+		t.Fatalf("calls: %v", calls)
+	}
+	var pub mcpsrv.ActionOut
+	callTool(t, ps, "publish_template", map[string]any{"template": "Shop stack", "notes": "First version"}, false, &pub)
+	if !strings.Contains(pub.Status, "version 2") {
+		t.Fatalf("publish: %+v", pub)
+	}
+
+	// Published, it deploys into another environment.
+	admin.must(201, "POST", "/projects/"+c.Project.ID.String()+"/environments", createEnvironmentRequest{Name: "qa", ClusterID: c.ID})
+	var deployed mcpsrv.TemplateDeployedOut
+	callTool(t, ps, "deploy_template", map[string]any{"project": "Shop", "environment": "qa", "template": "Shop stack",
+		"services": []map[string]any{{"key": "cache", "tag": "7.4"}}}, false, &deployed)
+	slices.Sort(deployed.Created)
+	if !slices.Equal(deployed.Created, []string{"api", "cache", "db", "worker"}) {
+		t.Fatalf("deploy: %+v", deployed)
 	}
 }

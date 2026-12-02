@@ -139,12 +139,12 @@ func (s *Server) Routes() []Route {
 
 		{Method: "GET", Path: "/users", Access: accessPerm, Perm: authz.UserManage, Handler: s.listUsers},
 		{Method: "PATCH", Path: "/users/{userID}", Access: accessPerm, Perm: authz.UserManage, Handler: s.updateUser},
-		{Method: "GET", Path: "/templates", Access: accessSelf, Handler: s.listTemplates},                             // The ones the caller may use
-		{Method: "POST", Path: "/templates", Access: accessPerm, Perm: authz.TemplateCreate, Handler: s.createTemplate},
-		{Method: "GET", Path: "/templates/{templateID}", Access: accessSelf, Handler: s.getTemplate},                             // The draft only for managers
+		{Method: "GET", Path: "/templates", Access: accessSelf, MCP: mcpRead, Handler: s.listTemplates},                             // The ones the caller may use
+		{Method: "POST", Path: "/templates", Access: accessPerm, Perm: authz.TemplateCreate, MCP: mcpWrite, Handler: s.createTemplate},
+		{Method: "GET", Path: "/templates/{templateID}", Access: accessSelf, MCP: mcpRead, Handler: s.getTemplate},                             // The draft only for managers
 		{Method: "PATCH", Path: "/templates/{templateID}", Access: accessSelf, Handler: s.updateTemplate},                        // Managers
-		{Method: "PUT", Path: "/templates/{templateID}/draft", Access: accessSelf, Handler: s.saveTemplateDraft},                 // Managers
-		{Method: "POST", Path: "/templates/{templateID}/publish", Access: accessSelf, Handler: s.publishTemplate},                // Managers
+		{Method: "PUT", Path: "/templates/{templateID}/draft", Access: accessSelf, MCP: mcpWrite, Handler: s.saveTemplateDraft},                 // Managers
+		{Method: "POST", Path: "/templates/{templateID}/publish", Access: accessSelf, MCP: mcpWrite, Handler: s.publishTemplate},                // Managers
 		{Method: "GET", Path: "/templates/{templateID}/access", Access: accessSelf, Handler: s.getTemplateAccess},                // Managers
 		{Method: "PUT", Path: "/templates/{templateID}/access", Access: accessSelf, Handler: s.setTemplateAccess},                // Managers
 		{Method: "PUT", Path: "/templates/{templateID}/versions/{version}", Access: accessSelf, Handler: s.setVersionImportance}, // Managers
@@ -192,7 +192,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/git-connections/test", Access: accessPerm, Perm: authz.GitConnect, Handler: s.testGitConnection},
 		{Method: "PUT", Path: "/git-connections/{connectionID}", Access: accessPerm, Perm: authz.GitConnect, Handler: s.updateGitConnection},
 		{Method: "DELETE", Path: "/git-connections/{connectionID}", Access: accessPerm, Perm: authz.GitConnect, Handler: s.deleteGitConnection},
-		{Method: "GET", Path: "/network-destinations", Access: accessSelf, Handler: s.listDestinations}, // Any signed-in user may pick one
+		{Method: "GET", Path: "/network-destinations", Access: accessSelf, MCP: mcpRead, Handler: s.listDestinations}, // Any signed-in user may pick one
 		{Method: "POST", Path: "/network-destinations", Access: accessPerm, Perm: authz.NetworkDestinations, Handler: s.createDestination},
 		{Method: "PUT", Path: "/network-destinations/{destinationID}", Access: accessPerm, Perm: authz.NetworkDestinations, Handler: s.updateDestination},
 		{Method: "DELETE", Path: "/network-destinations/{destinationID}", Access: accessPerm, Perm: authz.NetworkDestinations, Handler: s.deleteDestination},
@@ -263,7 +263,7 @@ func (s *Server) Routes() []Route {
 		{Method: "DELETE", Path: envPath + "/alert-rules/custom/{ruleID}", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.deleteCustomAlertRule},
 		{Method: "POST", Path: envPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.deployEnvironment},
 		{Method: "GET", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listApps},
-		{Method: "POST", Path: envPath + "/templates/{templateID}/deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.deployTemplate}, // And the template's use grant
+		{Method: "POST", Path: envPath + "/templates/{templateID}/deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", MCP: mcpWrite, Handler: s.deployTemplate}, // And the template's use grant
 		{Method: "GET", Path: envPath + "/template-instances/{instanceID}/upgrade", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.templateUpgrade},
 		{Method: "POST", Path: envPath + "/template-instances/{instanceID}/upgrade", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.upgradeTemplate},
 		{Method: "POST", Path: envPath + "/template-instances/{instanceID}/dismiss", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.dismissTemplateNotice},
@@ -272,7 +272,7 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: appPath, Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateApp},
 		{Method: "PATCH", Path: appPath, Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", MCP: mcpWrite, Handler: s.patchApp}, // Some settings; keeps the rest
 		{Method: "POST", Path: appPath + "/duplicate", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.duplicateApp},
-		{Method: "PUT", Path: appPath + "/network", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateAppNetwork},
+		{Method: "PUT", Path: appPath + "/network", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", MCP: mcpWrite, Handler: s.updateAppNetwork},
 		{Method: "DELETE", Path: appPath, Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.deleteApp},
 		{Method: "GET", Path: envPath + "/deleted-apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeletedApps},
 		{Method: "POST", Path: envPath + "/deleted-apps/{appID}/restore", Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.restoreApp},
@@ -300,8 +300,8 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: appPath + "/stop", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.stopApp},
 		{Method: "POST", Path: appPath + "/start", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.startApp},
 		{Method: "GET", Path: appPath + "/domains", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listDomains},
-		{Method: "POST", Path: appPath + "/domains", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", Handler: s.addDomain},
-		{Method: "POST", Path: appPath + "/domains/{domainID}/verify", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", Handler: s.verifyDomain},
+		{Method: "POST", Path: appPath + "/domains", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", MCP: mcpWrite, Handler: s.addDomain},
+		{Method: "POST", Path: appPath + "/domains/{domainID}/verify", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", MCP: mcpWrite, Handler: s.verifyDomain},
 		{Method: "DELETE", Path: appPath + "/domains/{domainID}", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", Handler: s.deleteDomain},
 		{Method: "GET", Path: envPath + "/requests", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listDeployRequests},
 		{Method: "POST", Path: envPath + "/requests/{requestID}/approve", Access: accessPerm, Perm: authz.AppApprove, Project: "projectID", Handler: s.approveDeploy},

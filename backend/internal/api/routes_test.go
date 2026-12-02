@@ -155,7 +155,25 @@ var mcpRoutes = map[string]mcpAccess{
 	"GET " + envPath + "/observability/traces/{traceID}": mcpRead,
 	"GET " + envPath + "/alerts":                         mcpRead,
 	"POST " + envPath + "/alerts/{alertID}/acknowledge":  mcpWrite,
+	// Network policies, per app.
+	"PUT " + appPath + "/network": mcpWrite,
+	"GET /network-destinations":   mcpRead,
+	// Phase 4: templates, external endpoints and custom domains.
+	"GET /templates":                                     mcpRead,
+	"GET /templates/{templateID}":                        mcpRead,
+	"POST " + envPath + "/templates/{templateID}/deploy": mcpWrite,
+	"POST " + appPath + "/domains":                       mcpWrite,
+	"POST " + appPath + "/domains/{domainID}/verify":     mcpWrite,
+	// Creating templates, for people whose role allows it.
+	"POST /templates":                      mcpWrite,
+	"PUT /templates/{templateID}/draft":    mcpWrite,
+	"POST /templates/{templateID}/publish": mcpWrite,
 }
+
+// Role permissions (not per project) that MCP may use. Everything else a role grants is
+// platform administration and stays in the web app. template:create is here because making
+// templates is part of shipping apps, asked for on 2026-12-02.
+var mcpRolePermissions = map[authz.Permission]bool{authz.TemplateCreate: true}
 
 // Routes MCP must never reach, whatever else changes: they can't be undone.
 var neverMCP = []string{
@@ -175,7 +193,7 @@ func TestMCPRoutes(t *testing.T) {
 		switch {
 		case rt.Access == accessPublic:
 			t.Errorf("%s is public but marked for MCP", key)
-		case rt.Access == accessPerm && !authz.ProjectPermission(string(rt.Perm)):
+		case rt.Access == accessPerm && !authz.ProjectPermission(string(rt.Perm)) && !mcpRolePermissions[rt.Perm]:
 			t.Errorf("%s needs %s, which isn't a project permission: admin routes stay off MCP", key, rt.Perm)
 		case rt.MCP == mcpRead && rt.Method != "GET":
 			t.Errorf("%s changes something but is marked read", key)

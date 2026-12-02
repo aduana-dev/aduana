@@ -130,6 +130,7 @@ type call struct {
 type apiError struct {
 	status  int
 	message string
+	body    []byte // The whole response, for refusals that carry more than a message
 }
 
 func (e *apiError) Error() string {
@@ -166,7 +167,7 @@ func (c *call) do(ctx context.Context, route string, params map[string]string, q
 		if msg == "" {
 			msg = http.StatusText(res.Status)
 		}
-		return &apiError{status: res.Status, message: msg}
+		return &apiError{status: res.Status, message: msg, body: res.Body}
 	}
 	if out == nil || len(res.Body) == 0 {
 		return nil
