@@ -122,6 +122,68 @@ Repo apps need a registry to push to and pull from.
 
 Without a registry, a repo app on this cluster can't build, and the error says "this cluster has no registry yet".
 
+### Observability
+
+Turn on **Observe apps on this cluster** to get the project's **Observability** view (request metrics, logs and traces) and alerts. aduana doesn't run or store this data. Each cluster writes to a ClickHouse you provide, and aduana reads it through the cluster's agent.
+
+```mermaid
+flowchart LR
+  subgraph cluster ["Observed cluster"]
+    subgraph node ["aduana-telemetry DaemonSet, every node"]
+      obi["obi<br/>eBPF, watches apps"] -- "OTLP, localhost" --> col["collector<br/>also tails container logs"]
+    end
+    agent["Agent"]
+  end
+  col -- "HTTP(S) insert<br/>write login" --> ch[("ClickHouse<br/>database per cluster")]
+  agent -- "read-only queries<br/>read login" --> ch
+  backend["aduana backend"] -- "signed query,<br/>over the agent's WebSocket" --> agent
+```
+
+The backend never connects to ClickHouse and receives no telemetry, so only the cluster needs a network path to it.
+
+**What you need**
+
+- Agent 0.14.0 or later, with its install manifest applied again if you upgraded from before 0.13.0 (it adds `daemonsets` and the read-only `aduana-telemetry` ClusterRole). See [Upgrade an agent](/docs/operator/deployment/upgrade-agent/).
+- Nodes on Linux 5.8 or later, running containerd. aduana doesn't check the kernel. Nodes on Docker keep log files as symlinks the collector can't follow.
+- A ClickHouse reachable over HTTP or HTTPS from every node and from the agent pods, with a certificate the system's roots trust. A self-signed certificate isn't supported.
+- A namespace that allows privileged pods. aduana creates `aduana-telemetry` with the `privileged` Pod Security level, because the `obi` container is privileged and uses the host's PID namespace. If you run Kyverno or Gatekeeper, let that namespace through.
+- Image access for `otel/ebpf-instrument` and `otel/opentelemetry-collector-contrib` (set with `ADUANA_OBI_IMAGE` and `ADUANA_OTELCOL_IMAGE`, see [Configuration](/docs/operator/configuration/#observability)).
+
+<Steps>
+
+1. **Create a database and two logins in ClickHouse.** Give each cluster a database of its own, not `default` or `system`. The write login creates the collector's tables and inserts. The read login can only select. **Show the SQL that creates the database and logins** on the cluster's settings fills in your names:
+
+   ```sql
+   CREATE DATABASE IF NOT EXISTS aduana_prod_eu;
+   CREATE USER IF NOT EXISTS aduana_prod_eu_writer IDENTIFIED BY '<write password>';
+   GRANT CREATE DATABASE, CREATE TABLE, CREATE VIEW, SHOW, SELECT, INSERT ON aduana_prod_eu.* TO aduana_prod_eu_writer;
+   CREATE USER IF NOT EXISTS aduana_prod_eu_reader IDENTIFIED BY '<read password>' SETTINGS readonly = 1;
+   GRANT SELECT ON aduana_prod_eu.* TO aduana_prod_eu_reader;
+   ```
+
+2. **Open the firewall.** Allow the cluster's nodes and agent pods to reach ClickHouse's HTTP interface, usually TCP 8123 for HTTP or 8443 for HTTPS. See [Firewall and ports](/docs/operator/prerequisites/clusters/#firewall-and-ports).
+
+3. **Fill in the settings.** Open the cluster's settings, switch on **Observe apps on this cluster** and enter:
+   - **ClickHouse address**, with scheme and port and nothing else, such as `https://clickhouse.example.com:8443`.
+   - **Database**, and the **write** and **read** logins with their passwords. The passwords are stored encrypted, never shown again, and left empty they keep the saved ones.
+   - **Keep data for**, from 1 to 365 days. It applies to logs, metrics and traces alike and is set when the tables are first created, so it can't be changed from aduana afterwards.
+   - **Traces** (share of requests traced), **Logs** (share of lines kept and the lowest level) and **Metrics** (how often they're sent, and whether each route is counted). Metrics count every request, and alerts are worked out from them. At least one signal must be on.
+
+4. **Save, then Test the store.** Saving re-issues the cluster's bundle, so the pod starts on every node without `kubectl`. **Test the store** asks the agent to connect with each login and says when data last arrived. The first data shows up a minute or two after the pods start.
+
+</Steps>
+
+Apps need no changes. The pods watch only pods labelled `aduana.io/managed=true`, which are the apps aduana deployed. Each row in ClickHouse names its app by ID, and aduana scopes every query to the environment's apps. Clusters keep each other's data apart by using different databases, so don't share one database between clusters.
+
+Seeing the data needs the `app:observability` permission. Turning observability off removes the pods and leaves the data in ClickHouse.
+
+**If it doesn't work**
+
+- **Test fails for a login**: the message is ClickHouse's own. Check the address, the grants and the password.
+- **Observability shows "unreachable"**: the agent is offline. Queries wait for the agent's connection.
+- **No data after a few minutes**: look at the `collector` container's log in the `aduana-telemetry` namespace, and check the firewall from the nodes, not only from the agent.
+- **Saving says to update the agent**: the cluster's agent is older than 0.14.0.
+
 ## Re-enroll a cluster
 
 **Re-enroll** disconnects the current agent straight away and gives you a new install manifest with a fresh token. Use it when the cluster was rebuilt, the token expired before the agent enrolled, or you suspect the agent's key leaked. Running apps aren't affected.

@@ -7,7 +7,7 @@ sidebar:
 
 import { Aside, Steps, Tabs, TabItem } from "@astrojs/starlight/components"
 
-The backend doesn't serve the web UI or the docs. Both are static files. A reverse proxy serves them and forwards `/api` to the backend, all on one host name.
+The backend doesn't serve the web UI or the docs. Both are static files. A reverse proxy serves them and forwards `/api`, `/mcp` and `/.well-known` to the backend, all on one host name.
 
 <Aside type="tip" title="A ready image">
 `ghcr.io/<owner>/aduana-web`, built from `deploy/web/Dockerfile`, is nginx with both builds and the proxy rules below. Set `ADUANA_BACKEND_URL` to the backend's address and `ADUANA_PUBLIC_URL` to yours; it listens on port 8080. The [Helm chart](/docs/operator/deployment/helm/) runs it. The rest of this page is for serving the files yourself.
@@ -21,7 +21,7 @@ The backend doesn't serve the web UI or the docs. Both are static files. A rever
 
 ```mermaid
 flowchart LR
-  host(["https://aduana.example.com"]) -- "/api/*" --> backend["aduana-backend<br/>HTTP, Server-Sent Events,<br/>WebSocket for /api/v1/agent/connect"]
+  host(["https://aduana.example.com"]) -- "/api/*, /mcp,<br/>/.well-known/*" --> backend["aduana-backend<br/>HTTP, Server-Sent Events,<br/>WebSocket for /api/v1/agent/connect"]
   host -- "/docs/*" --> docs["docs/dist (static)"]
   host -- "/*" --> fe["frontend/dist (static)<br/>unknown paths fall back to /index.html"]
 ```
@@ -68,6 +68,7 @@ What the proxy must do:
 - Serve `/docs/` from the docs build. Redirect `/docs` to `/docs/`.
 - Serve everything else from the UI build, falling back to `/index.html` for unknown paths. The UI routes in the browser, so `/projects/…` or `/login` must return the app.
 - Forward `/api/` to the backend unchanged, with WebSocket upgrades. Agents connect to `/api/v1/agent/connect` over WebSocket.
+- Forward `/mcp` and `/.well-known/` to the backend too. MCP clients such as Claude Code post to `/mcp` and read the OAuth discovery documents under `/.well-known/`. Don't buffer `/mcp` responses.
 - Not buffer responses from `/api/`. App logs and canvas updates are Server-Sent Events.
 - Allow requests of at least 1 MiB, the backend's own limit.
 - Set `X-Forwarded-For` to the client address.
@@ -80,6 +81,14 @@ Caddy gets a certificate on its own, upgrades WebSockets, flushes event streams 
 ```text title="/etc/caddy/Caddyfile"
 aduana.example.com {
 	handle /api/* {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	handle /mcp {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	handle /.well-known/* {
 		reverse_proxy 127.0.0.1:8080
 	}
 
@@ -132,6 +141,24 @@ server {
         # Server-Sent Events: logs and canvas updates
         proxy_buffering off;
         proxy_read_timeout 300s;
+    }
+
+    location = /mcp {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+
+    location /.well-known/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 
     location = /docs {

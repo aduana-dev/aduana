@@ -22,6 +22,7 @@ aduana never creates clusters. It attaches to clusters you already run. Each clu
 | metrics-server | Recommended | CPU and memory meters on apps, cluster usage, automatic scaling | minikube addon |
 | A default StorageClass | Recommended | App volumes and the shared scanner cache | minikube's default |
 | A container registry | For repo apps | Where builds push images | `deploy/dev/registry.sh` |
+| A ClickHouse, and nodes on Linux 5.8 or later | For observability | Where the cluster writes its logs, metrics and traces. See [Observability](/docs/operator/deployment/register-a-cluster/#observability). | Compose's `clickhouse` service |
 
 ## Kubernetes
 
@@ -99,6 +100,35 @@ Apps built from a repo need a registry for each cluster that runs them. Builds p
 
 - You give aduana the registry's host, a username and a password on the Clusters page. See [Register a cluster](/docs/operator/deployment/register-a-cluster/#builds).
 - The cluster's nodes must trust the registry's TLS certificate themselves. aduana can't configure the container runtime. For a registry on plain HTTP, the nodes need their own configuration too, as `deploy/dev/registry.sh` shows for containerd.
+
+## Firewall and ports
+
+aduana needs no inbound connection to the cluster except the apps' own traffic. The agent dials out, so the Kubernetes API and the nodes never have to be reachable from aduana.
+
+### Inbound to the cluster
+
+| Port | From | To | Why |
+| --- | --- | --- | --- |
+| TCP 443 | Your users (the internet, or your network) | The Gateway's external address (load balancer or node ports) | Apps' public addresses. The Gateway has only HTTPS listeners. |
+
+- Port 80 isn't needed. The Gateway has no plain HTTP listener, and the wildcard certificates use the DNS-01 challenge. Open 80 only if your own ClusterIssuer solves HTTP-01 challenges for custom host names, or you want a redirect.
+- Apps that should stay private can be left off the internet: restrict 443 to your own networks.
+- Don't open the agent, the Kubernetes API or the build namespaces to aduana. Nothing connects in.
+
+### Outbound from the cluster
+
+| Port | From | To | Why |
+| --- | --- | --- | --- |
+| TCP 443 | Agent pods | aduana's public address (`ADUANA_AGENT_URL`, which defaults to `ADUANA_PUBLIC_URL`) | Enrollment, then the WebSocket at `/api/v1/agent/connect`. It must allow long-lived connections: idle timeouts on firewalls, NAT and proxies should be longer than a few minutes. |
+| TCP 443 | Nodes and agent pods | Image registries, including Docker Hub and your build registry | Pulling images, and pinning tags to digests |
+| TCP 443 (or 22) | Build pods | Your Git servers | Cloning repos. Use the port your Git URL uses. |
+| TCP 53 and UDP 53 | Pods | Cluster DNS and your resolvers | Resolving all of the above |
+| TCP 443 | Scan pods | Trivy's Java index host | Producing package lists |
+| TCP 8123 or 8443 (your ClickHouse's HTTP port) | Nodes, and agent pods | The cluster's ClickHouse | Observability only. Nodes write telemetry, and the agent runs aduana's read-only queries. aduana's backend needs no path to it. |
+
+If aduana's public address is on a private network, allow the same rule to that address instead. A proxy in between must pass WebSocket upgrades.
+
+The ports above are for a default install. If you serve aduana on another port, a registry on a custom port, or ClickHouse on another port, open the ports in those URLs instead. See [Observability](/docs/operator/deployment/register-a-cluster/#observability). Traffic inside the cluster between nodes, pods, the Gateway and cert-manager is the CNI's business: don't block it.
 
 ## Outbound network from the cluster
 

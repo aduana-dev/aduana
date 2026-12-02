@@ -1,56 +1,86 @@
 ---
 title: Components
-description: The four components you deploy to run aduana, how they connect, and how each one scales.
+description: The components you deploy to run aduana, how traffic reaches them, and how each one scales.
 sidebar:
   order: 1
 ---
 
 import { Aside } from "@astrojs/starlight/components"
 
-An aduana install has four components: the **frontend**, the **backend**, **PostgreSQL**, and one **agent** in each cluster that runs apps.
+An aduana install has these components: the **web** tier (nginx, serving the frontend and docs and routing traffic), the **backend**, **PostgreSQL**, an optional **Trivy server**, and one **agent** in each cluster that runs apps.
+
+Everything enters through one public address, `ADUANA_PUBLIC_URL`. Your Ingress or Gateway sends every path to the web tier, and nginx decides what is static and what goes to the backend.
 
 ```mermaid
 flowchart LR
-  browser(["Browsers"]) -- HTTPS --> frontend["Frontend<br/>static web app"]
-  browser -- "HTTPS /api" --> backend["Backend<br/>aduana-backend"]
-  git(["Git servers"]) -- webhooks --> backend
+  browser(["Browsers"])
+  mcp(["MCP clients<br/>Claude Code"])
+  git(["Git servers"])
+  ingress{{"Ingress or Gateway<br/>ADUANA_PUBLIC_URL"}}
+  browser -- HTTPS --> ingress
+  mcp -- "HTTPS /mcp" --> ingress
+  git -- "webhooks /api" --> ingress
+  subgraph web ["Web (nginx), any number of replicas"]
+    nginx["nginx<br/>routes by path"]
+    static["Static files<br/>frontend and /docs"]
+  end
+  ingress --> nginx
+  nginx -- "/, /assets, /docs" --> static
+  nginx -- "/api, /mcp,<br/>/.well-known" --> backend["Backend<br/>aduana-backend"]
+  backend <-- "peer port 8091<br/>live logs" --> backend2["Other backend<br/>replicas"]
   backend -- "SQL, LISTEN/NOTIFY" --> pg[("PostgreSQL")]
+  backend -- "scan requests" --> trivy["Trivy server<br/>optional"]
   backend -- "Git APIs, registries,<br/>identity provider" --> ext(["Outside services"])
   subgraph c1 ["Cluster A"]
     agent1["Agent"]
+    tel1["aduana-telemetry<br/>optional"]
   end
   subgraph c2 ["Cluster B"]
     agent2["Agent"]
   end
-  agent1 -- "dials out: WebSocket" --> backend
-  agent2 -- "dials out: WebSocket" --> backend
+  tel1 -- "writes" --> ch[("ClickHouse<br/>optional, one per<br/>cluster or shared")]
+  agent1 -- "reads" --> ch
+  agent1 -- "dials out: WebSocket<br/>/api/v1/agent/connect" --> ingress
+  agent2 -- "dials out: WebSocket<br/>/api/v1/agent/connect" --> ingress
 ```
 
-The backend never connects into a cluster. Each agent opens the connection, and every cluster only needs to reach the backend's public address.
+Observability is optional. Each observed cluster runs a telemetry DaemonSet that writes to a ClickHouse you provide, and the agent reads it for the backend. The backend never connects to ClickHouse. See [Observability](/docs/operator/deployment/register-a-cluster/#observability).
+
+The backend never connects into a cluster. Each agent opens the connection to the public address, so it passes through the Ingress and nginx like any other request. Every cluster only needs to reach that address.
 
 ## Replicas at a glance
 
 | Component | Several replicas? | How |
 | --- | --- | --- |
-| Frontend | Yes, any number | Static files with no state. Serve them from as many places as you like. |
+| Web (nginx) | Yes, any number | Static files and a stateless proxy. The Helm chart runs two by default. |
 | Backend | Yes, any number | Replicas share all state through PostgreSQL. Work queues are claimed so each job runs once. Live logs are forwarded to the viewer's replica from the one holding the cluster's agent connection. |
 | PostgreSQL | One writable primary | The backend needs a single read-write endpoint. Use your provider's high availability (failover to a standby). Read replicas aren't used. |
+| Trivy server | One | Holds the vulnerability database. Optional, and enabled with scanning. |
 | Agent | Yes, one active per cluster | The install runs two replicas. They elect a leader through a Kubernetes Lease, and only the leader connects and applies. The other takes over within about 15 seconds if the leader's pod or node is lost. |
 
-## Frontend
+## Web (nginx)
 
-A React single-page app. `pnpm build` writes static files to `frontend/dist`.
+The `aduana-web` image (built from `deploy/web/Dockerfile`) is nginx with the frontend and these docs baked in. It listens on port 8080, holds no state and no secrets, and is the only workload the Ingress or Gateway points at. It reads two environment variables: `ADUANA_BACKEND_URL` (the backend Service) and `ADUANA_PUBLIC_URL`.
 
-- It calls `/api/v1` on its own origin, because the session cookie is first-party and every change needs a CSRF header. Serve it from the **same host name** as the backend's API.
-- It holds no state and no secrets, so any static file server works, at any number of replicas.
+| Path | Goes to | Notes |
+| --- | --- | --- |
+| `/api/*` | Backend | WebSocket upgrades (agents connect at `/api/v1/agent/connect`), no response buffering for Server-Sent Events (logs, canvas), 1 hour timeouts. |
+| `/mcp` | Backend | MCP clients such as Claude Code. No buffering, 5 minute timeout. |
+| `/.well-known/*` | Backend | OAuth discovery documents for MCP sign-in. |
+| `/docs/*` | Static docs | `/docs` redirects to `/docs/`. |
+| `/assets/*` | Static frontend | Content-hashed files, cached for a year. |
+| everything else | Static frontend | Falls back to `index.html`, because the UI routes in the browser. |
+| `/healthz` | nginx itself | Answers `ok`, used by the pod's probes. |
 
-See [Frontend and docs](/docs/operator/deployment/frontend-and-docs/) for ways to serve it.
+The frontend calls `/api/v1` on its own origin, because the session cookie is first-party and every change needs a CSRF header. That is why one host name serves both the UI and the API.
+
+If your Ingress controller has its own timeouts, raise them to match the table, or agent connections and live logs will drop. See [Serve the UI and docs](/docs/operator/deployment/frontend-and-docs/) for the proxy rules, and to run your own proxy instead of this image.
 
 ## Backend
 
 A single Go binary, `aduana-backend`. It:
 
-- Serves the API under `/api/v1/*` and a health check at `/healthz`. It doesn't serve the web UI.
+- Serves the API under `/api/v1/*`, the MCP endpoint at `/mcp`, and a health check at `/healthz`. It doesn't serve the web UI, and it is reached through the web tier, not directly.
 - Runs the database migrations at startup, as the owner role.
 - Holds the agents' WebSocket connections.
 - Turns every app, link and route into a signed bundle for the cluster's agent.
@@ -74,6 +104,10 @@ Replicas must reach each other's pod IPs on port 8091. If a NetworkPolicy restri
 </Aside>
 
 Because `LISTEN`/`NOTIFY` and advisory locks need a real session, point the backend straight at PostgreSQL, or at a pooler in session mode, not transaction mode.
+
+## Trivy server
+
+When scanning is enabled, the chart also runs a Trivy server (port 4954, `ADUANA_TRIVY_SERVER` on the backend). It keeps the vulnerability database so each scan only has to send a package list. See [Builds and scanning](/docs/operator/architecture/builds-and-scanning/).
 
 ## PostgreSQL
 
