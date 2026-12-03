@@ -84,6 +84,17 @@ func (q *Queries) CommitMessageOf(ctx context.Context, arg CommitMessageOfParams
 	return commit_message, err
 }
 
+const countGitConnectionApps = `-- name: CountGitConnectionApps :one
+SELECT count(*)::int AS app_count FROM repo_links WHERE git_connection_id = $1
+`
+
+func (q *Queries) CountGitConnectionApps(ctx context.Context, gitConnectionID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, countGitConnectionApps, gitConnectionID)
+	var app_count int32
+	err := row.Scan(&app_count)
+	return app_count, err
+}
+
 const createBuild = `-- name: CreateBuild :one
 INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, triggered_by, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message
 `
@@ -703,7 +714,9 @@ func (q *Queries) ListBuilds(ctx context.Context, appID uuid.UUID) ([]ListBuilds
 }
 
 const listGitConnections = `-- name: ListGitConnections :many
-SELECT id, name, provider, base_url, poll_seconds, skip_tls_verify, allowed_owners, created_at, (token_cipher IS NULL)::boolean AS anonymous FROM git_connections ORDER BY lower(name)
+SELECT c.id, c.name, c.provider, c.base_url, c.poll_seconds, c.skip_tls_verify, c.allowed_owners, c.created_at, (c.token_cipher IS NULL)::boolean AS anonymous,
+  (SELECT count(*) FROM repo_links l WHERE l.git_connection_id = c.id)::int AS app_count
+FROM git_connections c ORDER BY lower(c.name)
 `
 
 type ListGitConnectionsRow struct {
@@ -716,8 +729,10 @@ type ListGitConnectionsRow struct {
 	AllowedOwners []string  `json:"allowedOwners"`
 	CreatedAt     time.Time `json:"createdAt"`
 	Anonymous     bool      `json:"anonymous"`
+	AppCount      int32     `json:"appCount"`
 }
 
+// app_count is how many apps build from the connection, which is also what stops it being removed.
 func (q *Queries) ListGitConnections(ctx context.Context) ([]ListGitConnectionsRow, error) {
 	rows, err := q.db.Query(ctx, listGitConnections)
 	if err != nil {
@@ -737,6 +752,7 @@ func (q *Queries) ListGitConnections(ctx context.Context) ([]ListGitConnectionsR
 			&i.AllowedOwners,
 			&i.CreatedAt,
 			&i.Anonymous,
+			&i.AppCount,
 		); err != nil {
 			return nil, err
 		}

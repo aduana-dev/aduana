@@ -12,3 +12,6 @@ export function timeAgo(iso: string) {
   }
   return ""
 }
+
+// tech is for technical values (addresses, tokens, names): no autofill, auto-capitalising or spell-checking.
+export const tech = { autoComplete: "off", autoCapitalize: "none", spellCheck: false } as const

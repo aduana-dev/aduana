@@ -995,3 +995,46 @@ func TestOlderDeploysGetTheirCommitMessage(t *testing.T) {
 		t.Fatal("read the message from the Git server again")
 	}
 }
+
+func TestGitConnectionCountsItsAppsAndRefusesToGoWhileTheyRemain(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	path := "/git-connections/" + s.connID.String()
+	appCount := func() int {
+		var list struct {
+			Connections []struct {
+				ID         uuid.UUID `json:"id"`
+				AppCount   int       `json:"appCount"`
+				WebhookURL string    `json:"webhookUrl"`
+			} `json:"connections"`
+		}
+		admin.must(200, "GET", "/git-connections", nil).json(t, &list)
+		for _, c := range list.Connections {
+			if c.ID == s.connID {
+				// The address to give the Git server is listed, so it can be set up again later.
+				if !strings.HasSuffix(c.WebhookURL, "/api/v1/git/webhook/"+s.connID.String()) {
+					t.Fatalf("webhook url = %q", c.WebhookURL)
+				}
+				return c.AppCount
+			}
+		}
+		t.Fatalf("connection missing from %+v", list.Connections)
+		return -1
+	}
+
+	if n := appCount(); n != 1 {
+		t.Fatalf("app count = %d, want 1", n)
+	}
+	r := admin.do("DELETE", path, nil)
+	if r.Status != 409 || !strings.Contains(string(r.Body), "1 app still builds from this connection") {
+		t.Fatalf("delete while in use: %d %s", r.Status, r.Body)
+	}
+
+	// Once nothing builds from it, it can go.
+	admin.must(204, "DELETE", s.appPath, nil)
+	if n := appCount(); n != 0 {
+		t.Fatalf("app count after delete = %d, want 0", n)
+	}
+	admin.must(204, "DELETE", path, nil)
+}

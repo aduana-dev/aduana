@@ -59,7 +59,17 @@ func (s *Server) listGitConnections(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"connections": rows})
+	// The URL isn't a secret: the webhook only acts on requests signed with the secret. Showing it
+	// lets people set the webhook up again later, which the secret is shown once for.
+	type view struct {
+		store.ListGitConnectionsRow
+		WebhookURL string `json:"webhookUrl"`
+	}
+	out := make([]view, len(rows))
+	for i, c := range rows {
+		out[i] = view{c, s.cfg.PublicURL + "/api/v1/git/webhook/" + c.ID.String()}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"connections": out})
 }
 
 func (s *Server) createGitConnection(w http.ResponseWriter, r *http.Request) {
@@ -392,7 +402,18 @@ func (s *Server) deleteGitConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	ev := audit.Event{Action: "git.disconnect", TargetType: "git_connection", TargetID: id.String()}
-	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error { return q.DeleteGitConnection(ctx, id) })
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		// Say how many apps stand in the way, rather than leaving it to the foreign key.
+		n, err := q.CountGitConnectionApps(ctx, id)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return conflict(fmt.Sprintf("%d %s from this connection. Move %s to another connection or delete %s first",
+				n, plural(int(n), "app still builds", "apps still build"), plural(int(n), "it", "them"), plural(int(n), "it", "them")))
+		}
+		return q.DeleteGitConnection(ctx, id)
+	})
 	if err != nil {
 		s.fail(w, r, err)
 		return

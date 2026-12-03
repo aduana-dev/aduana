@@ -3,7 +3,13 @@ INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, 
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *;
 
 -- name: ListGitConnections :many
-SELECT id, name, provider, base_url, poll_seconds, skip_tls_verify, allowed_owners, created_at, (token_cipher IS NULL)::boolean AS anonymous FROM git_connections ORDER BY lower(name);
+-- app_count is how many apps build from the connection, which is also what stops it being removed.
+SELECT c.id, c.name, c.provider, c.base_url, c.poll_seconds, c.skip_tls_verify, c.allowed_owners, c.created_at, (c.token_cipher IS NULL)::boolean AS anonymous,
+  (SELECT count(*) FROM repo_links l WHERE l.git_connection_id = c.id)::int AS app_count
+FROM git_connections c ORDER BY lower(c.name);
+
+-- name: CountGitConnectionApps :one
+SELECT count(*)::int AS app_count FROM repo_links WHERE git_connection_id = $1;
 
 -- name: GetGitConnection :one
 SELECT * FROM git_connections WHERE id = $1;

@@ -1066,6 +1066,8 @@ export interface GitConnection {
   anonymous: boolean // No token: only public repos can be read and built
   // Projects or organizations apps may build from. Empty allows all.
   allowedOwners: string[]
+  appCount: number // Apps that build from it. While there are any, it can't be removed.
+  webhookUrl: string // Where the Git server posts events. Not secret: only requests signed with the webhook secret count.
 }
 
 // GitOwner is a Bitbucket project, or a GitHub user or organization, a token can see.

@@ -2,12 +2,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Pencil, Plus, Trash2 } from "lucide-react"
 import { useState, type FormEvent, type ReactNode } from "react"
 
+import { CopyButton } from "@/components/copy-button"
+import { Facts } from "@/components/facts"
 import { ConfirmDialog } from "@/components/name-dialog"
-import { EmptyState, ErrorNotice, Page } from "@/components/page"
+import { EmptyState, ErrorNotice, h2, Page } from "@/components/page"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardAction, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -16,6 +18,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Checkbox } from "@/components/ui/checkbox"
 import { api, type GitConnection, type GitOwner } from "@/lib/api"
+import { tech } from "@/lib/utils"
 
 const providers: Record<string, string> = { bitbucket_dc: "Bitbucket Data Center", github: "GitHub" }
 
@@ -32,6 +35,8 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
   const [open, setOpen] = useState(false)
   const initial = () => (existing ? { ...blank, ...existing, allowedOwners: existing.allowedOwners ?? [], token: "" } : blank)
   const [form, setForm] = useState(initial)
+  // The interval is typed as text, so the field can be emptied and retyped.
+  const [pollText, setPollText] = useState(() => String(initial().pollSeconds))
   const [rotateWebhook, setRotateWebhook] = useState(false)
   const [testRepo, setTestRepo] = useState("")
   const hasToken = !!existing && !existing.anonymous // An edit may keep the saved token
@@ -67,7 +72,7 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
     save.mutate()
   }
   return (
-    <Dialog open={open} onOpenChange={(v) => { setOpen(v); save.reset(); if (v) { setForm(initial()); setEnterprise(isEnterprise()); setRotateWebhook(false); test.reset() } }}>
+    <Dialog open={open} onOpenChange={(v) => { setOpen(v); save.reset(); if (v) { setForm(initial()); setPollText(String(initial().pollSeconds)); setEnterprise(isEnterprise()); setRotateWebhook(false); test.reset() } }}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
       <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-4xl">
         <form onSubmit={submit} className="grid gap-4">
@@ -89,9 +94,9 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
                   <Input id="git-name" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
                 </div>
                 <div className="grid gap-2">
-                  <Label>Provider</Label>
+                  <Label htmlFor="git-provider">Provider</Label>
                   <Select value={form.provider} onValueChange={(provider) => { setForm({ ...form, provider }); test.reset() }}>
-                    <SelectTrigger aria-label="Provider" className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectTrigger id="git-provider" className="w-full"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {Object.entries(providers).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
                     </SelectContent>
@@ -108,7 +113,7 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
               ) : (
                 <div className="grid gap-2">
                   <Label htmlFor="git-url">{form.provider === "github" ? "GitHub Enterprise Server API URL" : "Server URL"}</Label>
-                  <Input id="git-url" required placeholder={form.provider === "github" ? "https://github.example.com/api/v3" : "https://bitbucket.example.com"}
+                  <Input id="git-url" type="url" required {...tech} placeholder={form.provider === "github" ? "https://github.example.com/api/v3" : "https://bitbucket.example.com"}
                     value={form.baseUrl} onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} />
                   {form.provider === "github" && (
                     <Button type="button" variant="link" size="sm" className="h-auto justify-self-start p-0 text-xs"
@@ -132,15 +137,19 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
               {!form.anonymous && (
                 <div className="grid gap-2">
                   <Label htmlFor="git-token">Access token</Label>
-                  <Input id="git-token" type="password" autoComplete="off" required={!hasToken} value={form.token}
+                  <Input id="git-token" type="password" {...tech} required={!hasToken} value={form.token}
                     placeholder={hasToken ? "Leave empty to keep the saved token" : undefined}
                     onChange={(e) => setForm({ ...form, token: e.target.value })} />
                 </div>
               )}
               <div className="grid gap-2">
                 <Label htmlFor="git-poll">Check for commits every (seconds)</Label>
-                <Input id="git-poll" type="number" min={5} className="w-32" value={form.pollSeconds} onChange={(e) => setForm({ ...form, pollSeconds: Number(e.target.value) })} />
-                <p className="text-muted-foreground text-xs">
+                <div className="flex items-center gap-3">
+                  <Input id="git-poll" type="number" inputMode="numeric" min={5} required className="w-32" value={pollText} aria-describedby="git-poll-help"
+                    onChange={(e) => { setPollText(e.target.value); if (e.target.value !== "") setForm({ ...form, pollSeconds: Number(e.target.value) }) }} />
+                  {form.pollSeconds >= 5 && pollText !== "" && <span className="text-muted-foreground text-xs">Every {every(form.pollSeconds)}</span>}
+                </div>
+                <p id="git-poll-help" className="text-muted-foreground text-xs">
                   Webhooks are optional. Without them, aduana checks on this schedule.
                   {form.anonymous && form.provider === "github" && " Without a token, GitHub allows 60 requests an hour from aduana's address, about one per repo app per check, so check less often or add a webhook."}
                 </p>
@@ -161,7 +170,7 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
               <div className="grid gap-2 rounded-lg border p-3">
                 <Label htmlFor="git-test-repo">Test these settings</Label>
                 <div className="flex gap-2">
-                  <Input id="git-test-repo" aria-label="Clone URL to test" placeholder="Optional clone URL to check access to a repo" value={testRepo} onChange={(e) => setTestRepo(e.target.value)} />
+                  <Input id="git-test-repo" aria-label="Clone URL to test" {...tech} placeholder="Optional clone URL to check access to a repo" value={testRepo} onChange={(e) => setTestRepo(e.target.value)} />
                   <Button type="button" variant="outline" disabled={test.isPending || (!githubCom && !form.baseUrl)} onClick={() => test.mutate()}>
                     {test.isPending ? "Testing…" : "Test"}
                   </Button>
@@ -195,6 +204,13 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
   )
 }
 
+// every writes a check interval the way people think of it: "5 minutes", not "300 seconds".
+function every(seconds: number) {
+  if (seconds >= 3600 && seconds % 3600 === 0) return `${seconds / 3600} ${seconds === 3600 ? "hour" : "hours"}`
+  if (seconds >= 60 && seconds % 60 === 0) return `${seconds / 60} ${seconds === 60 ? "minute" : "minutes"}`
+  return `${seconds} ${seconds === 1 ? "second" : "seconds"}`
+}
+
 const ownerWord = (provider: string) => (provider === "github" ? "users and organizations" : "projects")
 
 // OwnerPicker limits a connection to some projects or organizations. The list appears
@@ -212,9 +228,10 @@ function OwnerPicker({ provider, anonymous, owners, error, value, onChange }: {
   const missing = owners ? value.filter((v) => !owners.some((o) => o.key.toLowerCase() === v.toLowerCase())) : []
   const shown = (owners ?? []).filter((o) => !filter || `${o.key} ${o.name}`.toLowerCase().includes(filter.toLowerCase()))
   return (
-    <div className="grid gap-2 rounded-lg border p-3">
+    <fieldset className="grid min-w-0 gap-2 rounded-lg border p-3">
+      <legend className="sr-only">Allowed {word}</legend>
       <div className="flex items-center justify-between gap-2">
-        <Label>Allowed {word}</Label>
+        <span aria-hidden className="text-sm leading-none font-medium">Allowed {word}</span>
         {value.length > 0 && <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => onChange([])}>Allow all</Button>}
       </div>
       <p className="text-muted-foreground text-xs">
@@ -243,7 +260,7 @@ function OwnerPicker({ provider, anonymous, owners, error, value, onChange }: {
           ))}
         </div>
       )}
-    </div>
+    </fieldset>
   )
 }
 
@@ -255,7 +272,7 @@ function TypedOwners({ word, value, onChange }: { word: string; value: string[];
   return (
     <div className="grid gap-2 rounded-lg border p-3">
       <Label htmlFor="git-owners">Allowed {word}</Label>
-      <Input id="git-owners" required placeholder="acme, another-org" value={text}
+      <Input id="git-owners" required {...tech} placeholder="acme, another-org" value={text}
         onChange={(e) => { setText(e.target.value); onChange(parse(e.target.value)) }} />
       <p className="text-muted-foreground text-xs">
         {value.length === 0
@@ -278,41 +295,62 @@ export function GitPage() {
     <Page title="Git" description="Servers that aduana can build apps from." action={add}>
       {hook && (
         <Alert>
-          <AlertDescription className="grid gap-1 break-all">
-            <span>Optional: add this webhook for instant builds and PR environments. Send push and pull request events (on Bitbucket: push, plus pull request opened, source branch updated, merged, declined and deleted). The secret won't be shown again.</span>
-            <code className="text-xs">{hook.url}</code>
-            <code className="text-xs">{hook.secret}</code>
+          <AlertDescription className="grid gap-2">
+            <span>Optional: add this webhook for instant builds and PR environments. Send push and pull request events (on Bitbucket: push, plus pull request opened, source branch updated, merged, declined and deleted). Copy the secret now: it won't be shown again.</span>
+            <span className="flex items-center gap-1"><code className="min-w-0 text-xs break-all">{hook.url}</code><CopyButton text={hook.url} label="webhook URL" /></span>
+            <span className="flex items-center gap-1"><code className="min-w-0 text-xs break-all">{hook.secret}</code><CopyButton text={hook.secret} label="webhook secret" /></span>
+            <span><Button type="button" variant="outline" size="sm" onClick={() => setHook(null)}>I've saved the secret</Button></span>
           </AlertDescription>
         </Alert>
       )}
       {connections.isPending && <Skeleton className="h-24" />}
-      {connections.isError && <ErrorNotice error={connections.error} />}
+      {connections.isError && <ErrorNotice error={connections.error} onRetry={() => connections.refetch()} />}
       {connections.data?.length === 0 && <EmptyState title="No Git servers yet" body="Connect one so that apps can be built from a repo." action={add} />}
       <div className="grid gap-4">
         {connections.data?.map((c) => (
           <Card key={c.id}>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2">
+              <CardTitle className="flex flex-wrap items-center gap-2" {...h2}>
                 {c.name}
                 {c.anonymous && <Badge variant="outline">Public repos only</Badge>}
                 {c.skipTlsVerify && <Badge variant="destructive">Certificate not checked</Badge>}
               </CardTitle>
-              <CardDescription>
-                {providers[c.provider]}, {c.baseUrl === githubAPI ? "github.com" : c.baseUrl}, checks every {c.pollSeconds} seconds.{" "}
-                {c.allowedOwners?.length ? `Only ${ownerWord(c.provider)} ${c.allowedOwners.join(", ")}.` : `All ${ownerWord(c.provider)}.`}
-              </CardDescription>
+              <CardDescription>{providers[c.provider] ?? c.provider}</CardDescription>
               <CardAction className="flex gap-1">
                 <ConnectionDialog existing={c} onWebhook={setHook}
                   trigger={<Button variant="ghost" size="icon" aria-label={`Edit ${c.name}`}><Pencil /></Button>} />
                 <ConfirmDialog
-                  trigger={<Button variant="ghost" size="icon" aria-label={`Delete ${c.name}`}><Trash2 /></Button>}
+                  trigger={
+                    <Button variant="ghost" size="icon" disabled={c.appCount > 0}
+                      aria-label={c.appCount > 0 ? `Disconnect ${c.name}, unavailable while ${c.appCount === 1 ? "an app uses" : `${c.appCount} apps use`} it` : `Disconnect ${c.name}`}>
+                      <Trash2 />
+                    </Button>
+                  }
                   title={`Disconnect ${c.name}?`}
-                  description="This only works once no apps use it."
+                  description="No app builds from it. Its webhook stops working, and apps can no longer be created from this server until it's connected again."
                   confirmLabel="Disconnect"
                   onConfirm={() => api.delete(`/git-connections/${c.id}`).then(() => queryClient.invalidateQueries({ queryKey: ["git-connections"] }))}
                 />
               </CardAction>
             </CardHeader>
+            <CardContent>
+              <Facts items={[
+                { label: "Server", value: <code className="font-mono text-xs">{c.baseUrl === githubAPI ? "github.com" : c.baseUrl}</code> },
+                { label: "Checks every", value: every(c.pollSeconds) },
+                { label: `Allowed ${ownerWord(c.provider)}`, value: c.allowedOwners?.length
+                  ? <span className="flex flex-wrap gap-1">{c.allowedOwners.map((o) => <Badge key={o} variant="outline" className="font-mono">{o}</Badge>)}</span>
+                  : "All" },
+                { label: "Used by", value: c.appCount > 0
+                  ? `${c.appCount} ${c.appCount === 1 ? "app" : "apps"}. It can't be disconnected while they use it.`
+                  : "No apps" },
+                { label: "Webhook", value: (
+                  <span className="flex items-center gap-1">
+                    <code className="min-w-0 font-mono text-xs break-all">{c.webhookUrl}</code>
+                    <CopyButton text={c.webhookUrl} label={`${c.name} webhook URL`} />
+                  </span>
+                ) },
+              ]} />
+            </CardContent>
           </Card>
         ))}
       </div>
