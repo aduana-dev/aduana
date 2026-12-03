@@ -1531,6 +1531,12 @@ export interface Advisory {
   checkedAt: string
 }
 
+// AnalyticsAdvisory is the advice for every deployed app the caller can see.
+export interface AnalyticsAdvisory {
+  apps: { projectId: string; projectName: string; environmentId: string; environmentName: string; appId: string; appName: string; advice: Advice[] }[]
+  checkedAt: string
+}
+
 export interface ObservabilityStatus {
   enabled: boolean // The environment's cluster is observed
   connected: boolean // Its agent is connected, so its telemetry can be read

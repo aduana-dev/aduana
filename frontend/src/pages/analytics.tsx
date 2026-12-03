@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { Activity, ExternalLink, FolderKanban, Hammer, HeartPulse, Bug, KeyRound, ScanSearch, ShieldAlert, Timer, Wrench } from "lucide-react"
+import { Activity, CircleCheck, CircleHelp, ExternalLink, FolderKanban, Hammer, HeartPulse, Bug, KeyRound, Lightbulb, ScanSearch, ShieldAlert, Timer, TriangleAlert, Wrench } from "lucide-react"
 import { cn } from "cn"
 import type { ReactNode } from "react"
 import { Link, useSearchParams } from "react-router-dom"
@@ -17,7 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGr
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { api, severities, type AnalyticsDay, type AnalyticsSecurity, type AnalyticsStats, type DirectoryUser, type Project, type Severity } from "@/lib/api"
+import { api, severities, type Advice, type AnalyticsAdvisory, type AnalyticsDay, type AnalyticsSecurity, type AnalyticsStats, type DirectoryUser, type Project, type Severity } from "@/lib/api"
 
 const ALL = "all"
 const PAGE = 20
@@ -27,7 +27,7 @@ type AnalyticsEvent = ActivityEvent & { projectId: string; projectName: string }
 
 // Filters live in the URL so a filtered view can be shared. Each has a default that
 // leaves it out of the URL.
-const defaults = { tab: "overview", chartProject: ALL, chartDays: "7", securityProject: ALL, project: ALL, service: ALL, user: ALL, range: "7" }
+const defaults = { tab: "overview", chartProject: ALL, chartDays: "7", securityProject: ALL, advisoryProject: ALL, project: ALL, service: ALL, user: ALL, range: "7" }
 type Filter = keyof typeof defaults
 
 function useFilters() {
@@ -340,6 +340,162 @@ function SecuritySection({ projects }: { projects: Project[] }) {
   )
 }
 
+type FailSeverity = Exclude<Severity, "unknown">
+const failSeverities: FailSeverity[] = ["critical", "high", "medium", "low"]
+const failing = (advice: Advice[], s: FailSeverity) => advice.filter((a) => a.status === "fail" && a.severity === s).length
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+// AdvisorySection sums up how deployed services follow the advisory's practices, so the
+// gaps across projects show in one place.
+function AdvisorySection({ projects }: { projects: Project[] }) {
+  const f = useFilters()
+  const project = f.get("advisoryProject")
+  const advisory = useQuery({
+    queryKey: ["analytics", "advisory", project],
+    queryFn: () => api.get<AnalyticsAdvisory>(`/analytics/advisory${project === ALL ? "" : `?project=${project}`}`),
+    refetchInterval: 60_000,
+  })
+  const d = advisory.data
+  const apps = d?.apps ?? []
+  const followAll = apps.filter((a) => a.advice.every((x) => x.status === "pass")).length
+  const urgent = apps.filter((a) => failing(a.advice, "critical") + failing(a.advice, "high") > 0).length
+  const checks = apps.reduce((n, a) => n + a.advice.length, 0)
+  const passed = apps.reduce((n, a) => n + a.advice.filter((x) => x.status === "pass").length, 0)
+  const unknown = apps.reduce((n, a) => n + a.advice.filter((x) => x.status === "unknown").length, 0)
+
+  // Per practice: how many services fail it, at its worst severity, and how many follow it.
+  const practices = new Map<string, { id: string; title: string; failed: number; passed: number; unknown: number; severity?: FailSeverity }>()
+  for (const a of apps) {
+    for (const x of a.advice) {
+      const p = practices.get(x.id) ?? { id: x.id, title: x.title, failed: 0, passed: 0, unknown: 0 }
+      if (x.status === "pass") p.passed++
+      else if (x.status === "unknown") p.unknown++
+      else {
+        p.failed++
+        if (x.severity && (!p.severity || failSeverities.indexOf(x.severity) < failSeverities.indexOf(p.severity))) p.severity = x.severity
+      }
+      practices.set(x.id, p)
+    }
+  }
+  const sevRank = (s?: FailSeverity) => (s ? failSeverities.indexOf(s) : 9)
+  const byPractice = [...practices.values()].sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || b.failed - a.failed || a.title.localeCompare(b.title))
+  const mostCommon = byPractice.reduce<(typeof byPractice)[number] | undefined>((best, p) => (p.failed > (best?.failed ?? 0) ? p : best), undefined)
+
+  const attention = apps
+    .filter((a) => a.advice.some((x) => x.status === "fail"))
+    .sort((a, b) => {
+      for (const s of failSeverities) {
+        const n = failing(b.advice, s) - failing(a.advice, s)
+        if (n) return n
+      }
+      return a.appName.localeCompare(b.appName)
+    })
+    .slice(0, 10)
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle {...h2} className="flex items-center gap-2"><Lightbulb className="size-4" />Advisory</CardTitle>
+        <CardDescription>How deployed services follow recommended practices for images and logs</CardDescription>
+        <CardAction>
+          <FilterSelect label="Advisory project" value={project} onChange={(v) => f.set({ advisoryProject: v })} className="w-44"
+            options={[[ALL, "All projects"], ...projects.map((p): [string, string] => [p.id, p.name])]} />
+        </CardAction>
+      </CardHeader>
+      <CardContent className="grid gap-6">
+        {advisory.isError && <ErrorNotice error={advisory.error} onRetry={() => advisory.refetch()} />}
+        {advisory.isPending && <Skeleton className="h-28" role="status" aria-busy="true" aria-label="Loading advisory summary" />}
+        {d && (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Figure title="Following every practice" icon={CircleCheck} iconClass={apps.length && followAll === apps.length ? "text-success" : ""}
+              value={percent(followAll, apps.length)}
+              detail={apps.length ? `${followAll} of ${plural(apps.length, "deployed service")}` : "Nothing deployed yet"} />
+            <Figure title="Need attention" icon={TriangleAlert} iconClass={urgent ? "text-destructive" : ""} value={apps.length ? urgent : "—"}
+              detail={apps.length ? `${urgent === 1 ? "service misses" : "services miss"} a critical or high practice` : "Nothing deployed yet"} />
+            <Figure title="Most common gap" icon={Lightbulb} value={mostCommon ? plural(mostCommon.failed, "service") : "—"}
+              detail={mostCommon ? mostCommon.title : "No gaps found"} />
+            <Figure title="Can't tell yet" icon={CircleHelp} value={percent(unknown, checks)}
+              detail={checks ? `${unknown} of ${plural(checks, "check")} · ${passed} followed` : "Nothing to check"} />
+          </div>
+        )}
+        {d && (
+          <div className="grid gap-6">
+            <div className="grid content-start gap-2">
+              <h3 className="text-sm font-medium">By practice</h3>
+              <div className="overflow-x-auto rounded-lg border">
+                <Table>
+                  <caption className="sr-only">How many services follow each practice</caption>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Practice</TableHead>
+                      <TableHead>Severity</TableHead>
+                      <TableHead className="text-right">Not followed</TableHead>
+                      <TableHead className="text-right">Followed</TableHead>
+                      <TableHead className="text-right">Can't tell</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {byPractice.length === 0 && (
+                      <TableRow><TableCell colSpan={5} className="text-muted-foreground py-8 text-center text-sm">Nothing deployed to check yet.</TableCell></TableRow>
+                    )}
+                    {byPractice.map((p) => (
+                      <TableRow key={p.id}>
+                        <TableCell className="text-sm font-medium">{p.title}</TableCell>
+                        <TableCell className="text-xs">{p.severity ? <SeverityPill severity={p.severity}>{p.severity}</SeverityPill> : <span className="text-muted-foreground">—</span>}</TableCell>
+                        <TableCell className={cn("text-right text-sm tabular-nums", p.failed && "font-medium")}>{p.failed}</TableCell>
+                        <TableCell className="text-right text-sm tabular-nums">{p.passed}</TableCell>
+                        <TableCell className="text-muted-foreground text-right text-sm tabular-nums">{p.unknown}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+            <div className="grid content-start gap-2">
+              <h3 className="text-sm font-medium">Services with the most to fix</h3>
+              <div className="overflow-x-auto rounded-lg border">
+                <Table>
+                  <caption className="sr-only">Services with the most practices not followed</caption>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Service</TableHead>
+                      <TableHead>Not followed</TableHead>
+                      <TableHead className="text-right">Followed</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {attention.length === 0 && (
+                      <TableRow><TableCell colSpan={3} className="text-muted-foreground py-8 text-center text-sm">Every checked service follows the recommended practices.</TableCell></TableRow>
+                    )}
+                    {attention.map((a) => (
+                      <TableRow key={a.appId} className="focus-within:bg-muted/50 relative">
+                        <TableCell className="max-w-72">
+                          <Link to={`/projects/${a.projectId}?env=${a.environmentId}&app=${a.appId}&tab=advisory`}
+                            className="block truncate text-sm font-medium outline-none after:absolute after:inset-0 hover:underline focus-visible:underline">{a.appName}</Link>
+                          <p className="text-muted-foreground truncate text-xs">{a.projectName} · {a.environmentName}</p>
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          <span className="flex flex-wrap gap-1">
+                            {failSeverities.filter((s) => failing(a.advice, s) > 0).map((s) => <SeverityPill key={s} severity={s}>{failing(a.advice, s)} {s}</SeverityPill>)}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-right text-sm tabular-nums">
+                          {a.advice.filter((x) => x.status === "pass").length} of {a.advice.length}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+            <p className="text-muted-foreground text-xs">Checked {timeAgo(d.checkedAt)}</p>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 function ActivityTable({ projects }: { projects: Project[] }) {
   const f = useFilters()
   const project = f.get("project")
@@ -447,7 +603,7 @@ function ActivityTable({ projects }: { projects: Project[] }) {
 export function AnalyticsPage() {
   const projects = useProjects()
   const f = useFilters()
-  const tabs = ["overview", "security", "activity"]
+  const tabs = ["overview", "security", "advisory", "activity"]
   const tab = tabs.includes(f.get("tab")) ? f.get("tab") : "overview"
   return (
     <Page title="Analytics" description="How your projects are doing, across every project you can see.">
@@ -456,6 +612,7 @@ export function AnalyticsPage() {
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="security">Security</TabsTrigger>
+          <TabsTrigger value="advisory">Advisory</TabsTrigger>
           <TabsTrigger value="activity">Activity</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="grid gap-6">
@@ -463,6 +620,7 @@ export function AnalyticsPage() {
           <DeploymentsChart projects={projects.data ?? []} />
         </TabsContent>
         <TabsContent value="security"><SecuritySection projects={projects.data ?? []} /></TabsContent>
+        <TabsContent value="advisory"><AdvisorySection projects={projects.data ?? []} /></TabsContent>
         <TabsContent value="activity"><ActivityTable projects={projects.data ?? []} /></TabsContent>
       </Tabs>
     </Page>

@@ -196,6 +196,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: "/analytics/deployments", Access: accessSelf, Handler: s.analyticsDeployments}, // Visible projects only
 		{Method: "GET", Path: "/analytics/activity", Access: accessSelf, Handler: s.analyticsActivity},       // Visible projects only
 		{Method: "GET", Path: "/analytics/security", Access: accessSelf, Handler: s.analyticsSecurity},       // Visible projects only
+		{Method: "GET", Path: "/analytics/advisory", Access: accessSelf, Handler: s.analyticsAdvisory},       // Visible projects only
 
 		{Method: "POST", Path: "/agent/enroll", Access: accessPublic, Handler: s.enroll},
 		{Method: "GET", Path: "/agent/connect", Access: accessPublic, Handler: s.agentConnect},

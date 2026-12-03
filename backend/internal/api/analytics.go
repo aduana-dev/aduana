@@ -1,11 +1,14 @@
 package api
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -448,4 +451,84 @@ func (s *Server) analyticsSecurity(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// analyticsAppAdvice is one deployed app's advisory, with where it runs.
+type analyticsAppAdvice struct {
+	ProjectID       uuid.UUID `json:"projectId"`
+	ProjectName     string    `json:"projectName"`
+	EnvironmentID   uuid.UUID `json:"environmentId"`
+	EnvironmentName string    `json:"environmentName"`
+	appAdvice
+}
+
+// analyticsAdvisoryWorkers bounds how many environments are checked at once. Each may ask
+// its cluster for log shapes, so a slow cluster mustn't hold up the rest.
+const analyticsAdvisoryWorkers = 4
+
+// analyticsAdvisory runs the advisory over every deployed app the caller can see, or those
+// of one project with ?project=. Like the environment advisory, it's worked out on request.
+func (s *Server) analyticsAdvisory(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	sc, err := s.analyticsScope(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	project, err := sc.project(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	envs, err := s.q.EnvironmentsWithDeployedApps(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	envs = slices.DeleteFunc(envs, func(e store.Environment) bool {
+		return (project != nil && e.ProjectID != *project) || !sc.sees(e.ProjectID, e.Name) ||
+			!sc.eff.CanIn(authz.AppRead, e.ProjectID, e.Name)
+	})
+
+	results := make([][]analyticsAppAdvice, len(envs))
+	errs := make([]error, len(envs))
+	sem := make(chan struct{}, analyticsAdvisoryWorkers)
+	var wg sync.WaitGroup
+	for i, env := range envs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			apps, err := s.q.DeployedRevisions(ctx, env.ID)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			advice, err := s.adviseApps(ctx, env, apps)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			for _, a := range advice {
+				results[i] = append(results[i], analyticsAppAdvice{
+					ProjectID: env.ProjectID, ProjectName: sc.projects[env.ProjectID],
+					EnvironmentID: env.ID, EnvironmentName: env.Name, appAdvice: a,
+				})
+			}
+		}()
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out := []analyticsAppAdvice{}
+	for _, r := range results {
+		out = append(out, r...)
+	}
+	slices.SortStableFunc(out, func(a, b analyticsAppAdvice) int {
+		return cmp.Or(strings.Compare(a.ProjectName, b.ProjectName), strings.Compare(a.EnvironmentName, b.EnvironmentName), strings.Compare(a.AppName, b.AppName))
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "checkedAt": time.Now().UTC()})
 }

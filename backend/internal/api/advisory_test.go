@@ -129,6 +129,33 @@ func TestAdvisory(t *testing.T) {
 	}
 	stranger, _ := e.addUser("stranger@test.local")
 	stranger.must(404, "GET", c.envPath()+"/advisory", nil)
+
+	// Analytics runs the same checks over every deployed app the caller can see.
+	var all struct {
+		Apps []struct {
+			ProjectID   uuid.UUID         `json:"projectId"`
+			ProjectName string            `json:"projectName"`
+			AppName     string            `json:"appName"`
+			Advice      []advisory.Advice `json:"advice"`
+		} `json:"apps"`
+	}
+	admin.must(200, "GET", "/analytics/advisory", nil).json(t, &all)
+	if len(all.Apps) != 3 || all.Apps[0].AppName != "debian" || all.Apps[0].ProjectID != c.Project.ID || len(all.Apps[0].Advice) == 0 {
+		t.Fatalf("analytics: %+v", all.Apps)
+	}
+	admin.must(200, "GET", "/analytics/advisory?project="+c.Project.ID.String(), nil).json(t, &all)
+	if len(all.Apps) != 3 {
+		t.Fatalf("analytics for the project: %+v", all.Apps)
+	}
+	admin.must(404, "GET", "/analytics/advisory?project="+uuid.NewString(), nil)
+	dev.must(200, "GET", "/analytics/advisory", nil).json(t, &all)
+	if len(all.Apps) != 3 {
+		t.Fatalf("dev analytics: %+v", all.Apps)
+	}
+	stranger.must(200, "GET", "/analytics/advisory", nil).json(t, &all)
+	if len(all.Apps) != 0 {
+		t.Fatalf("stranger analytics: %+v", all.Apps)
+	}
 }
 
 // The log check reads the shape of each app's newest lines from the cluster's ClickHouse,

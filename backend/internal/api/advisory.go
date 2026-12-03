@@ -65,27 +65,34 @@ func (s *Server) environmentAdvisory(w http.ResponseWriter, r *http.Request) {
 			apps = append(apps, d)
 		}
 	}
-	images, err := s.advisoryImages(ctx, env.ID, apps)
+	out, err := s.adviseApps(ctx, env, apps)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "checkedAt": time.Now().UTC()})
+}
+
+// adviseApps checks deployed apps of one environment against the advisory's practices.
+func (s *Server) adviseApps(ctx context.Context, env store.Environment, apps []store.DeployedRevisionsRow) ([]appAdvice, error) {
+	images, err := s.advisoryImages(ctx, env.ID, apps)
+	if err != nil {
+		return nil, err
+	}
 	logs, err := s.advisoryLogs(ctx, env, apps)
 	if err != nil {
-		s.internal(w, r, err)
-		return
+		return nil, err
 	}
 	out := make([]appAdvice, 0, len(apps))
 	for _, a := range apps {
 		var spec render.AppSpec
 		if err := json.Unmarshal(a.Spec, &spec); err != nil {
-			s.internal(w, r, err)
-			return
+			return nil, err
 		}
 		out = append(out, appAdvice{AppID: a.ID, AppName: a.Name,
 			Advice: advisory.Check(images[a.ID], spec.AppSecurity.Effective(), logs[a.ID])})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "checkedAt": time.Now().UTC()})
+	return out, nil
 }
 
 // advisoryImages gathers what's known about each app's deployed image: its packages from

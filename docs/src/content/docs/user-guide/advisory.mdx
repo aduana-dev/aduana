@@ -19,6 +19,10 @@ Each check is in one of three states:
 - **Can't tell yet**: there isn't enough to go on, such as an image that hasn't been scanned or an app that wrote no logs. The line says why.
 - **Followed.**
 
+## See advice across projects
+
+The **Analytics** page has an **Advisory** tab that runs the same checks over every deployed service you can see, or one project's. It shows how many services follow every practice, how many miss a critical or high one, the most common gap, and how many checks can't tell yet. Below that, a table counts how many services follow each practice, and another lists the services with the most to fix. Select a service to open its advice.
+
 Advice is worked out when you open it, from the app's deployed image and its recent logs, so a fix shows up after the next deploy. Apps that were never deployed have nothing to check.
 
 You need `app:read`. The log check also needs `app:observability`.
