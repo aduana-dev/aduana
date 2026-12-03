@@ -950,7 +950,9 @@ function TraceDrawer({ base, traceId, at, names, onClose, onLogs }: {
 // ProjectObservability shows what the cluster observed of an environment's apps: the
 // requests they served, the lines they logged and the traces of their requests, with
 // nothing added to the apps.
-export function ProjectObservability({ projectId, env, apps, canAlert }: { projectId: string; env: Environment; apps: App[]; canAlert: boolean }) {
+// With appId it is the Observability tab of one app: the same sections, narrowed to that app and
+// laid out to sit inside the app's panel instead of filling the page.
+export function ProjectObservability({ projectId, env, apps, canAlert, appId }: { projectId: string; env: Environment; apps: App[]; canAlert: boolean; appId?: string }) {
   const view = useView()
   const [paused, setPaused] = useState(false)
   const base = `/projects/${projectId}/environments/${env.id}`
@@ -960,18 +962,18 @@ export function ProjectObservability({ projectId, env, apps, canAlert }: { proje
     refetchInterval: 30_000,
   })
   const section = view.section
-  const app = apps.some((a) => a.id === view.app) ? view.app : allApps
+  const app = appId ?? (apps.some((a) => a.id === view.app) ? view.app : allApps)
   const names = useMemo(() => new Map(apps.map((a) => [a.id, a.name])), [apps])
   const s = status.data
   const sections: [Section, string, boolean][] = [["metrics", "Metrics", true], ["logs", "Logs", true], ["traces", "Traces", true], ["alerts", "Alerts", true]]
   // Alerts are judged on the request metrics.
   const signal = { metrics: "metrics", logs: "logs", traces: "traces", alerts: "metrics" } as const
   // Like the switch above, the count is of alerts nobody has acknowledged yet.
-  const openAlerts = apps.reduce((n, a) => n + (a.alerts?.filter((f) => !f.acknowledged).length ?? 0), 0)
+  const openAlerts = apps.filter((a) => !appId || a.id === appId).reduce((n, a) => n + (a.alerts?.filter((f) => !f.acknowledged).length ?? 0), 0)
   const openTrace = (traceId: string, at: string | null) => view.set({ trace: traceId, at })
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-auto">
-      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
+    <div className={cn("flex min-h-0 flex-1 flex-col", !appId && "overflow-auto")}>
+      <div className={cn("flex flex-wrap items-center gap-2 border-b py-2", !appId && "px-4")}>
         <nav aria-label="Observability sections" className="flex items-center gap-1">
           {sections.filter(([, , show]) => show).map(([value, label]) => (
             <Button key={value} variant={section === value ? "secondary" : "ghost"} size="sm" aria-current={section === value ? "page" : undefined}
@@ -984,15 +986,17 @@ export function ProjectObservability({ projectId, env, apps, canAlert }: { proje
           ))}
         </nav>
         <div className="ml-auto flex items-center gap-2">
-          <Select value={app} onValueChange={(v) => view.set({ oapp: v === allApps ? null : v })}>
-            <SelectTrigger size="sm" className="w-auto max-w-56" aria-label="App"><SelectValue /></SelectTrigger>
-            <SelectContent align="end">
-              <SelectGroup>
-                <SelectItem value={allApps}>All apps</SelectItem>
-                {[...apps].sort((a, b) => a.name.localeCompare(b.name)).map((a) => <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>)}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          {!appId && (
+            <Select value={app} onValueChange={(v) => view.set({ oapp: v === allApps ? null : v })}>
+              <SelectTrigger size="sm" className="w-auto max-w-56" aria-label="App"><SelectValue /></SelectTrigger>
+              <SelectContent align="end">
+                <SelectGroup>
+                  <SelectItem value={allApps}>All apps</SelectItem>
+                  {[...apps].sort((a, b) => a.name.localeCompare(b.name)).map((a) => <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>)}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          )}
           {section !== "alerts" && (
             <Select value={view.range} onValueChange={(v) => view.set({ range: v === defaultRange ? null : v })}>
               <SelectTrigger size="sm" className="w-auto gap-2" aria-label="Time range"><Clock className="size-4" /><SelectValue /></SelectTrigger>
@@ -1005,7 +1009,7 @@ export function ProjectObservability({ projectId, env, apps, canAlert }: { proje
           </Button>
         </div>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col p-4">
+      <div className={cn("flex min-h-0 flex-1 flex-col", appId ? "pt-4" : "p-4")}>
         {status.isError ? <ErrorNotice error={status.error} />
           : !s ? <Skeleton className="h-64" />
           : !s.enabled ? (

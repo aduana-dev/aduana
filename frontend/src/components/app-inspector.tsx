@@ -56,6 +56,7 @@ interface Props {
   openLogs?: boolean // The parent asks to open the logs, such as from the canvas menu
   onLogsOpened?: () => void // The request was handled, so it isn't repeated
   focusSection?: { id: string; nonce: number } // A Settings section to scroll to, such as Networking from a domain on the canvas
+  observability?: ReactNode // The app's Observability tab. The parent supplies it, since that view imports from this file.
 }
 
 // splitCommand reads a command line the way a shell would split words, honouring single
@@ -2000,7 +2001,7 @@ function useAutosave(base: string, app: App, onChanged: () => void) {
   return { spec, setSpec, status }
 }
 
-export function AppInspector({ me, projectId, env, app, template, onUpgrade, onClose, onChanged, references = [], appNames = [], policyFocus, tab, onTabChange, openLogs, onLogsOpened, focusSection }: Props) {
+export function AppInspector({ me, projectId, env, app, template, onUpgrade, onClose, onChanged, references = [], appNames = [], policyFocus, tab, onTabChange, openLogs, onLogsOpened, focusSection, observability }: Props) {
   const base = `/projects/${projectId}/environments/${env.id}/apps/${app.id}`
   const canWrite = can(me, "app:write", projectId, env?.name)
   const canSecrets = can(me, "secret:write", projectId, env?.name)
@@ -2078,6 +2079,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
               {([
                 ["deploys", "Deployments", true],
                 ["variables", "Variables", true],
+                ["observability", "Observability", !!observability && canLogs],
                 ["security", <span key="security" className="flex items-center gap-1.5">Security{app.security && <SecurityFlag scan={app.security} />}</span>, true],
                 ["settings", "Settings", true],
               ] as [string, ReactNode, boolean][]).filter(([, , show]) => show).map(([value, label]) => (
@@ -2106,6 +2108,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
               <NetworkPolicies base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}
                 canEdit={can(me, "app:write", projectId, env?.name)} focus={policyFocus} />
             </TabsContent>
+            <TabsContent value="observability">{observability}</TabsContent>
             <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} systemVariables={app.systemVariables ?? []} appName={app.name} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
             <TabsContent value="settings">
               <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} focus={settingsFocus}

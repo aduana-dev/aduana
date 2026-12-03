@@ -1730,6 +1730,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
           references={referencesFor(data.data?.apps ?? [], data.data?.secretNames ?? {}, selected.id)}
           tab={inspectorTab} onTabChange={setInspectorTab} policyFocus={policyFocus}
           openLogs={logsFor === selected.id} onLogsOpened={clearLogsFor} focusSection={networkingFocus}
+          observability={<ProjectObservability projectId={projectId} env={env} apps={apps} appId={selected.id} canAlert={can(me, "app:alerts-write", projectId, env.name)} />}
           onClose={() => setSelectedId(null)}
           onChanged={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })}
         />
