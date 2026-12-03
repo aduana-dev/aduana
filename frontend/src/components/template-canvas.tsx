@@ -7,7 +7,7 @@ import { Box, FileText, GitBranch, HardDrive, Package, Pencil, Trash2, TriangleA
 import { createContext, useContext, useEffect, useMemo, useState } from "react"
 
 import { ConfigFileRows, type ConfigFileAt } from "@/components/config-file-dialog"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuGroup } from "@/components/ui/dropdown-menu"
 import type { NetworkSpec, TemplateDoc, TemplateService } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
@@ -224,9 +224,11 @@ export function TemplateCanvas({ doc, problems = noProblems, selected, onSelect,
           <span aria-hidden className="pointer-events-none absolute size-0" style={{ left: paneMenu?.x ?? 0, top: paneMenu?.y ?? 0 }} />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-52">
-          <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">New service</DropdownMenuLabel>
-          <DropdownMenuItem onSelect={() => paneMenu && onAdd?.("image", paneMenu.at)}><Package /> From an image</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => paneMenu && onAdd?.("repo", paneMenu.at)}><GitBranch /> From a repo</DropdownMenuItem>
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">New service</DropdownMenuLabel>
+            <DropdownMenuItem onSelect={() => paneMenu && onAdd?.("image", paneMenu.at)}><Package /> From an image</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => paneMenu && onAdd?.("repo", paneMenu.at)}><GitBranch /> From a repo</DropdownMenuItem>
+          </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
       <DropdownMenu open={!!menuService} onOpenChange={(v) => !v && setNodeMenu(null)} modal={false}>
@@ -235,14 +237,18 @@ export function TemplateCanvas({ doc, problems = noProblems, selected, onSelect,
         </DropdownMenuTrigger>
         {menuService && (
           <DropdownMenuContent align="start" className="w-52">
-            <DropdownMenuLabel className="text-muted-foreground truncate text-xs font-normal">{menuService.name}</DropdownMenuLabel>
-            <DropdownMenuItem onSelect={() => onSelect?.(menuService.key)}><Pencil /> Edit</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onOpenVolume?.(menuService.key)}>
-              <HardDrive /> {menuService.spec.volume ? "Edit volume" : "Attach volume"}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onOpenConfigFile?.(menuService.key, "new")}><FileText /> Add config file</DropdownMenuItem>
+            <DropdownMenuGroup>
+              <DropdownMenuLabel className="text-muted-foreground truncate text-xs font-normal">{menuService.name}</DropdownMenuLabel>
+              <DropdownMenuItem onSelect={() => onSelect?.(menuService.key)}><Pencil /> Edit</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onOpenVolume?.(menuService.key)}>
+                <HardDrive /> {menuService.spec.volume ? "Edit volume" : "Attach volume"}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onOpenConfigFile?.(menuService.key, "new")}><FileText /> Add config file</DropdownMenuItem>
+            </DropdownMenuGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" onSelect={() => onDelete?.(menuService.key)}><Trash2 /> Delete service</DropdownMenuItem>
+            <DropdownMenuGroup>
+              <DropdownMenuItem variant="destructive" onSelect={() => onDelete?.(menuService.key)}><Trash2 /> Delete service</DropdownMenuItem>
+            </DropdownMenuGroup>
           </DropdownMenuContent>
         )}
       </DropdownMenu>

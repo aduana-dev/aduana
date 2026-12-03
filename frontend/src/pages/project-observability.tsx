@@ -8,6 +8,7 @@ import { AlertsSection } from "@/components/alerts"
 import { ItemIcon, Value, opStyle, type ChangeItem } from "@/components/changes"
 import { LogRow, levelStyle, parseLine, type Level } from "@/components/app-inspector"
 import { ErrorNotice } from "@/components/page"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
@@ -87,10 +88,12 @@ const errorTone = (p: number) => (p >= 5 ? "text-destructive" : p >= 1 ? "text-w
 
 function Notice({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="text-muted-foreground flex flex-col items-center justify-center rounded-xl border border-dashed px-6 py-16 text-center text-sm">
-      <p className="text-foreground font-medium">{title}</p>
-      <p className="mt-1 max-w-md">{children}</p>
-    </div>
+    <Empty className="border px-6 py-16">
+      <EmptyHeader className="max-w-md">
+        <EmptyTitle>{title}</EmptyTitle>
+        <EmptyDescription>{children}</EmptyDescription>
+      </EmptyHeader>
+    </Empty>
   )
 }
 

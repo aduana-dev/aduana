@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { LayoutTemplate, ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
+import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
@@ -1588,9 +1589,11 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
       )}
 
       {deployments.isSuccess && all.length === 0 && runs.length === 0 && pendingBuilds.length === 0 && (
-        <div className="text-muted-foreground rounded-lg border border-dashed px-6 py-10 text-center text-sm">
-          No deploys yet. Apply this app's changes from the canvas to deploy it.
-        </div>
+        <Empty className="border px-6 py-10">
+          <EmptyHeader>
+            <EmptyDescription>No deploys yet. Apply this app's changes from the canvas to deploy it.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       )}
 
       {(inFlight.length > 0 || active || openRuns.length > 0 || pendingBuilds.length > 0) && (
@@ -1841,7 +1844,11 @@ function BuildsTab({ base, canBuild, deployed }: { base: string; canBuild: boole
         {canBuild && released && <Button variant="outline" size="sm" disabled={rebuild.isPending} onClick={() => rebuild.mutate()}><Hammer />Build now</Button>}
       </div>
       {builds.data?.builds.length === 0 && (
-        <div className="text-muted-foreground rounded-lg border border-dashed px-6 py-10 text-center text-sm">Deploy this app to start its first build. It goes live once the build succeeds.</div>
+        <Empty className="border px-6 py-10">
+          <EmptyHeader>
+            <EmptyDescription>Deploy this app to start its first build. It goes live once the build succeeds.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       )}
       <div className="grid gap-3">
         {builds.data?.builds.map((b, i) => <BuildRow key={b.id} base={base} b={b} defaultOpen={i === 0} canBuild={canBuild} onStop={() => stop.mutate(b.id)} onRestart={() => restart.mutate(b.id)} />)}

@@ -1437,20 +1437,24 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
           <span aria-hidden className="pointer-events-none absolute size-0" style={{ left: menuAt?.x ?? 0, top: menuAt?.y ?? 0 }} />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-52">
-          <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">New app</DropdownMenuLabel>
-          <DropdownMenuItem onSelect={() => onCreate("repo")}><GitBranch /> From a repo</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => onCreate("image")}><Package /> From an image</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => onTemplate(menuAt?.flow)}><LayoutTemplate /> From a template</DropdownMenuItem>
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">New app</DropdownMenuLabel>
+            <DropdownMenuItem onSelect={() => onCreate("repo")}><GitBranch /> From a repo</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onCreate("image")}><Package /> From an image</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onTemplate(menuAt?.flow)}><LayoutTemplate /> From a template</DropdownMenuItem>
+          </DropdownMenuGroup>
           {canDelete && (deleted.data?.length ?? 0) > 0 && (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">Recently deleted</DropdownMenuLabel>
-              {deleted.data!.slice(0, 5).map((d) => (
-                <DropdownMenuItem key={d.appId} title={`Deleted ${new Date(d.deletedAt).toLocaleString()}${d.deletedByEmail ? ` by ${d.deletedByEmail}` : ""}`}
-                  onSelect={() => void restoreApp(base, { id: d.appId, name: d.name }, () => { void refresh(); void deleted.refetch() })}>
-                  <Undo2 /> <span className="truncate">Restore {d.name}</span>
-                </DropdownMenuItem>
-              ))}
+              <DropdownMenuGroup>
+                <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">Recently deleted</DropdownMenuLabel>
+                {deleted.data!.slice(0, 5).map((d) => (
+                  <DropdownMenuItem key={d.appId} title={`Deleted ${new Date(d.deletedAt).toLocaleString()}${d.deletedByEmail ? ` by ${d.deletedByEmail}` : ""}`}
+                    onSelect={() => void restoreApp(base, { id: d.appId, name: d.name }, () => { void refresh(); void deleted.refetch() })}>
+                    <Undo2 /> <span className="truncate">Restore {d.name}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
             </>
           )}
         </DropdownMenuContent>
@@ -1552,19 +1556,21 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
         </DropdownMenuTrigger>
         {groupMenu && (
           <DropdownMenuContent align="start" className="w-56">
-            <DropdownMenuLabel className="text-muted-foreground truncate text-xs font-normal">{groupMenu.label}</DropdownMenuLabel>
-            {(() => {
-              const inst = data.data?.templateInstances?.find((i) => i.id === groupMenu.instance)
-              const newer = newerVersion(inst)
-              return newer > 0 && (
-                <>
-                  <DropdownMenuItem onSelect={() => onUpgrade(groupMenu.instance)}><ArrowUpFromLine /> Upgrade to v{newer}</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => void dismiss(groupMenu.instance, newer)}><BellOff /> Dismiss v{newer}</DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                </>
-              )
-            })()}
-            <DropdownMenuItem onSelect={() => void ungroup(groupMenu.instance)}><Ungroup /> Ungroup</DropdownMenuItem>
+            <DropdownMenuGroup>
+              <DropdownMenuLabel className="text-muted-foreground truncate text-xs font-normal">{groupMenu.label}</DropdownMenuLabel>
+              {(() => {
+                const inst = data.data?.templateInstances?.find((i) => i.id === groupMenu.instance)
+                const newer = newerVersion(inst)
+                return newer > 0 && (
+                  <>
+                    <DropdownMenuItem onSelect={() => onUpgrade(groupMenu.instance)}><ArrowUpFromLine /> Upgrade to v{newer}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => void dismiss(groupMenu.instance, newer)}><BellOff /> Dismiss v{newer}</DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                  </>
+                )
+              })()}
+              <DropdownMenuItem onSelect={() => void ungroup(groupMenu.instance)}><Ungroup /> Ungroup</DropdownMenuItem>
+            </DropdownMenuGroup>
           </DropdownMenuContent>
         )}
       </DropdownMenu>

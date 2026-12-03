@@ -7,6 +7,7 @@ import { AvailabilitySettings } from "@/components/availability-settings"
 import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
 import { RefTextarea } from "@/components/ref-textarea"
 import { SizeSlider, mountProblem } from "@/components/volume-dialog"
+import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -115,7 +116,11 @@ function TemplateVariables({ variables, references, onChange }: {
         <code className="text-xs">{"${{ secret(32) }}"}</code>. Leave a value empty to ask for it when the template is deployed, unless it's optional.
       </p>
       {variables.length === 0 && (
-        <p className="text-muted-foreground rounded-md border border-dashed px-4 py-6 text-center text-sm">No variables yet.</p>
+        <Empty className="rounded-md border px-4 py-6">
+          <EmptyHeader>
+            <EmptyDescription>No variables yet.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       )}
       {variables.map((v, i) => {
         const required = !v.value.trim() && !v.optional

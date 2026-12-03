@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuGroup } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
@@ -328,12 +328,16 @@ export function VariablesTab({ base, spec, systemVariables, appName, canWrite, c
                     <Button variant="ghost" size="icon" className="size-7" aria-label={`Actions for ${r.name}`}><MoreVertical /></Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem onSelect={() => setEditing({ name: r.name, value: r.kind === "variable" ? r.value ?? "" : "", kind: r.kind })}><Pencil /> Edit</DropdownMenuItem>
-                    {r.kind === "variable" && canSecrets && !isRef && (
-                      <DropdownMenuItem onSelect={() => setConverting(r)}><KeyRound /> Make secret</DropdownMenuItem>
-                    )}
+                    <DropdownMenuGroup>
+                      <DropdownMenuItem onSelect={() => setEditing({ name: r.name, value: r.kind === "variable" ? r.value ?? "" : "", kind: r.kind })}><Pencil /> Edit</DropdownMenuItem>
+                      {r.kind === "variable" && canSecrets && !isRef && (
+                        <DropdownMenuItem onSelect={() => setConverting(r)}><KeyRound /> Make secret</DropdownMenuItem>
+                      )}
+                    </DropdownMenuGroup>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem variant="destructive" onSelect={() => change.mutate({ delete: [r.name] })}><Trash2 /> Delete</DropdownMenuItem>
+                    <DropdownMenuGroup>
+                      <DropdownMenuItem variant="destructive" onSelect={() => change.mutate({ delete: [r.name] })}><Trash2 /> Delete</DropdownMenuItem>
+                    </DropdownMenuGroup>
                   </DropdownMenuContent>
                 </DropdownMenu>
               ) : <span className="size-7" />}

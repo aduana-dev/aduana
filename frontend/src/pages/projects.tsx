@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowUpDown, Check, ChevronDown, Circle, Database, Ellipsis, GitBranch, Globe, LayoutGrid, List, ListFilter, MessagesSquare, Package, Plus, Search, Star, Trash2, TriangleAlert, Zap } from "lucide-react"
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
 import { Link } from "react-router-dom"
@@ -462,14 +463,18 @@ export function ProjectsPage({ me }: { me: Me }) {
             )}
           </div>
           {list.length === 0 && (
-            <div className="text-muted-foreground rounded-xl border border-dashed px-6 py-12 text-center text-sm">
-              {noMatch}{" "}
+            <Empty className="border px-6 py-12">
+              <EmptyHeader>
+                <EmptyDescription>{noMatch}</EmptyDescription>
+              </EmptyHeader>
               {(show !== "all" || needle) && (
-                <button type="button" className="text-foreground underline underline-offset-4" onClick={reset}>
-                  {show !== "all" ? "Show all projects" : "Clear filter"}
-                </button>
+                <EmptyContent>
+                  <Button variant="link" className="h-auto p-0" onClick={reset}>
+                    {show !== "all" ? "Show all projects" : "Clear filter"}
+                  </Button>
+                </EmptyContent>
               )}
-            </div>
+            </Empty>
           )}
           {sections.filter((sec) => sec.items.length > 0).map((sec) => (
             <section key={sec.title} className="grid gap-2">

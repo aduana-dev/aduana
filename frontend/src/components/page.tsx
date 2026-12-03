@@ -1,5 +1,6 @@
 import type { ReactNode } from "react"
 
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { Button } from "@/components/ui/button"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 
@@ -33,11 +34,13 @@ export function Page({
 
 export function EmptyState({ title, body, action }: { title: string; body: string; action?: ReactNode }) {
   return (
-    <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed px-6 py-16 text-center">
-      <h2 className="font-medium">{title}</h2>
-      <p className="text-muted-foreground max-w-sm text-sm">{body}</p>
-      {action && <div className="mt-3">{action}</div>}
-    </div>
+    <Empty className="border px-6 py-16">
+      <EmptyHeader>
+        <EmptyTitle role="heading" aria-level={2} className="text-base">{title}</EmptyTitle>
+        <EmptyDescription>{body}</EmptyDescription>
+      </EmptyHeader>
+      {action && <EmptyContent>{action}</EmptyContent>}
+    </Empty>
   )
 }
 

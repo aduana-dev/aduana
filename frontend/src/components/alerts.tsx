@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { ConfirmDialog } from "@/components/name-dialog"
 import { ErrorNotice } from "@/components/page"
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
@@ -144,9 +145,12 @@ export function AlertsSection({ base, app, names, canWrite, paused }: {
           trigger={<Button variant="outline" size="sm" className="ml-auto"><SlidersHorizontal /> Rules</Button>} />
       </div>
       {open.length === 0 ? (
-        <div className="text-muted-foreground flex items-center gap-2 rounded-xl border border-dashed px-4 py-6 text-sm">
-          <Check className="text-success size-4" /> No open alerts{app ? " for this app" : ""}.
-        </div>
+        <Empty className="border px-4 py-6">
+          <EmptyHeader>
+            <EmptyMedia variant="icon"><Check className="text-success" /></EmptyMedia>
+            <EmptyDescription>No open alerts{app ? " for this app" : ""}.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       ) : (
         <div className="grid gap-2">
           {open.map((a) => (

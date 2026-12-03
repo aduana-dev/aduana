@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "@yusufceng1z/ding-react"
 import { ChevronDown, ChevronRight, ExternalLink, KeyRound, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion, ShieldX } from "lucide-react"
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
 import { useMemo, useState, type ReactNode } from "react"
 
@@ -244,18 +245,20 @@ export function SecurityTab({ base, fromRepo, canScan }: { base: string; fromRep
     return (
       <div className="grid min-w-0 grid-cols-1 gap-6">
         {nextSection}
-        <div className="text-muted-foreground flex flex-col items-center gap-2 rounded-lg border border-dashed px-6 py-10 text-center text-sm">
-          <ShieldQuestion className="size-5" />
-          <p>{next ? "No deployed image has been scanned yet." : "The image this app runs hasn't been scanned yet."}</p>
-          {!next && (
-            <p className="max-w-sm text-xs">
-              {fromRepo
-                ? "Images built from a repo are scanned after each successful build. Older ones are scanned on the app's cluster within a minute of being deployed, once its agent is at 0.5.0 or later."
-                : "Deployed images are scanned on the app's cluster within a minute, once its agent is at 0.5.0 or later. An image shows here after its first deploy, when it's pinned to a digest."}
-            </p>
-          )}
-          {scanButton && <div className="mt-2">{scanButton}</div>}
-        </div>
+        <Empty className="border px-6 py-10">
+          <EmptyHeader>
+            <EmptyMedia variant="icon"><ShieldQuestion /></EmptyMedia>
+            <EmptyTitle>{next ? "No deployed image has been scanned yet." : "The image this app runs hasn't been scanned yet."}</EmptyTitle>
+            {!next && (
+              <EmptyDescription>
+                {fromRepo
+                  ? "Images built from a repo are scanned after each successful build. Older ones are scanned on the app's cluster within a minute of being deployed, once its agent is at 0.5.0 or later."
+                  : "Deployed images are scanned on the app's cluster within a minute, once its agent is at 0.5.0 or later. An image shows here after its first deploy, when it's pinned to a digest."}
+              </EmptyDescription>
+            )}
+          </EmptyHeader>
+          {scanButton && <EmptyContent>{scanButton}</EmptyContent>}
+        </Empty>
       </div>
     )
   }

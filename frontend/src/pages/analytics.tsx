@@ -8,6 +8,7 @@ import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
 import { describe, timeAgo, type ActivityEvent } from "@/components/activity-panel"
 import { SeverityPill } from "@/components/security"
 import { ErrorNotice, h2, Page } from "@/components/page"
+import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -160,9 +161,11 @@ function DeploymentsChart({ projects }: { projects: Project[] }) {
         {chart.isError && <ErrorNotice error={chart.error} onRetry={() => chart.refetch()} />}
         {chart.isPending && <Skeleton className="h-64" role="status" aria-busy="true" aria-label="Loading deployments" />}
         {chart.data && total === 0 && (
-          <div className="text-muted-foreground flex h-64 items-center justify-center rounded-lg border border-dashed text-sm">
-            No deployments in the last {days} days.
-          </div>
+          <Empty className="h-64 flex-none border">
+            <EmptyHeader>
+              <EmptyDescription>No deployments in the last {days} days.</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         )}
         {chart.data && total > 0 && (
           <>
