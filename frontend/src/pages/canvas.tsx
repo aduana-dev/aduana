@@ -2244,48 +2244,50 @@ export function CanvasPage({ me }: { me: Me }) {
           <ChevronRight aria-hidden className="text-muted-foreground hidden size-3.5 sm:inline" />
           <h1 className="truncate font-semibold tracking-tight">{project?.name ?? "Project"}</h1>
         </nav>
-        {envs.data && envs.data.length > 0 && (
-          <>
-            <ChevronRight aria-hidden className="text-muted-foreground size-3.5" />
-            <Select value={env?.id ?? ""} onValueChange={(v) => (v === NEW_ENV ? setCreatingEnv(true) : chooseEnv(envs.data?.find((e) => e.id === v)?.name ?? null))}>
-              <SelectTrigger size="sm" className="w-auto min-w-28 border-transparent bg-transparent shadow-none hover:bg-accent dark:bg-transparent" aria-label="Environment"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectLabel>Environments</SelectLabel>
-                  {envs.data.filter((e) => !e.pullRequest).map((e) => <SelectItem key={e.id} value={e.id}><HealthDot health={health.get(e.id)} />{e.name}</SelectItem>)}
-                </SelectGroup>
-                {envs.data.some((e) => e.pullRequest) && (
-                  <SelectGroup>
-                    <SelectLabel>Pull requests</SelectLabel>
-                    {envs.data.filter((e) => e.pullRequest).map((e) => (
-                      <SelectItem key={e.id} value={e.id} title={`#${e.pullRequest?.number} ${e.pullRequest?.title}`}>
-                        <HealthDot health={health.get(e.id)} /><GitPullRequest className="text-muted-foreground" />{e.name}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                )}
-                {canEnv && (
-                  <>
-                    <SelectSeparator />
-                    <SelectItem value={NEW_ENV} className="text-muted-foreground"><Plus className="text-primary" /> New environment</SelectItem>
-                  </>
-                )}
-              </SelectContent>
-            </Select>
-            {env?.production && (
-              <Badge variant="destructive" className="shrink-0 uppercase" title="This environment runs on a production cluster">Production</Badge>
-            )}
-          </>
-        )}
         {envBase && env && (can(me, "environment:manage", projectId, env.name) || can(me, "app:read", projectId, env.name)) && (
           <EnvironmentSettings key={env.id} base={envBase} projectId={projectId} env={env} requests={requests.data} appCount={appCount} onDelete={deleteEnvironment}
             canManage={can(me, "environment:manage", projectId, env?.name)} canSecure={can(me, "environment:security", projectId, env?.name)} />
         )}
         {env && !env.connected && <Badge variant="destructive" title="The cluster's agent isn't connected. Deploys wait until it is.">Unreachable</Badge>}
         </div>
-        {/* The views of the project, centred so they read as the page's tabs. */}
+        {/* The environment and the views of the project, centred together so what the
+            page shows reads at a glance: which environment, and which view of it. */}
         <div className="flex justify-center">
-          <div role="group" aria-label="View" className="bg-muted flex items-center rounded-lg p-0.5">
+          <div className="bg-muted flex items-center gap-0.5 rounded-lg p-0.5">
+          {envs.data && envs.data.length > 0 && (
+            <>
+              <Select value={env?.id ?? ""} onValueChange={(v) => (v === NEW_ENV ? setCreatingEnv(true) : chooseEnv(envs.data?.find((e) => e.id === v)?.name ?? null))}>
+                <SelectTrigger size="sm" className={cn("bg-background dark:bg-background h-7 w-auto min-w-28 font-medium shadow-xs", env?.production && "border-destructive/60")} aria-label="Environment"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectLabel>Environments</SelectLabel>
+                    {envs.data.filter((e) => !e.pullRequest).map((e) => <SelectItem key={e.id} value={e.id}><HealthDot health={health.get(e.id)} />{e.name}</SelectItem>)}
+                  </SelectGroup>
+                  {envs.data.some((e) => e.pullRequest) && (
+                    <SelectGroup>
+                      <SelectLabel>Pull requests</SelectLabel>
+                      {envs.data.filter((e) => e.pullRequest).map((e) => (
+                        <SelectItem key={e.id} value={e.id} title={`#${e.pullRequest?.number} ${e.pullRequest?.title}`}>
+                          <HealthDot health={health.get(e.id)} /><GitPullRequest className="text-muted-foreground" />{e.name}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  )}
+                  {canEnv && (
+                    <>
+                      <SelectSeparator />
+                      <SelectItem value={NEW_ENV} className="text-muted-foreground"><Plus className="text-primary" /> New environment</SelectItem>
+                    </>
+                  )}
+                </SelectContent>
+              </Select>
+              {env?.production && (
+                <Badge variant="destructive" className="shrink-0 uppercase" title="This environment runs on a production cluster">Production</Badge>
+              )}
+            </>
+          )}
+          {envs.data && envs.data.length > 0 && <span aria-hidden className="bg-border mx-1 h-4 w-px" />}
+          <div role="group" aria-label="View" className="flex items-center">
             <Button aria-pressed={onCanvas} aria-label="Canvas" variant={onCanvas ? "outline" : "ghost"} size="sm" className="h-7" onClick={() => setView("canvas")}>
               <Workflow /> <span className="hidden md:inline">Canvas</span>
             </Button>
@@ -2302,6 +2304,7 @@ export function CanvasPage({ me }: { me: Me }) {
             <Button aria-pressed={settingsView} aria-label="Settings" variant={settingsView ? "outline" : "ghost"} size="sm" className="h-7" onClick={() => setView("settings")}>
               <Settings /> <span className="hidden md:inline">Settings</span>
             </Button>
+          </div>
           </div>
         </div>
 
