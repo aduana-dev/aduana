@@ -48,7 +48,7 @@ func (s *Server) checkWaitingBuilds(ctx context.Context) {
 		key := b.GitConnectionID.String() + "|" + b.Repo + "|" + b.CommitSha
 		res, ok := read[key]
 		if !ok {
-			provider, err := s.gitProvider(b.Provider, b.BaseUrl, b.ConnectionName, b.TokenCipher, b.TokenDek, b.SkipTlsVerify)
+			provider, err := s.gitProvider(b.Provider, b.BaseUrl, b.ConnectionName, b.TokenCipher, b.TokenDek, b.GithubAppID, b.SkipTlsVerify)
 			if err != nil {
 				slog.Error("builds: opening token", "error", err)
 				continue

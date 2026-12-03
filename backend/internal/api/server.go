@@ -157,6 +157,12 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/templates/{templateID}/versions/{version}/rollback", Access: accessSelf, Handler: s.rollbackTemplate}, // Managers
 		{Method: "GET", Path: "/templates/{templateID}/manifests", Access: accessPerm, Perm: authz.ManifestRead, Handler: s.templateManifests},
 		{Method: "GET", Path: "/templates/{templateID}/deploys", Access: accessSelf, Handler: s.templateDeploys},                 // Managers
+
+		// A template's managers pick its repos from the Git servers' lists, as people adding apps do.
+		{Method: "GET", Path: "/templates/{templateID}/git-sources", Access: accessSelf, Handler: s.listTemplateGitSources},
+		{Method: "GET", Path: "/templates/{templateID}/git-sources/{connectionID}/owners", Access: accessSelf, Handler: s.listTemplateGitSourceOwners},
+		{Method: "GET", Path: "/templates/{templateID}/git-sources/{connectionID}/repos", Access: accessSelf, Handler: s.listTemplateGitSourceRepos},
+
 		{Method: "POST", Path: "/templates/{templateID}/archive", Access: accessSelf, Handler: s.archiveTemplate},
 		{Method: "POST", Path: "/templates/{templateID}/unarchive", Access: accessSelf, Handler: s.unarchiveTemplate},
 		{Method: "GET", Path: "/user-directory", Access: accessSelf, Handler: s.userDirectory}, // Names only, to add team members
@@ -287,6 +293,10 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: envPath + "/template-instances/{instanceID}/dismiss", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.dismissTemplateNotice},
 		{Method: "POST", Path: envPath + "/template-instances/{instanceID}/ungroup", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.ungroupTemplateInstance},
 		{Method: "POST", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", MCP: mcpWrite, Handler: s.createApp},
+		// The Git servers, projects and repos to pick from when adding a repo app. Never their secrets.
+		{Method: "GET", Path: envPath + "/git-sources", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.listGitSources},
+		{Method: "GET", Path: envPath + "/git-sources/{connectionID}/owners", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.listGitSourceOwners},
+		{Method: "GET", Path: envPath + "/git-sources/{connectionID}/repos", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.listGitSourceRepos},
 		{Method: "PUT", Path: appPath, Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateApp},
 		{Method: "PATCH", Path: appPath, Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", MCP: mcpWrite, Handler: s.patchApp}, // Some settings; keeps the rest
 		{Method: "POST", Path: appPath + "/duplicate", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.duplicateApp},

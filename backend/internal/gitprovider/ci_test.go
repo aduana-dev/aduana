@@ -57,7 +57,7 @@ func TestBitbucketCommitChecks(t *testing.T) {
 			{"key":"e2e","name":"E2E","state":"CANCELLED","url":"https://ci/3"},
 			{"key":"x","name":"X","state":"UNKNOWN","url":""}]}`,
 	})
-	p, _ := New("bitbucket_dc", base, "tok", false)
+	p, _ := New("bitbucket_dc", base, Auth{Token: "tok"}, false)
 	got, err := p.CommitChecks(context.Background(), "SHOP/web", "abc")
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func TestGitHubCommitChecks(t *testing.T) {
 		"/repos/acme/web/commits/none/status?per_page=100":                   `{"state":"pending","total_count":0,"statuses":[]}`,
 		"/repos/acme/web/commits/none/check-runs?per_page=100&filter=latest": `{"total_count":0,"check_runs":[]}`,
 	})
-	p, _ := New("github", base, "tok", false)
+	p, _ := New("github", base, Auth{Token: "tok"}, false)
 	got, err := p.CommitChecks(context.Background(), "acme/web", "abc")
 	if err != nil {
 		t.Fatal(err)

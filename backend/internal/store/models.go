@@ -428,6 +428,7 @@ type GitConnection struct {
 	CreatedBy     *uuid.UUID `json:"createdBy"`
 	SkipTlsVerify bool       `json:"skipTlsVerify"`
 	AllowedOwners []string   `json:"allowedOwners"`
+	GithubAppID   *int64     `json:"githubAppId"`
 }
 
 type ImageSecretScan struct {

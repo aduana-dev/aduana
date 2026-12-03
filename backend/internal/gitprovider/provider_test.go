@@ -43,7 +43,7 @@ func TestAnonymousProvider(t *testing.T) {
 		_, _ = w.Write([]byte(`{"default_branch":"main","clone_url":"https://github.com/acme/web.git"}`))
 	}))
 	defer srv.Close()
-	p, err := New("github", srv.URL, "", false)
+	p, err := New("github", srv.URL, Auth{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestAnonymousProvider(t *testing.T) {
 		t.Fatalf("calls: %v, want %v", paths, want)
 	}
 
-	bb, _ := New("bitbucket_dc", srv.URL, "", false)
+	bb, _ := New("bitbucket_dc", srv.URL, Auth{}, false)
 	paths = nil
 	if _, err := bb.Check(ctx); err != nil {
 		t.Fatal(err)

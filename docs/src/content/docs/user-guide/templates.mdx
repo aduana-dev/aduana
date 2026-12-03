@@ -60,7 +60,7 @@ You need the `template:create` permission.
 
 2. Right-click the template's canvas to add services from an image or a repo. Drag from one service to another to connect them.
 
-3. Select a service to set its **Service name**, **Variables** and **Settings**: its image (and whether to **Ask for the tag when deploying**), or its repo, branch and Dockerfile path, plus an optional volume.
+3. Select a service to set its **Service name**, **Variables** and **Settings**: its image (and whether to **Ask for the tag when deploying**), or its repo, branch and Dockerfile path, plus an optional volume. Repos are picked the same way as for [a new repo app](/docs/user-guide/apps-from-repos/): the Git server, then the project and repo. The template keeps the repo's clone URL, which finds the server again when it's deployed.
 
 4. Open **Template details** to set the name, description and icon people see. These change at once, without publishing.
 

@@ -32,6 +32,10 @@ func (g *github) OpenPullRequests(ctx context.Context, repo, branch string) ([]P
 	if err != nil {
 		return nil, err
 	}
+	c, err := g.forRepo(ctx, o, r)
+	if err != nil {
+		return nil, err
+	}
 	out := []PullRequest{}
 	for page := 1; page <= maxPullPages; page++ {
 		var pulls []struct {
@@ -52,7 +56,7 @@ func (g *github) OpenPullRequests(ctx context.Context, repo, branch string) ([]P
 			} `json:"head"`
 		}
 		q := url.Values{"state": {"open"}, "base": {branch}, "per_page": {"100"}, "page": {strconv.Itoa(page)}}
-		if err := g.get(ctx, fmt.Sprintf("%s/repos/%s/%s/pulls?%s", g.api, o, r, q.Encode()), &pulls); err != nil {
+		if err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/pulls?%s", g.api, o, r, q.Encode()), &pulls); err != nil {
 			return nil, err
 		}
 		for _, p := range pulls {
@@ -75,9 +79,13 @@ func (g *github) UpsertPRComment(ctx context.Context, repo string, number int, i
 	if err != nil {
 		return "", 0, err
 	}
+	c, err := g.forRepo(ctx, o, r)
+	if err != nil {
+		return "", 0, err
+	}
 	payload := map[string]string{"body": body}
 	if id != "" {
-		err := g.send(ctx, "PATCH", fmt.Sprintf("%s/repos/%s/%s/issues/comments/%s", g.api, o, r, url.PathEscape(id)), payload, nil)
+		err := c.send(ctx, "PATCH", fmt.Sprintf("%s/repos/%s/%s/issues/comments/%s", g.api, o, r, url.PathEscape(id)), payload, nil)
 		if !errors.Is(err, ErrNotFound) {
 			return id, 0, err
 		}
@@ -85,7 +93,7 @@ func (g *github) UpsertPRComment(ctx context.Context, repo string, number int, i
 	var created struct {
 		ID int64 `json:"id"`
 	}
-	if err := g.send(ctx, "POST", fmt.Sprintf("%s/repos/%s/%s/issues/%d/comments", g.api, o, r, number), payload, &created); err != nil {
+	if err := c.send(ctx, "POST", fmt.Sprintf("%s/repos/%s/%s/issues/%d/comments", g.api, o, r, number), payload, &created); err != nil {
 		return "", 0, err
 	}
 	return strconv.FormatInt(created.ID, 10), 0, nil

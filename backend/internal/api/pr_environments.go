@@ -290,7 +290,7 @@ func (p *prProviders) get(ctx context.Context, id uuid.UUID) (gitprovider.Provid
 	if err != nil {
 		return nil, err
 	}
-	prov, err := p.s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.SkipTlsVerify)
+	prov, err := p.s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.GithubAppID, c.SkipTlsVerify)
 	if err != nil {
 		return nil, err
 	}

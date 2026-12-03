@@ -16,6 +16,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
 import { Checkbox } from "@/components/ui/checkbox"
 import { api, type GitConnection, type GitOwner } from "@/lib/api"
 import { tech } from "@/lib/utils"
@@ -26,20 +27,43 @@ type Hook = { url: string; secret: string }
 
 const githubAPI = "https://api.github.com"
 
-const blank = { name: "", provider: "bitbucket_dc", baseUrl: "", token: "", pollSeconds: 300, skipTlsVerify: false, anonymous: false, allowedOwners: [] as string[] }
+type AuthMethod = "token" | "app"
 
-// One dialog for connecting and editing. Editing never shows the stored token; leaving
-// the field empty keeps it. Without signing in, only public repos can be built.
+const blank = {
+  name: "", provider: "bitbucket_dc", baseUrl: "", token: "", pollSeconds: 300, skipTlsVerify: false, anonymous: false, allowedOwners: [] as string[],
+  authMethod: "token" as AuthMethod, appId: "", privateKey: "",
+}
+
+// The permissions a GitHub App needs: reading code, CI results and pull requests, and
+// commenting on pull requests for PR environments.
+const appPermissions = "Contents, Metadata, Commit statuses and Checks: read. Pull requests: read and write."
+
+// One dialog for connecting and editing. Editing never shows the stored token or App key;
+// leaving the field empty keeps it. Without signing in, only public repos can be built.
 function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConnection; trigger: ReactNode; onWebhook: (h: Hook) => void }) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
-  const initial = () => (existing ? { ...blank, ...existing, allowedOwners: existing.allowedOwners ?? [], token: "" } : blank)
+  const initial = () => (existing
+    ? {
+        ...blank, ...existing, allowedOwners: existing.allowedOwners ?? [], token: "", privateKey: "",
+        authMethod: (existing.githubAppId != null ? "app" : "token") as AuthMethod, appId: existing.githubAppId != null ? String(existing.githubAppId) : "",
+      }
+    : blank)
   const [form, setForm] = useState(initial)
   // The interval is typed as text, so the field can be emptied and retyped.
   const [pollText, setPollText] = useState(() => String(initial().pollSeconds))
   const [rotateWebhook, setRotateWebhook] = useState(false)
   const [testRepo, setTestRepo] = useState("")
-  const hasToken = !!existing && !existing.anonymous // An edit may keep the saved token
+  // An edit may keep the saved token or App key, if it still signs in the same way.
+  const hasToken = !!existing && !existing.anonymous && existing.githubAppId == null
+  const hasKey = existing?.githubAppId != null
+  const useApp = form.provider === "github" && !form.anonymous && form.authMethod === "app"
+  // What the request says about signing in. Keys and tokens not in use aren't sent.
+  const auth = () => ({
+    anonymous: form.anonymous, authMethod: useApp ? "app" : "token",
+    token: form.anonymous || useApp ? "" : form.token,
+    ...(useApp ? { appId: Number(form.appId), privateKey: form.privateKey } : {}),
+  })
   // github.com needs no address. Only GitHub Enterprise Server is typed in.
   const isEnterprise = () => existing?.provider === "github" && existing.baseUrl !== githubAPI
   const [enterprise, setEnterprise] = useState(isEnterprise)
@@ -47,15 +71,15 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
   const baseUrl = githubCom ? "" : form.baseUrl
   const test = useMutation({
     mutationFn: () => api.post<{ ok: boolean; message: string; product?: string; version?: string; defaultBranch?: string; owners?: GitOwner[]; ownersError?: string }>("/git-connections/test", {
-      name: form.name || "test", provider: form.provider, baseUrl, token: form.anonymous ? "" : form.token, pollSeconds: form.pollSeconds,
-      skipTlsVerify: form.skipTlsVerify, anonymous: form.anonymous, repo: testRepo, ...(existing ? { connectionId: existing.id } : {}),
+      name: form.name || "test", provider: form.provider, baseUrl, ...auth(), pollSeconds: form.pollSeconds,
+      skipTlsVerify: form.skipTlsVerify, repo: testRepo, ...(existing ? { connectionId: existing.id } : {}),
     }),
   })
   const save = useMutation({
     mutationFn: () => {
       const body = {
-        name: form.name, provider: form.provider, baseUrl, token: form.anonymous ? "" : form.token, pollSeconds: form.pollSeconds,
-        skipTlsVerify: form.skipTlsVerify, anonymous: form.anonymous, allowedOwners: form.allowedOwners,
+        name: form.name, provider: form.provider, baseUrl, ...auth(), pollSeconds: form.pollSeconds,
+        skipTlsVerify: form.skipTlsVerify, allowedOwners: form.allowedOwners,
       }
       return existing
         ? api.put<{ webhookUrl?: string; webhookSecret?: string }>(`/git-connections/${existing.id}`, { ...body, rotateWebhook })
@@ -81,7 +105,7 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
             <DialogDescription>
               {existing
                 ? "Apps using this connection pick up the changes at their next check."
-                : "Use a project or repository access token, not one tied to a person. Public repos can be built without one."}
+                : "Sign in with a GitHub App, or a project or repository access token, not one tied to a person. Public repos can be built without either."}
             </DialogDescription>
           </DialogHeader>
           {save.error && <Alert variant="destructive"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
@@ -125,18 +149,46 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
                   )}
                 </div>
               )}
-              <div className="flex items-start gap-3 rounded-lg border p-3">
-                <Switch id="git-sign-in" className="mt-0.5" checked={!form.anonymous} onCheckedChange={(on) => { setForm({ ...form, anonymous: !on }); test.reset() }} />
-                <Label htmlFor="git-sign-in" className="grid gap-1 font-normal">
-                  <span>Sign in with an access token</span>
-                  <span className="text-muted-foreground text-xs">
+              {form.provider === "github" ? (
+                <div className="grid gap-2">
+                  <Label htmlFor="git-sign-in">Sign in with</Label>
+                  <Select value={form.anonymous ? "none" : form.authMethod}
+                    onValueChange={(v) => { setForm({ ...form, anonymous: v === "none", authMethod: v === "app" ? "app" : "token" }); test.reset() }}>
+                    <SelectTrigger id="git-sign-in" className="w-full" aria-describedby="git-sign-in-help"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        <SelectItem value="app">GitHub App</SelectItem>
+                        <SelectItem value="token">Access token</SelectItem>
+                        <SelectItem value="none">Nothing: public repos only</SelectItem>
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                  <p id="git-sign-in-help" className="text-muted-foreground text-xs">
                     {form.anonymous
-                      ? "Off: only public repos can be built, and PR environments can't comment on pull requests. No token is stored."
-                      : "Needed for private repos. Turn it off to build only public repos."}
-                  </span>
-                </Label>
-              </div>
-              {!form.anonymous && (
+                      ? "Only public repos can be built, and PR environments can't comment on pull requests. Nothing secret is stored."
+                      : useApp
+                        ? "Recommended. The App belongs to your organization, not a person, and aduana uses tokens that expire within an hour. Each build gets one that can only read its repo."
+                        : "Needed for private repos, unless you use a GitHub App."}
+                  </p>
+                </div>
+              ) : (
+                <div className="flex items-start gap-3 rounded-lg border p-3">
+                  <Switch id="git-sign-in" className="mt-0.5" checked={!form.anonymous} onCheckedChange={(on) => { setForm({ ...form, anonymous: !on }); test.reset() }} />
+                  <Label htmlFor="git-sign-in" className="grid gap-1 font-normal">
+                    <span>Sign in with an access token</span>
+                    <span className="text-muted-foreground text-xs">
+                      {form.anonymous
+                        ? "Off: only public repos can be built, and PR environments can't comment on pull requests. No token is stored."
+                        : "Needed for private repos. Turn it off to build only public repos."}
+                    </span>
+                  </Label>
+                </div>
+              )}
+              {useApp && (
+                <AppFields appId={form.appId} privateKey={form.privateKey} hasKey={hasKey}
+                  onChange={(v) => { setForm({ ...form, ...v }); test.reset() }} />
+              )}
+              {!form.anonymous && !useApp && (
                 <div className="grid gap-2">
                   <Label htmlFor="git-token">Access token</Label>
                   <Input id="git-token" type="password" {...tech} required={!hasToken} value={form.token}
@@ -186,7 +238,7 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
                   </p>
                 )}
               </div>
-              <OwnerPicker provider={form.provider} anonymous={form.anonymous} owners={test.data?.owners} error={test.data?.ownersError}
+              <OwnerPicker provider={form.provider} anonymous={form.anonymous} app={useApp} owners={test.data?.owners} error={test.data?.ownersError}
                 value={form.allowedOwners} onChange={(allowedOwners) => setForm({ ...form, allowedOwners })} />
               {existing && (
                 <div className="flex items-start gap-3 rounded-lg border p-3">
@@ -206,6 +258,41 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
   )
 }
 
+// AppFields takes a GitHub App's ID and private key. The key can be pasted or loaded from
+// the .pem file GitHub downloads; it's read in the browser and sent only when saving.
+function AppFields({ appId, privateKey, hasKey, onChange }: {
+  appId: string; privateKey: string; hasKey: boolean; onChange: (v: { appId?: string; privateKey?: string }) => void
+}) {
+  const [fileError, setFileError] = useState("")
+  return (
+    <div className="grid gap-4 rounded-lg border p-3">
+      <div className="grid gap-2">
+        <Label htmlFor="git-app-id">App ID</Label>
+        <Input id="git-app-id" type="number" inputMode="numeric" min={1} required className="w-40" value={appId} aria-describedby="git-app-help"
+          onChange={(e) => onChange({ appId: e.target.value })} />
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor="git-app-key">Private key</Label>
+        <Textarea id="git-app-key" {...tech} required={!hasKey} rows={4} className="font-mono text-xs" value={privateKey}
+          placeholder={hasKey ? "Leave empty to keep the saved key" : "-----BEGIN RSA PRIVATE KEY-----"}
+          onChange={(e) => onChange({ privateKey: e.target.value })} />
+        <Input type="file" accept=".pem,application/x-pem-file" aria-label="Load the private key from a .pem file"
+          onChange={(e) => {
+            const file = e.target.files?.[0]
+            if (!file) return
+            setFileError("")
+            file.text().then((privateKey) => onChange({ privateKey }), () => setFileError("That file couldn't be read."))
+          }} />
+        {fileError && <p className="text-destructive text-xs">{fileError}</p>}
+      </div>
+      <p id="git-app-help" className="text-muted-foreground text-xs">
+        Find both on the App's settings page in GitHub. Give the App these repository permissions: {appPermissions} Install it on
+        the organizations and users to build from. One connection covers all of the App's installations.
+      </p>
+    </div>
+  )
+}
+
 // every writes a check interval the way people think of it: "5 minutes", not "300 seconds".
 function every(seconds: number) {
   if (seconds >= 3600 && seconds % 3600 === 0) return `${seconds / 3600} ${seconds === 3600 ? "hour" : "hours"}`
@@ -218,11 +305,13 @@ const ownerWord = (provider: string) => (provider === "github" ? "users and orga
 // OwnerPicker limits a connection to some projects or organizations. The list appears
 // once a test has shown what the token can see. Nothing chosen allows them all. Without a
 // token there's no list, so the names are typed in.
-function OwnerPicker({ provider, anonymous, owners, error, value, onChange }: {
-  provider: string; anonymous: boolean; owners?: GitOwner[]; error?: string; value: string[]; onChange: (v: string[]) => void
+function OwnerPicker({ provider, anonymous, app, owners, error, value, onChange }: {
+  provider: string; anonymous: boolean; app: boolean; owners?: GitOwner[]; error?: string; value: string[]; onChange: (v: string[]) => void
 }) {
   const [filter, setFilter] = useState("")
   const word = ownerWord(provider)
+  // A GitHub App sees the users and organizations it's installed on.
+  const reach = app ? "the App is installed on" : "this token can see"
   if (anonymous) return <TypedOwners word={word} value={value} onChange={onChange} />
   const has = (key: string) => value.some((v) => v.toLowerCase() === key.toLowerCase())
   const toggle = (key: string, on: boolean) => onChange(on ? [...value, key] : value.filter((v) => v.toLowerCase() !== key.toLowerCase()))
@@ -237,11 +326,17 @@ function OwnerPicker({ provider, anonymous, owners, error, value, onChange }: {
         {value.length > 0 && <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => onChange([])}>Allow all</Button>}
       </div>
       <p className="text-muted-foreground text-xs">
-        {value.length === 0 ? `Apps may build from any repo the token can read.` : `Apps may only build from repos in ${value.join(", ")}.`}
+        {value.length === 0
+          ? `Apps may build from any repo the ${app ? "App" : "token"} can read.`
+          : `Apps may only build from repos in ${value.join(", ")}.`}
       </p>
-      {!owners && !error && <p className="text-muted-foreground text-xs">Test the settings to choose from the {word} this token can see.</p>}
+      {!owners && !error && <p className="text-muted-foreground text-xs">Test the settings to choose from the {word} {reach}.</p>}
       {error && <p className="text-destructive text-xs">{error}</p>}
-      {owners && owners.length === 0 && <p className="text-muted-foreground text-xs">The token can't list any {word}. Leave this empty to allow all.</p>}
+      {owners && owners.length === 0 && (
+        <p className="text-muted-foreground text-xs">
+          {app ? "The App isn't installed anywhere yet. Install it in GitHub, then test again." : `The token can't list any ${word}. Leave this empty to allow all.`}
+        </p>
+      )}
       {owners && owners.length > 8 && <Input aria-label={`Filter ${word}`} placeholder={`Filter ${word}`} value={filter} onChange={(e) => setFilter(e.target.value)} />}
       {owners && owners.length + missing.length > 0 && (
         <div className="grid max-h-56 gap-1 overflow-y-auto">
@@ -249,7 +344,7 @@ function OwnerPicker({ provider, anonymous, owners, error, value, onChange }: {
             <label key={key} className="flex items-center gap-2 text-sm">
               <Checkbox checked onCheckedChange={() => toggle(key, false)} />
               <span className="font-mono">{key}</span>
-              <span className="text-muted-foreground text-xs">not visible to this token</span>
+              <span className="text-muted-foreground text-xs">{app ? "the App isn't installed here" : "not visible to this token"}</span>
             </label>
           ))}
           {shown.map((o) => (
@@ -315,6 +410,7 @@ export function GitPage() {
               <CardTitle className="flex flex-wrap items-center gap-2" {...h2}>
                 {c.name}
                 {c.anonymous && <Badge variant="outline">Public repos only</Badge>}
+                {c.githubAppId != null && <Badge variant="outline">GitHub App</Badge>}
                 {c.skipTlsVerify && <Badge variant="destructive">Certificate not checked</Badge>}
               </CardTitle>
               <CardDescription>{providers[c.provider] ?? c.provider}</CardDescription>
@@ -338,6 +434,9 @@ export function GitPage() {
             <CardContent>
               <Facts items={[
                 { label: "Server", value: <code className="font-mono text-xs">{c.baseUrl === githubAPI ? "github.com" : c.baseUrl}</code> },
+                { label: "Signs in with", value: c.anonymous
+                  ? "Nothing: public repos only"
+                  : c.githubAppId != null ? <>GitHub App <code className="font-mono text-xs">{c.githubAppId}</code></> : "Access token" },
                 { label: "Checks every", value: every(c.pollSeconds) },
                 { label: `Allowed ${ownerWord(c.provider)}`, value: c.allowedOwners?.length
                   ? <span className="flex flex-wrap gap-1">{c.allowedOwners.map((o) => <Badge key={o} variant="outline" className="font-mono">{o}</Badge>)}</span>

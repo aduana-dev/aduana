@@ -60,6 +60,8 @@ func newBitbucket(t *testing.T) *fakeBitbucket {
 			fmt.Fprint(w, `{"values":[{"key":"SHOP","name":"Shop"},{"key":"OPS","name":"Operations"}],"isLastPage":true}`)
 		case repo:
 			fmt.Fprintf(w, `{"slug":"web","links":{"clone":[{"href":"%s/scm/shop/web.git","name":"http"},{"href":"ssh://git@x/shop/web.git","name":"ssh"}]}}`, "http://"+r.Host)
+		case "/rest/api/latest/projects/shop/repos":
+			fmt.Fprint(w, `{"values":[{"slug":"web","name":"web","project":{"key":"SHOP"}},{"slug":"api","name":"API","public":true,"project":{"key":"SHOP"}}],"isLastPage":true}`)
 		case repo + "/default-branch":
 			fmt.Fprint(w, `{"id":"refs/heads/main","displayId":"main","type":"BRANCH"}`)
 		case repo + "/commits":

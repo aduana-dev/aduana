@@ -142,8 +142,8 @@ func (q *Queries) CreateBuild(ctx context.Context, arg CreateBuildParams) (Build
 }
 
 const createGitConnection = `-- name: CreateGitConnection :one
-INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, skip_tls_verify, created_by, allowed_owners)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify, allowed_owners
+INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, skip_tls_verify, created_by, allowed_owners, github_app_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify, allowed_owners, github_app_id
 `
 
 type CreateGitConnectionParams struct {
@@ -158,6 +158,7 @@ type CreateGitConnectionParams struct {
 	SkipTlsVerify bool       `json:"skipTlsVerify"`
 	CreatedBy     *uuid.UUID `json:"createdBy"`
 	AllowedOwners []string   `json:"allowedOwners"`
+	GithubAppID   *int64     `json:"githubAppId"`
 }
 
 func (q *Queries) CreateGitConnection(ctx context.Context, arg CreateGitConnectionParams) (GitConnection, error) {
@@ -173,6 +174,7 @@ func (q *Queries) CreateGitConnection(ctx context.Context, arg CreateGitConnecti
 		arg.SkipTlsVerify,
 		arg.CreatedBy,
 		arg.AllowedOwners,
+		arg.GithubAppID,
 	)
 	var i GitConnection
 	err := row.Scan(
@@ -189,6 +191,7 @@ func (q *Queries) CreateGitConnection(ctx context.Context, arg CreateGitConnecti
 		&i.CreatedBy,
 		&i.SkipTlsVerify,
 		&i.AllowedOwners,
+		&i.GithubAppID,
 	)
 	return i, err
 }
@@ -235,7 +238,7 @@ func (q *Queries) DeleteGitConnection(ctx context.Context, id uuid.UUID) error {
 }
 
 const dueRepoLinks = `-- name: DueRepoLinks :many
-SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, l.wait_for_ci, l.build_context, l.build_target, l.build_args, l.follow, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
+SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, l.wait_for_ci, l.build_context, l.build_target, l.build_args, l.follow, c.provider, c.base_url, c.token_cipher, c.token_dek, c.github_app_id, c.skip_tls_verify
 FROM repo_links l JOIN git_connections c ON c.id = l.git_connection_id
 WHERE l.follow AND (l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds))
 `
@@ -257,6 +260,7 @@ type DueRepoLinksRow struct {
 	BaseUrl         string     `json:"baseUrl"`
 	TokenCipher     []byte     `json:"tokenCipher"`
 	TokenDek        []byte     `json:"tokenDek"`
+	GithubAppID     *int64     `json:"githubAppId"`
 	SkipTlsVerify   bool       `json:"skipTlsVerify"`
 }
 
@@ -286,6 +290,7 @@ func (q *Queries) DueRepoLinks(ctx context.Context) ([]DueRepoLinksRow, error) {
 			&i.BaseUrl,
 			&i.TokenCipher,
 			&i.TokenDek,
+			&i.GithubAppID,
 			&i.SkipTlsVerify,
 		); err != nil {
 			return nil, err
@@ -569,7 +574,7 @@ func (q *Queries) GetBuild(ctx context.Context, arg GetBuildParams) (Build, erro
 }
 
 const getGitConnection = `-- name: GetGitConnection :one
-SELECT id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify, allowed_owners FROM git_connections WHERE id = $1
+SELECT id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify, allowed_owners, github_app_id FROM git_connections WHERE id = $1
 `
 
 func (q *Queries) GetGitConnection(ctx context.Context, id uuid.UUID) (GitConnection, error) {
@@ -589,12 +594,13 @@ func (q *Queries) GetGitConnection(ctx context.Context, id uuid.UUID) (GitConnec
 		&i.CreatedBy,
 		&i.SkipTlsVerify,
 		&i.AllowedOwners,
+		&i.GithubAppID,
 	)
 	return i, err
 }
 
 const getGitConnectionForUpdate = `-- name: GetGitConnectionForUpdate :one
-SELECT id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify, allowed_owners FROM git_connections WHERE id = $1 FOR UPDATE
+SELECT id, name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, created_at, created_by, skip_tls_verify, allowed_owners, github_app_id FROM git_connections WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetGitConnectionForUpdate(ctx context.Context, id uuid.UUID) (GitConnection, error) {
@@ -614,6 +620,7 @@ func (q *Queries) GetGitConnectionForUpdate(ctx context.Context, id uuid.UUID) (
 		&i.CreatedBy,
 		&i.SkipTlsVerify,
 		&i.AllowedOwners,
+		&i.GithubAppID,
 	)
 	return i, err
 }
@@ -714,7 +721,7 @@ func (q *Queries) ListBuilds(ctx context.Context, appID uuid.UUID) ([]ListBuilds
 }
 
 const listGitConnections = `-- name: ListGitConnections :many
-SELECT c.id, c.name, c.provider, c.base_url, c.poll_seconds, c.skip_tls_verify, c.allowed_owners, c.created_at, (c.token_cipher IS NULL)::boolean AS anonymous,
+SELECT c.id, c.name, c.provider, c.base_url, c.poll_seconds, c.skip_tls_verify, c.allowed_owners, c.created_at, (c.token_cipher IS NULL)::boolean AS anonymous, c.github_app_id,
   (SELECT count(*) FROM repo_links l WHERE l.git_connection_id = c.id)::int AS app_count
 FROM git_connections c ORDER BY lower(c.name)
 `
@@ -729,6 +736,7 @@ type ListGitConnectionsRow struct {
 	AllowedOwners []string  `json:"allowedOwners"`
 	CreatedAt     time.Time `json:"createdAt"`
 	Anonymous     bool      `json:"anonymous"`
+	GithubAppID   *int64    `json:"githubAppId"`
 	AppCount      int32     `json:"appCount"`
 }
 
@@ -752,6 +760,7 @@ func (q *Queries) ListGitConnections(ctx context.Context) ([]ListGitConnectionsR
 			&i.AllowedOwners,
 			&i.CreatedAt,
 			&i.Anonymous,
+			&i.GithubAppID,
 			&i.AppCount,
 		); err != nil {
 			return nil, err
@@ -1048,7 +1057,7 @@ func (q *Queries) StopAppBuild(ctx context.Context, arg StopAppBuildParams) (uui
 
 const updateGitConnection = `-- name: UpdateGitConnection :exec
 UPDATE git_connections SET name = $2, provider = $3, base_url = $4, token_cipher = $5, token_dek = $6,
-  webhook_cipher = $7, webhook_dek = $8, poll_seconds = $9, skip_tls_verify = $10, allowed_owners = $11
+  webhook_cipher = $7, webhook_dek = $8, poll_seconds = $9, skip_tls_verify = $10, allowed_owners = $11, github_app_id = $12
 WHERE id = $1
 `
 
@@ -1064,6 +1073,7 @@ type UpdateGitConnectionParams struct {
 	PollSeconds   int32     `json:"pollSeconds"`
 	SkipTlsVerify bool      `json:"skipTlsVerify"`
 	AllowedOwners []string  `json:"allowedOwners"`
+	GithubAppID   *int64    `json:"githubAppId"`
 }
 
 func (q *Queries) UpdateGitConnection(ctx context.Context, arg UpdateGitConnectionParams) error {
@@ -1079,6 +1089,7 @@ func (q *Queries) UpdateGitConnection(ctx context.Context, arg UpdateGitConnecti
 		arg.PollSeconds,
 		arg.SkipTlsVerify,
 		arg.AllowedOwners,
+		arg.GithubAppID,
 	)
 	return err
 }
@@ -1141,7 +1152,7 @@ func (q *Queries) UpsertRegistry(ctx context.Context, arg UpsertRegistryParams) 
 
 const waitingBuildsDue = `-- name: WaitingBuildsDue :many
 SELECT b.id, b.app_id, b.commit_sha, b.created_at, l.repo, l.git_connection_id,
-  c.name AS connection_name, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
+  c.name AS connection_name, c.provider, c.base_url, c.token_cipher, c.token_dek, c.github_app_id, c.skip_tls_verify
 FROM builds b JOIN repo_links l ON l.app_id = b.app_id JOIN git_connections c ON c.id = l.git_connection_id
 WHERE b.status = 'waiting'
   AND (b.ci_checked_at IS NULL OR b.ci_checked_at < now() - make_interval(secs => $1::int))
@@ -1160,6 +1171,7 @@ type WaitingBuildsDueRow struct {
 	BaseUrl         string    `json:"baseUrl"`
 	TokenCipher     []byte    `json:"tokenCipher"`
 	TokenDek        []byte    `json:"tokenDek"`
+	GithubAppID     *int64    `json:"githubAppId"`
 	SkipTlsVerify   bool      `json:"skipTlsVerify"`
 }
 
@@ -1185,6 +1197,7 @@ func (q *Queries) WaitingBuildsDue(ctx context.Context, intervalSeconds int32) (
 			&i.BaseUrl,
 			&i.TokenCipher,
 			&i.TokenDek,
+			&i.GithubAppID,
 			&i.SkipTlsVerify,
 		); err != nil {
 			return nil, err

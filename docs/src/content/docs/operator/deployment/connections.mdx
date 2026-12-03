@@ -26,14 +26,15 @@ aduana builds repo apps from Bitbucket Data Center (9.x) or GitHub. Support for 
    | **Name** | A name for the connection |
    | **Provider** | **Bitbucket Data Center** or **GitHub** |
    | **Server URL** | Bitbucket: the server's address, such as `https://bitbucket.example.com`. GitHub needs none for github.com; for GitHub Enterprise Server, choose **Use GitHub Enterprise Server instead** and enter its API address, such as `https://github.example.com/api/v3`. |
-   | **Sign in with an access token** | On for private repos. Turn it off to build only public repos, with no token stored. See [Public repos without a token](#public-repos-without-a-token). |
+   | **Sign in with** | GitHub: **GitHub App** (recommended, see [Sign in with a GitHub App](#sign-in-with-a-github-app)), **Access token**, or **Nothing: public repos only**. Bitbucket: the **Sign in with an access token** switch. Without signing in, only public repos can be built and nothing secret is stored. See [Public repos without a token](#public-repos-without-a-token). |
    | **Access token** | A project or repository token, not one tied to a person. See below. |
+   | **App ID** and **Private key** | For a GitHub App: the App's ID, and its private key pasted in or loaded from the `.pem` file. |
    | **Check for commits every (seconds)** | How often aduana polls for new commits. 300 by default, at least 5. |
    | **Skip certificate checks** | Only for servers with self-signed certificates. Traffic stays encrypted, but aduana can't confirm the server's identity. Prefer a trusted certificate. |
 
-3. Click **Test these settings**. Optionally enter a clone URL to check the token can read that repo. The test also lists the projects (Bitbucket) or organizations (GitHub) the token can see.
+3. Click **Test these settings**. Optionally enter a clone URL to check the token or App can read that repo. The test also lists the projects (Bitbucket) or organizations (GitHub) the token can see, or the users and organizations a GitHub App is installed on.
 
-4. Optionally limit **Allowed projects** or **Allowed users and organizations**. With none chosen, apps may build from any repo the token can read. Without a token, type at least one name; separate several with commas.
+4. Optionally limit **Allowed projects** or **Allowed users and organizations**. With none chosen, apps may build from any repo the token or App can read. Without a token, type at least one name; separate several with commas.
 
 5. Save. aduana shows a webhook URL and secret once.
 
@@ -48,6 +49,32 @@ aduana builds repo apps from Bitbucket Data Center (9.x) or GitHub. Support for 
 
 The token is used by the backend to poll commits, statuses and pull requests, and is sealed to the build cluster's agent for cloning.
 
+### Sign in with a GitHub App
+
+A GitHub App belongs to your organization rather than a person, and aduana never holds a long-lived token for it: it signs short-lived installation tokens with the App's private key, which expire within an hour.
+
+1. In GitHub, create a GitHub App under your organization (**Settings → Developer settings → GitHub Apps**). It needs no callback URL. Give it these repository permissions:
+
+   | Permission | Access | Used for |
+   | --- | --- | --- |
+   | Contents | Read | Reading commits and Dockerfiles, and cloning |
+   | Metadata | Read | Required by GitHub |
+   | Commit statuses | Read | **Wait for CI** |
+   | Checks | Read | **Wait for CI**, with GitHub Actions |
+   | Pull requests | Read and write | PR environments, and their comments on pull requests |
+
+2. Generate a private key on the App's settings page. GitHub downloads it as a `.pem` file.
+
+3. Install the App on each organization or user whose repos aduana builds, for all repos or only some.
+
+4. In aduana, connect a GitHub server with **Sign in with** set to **GitHub App**, and enter the App ID and private key.
+
+One connection covers every installation of the App. **Test these settings** lists where it's installed, so **Allowed users and organizations** can narrow that further. A repo outside the App's installations is reported as such when an app is added.
+
+Each build gets its own token that can only read its repo, sealed to the build cluster's agent like a personal token. To set up the webhook, use the App's own webhook settings with the URL and secret aduana shows, and subscribe to **Push**, **Pull request**, **Status** and **Check run** events.
+
+To replace the key, generate a new one in GitHub, paste it into the connection, then delete the old one in GitHub.
+
 ### Public repos without a token
 
 Turn off **Sign in with an access token** to build public repos, such as open-source projects on github.com, without storing any credentials. aduana then reads the repo and clones it anonymously.
@@ -58,7 +85,7 @@ Turn off **Sign in with an access token** to build public repos, such as open-so
 - GitHub allows 60 API requests an hour per address without a token, shared by everything aduana does with the connection. Each repo app uses about one request per check, so raise **Check for commits every (seconds)** or add the webhook.
 - On Bitbucket Data Center, the project or repo must have public access turned on.
 
-When a clone URL matches more than one connection, connections with a token are tried first. Turning signing in on again later needs a new token.
+When a clone URL matches more than one connection, connections with a token or GitHub App are tried first. Turning signing in on again later needs a new token or App key, as does switching between a token and an App.
 
 ### Webhooks
 

@@ -1,10 +1,10 @@
 -- name: CreateGitConnection :one
-INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, skip_tls_verify, created_by, allowed_owners)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *;
+INSERT INTO git_connections (name, provider, base_url, token_cipher, token_dek, webhook_cipher, webhook_dek, poll_seconds, skip_tls_verify, created_by, allowed_owners, github_app_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *;
 
 -- name: ListGitConnections :many
 -- app_count is how many apps build from the connection, which is also what stops it being removed.
-SELECT c.id, c.name, c.provider, c.base_url, c.poll_seconds, c.skip_tls_verify, c.allowed_owners, c.created_at, (c.token_cipher IS NULL)::boolean AS anonymous,
+SELECT c.id, c.name, c.provider, c.base_url, c.poll_seconds, c.skip_tls_verify, c.allowed_owners, c.created_at, (c.token_cipher IS NULL)::boolean AS anonymous, c.github_app_id,
   (SELECT count(*) FROM repo_links l WHERE l.git_connection_id = c.id)::int AS app_count
 FROM git_connections c ORDER BY lower(c.name);
 
@@ -43,7 +43,7 @@ SELECT l.app_id FROM repo_links l JOIN apps a ON a.id = l.app_id WHERE a.environ
 SELECT l.app_id FROM repo_links l JOIN apps a ON a.id = l.app_id WHERE a.environment_id = $1 AND l.follow;
 
 -- name: DueRepoLinks :many
-SELECT l.*, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
+SELECT l.*, c.provider, c.base_url, c.token_cipher, c.token_dek, c.github_app_id, c.skip_tls_verify
 FROM repo_links l JOIN git_connections c ON c.id = l.git_connection_id
 WHERE l.follow AND (l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds));
 
@@ -100,7 +100,7 @@ SELECT * FROM git_connections WHERE id = $1 FOR UPDATE;
 
 -- name: UpdateGitConnection :exec
 UPDATE git_connections SET name = $2, provider = $3, base_url = $4, token_cipher = $5, token_dek = $6,
-  webhook_cipher = $7, webhook_dek = $8, poll_seconds = $9, skip_tls_verify = $10, allowed_owners = $11
+  webhook_cipher = $7, webhook_dek = $8, poll_seconds = $9, skip_tls_verify = $10, allowed_owners = $11, github_app_id = $12
 WHERE id = $1;
 
 -- name: EnvironmentRepoSources :many
@@ -147,7 +147,7 @@ UPDATE repo_links SET wait_for_ci = $2 WHERE app_id = $1;
 -- name: WaitingBuildsDue :many
 -- Builds waiting for CI whose commit statuses haven't been read lately.
 SELECT b.id, b.app_id, b.commit_sha, b.created_at, l.repo, l.git_connection_id,
-  c.name AS connection_name, c.provider, c.base_url, c.token_cipher, c.token_dek, c.skip_tls_verify
+  c.name AS connection_name, c.provider, c.base_url, c.token_cipher, c.token_dek, c.github_app_id, c.skip_tls_verify
 FROM builds b JOIN repo_links l ON l.app_id = b.app_id JOIN git_connections c ON c.id = l.git_connection_id
 WHERE b.status = 'waiting'
   AND (b.ci_checked_at IS NULL OR b.ci_checked_at < now() - make_interval(secs => @interval_seconds::int))

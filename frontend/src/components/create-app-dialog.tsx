@@ -13,7 +13,9 @@ import { AutoDeployFields } from "@/components/auto-deploy-settings"
 import { AdvancedBuildSettings, defaultBuildOptions, type BuildOptions } from "@/components/build-options"
 import { InfoTip } from "@/components/info-tip"
 import { RegistryMatch } from "@/components/registry-match"
+import { RepoPicker } from "@/components/repo-picker"
 import { api, defaultAutoDeploy, type AutoDeployPolicy, type Environment } from "@/lib/api"
+import { emptyRepoPick, type RepoPick } from "@/lib/repo-pick"
 import { cn } from "@/lib/utils"
 
 function SourceCard({ icon: Icon, title, body, soon, onClick }: {
@@ -62,7 +64,7 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
 }) {
   const [step, setStep] = useState<CreateStep>(initialStep)
   useEffect(() => { if (open) setStep(initialStep) }, [open, initialStep])
-  const [repo, setRepo] = useState("")
+  const [repo, setRepo] = useState<RepoPick>(emptyRepoPick)
   const [branch, setBranch] = useState("")
   const [dockerfile, setDockerfile] = useState("Dockerfile")
   const [build, setBuild] = useState<BuildOptions>(defaultBuildOptions)
@@ -82,6 +84,8 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
     setPolicy(defaultAutoDeploy)
     setWaitForCi(true)
     setBuild(defaultBuildOptions)
+    setRepo(emptyRepoPick)
+    setBranch("")
     create.reset()
   }
   // Networking starts off. Ports and routes are set up later in the app's settings.
@@ -89,7 +93,7 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
     mutationFn: () => api.post<{ id: string }>(`/projects/${projectId}/environments/${env.id}/apps`, {
       name,
       spec: { image, port: 0, routes: [] },
-      ...(step === "repo" ? { repo: { repo, branch, dockerfile, waitForCi, ...build } } : {}),
+      ...(step === "repo" ? { repo: { connectionId: repo.connectionId, repo: repo.repo, branch, dockerfile, waitForCi, ...build } } : {}),
       ...(step === "image" && autoDeploy ? { autoDeploy: { enabled: true, ...policy } } : {}),
     }),
     onSuccess: (app) => {
@@ -155,19 +159,12 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
               ) : (
                 <>
                   <FormSection icon={GitBranch} title="Repository">
-                    <div className="grid grid-cols-[1fr_9rem] gap-3">
-                      <Field>
-                        <div className="flex items-center gap-1.5">
-                          <FieldLabel htmlFor="app-repo" className="w-auto">Clone URL</FieldLabel>
-                          <InfoTip>HTTP or SSH, from the repo&apos;s Clone button. The Git server is matched for you.</InfoTip>
-                        </div>
-                        <Input id="app-repo" required placeholder="https://bitbucket.example.com/scm/PROJECT/checkout.git" value={repo} onChange={(e) => setRepo(e.target.value)} />
-                      </Field>
-                      <Field>
-                        <FieldLabel htmlFor="app-branch">Branch</FieldLabel>
-                        <Input id="app-branch" placeholder="Default branch" value={branch} onChange={(e) => setBranch(e.target.value)} />
-                      </Field>
-                    </div>
+                    <RepoPicker base={`/projects/${projectId}/environments/${env.id}/git-sources`} value={repo} onChange={setRepo} />
+                    <Field>
+                      <FieldLabel htmlFor="app-branch">Branch</FieldLabel>
+                      <Input id="app-branch" className="sm:w-1/2" placeholder={repo.defaultBranch ? `${repo.defaultBranch} (default)` : "Default branch"}
+                        value={branch} onChange={(e) => setBranch(e.target.value)} />
+                    </Field>
                     <Field orientation="horizontal">
                       <Switch id="app-wait-for-ci" checked={waitForCi} onCheckedChange={setWaitForCi} />
                     <div className="flex flex-auto items-center gap-1.5">
@@ -190,7 +187,7 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
               )}
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={() => setStep("source")}>Back</Button>
-                <Button type="submit" disabled={create.isPending}>Add to canvas</Button>
+                <Button type="submit" disabled={create.isPending || (step === "repo" && (!repo.connectionId || !repo.repo))}>Add to canvas</Button>
               </DialogFooter>
             </FieldGroup>
           </form>

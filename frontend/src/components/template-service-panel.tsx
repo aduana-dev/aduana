@@ -1,11 +1,12 @@
 import { Box, GitBranch, HardDrive, KeyRound, Package, Plus, Trash2, TriangleAlert, X } from "lucide-react"
-import { useEffect, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useState, type FormEvent } from "react"
 
 import { SettingsTab } from "@/components/app-inspector"
 import { AdvancedBuildSettings } from "@/components/build-options"
 import { AvailabilitySettings } from "@/components/availability-settings"
 import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
 import { RefTextarea } from "@/components/ref-textarea"
+import { RepoPicker } from "@/components/repo-picker"
 import { SizeSlider, mountProblem } from "@/components/volume-dialog"
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -18,6 +19,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type { AppSpec, TemplateDoc, TemplateProblem, TemplateService, TemplateVariable } from "@/lib/api"
+import { emptyRepoPick, type RepoPick } from "@/lib/repo-pick"
 import { referencesFor } from "@/lib/templates"
 import { cn } from "@/lib/utils"
 
@@ -25,7 +27,25 @@ const namePattern = /^[a-z]([a-z0-9-]*[a-z0-9])?$/
 
 // TemplateServicePanel edits one service of a template draft: its variables and settings.
 // Every edit goes to the draft, which saves itself.
-export function TemplateServicePanel({ doc, service, problems, onChange, onRename, onDelete, onClose, onOpenVolume }: {
+// TemplateRepoField picks a template service's repo from the Git servers' lists, like the
+// new app dialog. A template isn't tied to a connection, so it keeps the repo's clone URL,
+// and the server is found from it when the template is deployed.
+export function TemplateRepoField({ templateId, url, onUrl }: { templateId: string; url: string; onUrl: (url: string) => void }) {
+  const [pick, setPick] = useState<RepoPick>(emptyRepoPick)
+  const change = useCallback((p: RepoPick) => {
+    setPick(p)
+    if (p.url !== undefined && p.url !== url) onUrl(p.url)
+  }, [url, onUrl])
+  return (
+    <div className="grid gap-3">
+      <RepoPicker base={`/templates/${templateId}/git-sources`} value={pick} onChange={change} cloneUrl initialUrl={url} idPrefix="tpl" />
+      {url && <p className="text-muted-foreground text-xs break-all">Clone URL: <code className="font-mono">{url}</code></p>}
+    </div>
+  )
+}
+
+export function TemplateServicePanel({ templateId, doc, service, problems, onChange, onRename, onDelete, onClose, onOpenVolume }: {
+  templateId: string
   doc: TemplateDoc
   service: TemplateService | null
   problems: TemplateProblem[]
@@ -40,15 +60,15 @@ export function TemplateServicePanel({ doc, service, problems, onChange, onRenam
       <SheetContent showCloseButton={false}
         className="flex flex-col gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-none data-[side=right]:md:w-[60vw] data-[side=right]:md:min-w-[36rem]"
         style={{ pointerEvents: "auto" }} onInteractOutside={(e) => e.preventDefault()}>
-        {service && <Panel key={service.key} doc={doc} service={service} problems={problems} onChange={onChange} onRename={onRename}
+        {service && <Panel templateId={templateId} key={service.key} doc={doc} service={service} problems={problems} onChange={onChange} onRename={onRename}
           onDelete={onDelete} onClose={onClose} onOpenVolume={onOpenVolume} />}
       </SheetContent>
     </Sheet>
   )
 }
 
-function Panel({ doc, service: s, problems, onChange, onRename, onDelete, onClose, onOpenVolume }: {
-  doc: TemplateDoc; service: TemplateService; problems: TemplateProblem[]
+function Panel({ templateId, doc, service: s, problems, onChange, onRename, onDelete, onClose, onOpenVolume }: {
+  templateId: string; doc: TemplateDoc; service: TemplateService; problems: TemplateProblem[]
   onChange: (s: TemplateService) => void; onRename: (name: string) => void; onDelete: () => void; onClose: () => void; onOpenVolume: () => void
 }) {
   const [name, setName] = useState(s.name)
@@ -95,7 +115,7 @@ function Panel({ doc, service: s, problems, onChange, onRename, onDelete, onClos
             onChange={(variables) => onChange({ ...s, variables })} />
         </TabsContent>
         <TabsContent value="settings">
-          <ServiceSettings service={s} onChange={onChange} onDelete={onDelete} onOpenVolume={onOpenVolume} />
+          <ServiceSettings templateId={templateId} service={s} onChange={onChange} onDelete={onDelete} onOpenVolume={onOpenVolume} />
         </TabsContent>
       </div>
     </Tabs>
@@ -157,8 +177,8 @@ function TemplateVariables({ variables, references, onChange }: {
 
 // ServiceSettings reuses the app panel's settings. A template keeps the image apart from
 // the settings, so it is put back in while they're edited.
-function ServiceSettings({ service: s, onChange, onDelete, onOpenVolume }: {
-  service: TemplateService; onChange: (s: TemplateService) => void; onDelete: () => void; onOpenVolume: () => void
+function ServiceSettings({ templateId, service: s, onChange, onDelete, onOpenVolume }: {
+  templateId: string; service: TemplateService; onChange: (s: TemplateService) => void; onDelete: () => void; onOpenVolume: () => void
 }) {
   const spec: AppSpec = { ...s.spec, image: s.image ?? "", routes: [], variables: {} }
   const setSpec = (next: AppSpec) => {
@@ -172,18 +192,10 @@ function ServiceSettings({ service: s, onChange, onDelete, onOpenVolume }: {
       source={s.source === "repo" ? { url: repo.url || "No repository yet", branch: repo.branch, dockerfile: repo.dockerfile, waitForCi: false } : undefined}
       repoSettings={s.source === "repo" && (
         <div className="grid gap-4">
+          <TemplateRepoField key={s.key} templateId={templateId} url={repo.url} onUrl={(url) => setRepo({ url })} />
           <div className="grid gap-2">
-            <div className="grid grid-cols-[1fr_9rem] gap-4">
-              <div className="grid gap-2">
-                <Label htmlFor="tpl-repo">Clone URL</Label>
-                <Input id="tpl-repo" value={repo.url} placeholder="https://git.example.com/acme/worker.git" onChange={(e) => setRepo({ url: e.target.value })} />
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="tpl-branch">Branch</Label>
-                <Input id="tpl-branch" value={repo.branch} placeholder="Asked at deploy" onChange={(e) => setRepo({ branch: e.target.value })} />
-              </div>
-            </div>
-            <p className="text-muted-foreground text-xs">The Git server is found from the URL when the template is deployed.</p>
+            <Label htmlFor="tpl-branch">Branch</Label>
+            <Input id="tpl-branch" className="sm:w-1/2" value={repo.branch} placeholder="Asked at deploy" onChange={(e) => setRepo({ branch: e.target.value })} />
           </div>
           <div className="grid gap-2">
             <Label htmlFor="tpl-dockerfile">Dockerfile path</Label>

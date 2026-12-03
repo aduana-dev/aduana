@@ -19,9 +19,13 @@ You need the `app:write` permission in the environment, and your platform team m
 
 2. Enter a **Name**.
 
-3. Paste the **Clone URL** from your repo's Clone button. HTTPS and SSH URLs both work; aduana finds the matching Git server.
+3. Choose the **Git server**, then the repo:
+   - **Bitbucket**: choose the **Project**, then the **Repository**. Type to narrow either list.
+   - **GitHub**: choose the **Repository** from the ones the GitHub App or token can read, listed by owner.
 
-4. Enter the **Branch**, or leave it empty for the repo's default branch.
+   Only the projects and organizations the platform team allows are listed. A server connected without signing in can't list its repos, so type the repo as `owner/name` or paste its clone URL. Do the same if a list fails to load.
+
+4. Enter the **Branch**, or leave it empty for the repo's default branch. For GitHub repos, the field shows which branch that is.
 
 5. Check the **Dockerfile path**, relative to the repo root. It defaults to `Dockerfile`.
 

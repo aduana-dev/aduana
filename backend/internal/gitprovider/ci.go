@@ -99,6 +99,10 @@ func (g *github) CommitChecks(ctx context.Context, repo, commit string) ([]Check
 	if err != nil {
 		return nil, err
 	}
+	c, err := g.forRepo(ctx, o, r)
+	if err != nil {
+		return nil, err
+	}
 	base := fmt.Sprintf("%s/repos/%s/%s/commits/%s", g.api, o, r, url.PathEscape(commit))
 	// The combined status reports "pending" when there are no statuses at all, so only the
 	// list of statuses, already one per context, is read.
@@ -109,7 +113,7 @@ func (g *github) CommitChecks(ctx context.Context, repo, commit string) ([]Check
 			TargetURL string `json:"target_url"`
 		} `json:"statuses"`
 	}
-	if err := g.get(ctx, base+"/status?per_page=100", &combined); err != nil {
+	if err := c.get(ctx, base+"/status?per_page=100", &combined); err != nil {
 		return nil, err
 	}
 	checks := []Check{}
@@ -132,7 +136,7 @@ func (g *github) CommitChecks(ctx context.Context, repo, commit string) ([]Check
 		} `json:"check_runs"`
 	}
 	// filter=latest, the default, keeps the newest run of each name.
-	if err := g.get(ctx, base+"/check-runs?per_page=100&filter=latest", &runs); err != nil {
+	if err := c.get(ctx, base+"/check-runs?per_page=100&filter=latest", &runs); err != nil {
 		return nil, err
 	}
 	for _, c := range runs.CheckRuns {

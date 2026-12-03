@@ -29,7 +29,7 @@ func TestGitHubOpenPullRequests(t *testing.T) {
 		]`)
 	}))
 	defer srv.Close()
-	p, _ := New("github", srv.URL, "t", false)
+	p, _ := New("github", srv.URL, Auth{Token: "t"}, false)
 	prs, err := p.OpenPullRequests(context.Background(), "acme/web", "main")
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +70,7 @@ func TestBitbucketOpenPullRequestsPages(t *testing.T) {
 		fmt.Fprintf(w, `{"values":[%s,%s],"isLastPage":true}`, pr(9, "eve", "NORMAL", "~EVE", false), pr(10, "ana", "NORMAL", "SHOP", true))
 	}))
 	defer srv.Close()
-	p, _ := New("bitbucket_dc", srv.URL, "t", false)
+	p, _ := New("bitbucket_dc", srv.URL, Auth{Token: "t"}, false)
 	prs, err := p.OpenPullRequests(context.Background(), "SHOP/web", "main")
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +125,7 @@ func TestPRCommentsAreEditedInPlace(t *testing.T) {
 	defer srv.Close()
 	ctx := context.Background()
 
-	gh, _ := New("github", srv.URL, "t", false)
+	gh, _ := New("github", srv.URL, Auth{Token: "t"}, false)
 	id, _, err := gh.UpsertPRComment(ctx, "acme/web", 4, "", 0, "one")
 	if err != nil || id != "99" {
 		t.Fatalf("create: %q %v", id, err)
@@ -137,7 +137,7 @@ func TestPRCommentsAreEditedInPlace(t *testing.T) {
 		t.Fatalf("a deleted comment is added again: %q %v", id, err)
 	}
 
-	b, _ := New("bitbucket_dc", srv.URL, "t", false)
+	b, _ := New("bitbucket_dc", srv.URL, Auth{Token: "t"}, false)
 	id, v, err := b.UpsertPRComment(ctx, "SHOP/web", 4, "", 0, "one")
 	if err != nil || id != "5" || v != 0 {
 		t.Fatalf("create: %q %d %v", id, v, err)

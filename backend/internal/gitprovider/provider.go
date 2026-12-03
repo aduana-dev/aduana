@@ -66,6 +66,21 @@ type Provider interface {
 	// UpsertPRComment adds a comment to a pull request, or edits the one with id. Bitbucket
 	// needs the version it last returned to edit it. A comment that is gone is added again.
 	UpsertPRComment(ctx context.Context, repo string, number int, id string, version int, body string) (string, int, error)
+	// Repos lists the repos the connection can read, to pick one from: those under owner,
+	// or every one when owner is empty. Bitbucket needs an owner. It needs credentials.
+	Repos(ctx context.Context, owner string) ([]RepoRef, error)
+	// CloneToken is the password a build uses to clone repo: the stored token, or for a
+	// GitHub App a fresh token that can only read that one repo. Empty means anonymous.
+	CloneToken(ctx context.Context, repo string) (string, error)
+}
+
+// Auth is how a connection signs in: a token, a GitHub App, or neither for anonymous
+// reads of public repos.
+type Auth struct {
+	Token string
+	// AppID and AppKey sign in as a GitHub App. AppKey is the App's private key in PEM.
+	AppID  int64
+	AppKey []byte
 }
 
 // Owner is the first part of a PROJECT/name repo path.
@@ -77,6 +92,19 @@ type Owner struct {
 
 // maxOwners stops paging on servers with very many projects.
 const maxOwners = 1000
+
+// RepoRef is a repo a connection can read, as listed to pick one.
+type RepoRef struct {
+	Path          string `json:"path"` // PROJECT/name, as apps store it
+	Owner         string `json:"owner"`
+	Name          string `json:"name"`
+	Private       bool   `json:"private"`
+	DefaultBranch string `json:"defaultBranch,omitempty"` // GitHub only: Bitbucket's listing doesn't say
+	URL           string `json:"url"`                     // A clone URL that finds this server again, as templates keep repos
+}
+
+// maxRepos stops paging when credentials can read very many repos.
+const maxRepos = 1000
 
 // OwnerOf is the owner part of a PROJECT/name repo path.
 func OwnerOf(repo string) string {
@@ -95,9 +123,9 @@ func OwnerAllowed(allowed []string, repo string) bool {
 }
 
 // New returns the provider for a stored connection. skipTLSVerify accepts any server
-// certificate, for servers with self-signed ones. An empty token reads public repos
+// certificate, for servers with self-signed ones. An empty Auth reads public repos
 // anonymously.
-func New(kind, baseURL, token string, skipTLSVerify bool) (Provider, error) {
+func New(kind, baseURL string, auth Auth, skipTLSVerify bool) (Provider, error) {
 	base := strings.TrimRight(baseURL, "/")
 	httpClient := &http.Client{Timeout: 15 * time.Second}
 	if skipTLSVerify {
@@ -105,12 +133,23 @@ func New(kind, baseURL, token string, skipTLSVerify bool) (Provider, error) {
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // Chosen per connection by its owner, and audited.
 		httpClient.Transport = transport
 	}
-	c := client{token: token, http: httpClient}
+	c := client{token: auth.Token, http: httpClient}
 	switch kind {
 	case "bitbucket_dc":
+		if auth.AppID != 0 {
+			return nil, errors.New("only GitHub connections can sign in as an App")
+		}
 		return &bitbucket{client: c, base: base}, nil
 	case "github":
-		return &github{client: c, api: base}, nil
+		g := &github{client: c, api: base}
+		if auth.AppID != 0 {
+			app, err := newGitHubApp(auth.AppID, auth.AppKey)
+			if err != nil {
+				return nil, err
+			}
+			g.app, g.token = app, ""
+		}
+		return g, nil
 	}
 	return nil, fmt.Errorf("unknown provider %q", kind)
 }
@@ -336,6 +375,46 @@ func (b *bitbucket) HasFile(ctx context.Context, repo, branch, file string) (boo
 
 func (b *bitbucket) GitUsername() string { return "x-token-auth" }
 
+func (b *bitbucket) CloneToken(context.Context, string) (string, error) { return b.token, nil }
+
+func (b *bitbucket) Repos(ctx context.Context, owner string) ([]RepoRef, error) {
+	if b.token == "" {
+		return nil, ErrNoToken
+	}
+	if owner == "" {
+		return nil, errors.New("choose a project")
+	}
+	repos := []RepoRef{}
+	start := 0
+	for len(repos) < maxRepos {
+		var page struct {
+			Values []struct {
+				Slug    string `json:"slug"`
+				Name    string `json:"name"`
+				Public  bool   `json:"public"`
+				Project struct {
+					Key string `json:"key"`
+				} `json:"project"`
+			} `json:"values"`
+			IsLastPage    bool `json:"isLastPage"`
+			NextPageStart int  `json:"nextPageStart"`
+		}
+		q := url.Values{"limit": {"100"}, "start": {fmt.Sprint(start)}}
+		if err := b.get(ctx, b.api("/projects/"+url.PathEscape(owner)+"/repos?"+q.Encode()), &page); err != nil {
+			return nil, err
+		}
+		for _, r := range page.Values {
+			key := cmp.Or(r.Project.Key, owner)
+			repos = append(repos, RepoRef{Path: key + "/" + r.Slug, Owner: key, Name: cmp.Or(r.Name, r.Slug), Private: !r.Public})
+		}
+		if page.IsLastPage || page.NextPageStart <= start {
+			break
+		}
+		start = page.NextPageStart
+	}
+	return repos, nil
+}
+
 func (b *bitbucket) Owners(ctx context.Context) ([]Owner, error) {
 	if b.token == "" {
 		return nil, ErrNoToken
@@ -366,13 +445,35 @@ func (b *bitbucket) Owners(ctx context.Context) ([]Owner, error) {
 	return owners, nil
 }
 
-// github uses a token for now. A GitHub App with short-lived tokens is planned.
+// github signs in with a token, as a GitHub App, or not at all. Each call about a repo
+// goes through forRepo, which picks the credential for that repo's owner.
 type github struct {
 	client
 	api string
+	app *githubApp // Set when the connection signs in as a GitHub App
+}
+
+// forRepo is the client to call the API about a repo with. A GitHub App uses the token of
+// its installation on the repo's owner.
+func (g *github) forRepo(ctx context.Context, owner, name string) (client, error) {
+	if g.app == nil {
+		return g.client, nil
+	}
+	id, err := g.installation(ctx, owner, name)
+	if err != nil {
+		return client{}, err
+	}
+	token, err := g.installationToken(ctx, id)
+	if err != nil {
+		return client{}, err
+	}
+	return client{token: token, http: g.http}, nil
 }
 
 func (g *github) Check(ctx context.Context) (ServerInfo, error) {
+	if g.app != nil {
+		return g.checkApp(ctx)
+	}
 	// /user needs a token. /rate_limit answers anyone, and doesn't count against the limit.
 	path := "/user"
 	if g.token == "" {
@@ -389,11 +490,15 @@ func (g *github) Repo(ctx context.Context, repo string) (RepoInfo, error) {
 	if err != nil {
 		return RepoInfo{}, err
 	}
+	c, err := g.forRepo(ctx, o, r)
+	if err != nil {
+		return RepoInfo{}, err
+	}
 	var out struct {
 		DefaultBranch string `json:"default_branch"`
 		CloneURL      string `json:"clone_url"`
 	}
-	if err := g.get(ctx, fmt.Sprintf("%s/repos/%s/%s", g.api, o, r), &out); err != nil {
+	if err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s", g.api, o, r), &out); err != nil {
 		return RepoInfo{}, err
 	}
 	return RepoInfo{DefaultBranch: out.DefaultBranch, CloneURL: out.CloneURL}, nil
@@ -404,13 +509,17 @@ func (g *github) LatestCommit(ctx context.Context, repo, branch string) (Commit,
 	if err != nil {
 		return Commit{}, err
 	}
+	c, err := g.forRepo(ctx, o, r)
+	if err != nil {
+		return Commit{}, err
+	}
 	var out struct {
 		SHA    string `json:"sha"`
 		Commit struct {
 			Message string `json:"message"`
 		} `json:"commit"`
 	}
-	if err := g.get(ctx, fmt.Sprintf("%s/repos/%s/%s/commits/%s", g.api, o, r, url.PathEscape(branch)), &out); err != nil {
+	if err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/commits/%s", g.api, o, r, url.PathEscape(branch)), &out); err != nil {
 		return Commit{}, err
 	}
 	return Commit{ID: out.SHA, Message: out.Commit.Message}, nil
@@ -426,7 +535,11 @@ func (g *github) HasFile(ctx context.Context, repo, branch, path string) (bool, 
 	if err != nil {
 		return false, err
 	}
-	err = g.get(ctx, fmt.Sprintf("%s/repos/%s/%s/contents/%s?ref=%s", g.api, o, r, escapePath(path), url.QueryEscape(branch)), nil)
+	c, err := g.forRepo(ctx, o, r)
+	if err != nil {
+		return false, err
+	}
+	err = c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/contents/%s?ref=%s", g.api, o, r, escapePath(path), url.QueryEscape(branch)), nil)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
@@ -435,9 +548,63 @@ func (g *github) HasFile(ctx context.Context, repo, branch, path string) (bool, 
 
 func (g *github) GitUsername() string { return "x-access-token" }
 
+// githubRepo is a repo as GitHub's listings describe it.
+type githubRepo struct {
+	FullName      string `json:"full_name"`
+	Name          string `json:"name"`
+	Private       bool   `json:"private"`
+	DefaultBranch string `json:"default_branch"`
+	Owner         struct {
+		Login string `json:"login"`
+	} `json:"owner"`
+}
+
+func (r githubRepo) ref() RepoRef {
+	return RepoRef{Path: r.FullName, Owner: r.Owner.Login, Name: r.Name, Private: r.Private, DefaultBranch: r.DefaultBranch}
+}
+
+// Repos lists what a GitHub App's installations were given, or what a token's user can
+// read: their own repos, and those of their organizations and collaborations.
+func (g *github) Repos(ctx context.Context, owner string) ([]RepoRef, error) {
+	if g.app != nil {
+		return g.appRepos(ctx, owner)
+	}
+	if g.token == "" {
+		return nil, ErrNoToken
+	}
+	repos := []RepoRef{}
+	for page := 1; len(repos) < maxRepos; page++ {
+		var out []githubRepo
+		q := url.Values{"per_page": {"100"}, "page": {fmt.Sprint(page)}, "sort": {"full_name"}}
+		if err := g.get(ctx, g.api+"/user/repos?"+q.Encode(), &out); err != nil {
+			return nil, err
+		}
+		for _, r := range out {
+			if owner == "" || strings.EqualFold(owner, r.Owner.Login) {
+				repos = append(repos, r.ref())
+			}
+		}
+		if len(out) < 100 {
+			break
+		}
+	}
+	return repos, nil
+}
+
+func (g *github) CloneToken(ctx context.Context, repo string) (string, error) {
+	if g.app == nil {
+		return g.token, nil
+	}
+	return g.appCloneToken(ctx, repo)
+}
+
 // Owners lists the token's own user and its organizations. A fine-grained token may list
-// no organizations even when it can read their repos, so its user is always included.
+// no organizations even when it can read their repos, so its user is always included. A
+// GitHub App lists the users and organizations it's installed on.
 func (g *github) Owners(ctx context.Context) ([]Owner, error) {
+	if g.app != nil {
+		return g.appOwners(ctx)
+	}
 	if g.token == "" {
 		return nil, ErrNoToken
 	}

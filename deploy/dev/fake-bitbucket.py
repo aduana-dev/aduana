@@ -57,7 +57,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == api + "/application-properties":
             return self.reply(200, json.dumps({"displayName": "Bitbucket (stand-in)", "version": "9.4.0"}).encode())
         if path == api + "/projects":
-            return self.reply(200, json.dumps({"values": [{"key": "DEMO"}], "isLastPage": True}).encode())
+            return self.reply(200, json.dumps({"values": [{"key": "DEMO", "name": "Demo"}], "isLastPage": True}).encode())
+        if path == api + "/projects/DEMO/repos":
+            return self.reply(200, json.dumps({"values": [{"slug": "app", "name": "app", "public": False, "project": {"key": "DEMO"}}], "isLastPage": True}).encode())
         if path == repo:
             host = self.headers.get("Host", f"localhost:{PORT}")
             return self.reply(200, json.dumps({"slug": "app", "links": {"clone": [{"name": "http", "href": f"http://{host}/scm/demo/app.git"}]}}).encode())

@@ -1103,6 +1103,7 @@ export interface GitConnection {
   pollSeconds: number
   skipTlsVerify: boolean
   anonymous: boolean // No token: only public repos can be read and built
+  githubAppId: number | null // Set when it signs in as this GitHub App rather than with a token
   // Projects or organizations apps may build from. Empty allows all.
   allowedOwners: string[]
   appCount: number // Apps that build from it. While there are any, it can't be removed.
@@ -1114,6 +1115,26 @@ export interface GitOwner {
   key: string
   name: string
   kind: "project" | "organization" | "user"
+}
+
+// GitSource is a Git connection as people adding a repo app see it: no secrets.
+export interface GitSource {
+  id: string
+  name: string
+  provider: "bitbucket_dc" | "github" | string
+  server: string // The host people know, such as github.com
+  authMethod: "app" | "token" | "none" // Without signing in, repos can't be listed
+  allowedOwners: string[]
+}
+
+// GitRepoRef is a repo a Git connection can read, to pick from.
+export interface GitRepoRef {
+  path: string // PROJECT/name
+  owner: string
+  name: string
+  private: boolean
+  defaultBranch?: string // GitHub only
+  url: string // A clone URL that finds this server again
 }
 
 // RegistrySource signs in to a registry for every image under its address. The secret is

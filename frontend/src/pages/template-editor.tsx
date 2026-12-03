@@ -12,7 +12,7 @@ import { can, useMe } from "@/lib/auth"
 import { ErrorNotice } from "@/components/page"
 import { RadioCards } from "@/components/deploy-strategy-settings"
 import { TemplateCanvas, type NewServiceKind } from "@/components/template-canvas"
-import { TemplateServicePanel, TemplateVolumeDialog } from "@/components/template-service-panel"
+import { TemplateRepoField, TemplateServicePanel, TemplateVolumeDialog } from "@/components/template-service-panel"
 import { ConfigFileDialog, type ConfigFileAt } from "@/components/config-file-dialog"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -169,7 +169,7 @@ function Editor({ template, draft, problems: initialProblems }: { template: Temp
           )}
         </main>
       </div>
-      <TemplateServicePanel doc={doc} service={service} problems={problems.filter((p) => p.service === selected)}
+      <TemplateServicePanel templateId={template.id} doc={doc} service={service} problems={problems.filter((p) => p.service === selected)}
         onChange={update} onRename={(name) => service && setDoc((d) => renameService(d, service.key, name))}
         onDelete={() => service && remove(service.key)} onClose={() => setSelected(null)} onOpenVolume={() => service && setVolumeFor(service.key)} />
       <TemplateVolumeDialog service={doc.services.find((s) => s.key === volumeFor) ?? null} onChange={update} onClose={() => setVolumeFor(null)} />
@@ -177,7 +177,7 @@ function Editor({ template, draft, problems: initialProblems }: { template: Temp
         volumePath={fileService?.spec.volume?.mountPath} canWrite
         onSave={(configFiles) => { if (fileService) update({ ...fileService, spec: { ...fileService.spec, configFiles } }) }}
         onSwitch={(at) => setFileFor((f) => f && { ...f, at })} onClose={() => setFileFor(null)} />
-      <AddServiceDialog adding={adding} onClose={() => setAdding(null)}
+      <AddServiceDialog templateId={template.id} adding={adding} onClose={() => setAdding(null)}
         onAdd={(s) => { setDoc((d) => ({ services: [...d.services, { ...s, name: uniqueName(d, s.name) }] })); setSelected(s.key) }} />
       <TemplateInfoDialog open={info} onOpenChange={setInfo} template={template}
         onSaved={() => Promise.all([queryClient.invalidateQueries({ queryKey: ["template", template.id] }), queryClient.invalidateQueries({ queryKey: ["templates"] })])} />
@@ -188,7 +188,8 @@ function Editor({ template, draft, problems: initialProblems }: { template: Temp
   )
 }
 
-function AddServiceDialog({ adding, onClose, onAdd }: {
+function AddServiceDialog({ templateId, adding, onClose, onAdd }: {
+  templateId: string
   adding: { kind: NewServiceKind; at: { x: number; y: number } } | null; onClose: () => void; onAdd: (s: TemplateService) => void
 }) {
   const [source, setSource] = useState("")
@@ -211,19 +212,20 @@ function AddServiceDialog({ adding, onClose, onAdd }: {
             <DialogTitle>{repo ? "Add a service from a repo" : "Add a service from an image"}</DialogTitle>
             <DialogDescription>{repo ? "It's built in the cluster when the template is deployed." : "Any image that runs as a normal user."}</DialogDescription>
           </DialogHeader>
-          <div className={repo ? "grid grid-cols-[1fr_9rem] gap-3" : "grid"}>
-            <div className="grid gap-2">
-              <Label htmlFor="svc-source">{repo ? "Clone URL" : "Image"}</Label>
-              <Input id="svc-source" autoFocus value={source} onChange={(e) => setSource(e.target.value)}
-                placeholder={repo ? "https://git.example.com/acme/worker.git" : "rabbitmq:4-management"} />
-            </div>
-            {repo && (
+          {repo ? (
+            <>
+              <TemplateRepoField key={String(adding?.at.x) + String(adding?.at.y)} templateId={templateId} url={source} onUrl={setSource} />
               <div className="grid gap-2">
                 <Label htmlFor="svc-branch">Branch</Label>
-                <Input id="svc-branch" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="Asked at deploy" />
+                <Input id="svc-branch" className="sm:w-1/2" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="Asked at deploy" />
               </div>
-            )}
-          </div>
+            </>
+          ) : (
+            <div className="grid gap-2">
+              <Label htmlFor="svc-source">Image</Label>
+              <Input id="svc-source" autoFocus value={source} onChange={(e) => setSource(e.target.value)} placeholder="rabbitmq:4-management" />
+            </div>
+          )}
           <div className="grid gap-2">
             <Label htmlFor="svc-name">Service name</Label>
             <Input id="svc-name" value={name} onChange={(e) => setName(e.target.value)} placeholder={source ? nameFromSource(source) : "rabbitmq"} />
