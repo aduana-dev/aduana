@@ -2305,23 +2305,21 @@ export function CanvasPage({ me }: { me: Me }) {
 
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
           {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={(e) => chooseEnv(e.name)} open={creatingEnv} onOpenChange={setCreatingEnv} />}
-          {/* Access and webhooks are project settings people rarely open, so they live in the menu and keep their dialogs here. */}
-          <ProjectAccessDialog me={me} projectId={projectId} projectName={project?.name}
-            open={accessOpen} onOpenChange={setAccessOpen} triggerClassName="hidden" />
-          {can(me, "project:webhooks", projectId) && (
-            <ProjectWebhooksDialog projectId={projectId} projectName={project?.name}
-              open={webhooksOpen} onOpenChange={setWebhooksOpen} triggerClassName="hidden" />
-          )}
-          {/* Waiting approvals come first, as they need someone. Then finding things, project settings, and the page's main action. */}
+          {/* Waiting approvals come first, as they need someone. Access and webhooks are buttons from lg up, and live in the menu below that. */}
           {env && waiting > 0 && (
             <Button size="sm" variant="secondary" onClick={() => setReviewing(true)}>
               <Rocket /> {waiting} to approve
             </Button>
           )}
-          <SpotlightButton onClick={() => setPalette(true)} />
+          <ProjectAccessDialog me={me} projectId={projectId} projectName={project?.name}
+            open={accessOpen} onOpenChange={setAccessOpen} triggerClassName="max-lg:hidden" />
+          {can(me, "project:webhooks", projectId) && (
+            <ProjectWebhooksDialog projectId={projectId} projectName={project?.name}
+              open={webhooksOpen} onOpenChange={setWebhooksOpen} triggerClassName="max-lg:hidden" />
+          )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="size-8" aria-label="Project settings" title="Project settings"><Ellipsis /></Button>
+              <Button variant="ghost" size="icon" className="size-8 lg:hidden" aria-label="More project actions"><Ellipsis /></Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuGroup>
@@ -2332,6 +2330,7 @@ export function CanvasPage({ me }: { me: Me }) {
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
+          <SpotlightButton onClick={() => setPalette(true)} />
           {/* The activity panel opens on the right, so its toggle sits at the edge, next to it. */}
           <span aria-hidden className="bg-border mx-1 h-4 w-px" />
           <Button variant={panel === "activity" ? "secondary" : "ghost"} size="icon" className="size-8" aria-pressed={panel === "activity"} aria-label="Activity" title="Activity"
