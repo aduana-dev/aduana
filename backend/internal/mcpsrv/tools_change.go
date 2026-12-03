@@ -180,7 +180,7 @@ type DeployIn struct {
 }
 
 type AppSecurityIn struct {
-	User                   *int64 `json:"user,omitempty" jsonschema:"the user ID the app runs as"`
+	User                   *int64 `json:"user,omitempty" jsonschema:"the user ID the app runs as, at least 100. Required when the image does not set a non-root user itself, because containers cannot run as root (for example 1000 or 999)"`
 	Group                  *int64 `json:"group,omitempty" jsonschema:"the group ID the app runs as"`
 	FSGroup                *int64 `json:"fsGroup,omitempty" jsonschema:"the group that owns mounted volumes"`
 	ReadOnlyRootFilesystem bool   `json:"readOnlyRootFilesystem,omitempty"`
@@ -494,7 +494,7 @@ func init() {
 		})
 
 	define(&mcp.Tool{Name: "create_app", Title: "Create an app",
-		Description: "Adds an app to an environment, from an image or from a git repo. The app is saved, not deployed: deploy starts it (a repo app's first deploy starts its first build, and it deploys itself when that succeeds). Images must come from a registry the platform allows.",
+		Description: "Adds an app to an environment, from an image or from a git repo. The app is saved, not deployed: deploy starts it (a repo app's first deploy starts its first build, and it deploys itself when that succeeds). Images must come from a registry the platform allows. Containers never run as root: if the image doesn't set a non-root user itself, set the app's user ID explicitly (for example 1000 or 999), or it won't start.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &safe}},
 		true, with(routeCreateApp, routeChanges), func(ctx context.Context, c *call, in CreateAppIn) (SavedOut, error) {
 			ref, _, err := c.environment(ctx, in.Project, in.Environment)
