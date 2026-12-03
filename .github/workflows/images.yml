@@ -1,0 +1,89 @@
+# Builds the three images and scans each one. With `publish`, it then pushes them to GHCR
+# for amd64 and arm64. ci.yml calls this: without `publish` next to the tests, and with it,
+# after the tests, on v* tags.
+name: Images
+
+on:
+  workflow_call:
+    inputs:
+      publish:
+        description: Push the images to GHCR once they pass the scan.
+        type: boolean
+        default: false
+
+# No `permissions` here: the calling job sets them, and only the publishing one grants
+# `packages: write`.
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: aduana-backend
+            dockerfile: backend/Dockerfile
+          - name: aduana-web
+            dockerfile: deploy/web/Dockerfile
+          - name: aduana-agent
+            dockerfile: agent/Dockerfile
+    steps:
+      - uses: actions/checkout@v5
+      # Only the published build targets arm64.
+      - uses: docker/setup-qemu-action@v3
+        if: inputs.publish
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: inputs.publish
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: meta
+        if: inputs.publish
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+          # v1.2.3 → :1.2.3, :1.2 and :latest
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      # Scan the image before anything is published. The multi-platform build below reuses
+      # this build's cache, and the platforms share their dependencies, so amd64 stands in.
+      - name: Build the image to scan it
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          tags: scan/${{ matrix.name }}:ci
+          # Links in the docs (GitHub icon, "Edit page") point at this repository.
+          build-args: |
+            ADUANA_REPO_URL=${{ github.server_url }}/${{ github.repository }}
+            ADUANA_REPO_BRANCH=${{ github.event.repository.default_branch }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          # A cache saved by a tag's run can only be read by that tag, so it would fill the
+          # repository's cache quota and push out the entries other runs use. Tag runs read
+          # the cache that master saved and save nothing.
+          cache-to: ${{ !inputs.publish && format('type=gha,mode=max,scope={0}', matrix.name) || '' }}
+      - uses: aquasecurity/setup-trivy@v0.3.1
+        with:
+          version: v0.76.2
+          cache: true
+      - name: Fail on HIGH or CRITICAL vulnerabilities
+        run: trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress scan/${{ matrix.name }}:ci
+      - name: Build for both platforms and push
+        if: inputs.publish
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            ADUANA_REPO_URL=${{ github.server_url }}/${{ github.repository }}
+            ADUANA_REPO_BRANCH=${{ github.event.repository.default_branch }}
+          cache-from: type=gha,scope=${{ matrix.name }}

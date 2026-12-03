@@ -7,7 +7,10 @@ COPY proto/ proto/
 COPY backend/go.mod backend/go.sum backend/
 RUN cd backend && go mod download
 COPY backend/ backend/
-RUN cd backend && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+# Go's build cache goes in a cache mount, not in this layer: the layer stays as small as the
+# binary, and a rebuild on the same machine only compiles what changed.
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    cd backend && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w" -o /aduana-backend ./cmd/aduana-backend
 
 # The backend runs the Trivy client against the Trivy server. Keep this tag the same as ADUANA_TRIVY_IMAGE, or newer.
