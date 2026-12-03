@@ -80,6 +80,7 @@ sequenceDiagram
 | Agent → server | `NetworkPolicyReport` | NetworkPolicies observed in the cluster, for the canvas |
 | Agent → server | `ClusterUsage` | Nodes, pods, allocatable, requested and used CPU and memory, every minute (agent 0.9.0 and later) |
 | Agent → server | `GatewayStatus` | The shared Gateway's addresses and `Programmed` condition, every minute, shown on **Domains** as the DNS records to create (agent 0.15.0 and later) |
+| Agent → server | `TelemetryStatus` | The telemetry DaemonSet: whether it exists, how many pods are scheduled, ready and current, and what's wrong with the ones that aren't, every minute. Shown as **Telemetry pod** in the cluster's **Readiness**. Agent 0.16.0 or later. |
 | Agent → server | `LogChunk` | Log lines for an open stream |
 
 ## Scopes and revisions

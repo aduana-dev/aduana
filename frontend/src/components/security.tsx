@@ -10,7 +10,7 @@ import { Switch } from "@/components/ui/switch"
 import { api, severities, type Build, type Finding, type ScanSummary, type Severity } from "@/lib/api"
 import { cn, timeAgo } from "@/lib/utils"
 
-const severityStyle: Record<Severity, string> = {
+export const severityStyle: Record<Severity, string> = {
   critical: "border-destructive/30 bg-destructive/10 text-destructive",
   high: "border-ctp-peach/30 bg-ctp-peach/10 text-ctp-peach",
   medium: "border-warning/30 bg-warning/10 text-warning",
@@ -18,7 +18,7 @@ const severityStyle: Record<Severity, string> = {
   unknown: "text-muted-foreground",
 }
 
-const severityIcon: Record<Severity, string> = {
+export const severityIcon: Record<Severity, string> = {
   critical: "text-destructive",
   high: "text-ctp-peach",
   medium: "text-warning",

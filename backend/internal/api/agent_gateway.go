@@ -186,6 +186,8 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 			err = s.recordClusterUsage(ctx, cluster, m.ClusterUsage)
 		case *agentv1.AgentMessage_GatewayStatus:
 			err = s.recordGatewayStatus(ctx, cluster, m.GatewayStatus)
+		case *agentv1.AgentMessage_TelemetryStatus:
+			err = s.recordTelemetryStatus(ctx, cluster, m.TelemetryStatus)
 		}
 		if err != nil {
 			slog.Error("agent: handling message", "cluster", cluster.ID, "error", err)
@@ -500,24 +502,72 @@ func (s *Server) recordStatus(ctx context.Context, cluster store.Cluster, update
 // buildClusterBundle renders the shared Gateway and the telemetry pod, after a domain or
 // an observability change.
 func (s *Server) buildClusterBundle(ctx context.Context, q *store.Queries, c store.Cluster) error {
-	rows, err := q.ListClusterDomains(ctx, c.ID)
-	if err != nil {
-		return err
-	}
-	domains := make([]string, len(rows))
-	for i, d := range rows {
-		domains[i] = d.Domain
-	}
 	revision, err := q.NextBundleRevision(ctx, store.NextBundleRevisionParams{ClusterID: c.ID, Scope: render.ClusterScope})
 	if err != nil {
 		return err
 	}
-	payload, err := render.ClusterBundle(c.ID.String(), c.GatewayClass, c.ClusterIssuer, domains, s.telemetryTarget(c), revision)
+	payload, err := s.clusterBundle(ctx, q, c, revision)
 	if err != nil {
 		return err
 	}
 	_, err = s.storeBundle(ctx, q, c.ID, payload)
 	return err
+}
+
+// clusterBundle renders a cluster's bundle as this version of aduana would.
+func (s *Server) clusterBundle(ctx context.Context, q *store.Queries, c store.Cluster, revision int64) (*agentv1.BundlePayload, error) {
+	rows, err := q.ListClusterDomains(ctx, c.ID)
+	if err != nil {
+		return nil, err
+	}
+	domains := make([]string, len(rows))
+	for i, d := range rows {
+		domains[i] = d.Domain
+	}
+	return render.ClusterBundle(c.ID.String(), c.GatewayClass, c.ClusterIssuer, domains, s.telemetryTarget(c), revision)
+}
+
+// RefreshClusterBundles sends a cluster a new cluster bundle when this version of aduana
+// renders it differently from the last one the cluster got, such as a changed telemetry
+// pod after an upgrade. Without it, a cluster would keep the old one until someone
+// changed its domains or observability settings.
+func (s *Server) RefreshClusterBundles(ctx context.Context) {
+	ctx = audit.WithActor(ctx, audit.System)
+	clusters, err := s.q.ListClusters(ctx)
+	if err != nil {
+		slog.Error("cluster bundles: listing clusters", "error", err)
+		return
+	}
+	for _, c := range clusters {
+		raw, err := s.q.LatestBundlePayload(ctx, store.LatestBundlePayloadParams{ClusterID: c.ID, Scope: render.ClusterScope})
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue // Never had one: the next domain or observability change makes it.
+		}
+		last := &agentv1.BundlePayload{}
+		if err == nil {
+			err = proto.Unmarshal(raw, last)
+		}
+		var now *agentv1.BundlePayload
+		if err == nil {
+			now, err = s.clusterBundle(ctx, s.q, c, last.Revision)
+		}
+		if err != nil {
+			slog.Error("cluster bundles: checking a cluster's bundle", "cluster", c.ID, "error", err)
+			continue
+		}
+		if proto.Equal(last, now) {
+			continue
+		}
+		ev := audit.Event{Action: "cluster.bundle_refresh", TargetType: "cluster", TargetID: c.ID.String(),
+			Changes: map[string]any{"reason": "aduana renders the cluster's shared resources differently since an upgrade", "fromRevision": last.Revision}}
+		if err := s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+			return s.buildClusterBundle(ctx, q, c)
+		}); err != nil {
+			slog.Error("cluster bundles: refreshing a cluster's bundle", "cluster", c.ID, "error", err)
+			continue
+		}
+		slog.Info("cluster bundles: refreshed after an upgrade", "cluster", c.ID, "name", c.Name, "from_revision", last.Revision)
+	}
 }
 
 func (s *Server) storeBundle(ctx context.Context, q *store.Queries, clusterID uuid.UUID, payload *agentv1.BundlePayload) (store.Bundle, error) {

@@ -61,6 +61,8 @@ type Server struct {
 		version string
 	}
 
+	advisoryFacts factsCache // What images' SBOMs say, for the advisory
+
 	apiMux     *chi.Mux // The /api/v1 routes, which MCP tools call in-process
 	limits     *limits  // Per-IP rate limits on the endpoints open to anyone
 	routesOnce sync.Once
@@ -263,6 +265,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: envPath + "/observability/red", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", MCP: mcpRead, Handler: s.observabilityRed},
 		{Method: "GET", Path: envPath + "/observability/deployments", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.observabilityDeployments},
 		{Method: "GET", Path: envPath + "/observability/logs", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", MCP: mcpRead, Handler: s.observabilityLogs},
+		{Method: "GET", Path: envPath + "/observability/usage", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.observabilityUsage}, // ?app=&range=
 		{Method: "GET", Path: envPath + "/observability/traces", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", MCP: mcpRead, Handler: s.observabilityTraces},
 		{Method: "GET", Path: envPath + "/observability/traces/{traceID}", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", MCP: mcpRead, Handler: s.observabilityTrace},
 		// Alerts are read with the view; acknowledging and tuning them takes app:alerts-write, which app:write includes.
@@ -320,6 +323,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: envPath + "/requests/{requestID}/reject", Access: accessPerm, Perm: authz.AppApprove, Project: "projectID", Handler: s.rejectDeploy},
 		{Method: "PUT", Path: envPath + "/approval", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.setApproval},
 		{Method: "GET", Path: envPath + "/security-gate", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.getSecurityGate},
+		{Method: "GET", Path: envPath + "/advisory", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.environmentAdvisory},
 		{Method: "PUT", Path: envPath + "/security-gate", Access: accessPerm, Perm: authz.EnvironmentSecurity, Project: "projectID", Handler: s.setSecurityGate},
 		{Method: "GET", Path: envPath + "/pr-environments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.getPRRule},
 		{Method: "PUT", Path: envPath + "/pr-environments", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.setPRRule},
@@ -335,6 +339,7 @@ func (s *Server) Routes() []Route {
 
 // Run does background work until ctx ends, then closes agent connections.
 func (s *Server) Run(ctx context.Context) {
+	go s.RefreshClusterBundles(ctx)
 	go s.CleanSessions(ctx)
 	go s.RunBuilds(ctx)
 	go s.RunScans(ctx)

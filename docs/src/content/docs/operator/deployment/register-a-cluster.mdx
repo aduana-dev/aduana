@@ -144,6 +144,7 @@ The backend never connects to ClickHouse and receives no telemetry, so only the 
 **What you need**
 
 - Agent 0.14.0 or later, with its install manifest applied again if you upgraded from before 0.13.0 (it adds `daemonsets` and the read-only `aduana-telemetry` ClusterRole). See [Upgrade an agent](/docs/operator/deployment/upgrade-agent/).
+- For each app's CPU and memory charts, the install manifest applied since the `aduana-telemetry` ClusterRole gained `get` on `nodes/stats`. The collector reads each node's kubelet on port 10250. Without that permission the charts stay empty and everything else works. To add it, apply the manifest from **Update agent** on the cluster's page again. See [Upgrade an agent](/docs/operator/deployment/upgrade-agent/).
 - Nodes on Linux 5.8 or later, running containerd. aduana doesn't check the kernel. Nodes on Docker keep log files as symlinks the collector can't follow.
 - A ClickHouse reachable over HTTP or HTTPS from every node and from the agent pods, with a certificate the system's roots trust. A self-signed certificate isn't supported.
 - A namespace that allows privileged pods. aduana creates `aduana-telemetry` with the `privileged` Pod Security level, because the `obi` container is privileged and uses the host's PID namespace. If you run Kyverno or Gatekeeper, let that namespace through.

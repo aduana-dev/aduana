@@ -22,6 +22,7 @@ Instructions for coding agents working in this repository. Read [HANDOFF.md](HAN
 - **Use distroless runtime images** (`gcr.io/distroless/static:nonroot` for static Go binaries) whenever the process needs no shell, package manager or other OS tools. The backend and agent images are distroless. The web image stays on `nginx-unprivileged` Alpine because no distroless nginx image exists and its entrypoint fills in the config template with a shell script. Reach for Alpine only for a runtime image that needs those tools, and say why in a comment in the Dockerfile.
 - **Build on Debian-based images** (`golang:1.27`, `node:26-slim`), not Alpine, in build stages and in the `Dockerfile.dev` images. Compiling on Alpine's musl is slower. The build stage never ships, so its size doesn't matter.
 - Every mutation goes through `audit.Recorder.Mutate` (`backend/internal/audit/audit.go`), so the audit entry is written in the same transaction as the change.
+- **Don't show implementation details in user-facing errors.** Developers using aduana shouldn't learn how it's built: no Kubernetes terms (kubelet, pods, install manifests, `kubectl`, RBAC, namespaces), no internal component names, and no raw errors from dependencies. Say what the person can't do, in plain words, such as "Metrics can't be shown right now." Log the real cause where operators can read it: `slog` in the backend, with the IDs needed to trace it, and `console.error` in the frontend. Operator-only screens and docs (Clusters, the operator guides) may name the underlying pieces.
 
 ## Before you push
 

@@ -240,6 +240,8 @@ type Cluster struct {
 	TelemetrySecretsVersion int32      `json:"telemetrySecretsVersion"`
 	GatewayStatus           []byte     `json:"gatewayStatus"`
 	GatewayStatusAt         *time.Time `json:"gatewayStatusAt"`
+	TelemetryStatus         []byte     `json:"telemetryStatus"`
+	TelemetryStatusAt       *time.Time `json:"telemetryStatusAt"`
 }
 
 type ClusterDomain struct {

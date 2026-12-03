@@ -1,0 +1,69 @@
+---
+title: Advisory
+description: See which good practices an app doesn't follow yet, how much each one matters, and how to fix it.
+sidebar:
+  order: 11
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+The **Advisory** checks each deployed app against practices that make it safer and easier to run. For each check it says whether the app follows it, how much it matters when it doesn't, and how to fix it, with an example you can copy.
+
+## See an app's advice
+
+Open the app and choose **Advisory**. A flag on the tab shows how many critical, high or medium checks fail. Low ones don't flag the tab.
+
+Each check is in one of three states:
+
+- **Not followed**, with a severity: **critical**, **high**, **medium** or **low**. Expand it to read why it matters and how to fix it.
+- **Can't tell yet**: there isn't enough to go on, such as an image that hasn't been scanned or an app that wrote no logs. The line says why.
+- **Followed.**
+
+Advice is worked out when you open it, from the app's deployed image and its recent logs, so a fix shows up after the next deploy. Apps that were never deployed have nothing to check.
+
+You need `app:read`. The log check also needs `app:observability`.
+
+## The checks
+
+### No shell in the image
+
+| Found | Severity |
+| --- | --- |
+| A package that installs a shell: `bash`, `dash`, `zsh`, `busybox` and similar | High |
+
+A shell lets someone who gets code running in the container explore it, download tools and reach other services with ordinary commands. Build the image in two stages and base the one that ships on a distroless or `scratch` image.
+
+The check reads the image's package list from its [security scan](/docs/user-guide/security/), so it needs scanning to be on. It can't see a shell binary copied into the image by hand.
+
+### No sudo for the app's user
+
+| Found | Severity |
+| --- | --- |
+| `sudo` or `doas`, and the app may gain privileges | Critical |
+| `sudo` or `doas`, with privilege escalation blocked | Medium |
+
+aduana runs apps as a non-root user with privilege escalation blocked, so `sudo` can't work under aduana. The same image run elsewhere without those settings gives anyone running code in it a path to root. Remove it from the image and do whatever needs root while building it.
+
+### A small image
+
+| Download size | Severity |
+| --- | --- |
+| Up to 100 MiB | Followed |
+| Up to 250 MiB | Low |
+| Up to 500 MiB | Medium |
+| Over 500 MiB | High |
+
+The size is what a node downloads: the compressed layers, read from the registry. A large image slows down deploys, scaling and recovery, and usually carries packages that only add vulnerabilities. When the image is based on a full distribution such as Debian or Ubuntu, a slim or distroless variant is usually much smaller.
+
+### Logs as JSON, with a level
+
+| Of the app's newest 1,000 lines in the last 24 hours | Severity |
+| --- | --- |
+| Fewer than 80% are a JSON object | Medium |
+| JSON, but fewer than 80% of them have a level | Low |
+
+One JSON object per line lets [Observability](/docs/user-guide/logs-and-metrics/) filter by any field and count errors by level. A level is a field named `level`, `severity` or `lvl`. The advice shows how to set this up in Go, Node.js and Python.
+
+<Aside>
+The log check needs log collection turned on for the app's cluster. Without it, the check shows **Can't tell yet**.
+</Aside>

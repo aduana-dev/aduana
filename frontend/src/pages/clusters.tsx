@@ -20,7 +20,7 @@ import { Combobox } from "@/components/ui/combobox"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { api, type Cluster, type ClusterList, type ClusterTelemetry, type Me, type Registry, type TelemetryCheck } from "@/lib/api"
+import { api, type Cluster, type ClusterList, type ClusterTelemetry, type Me, type Registry, type TelemetryCheck, type TelemetryPodStatus } from "@/lib/api"
 import { can } from "@/lib/auth"
 
 // Technical values: no autofill, auto-capitalising or spell-checking.
@@ -272,6 +272,39 @@ function setupSQL(st: ClusterTelemetry["store"]) {
 }
 
 type TelemetryForm = ClusterTelemetry & { writePassword: string; readPassword: string }
+
+// atLeast compares dotted versions. A version that isn't numbered, such as a development
+// build, counts as recent.
+function atLeast(version: string, min: string) {
+  const parse = (v: string) => v.replace(/^v/, "").split(".").map(Number)
+  const a = parse(version), b = parse(min)
+  if (a.some(Number.isNaN)) return true
+  for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
+  return true
+}
+
+const telemetryStatusAgent = "0.16.0"
+
+// telemetryReadiness sums up the telemetry pod in one Readiness line: whether aduana's
+// configuration for it was applied and whether its pods are ready, with the pods that
+// aren't listed under it.
+function telemetryReadiness(c: Cluster): { ok: boolean | null; note: string; pods: TelemetryPodStatus["pods"] } {
+  const d = c.telemetryDeploy
+  const p = c.telemetryPod
+  const stale = p?.stale ? ` Last reported ${ago(p.reportedAt)}.` : ""
+  if (!c.telemetry.enabled) return { ok: null, note: p?.found ? "Observability is off. The pod is being removed." : "Not deployed. Observability is off.", pods: [] }
+  if (d?.error) return { ok: false, note: `Couldn't be deployed: ${d.error}`, pods: [] }
+  if (!d?.appliedAt) return { ok: null, note: `Waiting for the agent to deploy it${c.connected ? "" : ", which isn't connected"}.`, pods: [] }
+  if (!p) {
+    const old = c.agentVersion && !atLeast(c.agentVersion, telemetryStatusAgent)
+    return { ok: null, note: old ? `Deployed. Whether it's running shows with agent ${telemetryStatusAgent} or later.` : "Deployed. Whether it's running shows after the agent's next report.", pods: [] }
+  }
+  if (!p.found) return { ok: false, note: "Deployed, but the agent doesn't find it on the cluster." + stale, pods: [] }
+  if (p.desired === 0) return { ok: false, note: "Deployed, but no node is set to run it." + stale, pods: [] }
+  const updating = p.updated < p.desired ? ` Updating: ${p.updated} of ${p.desired} on the latest configuration.` : ""
+  const nodes = `${p.ready} of ${p.desired} ${p.desired === 1 ? "node" : "nodes"}`
+  return { ok: p.ready === p.desired, note: `Running on ${nodes}.${updating}${stale}`, pods: p.pods.filter((x) => !x.ready) }
+}
 
 // ObservabilitySetting turns the telemetry pod on for a cluster, and sets where the cluster
 // stores what it observes and what each signal sends. Saving re-issues the cluster's
@@ -644,6 +677,8 @@ function Readiness({ c }: { c: Cluster }) {
     { label: "metrics-server", ok: off || !c.usage ? null : c.usage.cpuUsed != null, note: off || !c.usage ? "Unknown until the agent reports" : c.usage.cpuUsed != null ? "Installed" : "Not found. Live CPU and memory use isn't shown." },
     { label: "Agent up to date", ok: c.agentVersion ? !c.outdated : null, note: c.agentVersion ? (c.outdated ? "An update is available" : `Version ${c.agentVersion}`) : "Unknown" },
   ]
+  const telemetry = telemetryReadiness(c)
+  items.push({ label: "Telemetry pod", ok: telemetry.ok, note: telemetry.note })
   return (
     <ul className="grid gap-2 text-sm">
       {items.map(({ label, ok, note }) => {
@@ -651,7 +686,15 @@ function Readiness({ c }: { c: Cluster }) {
         return (
           <li key={label} className="flex items-start gap-2">
             <Icon aria-hidden="true" className={cn("mt-0.5 size-4 shrink-0", ok === null ? "text-muted-foreground" : ok ? "text-success" : "text-destructive")} />
-            <span><span className="font-medium">{label}</span><span className="text-muted-foreground"> · {note}</span></span>
+            <span className="grid min-w-0 gap-1">
+              <span><span className="font-medium">{label}</span><span className="text-muted-foreground"> · {note}</span></span>
+              {label === "Telemetry pod" && telemetry.pods.map((pod) => (
+                <span key={pod.name} className="text-xs break-words">
+                  <span className="font-mono">{pod.name}</span><span className="text-muted-foreground"> on {pod.node || "no node yet"} · {pod.restarts} {pod.restarts === 1 ? "restart" : "restarts"}</span>
+                  {(pod.reason || pod.message) && <span className="text-destructive"> · {[pod.reason, pod.message].filter(Boolean).join(": ")}</span>}
+                </span>
+              ))}
+            </span>
           </li>
         )
       })}

@@ -327,6 +327,23 @@ export interface Cluster {
   telemetry: ClusterTelemetry
   telemetryPasswords: boolean // Whether the store's passwords are saved. They are never sent back.
   gateway: GatewayStatus | null // Null until agent 0.15.0 or later reports
+  // Whether the agent applied the latest cluster-wide bundle, which carries the telemetry
+  // pod. Null before the cluster had one.
+  telemetryDeploy: { revision: number; createdAt: string; appliedAt: string | null; error?: string } | null
+  telemetryPod: TelemetryPodStatus | null // Null until agent 0.16.0 or later reports
+}
+
+// TelemetryPodStatus is the telemetry DaemonSet as the cluster's agent last saw it.
+export interface TelemetryPodStatus {
+  found: boolean // The DaemonSet exists
+  desired: number // Nodes that should run a pod
+  ready: number
+  updated: number // Pods on the current configuration
+  available: number
+  // At most 20, the ones that aren't ready first. reason says why a container isn't running.
+  pods: { name: string; node: string; ready: boolean; restarts: number; reason?: string; message?: string }[]
+  reportedAt: string
+  stale: boolean // The last report is too old to be sure it still holds
 }
 
 // GatewayStatus is the cluster's shared Gateway as its agent last reported it. Its
@@ -1474,6 +1491,25 @@ export interface CustomAlertRule extends CustomAlertRuleInput {
   updatedAt: string
 }
 
+// Advice is one advisory check's verdict on an app. severity is set when it fails; unknown
+// means there isn't enough to tell yet, and summary says why.
+export interface Advice {
+  id: "no-shell" | "no-sudo" | "image-size" | "json-logs" | (string & {})
+  title: string
+  status: "pass" | "fail" | "unknown"
+  severity?: Exclude<Severity, "unknown">
+  summary: string
+  detail?: string
+  snippets?: { label: string; language: string; code: string }[]
+  evidence?: Record<string, unknown>
+}
+
+// Advisory is the advice for an environment's deployed apps, or one of them.
+export interface Advisory {
+  apps: { appId: string; appName: string; advice: Advice[] }[]
+  checkedAt: string
+}
+
 export interface ObservabilityStatus {
   enabled: boolean // The environment's cluster is observed
   connected: boolean // Its agent is connected, so its telemetry can be read
@@ -1488,6 +1524,18 @@ export interface ObservabilityRed {
   total: (RedStats & { points: RedPoint[] }) | null // Null without requests
   groups: (RedStats & { key: string; points: RedPoint[] })[] // Busiest first
   moreGroups: number // Groups with requests that aren't listed
+}
+
+// ObservabilityUsage is one app's CPU and memory over a time range, across its instances:
+// the mean and the busiest instance per step. Values are null in a step without a reading.
+// cpuRequestMillicores and memoryLimitBytes are what each instance is given, once deployed.
+export interface ObservabilityUsage {
+  from: string
+  to: string
+  stepSeconds: number
+  points: { t: string; cpuAvg: number | null; cpuMax: number | null; memoryAvg: number | null; memoryMax: number | null }[]
+  cpuRequestMillicores: number | null
+  memoryLimitBytes: number | null
 }
 
 // DeployMarker is a deployment drawn on the Observability metrics charts.

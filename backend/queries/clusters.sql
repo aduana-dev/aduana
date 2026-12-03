@@ -98,3 +98,11 @@ UPDATE clusters SET telemetry_secrets_cipher = $2, telemetry_secrets_dek = $3,
 
 -- name: SetClusterGatewayStatus :exec
 UPDATE clusters SET gateway_status = $2, gateway_status_at = now() WHERE id = $1;
+
+-- name: SetClusterTelemetryStatus :exec
+UPDATE clusters SET telemetry_status = $2, telemetry_status_at = now() WHERE id = $1;
+
+-- name: ClusterBundleStates :many
+-- The latest cluster-wide bundle of each cluster, and whether its agent applied it.
+SELECT DISTINCT ON (cluster_id) cluster_id, revision, created_at, applied_at, apply_error
+FROM bundles WHERE scope = 'cluster' ORDER BY cluster_id, revision DESC;

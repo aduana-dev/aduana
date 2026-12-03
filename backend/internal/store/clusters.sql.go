@@ -53,6 +53,46 @@ func (q *Queries) ClearAgentKeys(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const clusterBundleStates = `-- name: ClusterBundleStates :many
+SELECT DISTINCT ON (cluster_id) cluster_id, revision, created_at, applied_at, apply_error
+FROM bundles WHERE scope = 'cluster' ORDER BY cluster_id, revision DESC
+`
+
+type ClusterBundleStatesRow struct {
+	ClusterID  uuid.UUID  `json:"clusterId"`
+	Revision   int64      `json:"revision"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	AppliedAt  *time.Time `json:"appliedAt"`
+	ApplyError *string    `json:"applyError"`
+}
+
+// The latest cluster-wide bundle of each cluster, and whether its agent applied it.
+func (q *Queries) ClusterBundleStates(ctx context.Context) ([]ClusterBundleStatesRow, error) {
+	rows, err := q.db.Query(ctx, clusterBundleStates)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClusterBundleStatesRow{}
+	for rows.Next() {
+		var i ClusterBundleStatesRow
+		if err := rows.Scan(
+			&i.ClusterID,
+			&i.Revision,
+			&i.CreatedAt,
+			&i.AppliedAt,
+			&i.ApplyError,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const clusterVolumeTotals = `-- name: ClusterVolumeTotals :many
 SELECT e.cluster_id,
        COALESCE(SUM((v->>'usedBytes')::bigint), 0)::bigint AS used_bytes,
@@ -103,7 +143,7 @@ func (q *Queries) CountClusterEnvironments(ctx context.Context, clusterID uuid.U
 }
 
 const createCluster = `-- name: CreateCluster :one
-INSERT INTO clusters (name, gateway_class, gateway_namespace, cluster_issuer, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production, telemetry, telemetry_secrets_cipher, telemetry_secrets_dek, telemetry_secrets_version, gateway_status, gateway_status_at
+INSERT INTO clusters (name, gateway_class, gateway_namespace, cluster_issuer, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production, telemetry, telemetry_secrets_cipher, telemetry_secrets_dek, telemetry_secrets_version, gateway_status, gateway_status_at, telemetry_status, telemetry_status_at
 `
 
 type CreateClusterParams struct {
@@ -150,6 +190,8 @@ func (q *Queries) CreateCluster(ctx context.Context, arg CreateClusterParams) (C
 		&i.TelemetrySecretsVersion,
 		&i.GatewayStatus,
 		&i.GatewayStatusAt,
+		&i.TelemetryStatus,
+		&i.TelemetryStatusAt,
 	)
 	return i, err
 }
@@ -221,7 +263,7 @@ func (q *Queries) ExpireEnrollmentTokens(ctx context.Context, clusterID uuid.UUI
 }
 
 const getCluster = `-- name: GetCluster :one
-SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production, telemetry, telemetry_secrets_cipher, telemetry_secrets_dek, telemetry_secrets_version, gateway_status, gateway_status_at FROM clusters WHERE id = $1
+SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production, telemetry, telemetry_secrets_cipher, telemetry_secrets_dek, telemetry_secrets_version, gateway_status, gateway_status_at, telemetry_status, telemetry_status_at FROM clusters WHERE id = $1
 `
 
 func (q *Queries) GetCluster(ctx context.Context, id uuid.UUID) (Cluster, error) {
@@ -254,6 +296,8 @@ func (q *Queries) GetCluster(ctx context.Context, id uuid.UUID) (Cluster, error)
 		&i.TelemetrySecretsVersion,
 		&i.GatewayStatus,
 		&i.GatewayStatusAt,
+		&i.TelemetryStatus,
+		&i.TelemetryStatusAt,
 	)
 	return i, err
 }
@@ -280,7 +324,7 @@ func (q *Queries) GetClusterDomain(ctx context.Context, arg GetClusterDomainPara
 }
 
 const getClusterForUpdate = `-- name: GetClusterForUpdate :one
-SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production, telemetry, telemetry_secrets_cipher, telemetry_secrets_dek, telemetry_secrets_version, gateway_status, gateway_status_at FROM clusters WHERE id = $1 FOR UPDATE
+SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production, telemetry, telemetry_secrets_cipher, telemetry_secrets_dek, telemetry_secrets_version, gateway_status, gateway_status_at, telemetry_status, telemetry_status_at FROM clusters WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetClusterForUpdate(ctx context.Context, id uuid.UUID) (Cluster, error) {
@@ -313,6 +357,8 @@ func (q *Queries) GetClusterForUpdate(ctx context.Context, id uuid.UUID) (Cluste
 		&i.TelemetrySecretsVersion,
 		&i.GatewayStatus,
 		&i.GatewayStatusAt,
+		&i.TelemetryStatus,
+		&i.TelemetryStatusAt,
 	)
 	return i, err
 }
@@ -466,7 +512,7 @@ func (q *Queries) ListClusterEnvironments(ctx context.Context, clusterID uuid.UU
 }
 
 const listClusters = `-- name: ListClusters :many
-SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production, telemetry, telemetry_secrets_cipher, telemetry_secrets_dek, telemetry_secrets_version, gateway_status, gateway_status_at FROM clusters ORDER BY lower(name)
+SELECT id, name, role, gateway_class, gateway_namespace, cluster_issuer, build_cluster_id, agent_signing_key, agent_sealing_key, agent_version, kubernetes_version, has_gateway_api, has_cert_manager, last_seen_at, created_at, updated_at, created_by, usage, usage_at, production, telemetry, telemetry_secrets_cipher, telemetry_secrets_dek, telemetry_secrets_version, gateway_status, gateway_status_at, telemetry_status, telemetry_status_at FROM clusters ORDER BY lower(name)
 `
 
 func (q *Queries) ListClusters(ctx context.Context) ([]Cluster, error) {
@@ -505,6 +551,8 @@ func (q *Queries) ListClusters(ctx context.Context) ([]Cluster, error) {
 			&i.TelemetrySecretsVersion,
 			&i.GatewayStatus,
 			&i.GatewayStatusAt,
+			&i.TelemetryStatus,
+			&i.TelemetryStatusAt,
 		); err != nil {
 			return nil, err
 		}
@@ -638,6 +686,20 @@ type SetClusterTelemetrySecretsParams struct {
 
 func (q *Queries) SetClusterTelemetrySecrets(ctx context.Context, arg SetClusterTelemetrySecretsParams) error {
 	_, err := q.db.Exec(ctx, setClusterTelemetrySecrets, arg.ID, arg.TelemetrySecretsCipher, arg.TelemetrySecretsDek)
+	return err
+}
+
+const setClusterTelemetryStatus = `-- name: SetClusterTelemetryStatus :exec
+UPDATE clusters SET telemetry_status = $2, telemetry_status_at = now() WHERE id = $1
+`
+
+type SetClusterTelemetryStatusParams struct {
+	ID              uuid.UUID `json:"id"`
+	TelemetryStatus []byte    `json:"telemetryStatus"`
+}
+
+func (q *Queries) SetClusterTelemetryStatus(ctx context.Context, arg SetClusterTelemetryStatusParams) error {
+	_, err := q.db.Exec(ctx, setClusterTelemetryStatus, arg.ID, arg.TelemetryStatus)
 	return err
 }
 

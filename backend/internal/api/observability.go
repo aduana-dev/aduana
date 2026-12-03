@@ -230,6 +230,48 @@ func (s *Server) observabilityDeployments(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"deployments": out})
 }
 
+// observabilityUsage is one app's CPU and memory over time, across its instances, with
+// what each instance is given to compare against: its CPU request and memory limit.
+func (s *Server) observabilityUsage(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("app") == "" {
+		s.fail(w, r, badRequest("app is required"))
+		return
+	}
+	o, ok := s.observed(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	points, err := telemetry.Usage(ctx, o.run, o.scope, o.window, render.ContainerCPU, render.ContainerMemory)
+	if err != nil {
+		s.failQuery(w, r, err)
+		return
+	}
+	out := map[string]any{
+		"range": o.rng, "from": o.window.From, "to": o.window.To, "stepSeconds": int(o.window.Step.Seconds()), "points": points,
+		"cpuRequestMillicores": nil, "memoryLimitBytes": nil,
+	}
+	app, err := s.q.GetApp(ctx, store.GetAppParams{ID: o.scope.Apps[0], EnvironmentID: o.env.ID})
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if app.DeployedRevision != nil {
+		spec, err := latestSpec(ctx, s.q, app.ID, *app.DeployedRevision)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if m := spec.Resources.Millicores(); m > 0 {
+			out["cpuRequestMillicores"] = m
+		}
+		if b := spec.Resources.MemoryBytes(); b > 0 {
+			out["memoryLimitBytes"] = b
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 var logLevels = map[string]bool{"trace": true, "debug": true, "info": true, "warn": true, "error": true, "fatal": true, "unknown": true}
 
 // observabilityLogs searches an environment's stored logs, newest first.

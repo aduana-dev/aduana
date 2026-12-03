@@ -50,6 +50,47 @@ func Packages(raw []byte) (int, error) {
 	return len(bom.Components), nil
 }
 
+// Facts is what an SBOM says about an image beyond its vulnerabilities.
+type Facts struct {
+	OS         string   // Such as "debian 12.8", or empty when Trivy found no OS
+	OSPackages []string // Names of the packages the OS's package manager installed, sorted
+}
+
+// osPurls are the package URL types of OS package managers. A library that happens to share
+// a name with an OS package, such as an npm package named bash, isn't one.
+var osPurls = []string{"pkg:apk/", "pkg:deb/", "pkg:rpm/"}
+
+// ReadFacts reads an SBOM's OS and OS packages.
+func ReadFacts(raw []byte) (Facts, error) {
+	var bom struct {
+		BOMFormat  string `json:"bomFormat"`
+		Components []struct {
+			Type    string `json:"type"`
+			Name    string `json:"name"`
+			Version string `json:"version"`
+			Purl    string `json:"purl"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(raw, &bom); err != nil {
+		return Facts{}, fmt.Errorf("the SBOM isn't valid JSON: %w", err)
+	}
+	if bom.BOMFormat != "CycloneDX" {
+		return Facts{}, fmt.Errorf("the SBOM isn't CycloneDX (got %q)", bom.BOMFormat)
+	}
+	out := Facts{OSPackages: []string{}}
+	for _, c := range bom.Components {
+		switch {
+		case c.Type == "operating-system" && out.OS == "":
+			out.OS = strings.TrimSpace(c.Name + " " + c.Version)
+		case slices.ContainsFunc(osPurls, func(p string) bool { return strings.HasPrefix(c.Purl, p) }):
+			out.OSPackages = append(out.OSPackages, c.Name)
+		}
+	}
+	slices.Sort(out.OSPackages)
+	out.OSPackages = slices.Compact(out.OSPackages)
+	return out, nil
+}
+
 // Finding is one vulnerability in one installed package.
 type Finding struct {
 	RuleID    string

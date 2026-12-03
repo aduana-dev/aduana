@@ -37,6 +37,7 @@ message AgentMessage {
     ClusterUsage cluster_usage = 9;
     TelemetryResult telemetry_result = 10;
     GatewayStatus gateway_status = 11;
+    TelemetryStatus telemetry_status = 12;
   }
 }
 
@@ -167,6 +168,27 @@ message GatewayStatus {
   string reason = 3;    // The Programmed condition's reason and message
   string message = 4;
   repeated GatewayAddress addresses = 5;
+}
+
+// TelemetryStatus is the telemetry DaemonSet's state, sent every minute: whether it exists,
+// how many of its pods are scheduled, ready and on the current configuration, and what is
+// wrong with the pods that aren't ready.
+message TelemetryStatus {
+  bool found = 1;      // The DaemonSet exists
+  int32 desired = 2;   // Nodes that should run a pod
+  int32 ready = 3;     // Pods ready
+  int32 updated = 4;   // Pods on the current pod template
+  int32 available = 5; // Pods ready for long enough to count as available
+  repeated TelemetryPod pods = 6; // At most 20, the ones not ready first
+}
+
+message TelemetryPod {
+  string name = 1;
+  string node = 2;
+  bool ready = 3;
+  int32 restarts = 4;  // Summed over its containers
+  string reason = 5;   // Why a container isn't running, such as CrashLoopBackOff or OOMKilled
+  string message = 6;  // What Kubernetes says about it, cut to 300 characters
 }
 
 message GatewayAddress {

@@ -547,6 +547,105 @@ func Facets(ctx context.Context, run Runner, sc Scope, w Window, f LogFilter) (L
 	return out, nil
 }
 
+// UsagePoint is one step of an app's CPU and memory, across its instances: the mean and
+// the busiest one. Fields are nil in a step with no reading of that metric.
+type UsagePoint struct {
+	T         time.Time `json:"t"`
+	CPUAvg    *float64  `json:"cpuAvg"` // Millicores
+	CPUMax    *float64  `json:"cpuMax"`
+	MemoryAvg *float64  `json:"memoryAvg"` // Bytes
+	MemoryMax *float64  `json:"memoryMax"`
+}
+
+// Usage reads the CPU and memory of an app's containers over a window, one point per step
+// that has readings, in time order. cpuMetric and memoryMetric are the names the
+// collector stores them under.
+func Usage(ctx context.Context, run Runner, sc Scope, w Window, cpuMetric, memoryMetric string) ([]UsagePoint, error) {
+	out := []UsagePoint{}
+	if len(sc.Apps) == 0 {
+		return out, nil
+	}
+	q := `SELECT toUnixTimestamp(toStartOfInterval(TimeUnix, toIntervalSecond({step:UInt32}))) AS t, MetricName, avg(Value), max(Value)
+FROM otel_metrics_gauge
+WHERE ServiceName IN {apps:Array(String)} AND MetricName IN ({cpu:String}, {memory:String})
+  AND TimeUnix >= fromUnixTimestamp64Nano({from:Int64}) AND TimeUnix < fromUnixTimestamp64Nano({to:Int64})
+GROUP BY t, MetricName ORDER BY t`
+	raw, err := run(ctx, q, map[string]string{
+		"apps": sc.apps(), "step": strconv.Itoa(int(w.Step.Seconds())), "cpu": cpuMetric, "memory": memoryMetric,
+		"from": strconv.FormatInt(w.From.UnixNano(), 10), "to": strconv.FormatInt(w.To.UnixNano(), 10),
+	})
+	if err != nil {
+		return nil, err
+	}
+	a, err := parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range a.Data {
+		if len(row) != 4 {
+			return nil, fmt.Errorf("a row of %d columns, want 4", len(row))
+		}
+		t := time.Unix(int64(integer(row[0])), 0).UTC()
+		if len(out) == 0 || !out[len(out)-1].T.Equal(t) {
+			out = append(out, UsagePoint{T: t})
+		}
+		p := &out[len(out)-1]
+		avg, peak := number(row[2]), number(row[3])
+		switch text(row[1]) {
+		case cpuMetric:
+			avg, peak = avg*1000, peak*1000 // Cores to millicores
+			p.CPUAvg, p.CPUMax = &avg, &peak
+		case memoryMetric:
+			p.MemoryAvg, p.MemoryMax = &avg, &peak
+		}
+	}
+	return out, nil
+}
+
+func number(v json.RawMessage) float64 {
+	f, _ := strconv.ParseFloat(strings.Trim(string(v), `"`), 64)
+	return f
+}
+
+// LogShape is how an app's recent lines are written: how many were looked at, how many
+// are a JSON object, and how many of those carry a level the collector recognised.
+type LogShape struct {
+	Lines, JSON, JSONLevel uint64
+}
+
+// logShapeSample is how many of each app's newest lines LogShape reads, so a busy app
+// costs no more than a quiet one.
+const logShapeSample = 1000
+
+// LogShapes reads the shape of each app's newest lines since a time, by app ID. Apps that
+// wrote nothing are left out.
+func LogShapes(ctx context.Context, run Runner, sc Scope, since time.Time) (map[string]LogShape, error) {
+	out := map[string]LogShape{}
+	if len(sc.Apps) == 0 {
+		return out, nil
+	}
+	q := fmt.Sprintf(`SELECT ServiceName, count(), countIf(j), countIf(j AND SeverityText != '') FROM (
+  SELECT ServiceName, SeverityText, isValidJSON(Body) AND startsWith(trimLeft(Body), '{') AS j FROM otel_logs
+  WHERE ServiceName IN {apps:Array(String)} AND Timestamp >= fromUnixTimestamp64Nano({from:Int64})
+  ORDER BY Timestamp DESC LIMIT %d BY ServiceName)
+GROUP BY ServiceName`, logShapeSample)
+	raw, err := run(ctx, q, map[string]string{"apps": sc.apps(), "from": strconv.FormatInt(since.UnixNano(), 10)})
+	if err != nil {
+		return nil, err
+	}
+	a, err := parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range a.Data {
+		if len(row) != 4 {
+			return nil, fmt.Errorf("a row of %d columns, want 4", len(row))
+		}
+		out[text(row[0])] = LogShape{Lines: integer(row[1]), JSON: integer(row[2]), JSONLevel: integer(row[3])}
+	}
+	return out, nil
+}
+
 // Latest is when the newest row of any signal was written, or the zero time when the
 // database holds nothing yet. A table that doesn't exist yet counts as empty.
 func Latest(ctx context.Context, run Runner) (time.Time, error) {

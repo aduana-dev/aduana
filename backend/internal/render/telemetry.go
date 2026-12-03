@@ -244,6 +244,15 @@ func belowLevel(min string) string {
 	return strings.Join(under, " or ")
 }
 
+// The container metrics the collector keeps, as kubeletstats names them, and how often it
+// reads them. CPU is in cores; memory is the working set, in bytes, which is what the
+// kernel counts against the memory limit.
+const (
+	ContainerCPU          = "container.cpu.usage"
+	ContainerMemory       = "container.memory.working_set"
+	containerUsageSeconds = 60
+)
+
 // collectorConfig is the OpenTelemetry Collector's configuration: it receives from OBI,
 // tails the container log files, and writes everything to the cluster's ClickHouse.
 func collectorConfig(t Telemetry) obj {
@@ -257,6 +266,18 @@ func collectorConfig(t Telemetry) obj {
 	if t.Traces.On || t.Metrics.On {
 		receivers["otlp"] = obj{"protocols": obj{"http": obj{"endpoint": "127.0.0.1:4318"}}}
 	}
+	if t.Logs.On || t.Metrics.On {
+		// Says which app a log line or a container's usage belongs to, from its pod's labels.
+		processors["k8s_attributes"] = obj{
+			"auth_type": "serviceAccount",
+			"filter":    obj{"node_from_env_var": "K8S_NODE_NAME"},
+			"extract": obj{
+				"metadata": []string{"k8s.pod.name"},
+				"labels":   []obj{{"tag_name": "aduana.app_id", "key": labelAppID, "from": "pod"}},
+			},
+			"pod_association": []obj{{"sources": []obj{{"from": "resource_attribute", "name": "k8s.pod.uid"}}}},
+		}
+	}
 	if t.Traces.On {
 		pipelines["traces"] = obj{"receivers": []string{"otlp"}, "processors": []string{"memory_limiter", "batch"}, "exporters": exporters}
 	}
@@ -269,6 +290,33 @@ func collectorConfig(t Telemetry) obj {
 		}
 		processors["cumulative_to_delta"] = obj{}
 		pipelines["metrics"] = obj{"receivers": []string{"otlp"}, "processors": []string{"memory_limiter", "filter/requests", "cumulative_to_delta", "batch"}, "exporters": exporters}
+
+		// How much CPU and memory each app container uses, read from the node's kubelet,
+		// which needs get on nodes/stats. Gauges, so they go apart from the request metrics.
+		receivers["kubeletstats"] = obj{
+			"auth_type":            "serviceAccount",
+			"endpoint":             "https://${env:K8S_NODE_IP}:10250",
+			"insecure_skip_verify": true, // Kubelets usually serve a self-signed certificate
+			"collection_interval":  strconv.Itoa(containerUsageSeconds) + "s",
+			"metric_groups":        []string{"container"},
+		}
+		processors["filter/containers"] = obj{
+			"error_mode": "ignore",
+			"metrics": obj{"metric": []string{
+				`metric.name != "` + ContainerCPU + `" and metric.name != "` + ContainerMemory + `"`,
+				// Every app container is named "app"; anything else isn't an app's.
+				`resource.attributes["aduana.app_id"] == nil or resource.attributes["k8s.container.name"] != "app"`,
+			}},
+		}
+		processors["transform/containers"] = obj{
+			"error_mode":        "ignore",
+			"metric_statements": []obj{{"context": "resource", "statements": []string{`set(attributes["service.name"], attributes["aduana.app_id"])`}}},
+		}
+		pipelines["metrics/containers"] = obj{
+			"receivers":  []string{"kubeletstats"},
+			"processors": []string{"memory_limiter", "k8s_attributes", "filter/containers", "transform/containers", "batch"},
+			"exporters":  exporters,
+		}
 	}
 	if t.Logs.On {
 		// Every app container is named "app", so this reads apps' logs and nothing else's.
@@ -277,15 +325,6 @@ func collectorConfig(t Telemetry) obj {
 			"include_file_path": true,
 			"start_at":          "end",
 			"operators":         []obj{{"type": "container"}},
-		}
-		processors["k8s_attributes"] = obj{
-			"auth_type": "serviceAccount",
-			"filter":    obj{"node_from_env_var": "K8S_NODE_NAME"},
-			"extract": obj{
-				"metadata": []string{"k8s.pod.name"},
-				"labels":   []obj{{"tag_name": "aduana.app_id", "key": labelAppID, "from": "pod"}},
-			},
-			"pod_association": []obj{{"sources": []obj{{"from": "resource_attribute", "name": "k8s.pod.uid"}}}},
 		}
 		// Left out: a container named "app" that aduana didn't deploy, which has no app ID,
 		// and lines with nothing to read. OBI leaves NUL bytes where it rewrote a line.
@@ -388,6 +427,7 @@ func (b *builder) addTelemetry(t TelemetryTarget) {
 		"args": []string{"--config=/config/collector.yaml"},
 		"env": []obj{
 			{"name": "K8S_NODE_NAME", "valueFrom": obj{"fieldRef": obj{"fieldPath": "spec.nodeName"}}},
+			{"name": "K8S_NODE_IP", "valueFrom": obj{"fieldRef": obj{"fieldPath": "status.hostIP"}}},
 			{"name": "ADUANA_STORE_PASSWORD", "valueFrom": obj{"secretKeyRef": obj{"name": TelemetrySecret, "key": TelemetryStoreWritePassword}}},
 		},
 		// Container log files belong to root. It needs nothing else of root's.

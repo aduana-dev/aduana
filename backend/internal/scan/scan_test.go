@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -115,5 +116,32 @@ func TestRealTrivyOutput(t *testing.T) {
 	}
 	if got[0].Severity != "critical" || got[0].URL == "" {
 		t.Fatalf("first: %+v", got[0])
+	}
+}
+
+func TestReadFacts(t *testing.T) {
+	raw, err := os.ReadFile("testdata/sbom-alpine-3.18.0.cdx.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := ReadFacts(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.OS != "alpine 3.18.0" {
+		t.Errorf("OS = %q", f.OS)
+	}
+	for _, want := range []string{"busybox", "busybox-binsh", "musl"} {
+		if !slices.Contains(f.OSPackages, want) {
+			t.Errorf("%s missing from %v", want, f.OSPackages)
+		}
+	}
+	// A language package with an OS package's name isn't an OS package.
+	f, err = ReadFacts([]byte(`{"bomFormat":"CycloneDX","components":[{"type":"library","name":"bash","purl":"pkg:npm/bash@1.0.0"},{"type":"library","name":"sudo","purl":"pkg:deb/debian/sudo@1.9"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.OS != "" || !slices.Equal(f.OSPackages, []string{"sudo"}) {
+		t.Errorf("got %+v", f)
 	}
 }

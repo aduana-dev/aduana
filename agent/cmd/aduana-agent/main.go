@@ -26,6 +26,7 @@ import (
 	"aduana/agent/internal/bundle"
 	"aduana/agent/internal/capacity"
 	"aduana/agent/internal/gateway"
+	"aduana/agent/internal/telemetrystatus"
 	"aduana/agent/internal/identity"
 	"aduana/agent/internal/kube"
 	"aduana/agent/internal/logs"
@@ -36,7 +37,7 @@ import (
 )
 
 const (
-	version    = "0.15.0"
+	version    = "0.16.0"
 	maxMessage = 32 << 20
 	maxBackoff = 60 * time.Second
 	// An unreachable registry must not hold up the rest of a bundle for long.
@@ -91,6 +92,7 @@ func serve(ctx context.Context, platform string, k *kube.Client) error {
 	go gateway.Run(ctx, func(ctx context.Context) (*unstructured.Unstructured, error) {
 		return k.Get(ctx, apply.Gateway, gateway.Namespace, gateway.Name)
 	}, a.sendGatewayStatus)
+	go telemetrystatus.Run(ctx, k.Typed, a.sendTelemetryStatus)
 	retry(ctx, func() error { return a.session(ctx) })
 	return ctx.Err()
 }
@@ -171,6 +173,10 @@ func (a *agent) sendUsage(u *agentv1.ClusterUsage) error {
 
 func (a *agent) sendGatewayStatus(g *agentv1.GatewayStatus) error {
 	return a.send(context.Background(), &agentv1.AgentMessage{Message: &agentv1.AgentMessage_GatewayStatus{GatewayStatus: g}})
+}
+
+func (a *agent) sendTelemetryStatus(t *agentv1.TelemetryStatus) error {
+	return a.send(context.Background(), &agentv1.AgentMessage{Message: &agentv1.AgentMessage_TelemetryStatus{TelemetryStatus: t}})
 }
 
 func connectURL(platform string) (string, error) {

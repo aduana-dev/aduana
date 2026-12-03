@@ -24,11 +24,12 @@ In the drawer you can:
 - **Search** messages and fields with the search box.
 - **Pick an instance** to see only its lines, or **All instances**. Each instance's lines have their own color, and the picker shows each instance's health and restart count. During a blue/green deploy you can also pick a slot.
 - **Filter by level**: click a level chip (trace, debug, info, warn, error, fatal or other) to hide or show it. Each chip counts its lines.
+- **Filter by property**: **Add filter** matches a JSON field (nested with dots, like `http.status`) or a `key=value` pair, with **is** or **isn't**. In an expanded line, **=** and **≠** next to a property add the same filter.
 - **Expand a line** to see its structured fields, and copy it as JSON or raw text. **Expand all** and **Collapse all** work on every shown line.
-- **Follow logs** keeps the newest lines in view. Scrolling up or opening a line pauses it; the button then counts new lines.
+- **Follow logs** keeps the newest lines in view. Scrolling up or opening a line pauses the stream, so the lines you're reading hold still; the button counts the lines waiting, and they appear when you follow again.
 - **Clear** empties the drawer.
 
-The status next to the buttons reads **Live**, **Connecting…** or **Unavailable**. **Unavailable** usually means the cluster can't be reached right now.
+The drawer keeps the newest 500 lines. The status next to the buttons reads **Live**, **Paused**, **Connecting…** or **Unavailable**.
 
 <Aside type="note">
 The drawer starts with each instance's most recent lines and streams new ones while it's open. aduana doesn't store logs. For history, ship your logs to your company's log system.
@@ -49,6 +50,19 @@ Each app card shows:
 Usage is reported every 15 seconds or so. If the meters don't show, usage isn't available yet; ask your platform team.
 
 The same usage drives [automatic scaling](/docs/user-guide/deployments/#scale).
+
+## The Metrics tab
+
+When the app's cluster is observed, open the app and choose **Metrics** for its charts over a time range you pick:
+
+- **Requests**: how many the app served per second.
+- **Response time**: the 50th, 95th and 99th percentiles.
+- **CPU**: what the app's instances use, against the CPU each one requests.
+- **Memory**: what they use, against each instance's limit.
+
+CPU and memory show the average across instances and the busiest one, read every minute. Dashed lines on the request charts mark deployments.
+
+Errors, routes, logs and traces are in the **Observability** view, next to the environment picker. You need the `app:observability` permission.
 
 ## Instance health
 

@@ -1,10 +1,12 @@
 import { useQuery } from "@tanstack/react-query"
-import { ArrowDownToLine, Clock, Filter, Pause, Play, Search, Waypoints, X } from "lucide-react"
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { ArrowDownToLine, Clock, Pause, Play, Search, Waypoints, X } from "lucide-react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceLine, XAxis, YAxis } from "recharts"
 import { Link, useSearchParams } from "react-router-dom"
 
 import { AlertsSection } from "@/components/alerts"
+import { FieldFilterBadges, FieldFilterForm, LineProperties, lineFields, maxFieldFilters, type FieldFilter } from "@/components/log-filters"
+import { useFollowScroll } from "@/hooks/use-follow-scroll"
 import { ItemIcon, Value, opStyle, type ChangeItem } from "@/components/changes"
 import { LogRow, levelStyle, parseLine, type Level } from "@/components/app-inspector"
 import { ErrorNotice } from "@/components/page"
@@ -15,7 +17,6 @@ import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } f
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Combobox } from "@/components/ui/combobox"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
@@ -24,7 +25,7 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
   api, ApiError, type App, type DeployMarker, type Environment, type ObservabilityLogs, type ObservabilityRed, type ObservabilityStatus,
-  type ObservabilityTrace, type ObservabilityTraces, type RedStats, type TraceSpan, type TraceSummary,
+  type ObservabilityTrace, type ObservabilityTraces, type ObservabilityUsage, type RedStats, type TraceSpan, type TraceSummary,
 } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
@@ -214,8 +215,10 @@ function DeployDialog({ base, marker, appName, onClose }: { base: string; marker
 
 const splitLabel: Record<string, string> = { app: "App", route: "Route", status: "Status" }
 
-function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
-  base: string; app: string; range: string; paused: boolean; names: Map<string, string>; onApp: (id: string) => void; clusterName: string
+// Metrics charts the requests apps served. compact keeps only requests and duration, for an
+// app's panel; the errors and the split by route or status are in the Observability view.
+function Metrics({ base, app, range, paused, names, onApp, clusterName, compact }: {
+  base: string; app: string; range: string; paused: boolean; names: Map<string, string>; onApp: (id: string) => void; clusterName: string; compact?: boolean
 }) {
   // With every app shown, the split defaults to apps; within one, to its routes.
   const [chosen, setBy] = useState<string | null>(null)
@@ -269,7 +272,7 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
   return (
     <div className="grid gap-4">
       <DeployDialog base={base} marker={picked} appName={picked ? names.get(picked.appId) : undefined} onClose={() => setPicked(null)} />
-      <div className="grid gap-4 xl:grid-cols-3">
+      <div className={cn("grid gap-4", compact ? "lg:grid-cols-2" : "xl:grid-cols-3")}>
         <Panel title="Requests" value={rate(d.total.requests, seconds)}>
           <ChartContainer config={requestConfig} className="aspect-auto h-52 w-full">
             <AreaChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
@@ -282,7 +285,7 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
             </AreaChart>
           </ChartContainer>
         </Panel>
-        <Panel title="Errors" value={percent(errorShare(d.total))}>
+        {!compact && <Panel title="Errors" value={percent(errorShare(d.total))}>
           <ChartContainer config={errorConfig} className="aspect-auto h-52 w-full">
             <AreaChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
               <CartesianGrid vertical={false} />
@@ -293,8 +296,8 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
               <Area dataKey="errorPct" type="monotone" stroke="var(--color-errorPct)" fill="var(--color-errorPct)" fillOpacity={0.2} strokeWidth={2} isAnimationActive={false} />
             </AreaChart>
           </ChartContainer>
-        </Panel>
-        <Panel title="Duration" value={`p95 ${duration(d.total.p95)}`}>
+        </Panel>}
+        <Panel title="Response time" value={`p95 ${duration(d.total.p95)}`}>
           <ChartContainer config={durationConfig} className="aspect-auto h-52 w-full">
             <LineChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
               <CartesianGrid vertical={false} />
@@ -309,7 +312,7 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
           </ChartContainer>
         </Panel>
       </div>
-      <div className="rounded-xl border">
+      {!compact && <div className="rounded-xl border">
         <div className="flex items-center justify-between gap-2 border-b px-4 py-2.5">
           <p className="text-sm font-medium">By {splitLabel[by].toLowerCase()}</p>
           <Select value={by} onValueChange={setBy}>
@@ -355,8 +358,101 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
           </TableBody>
         </Table>
         {d.moreGroups > 0 && <p className="text-muted-foreground border-t px-4 py-2 text-xs">The {d.groups.length} busiest are shown. {d.moreGroups} more had requests.</p>}
-      </div>
-      <p className="text-muted-foreground text-xs">Requests the apps served, counted in full whatever the trace sampling. A request fails when it's answered with a 5xx or an RPC error. Dashed lines mark deployments (red when one failed); click the flag at the top of one for its details and changes.</p>
+      </div>}
+      {!compact && <p className="text-muted-foreground text-xs">Requests the apps served, counted in full whatever the trace sampling. A request fails when it's answered with a 5xx or an RPC error. Dashed lines mark deployments (red when one failed); click the flag at the top of one for its details and changes.</p>}
+    </div>
+  )
+}
+
+const cpuConfig = {
+  cpuMax: { label: "Busiest instance", color: "var(--ctp-peach)" },
+  cpuAvg: { label: "Average", color: "var(--ctp-blue)" },
+} satisfies ChartConfig
+const memoryConfig = {
+  memoryMax: { label: "Busiest instance", color: "var(--ctp-peach)" },
+  memoryAvg: { label: "Average", color: "var(--ctp-blue)" },
+} satisfies ChartConfig
+
+const cores = (m: number) => (m >= 1000 ? `${(m / 1000).toFixed(m >= 10_000 ? 0 : 1)} cores` : `${Math.round(m)}m`)
+function bytes(b: number) {
+  if (b >= 1 << 30) return `${(b / (1 << 30)).toFixed(1)} GiB`
+  return `${Math.round(b / (1 << 20))} MiB`
+}
+
+// Usage charts an app's CPU and memory per instance, against what each instance is given:
+// its CPU request and its memory limit, past which it's restarted.
+function Usage({ base, app, range, paused }: { base: string; app: string; range: string; paused: boolean }) {
+  const usage = useQuery({
+    queryKey: ["observability", "usage", base, app, range],
+    queryFn: () => api.get<ObservabilityUsage>(`${base}/observability/usage?range=${range}&app=${app}`),
+    refetchInterval: paused ? false : refreshEvery(range),
+    placeholderData: (prev) => prev,
+  })
+  const u = usage.data
+  // The reason stays out of the page; it's for whoever looks into it.
+  useEffect(() => { if (usage.error) console.error("CPU and memory can't be read:", usage.error) }, [usage.error])
+  const rows = useMemo(() => (u?.points ?? []).map((p) => ({ ...p, t: Date.parse(p.t) })), [u])
+  if (usage.isError) return <Notice title="CPU and memory can't be shown right now">They show here again once they can be read.</Notice>
+  if (!u) return <Skeleton className="h-64" />
+  if (rows.length === 0) {
+    return (
+      <Notice title="No CPU or memory readings in this time">
+        They show up a minute or two after the app starts running. If they don't, ask your platform team.
+      </Notice>
+    )
+  }
+  const from = Date.parse(u.from), to = Date.parse(u.to)
+  const tick = (t: number) => new Date(t).toLocaleString([], to - from > 86_400_000 ? { month: "short", day: "numeric" } : { hour: "2-digit", minute: "2-digit" })
+  const axis = <XAxis dataKey="t" type="number" scale="time" domain={[from, to]} tickLine={false} axisLine={false} tickMargin={8} minTickGap={40} tickFormatter={tick} />
+  const tooltip = (format: (v: number) => string, config: ChartConfig) => (
+    <ChartTooltip content={<ChartTooltipContent
+      labelFormatter={(_, payload) => (payload?.[0] ? new Date(payload[0].payload.t as number).toLocaleString() : "")}
+      formatter={(value, name) => (
+        <span className="flex w-full justify-between gap-4">
+          <span className="text-muted-foreground">{config[name as string]?.label ?? name}</span>
+          <span className="font-mono tabular-nums">{format(Number(value))}</span>
+        </span>
+      )} />} />
+  )
+  const last = [...rows].reverse()
+  const cpuNow = last.find((r) => r.cpuMax != null)?.cpuMax
+  const memNow = last.find((r) => r.memoryMax != null)?.memoryMax
+  const limitLine = (y: number, label: string, color: string) => (
+    <ReferenceLine y={y} ifOverflow="extendDomain" stroke={color} strokeDasharray="4 3" strokeWidth={1.25}
+      label={{ value: label, position: "insideTopRight", fill: color, fontSize: 11 }} />
+  )
+  const of = (now: number | null | undefined, limit: number | null, fmt: (n: number) => string) =>
+    now == null ? undefined : limit ? `${fmt(now)} of ${fmt(limit)}` : fmt(now)
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Panel title="CPU" value={of(cpuNow, u.cpuRequestMillicores, cores)}>
+        <ChartContainer config={cpuConfig} className="aspect-auto h-52 w-full">
+          <LineChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
+            <CartesianGrid vertical={false} />
+            {axis}
+            <YAxis tickLine={false} axisLine={false} width={56} tickFormatter={cores} />
+            {tooltip(cores, cpuConfig)}
+            {u.cpuRequestMillicores && limitLine(u.cpuRequestMillicores, "Request", "var(--ctp-overlay1)")}
+            {(["cpuAvg", "cpuMax"] as const).map((k) => (
+              <Line key={k} dataKey={k} type="monotone" stroke={`var(--color-${k})`} strokeWidth={k === "cpuMax" ? 2 : 1.5} dot={false} connectNulls={false} isAnimationActive={false} />
+            ))}
+          </LineChart>
+        </ChartContainer>
+      </Panel>
+      <Panel title="Memory" value={of(memNow, u.memoryLimitBytes, bytes)}>
+        <ChartContainer config={memoryConfig} className="aspect-auto h-52 w-full">
+          <LineChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
+            <CartesianGrid vertical={false} />
+            {axis}
+            <YAxis tickLine={false} axisLine={false} width={64} tickFormatter={bytes} />
+            {tooltip(bytes, memoryConfig)}
+            {u.memoryLimitBytes && limitLine(u.memoryLimitBytes, "Limit", "var(--ctp-red)")}
+            {(["memoryAvg", "memoryMax"] as const).map((k) => (
+              <Line key={k} dataKey={k} type="monotone" stroke={`var(--color-${k})`} strokeWidth={k === "memoryMax" ? 2 : 1.5} dot={false} connectNulls={false} isAnimationActive={false} />
+            ))}
+          </LineChart>
+        </ChartContainer>
+      </Panel>
     </div>
   )
 }
@@ -366,10 +462,8 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
 const shownLevels: (Level | "unknown")[] = ["fatal", "error", "warn", "info", "debug", "trace", "unknown"]
 const instanceColors = ["text-ctp-sky", "text-ctp-mauve", "text-ctp-green", "text-ctp-yellow", "text-ctp-pink", "text-ctp-teal", "text-ctp-peach", "text-ctp-lavender"]
 type Line = ObservabilityLogs["lines"][number]
-type FieldFilter = { key: string; value: string; not: boolean }
-
 // How many lines the view keeps; older ones are read again when scrolled back to.
-const maxLines = 5000
+const maxLines = 500
 const pageSize = 200
 const followEvery = 4000
 const lineKey = (l: Line) => `${l.cursor}:${l.instance}:${l.body.length}`
@@ -455,83 +549,17 @@ function useLogStream(base: string, query: string, paused: boolean) {
   return { lines, facets, hasOlder, loading, loadingOlder, error, arrived, loadOlder, retry: reset }
 }
 
-// jsonFields are a JSON line's properties as dotted paths with plain values, for filtering.
-function jsonFields(value: unknown, prefix = "", out: [string, string][] = []): [string, string][] {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      const path = prefix ? `${prefix}.${k}` : k
-      if (!/^[A-Za-z0-9_@$-]+$/.test(k) || path.split(".").length > 4) continue
-      if (v && typeof v === "object" && !Array.isArray(v)) jsonFields(v, path, out)
-      else if (v === null || typeof v !== "object") out.push([path, v === null ? "null" : String(v)])
-    }
-  }
-  return out
-}
-
-// logfmtFields are a plain line's key=value pairs.
-function logfmtFields(raw: string): [string, string][] {
-  return [...raw.matchAll(/(?:^|\s)([A-Za-z_][A-Za-z0-9_.-]*)=("([^"]*)"|[^\s"]+)/g)].slice(0, 30).map((m) => [m[1], m[3] ?? m[2]])
-}
-
-function FieldFilterForm({ fields, onAdd }: { fields: string[]; onAdd: (f: FieldFilter) => void }) {
-  const [open, setOpen] = useState(false)
-  const [key, setKey] = useState("")
-  const [value, setValue] = useState("")
-  const [not, setNot] = useState(false)
-  function submit(e: FormEvent) {
-    e.preventDefault()
-    if (!key.trim()) return
-    onAdd({ key: key.trim(), value, not })
-    setKey(""); setValue(""); setNot(false); setOpen(false)
-  }
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild><Button variant="outline" size="sm"><Filter /> Add filter</Button></PopoverTrigger>
-      <PopoverContent align="end" className="w-80">
-        <form onSubmit={submit} className="grid gap-3">
-          <p className="text-muted-foreground text-xs">Match a property of the line: a JSON field (nested with dots, like <code>http.status</code>) or a <code>key=value</code> pair.</p>
-          <div className="grid gap-1.5">
-            <Label htmlFor="field-key">Property</Label>
-            <Input id="field-key" list="field-keys" autoFocus required value={key} onChange={(e) => setKey(e.target.value)} placeholder="user_id" />
-            <datalist id="field-keys">{fields.map((f) => <option key={f} value={f} />)}</datalist>
-          </div>
-          <div className="grid grid-cols-[auto_1fr] items-end gap-2">
-            <Select value={not ? "ne" : "eq"} onValueChange={(v) => setNot(v === "ne")}>
-              <SelectTrigger aria-label="Comparison" className="w-20"><SelectValue /></SelectTrigger>
-              <SelectContent><SelectGroup><SelectItem value="eq">is</SelectItem><SelectItem value="ne">isn't</SelectItem></SelectGroup></SelectContent>
-            </Select>
-            <Input aria-label="Value" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Value" />
-          </div>
-          <Button type="submit" size="sm">Add filter</Button>
-        </form>
-      </PopoverContent>
-    </Popover>
-  )
-}
-
 // LineDetails is what an open line adds to the log row: its properties, each one a filter,
 // and a way to its trace.
 function LineDetails({ line, onFilter, onTrace }: { line: Line; onFilter: (f: FieldFilter) => void; onTrace?: () => void }) {
-  const parsed = useMemo(() => parseLine(0, line.instance, line.time, line.body), [line])
-  const props = parsed.json ? jsonFields(parsed.json) : logfmtFields(parsed.raw)
+  const props = useMemo(() => lineFields(parseLine(0, line.instance, line.time, line.body)), [line])
   if (props.length === 0 && !onTrace) return null
   return (
     <div className="bg-ctp-mantle border-ctp-surface0/70 grid gap-2 border-b px-3 pb-3 pl-[8.5rem] font-sans text-xs">
       {onTrace && (
         <div><Button variant="outline" size="xs" className="h-6 px-2 text-[11px]" onClick={onTrace}><Waypoints /> Open trace {line.traceId?.slice(0, 8)}</Button></div>
       )}
-      {props.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {props.slice(0, 40).map(([k, v]) => (
-            <span key={k} className="border-ctp-surface1 inline-flex max-w-full items-center overflow-hidden rounded border font-mono text-[11px]">
-              <span className="text-ctp-sky bg-ctp-surface0/60 px-1.5 py-0.5">{k}</span>
-              <span className="text-ctp-subtext1 max-w-64 truncate px-1.5 py-0.5" title={v}>{v}</span>
-              <button type="button" title={`Only lines where ${k} is ${v}`} aria-label={`Filter ${k} is ${v}`} className="hover:bg-ctp-surface0 text-ctp-green px-1.5 py-0.5" onClick={() => onFilter({ key: k, value: v, not: false })}>=</button>
-              <button type="button" title={`Leave out lines where ${k} is ${v}`} aria-label={`Filter ${k} isn't ${v}`} className="hover:bg-ctp-surface0 text-ctp-red px-1.5 py-0.5" onClick={() => onFilter({ key: k, value: v, not: true })}>≠</button>
-            </span>
-          ))}
-        </div>
-      )}
+      <LineProperties props={props} onFilter={onFilter} />
     </div>
   )
 }
@@ -546,11 +574,8 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
   const [instance, setInstance] = useState(allApps)
   const [fields, setFields] = useState<FieldFilter[]>([])
   const [open, setOpen] = useState<Set<string>>(new Set())
-  const [follow, setFollow] = useState(true)
   const [unseen, setUnseen] = useState(0)
-  const followRef = useRef(true)
-  followRef.current = follow
-  const box = useRef<HTMLDivElement>(null)
+  const { box, follow, followRef, setFollow, toBottom, onScroll: followScroll, paneProps } = useFollowScroll()
   useEffect(() => {
     const t = setTimeout(() => setText(typed.trim()), 300)
     return () => clearTimeout(t)
@@ -565,11 +590,12 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
   for (const f of fields) params.append("field", `${f.key}${f.not ? "!" : ""}=${f.value}`)
   if (traceId) params.set("trace", traceId)
   const query = params.toString()
-  const stream = useLogStream(base, query, paused)
+  // Not following pauses the stream, so the lines being read hold still.
+  const stream = useLogStream(base, query, paused || !follow)
   const { lines, facets } = stream
 
   // A new search starts at its newest lines.
-  useEffect(() => { followRef.current = true; setFollow(true); setUnseen(0); setOpen(new Set()) }, [query])
+  useEffect(() => { setFollow(true); setUnseen(0); setOpen(new Set()) }, [query, setFollow])
 
   // Following keeps the newest line in view; otherwise new lines are counted.
   useLayoutEffect(() => {
@@ -577,7 +603,7 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
     if (!el) return
     if (followRef.current) el.scrollTop = el.scrollHeight
     else if (stream.arrived) setUnseen((n) => n + stream.arrived)
-  }, [lines, stream.arrived])
+  }, [lines, stream.arrived, box, followRef])
 
   // Older lines go in above, so the view keeps its place while they do.
   const heightBefore = useRef<number | null>(null)
@@ -587,17 +613,12 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
       el.scrollTop += el.scrollHeight - heightBefore.current
       heightBefore.current = null
     }
-  }, [lines])
+  }, [lines, box])
 
   function onScroll() {
     const el = box.current
     if (!el) return
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 16
-    if (atBottom !== followRef.current) {
-      followRef.current = atBottom
-      setFollow(atBottom)
-      if (atBottom) setUnseen(0)
-    }
+    if (followScroll()) setUnseen(0)
     if (el.scrollTop < 48 && stream.hasOlder && !stream.loadingOlder) {
       heightBefore.current = el.scrollHeight
       void stream.loadOlder()
@@ -605,22 +626,16 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
   }
 
   function toggleFollow() {
-    const next = !follow
-    followRef.current = next
-    setFollow(next)
-    if (next) {
-      setUnseen(0)
-      const el = box.current
-      if (el) el.scrollTop = el.scrollHeight
-    }
+    setFollow(!follow)
+    if (!follow) { setUnseen(0); toBottom() }
   }
 
   // Opening a line stops following, so new lines don't push it out of view.
   function toggle(key: string) {
-    if (!open.has(key)) { followRef.current = false; setFollow(false) }
+    if (!open.has(key)) setFollow(false)
     setOpen((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n })
   }
-  const addField = (f: FieldFilter) => setFields((cur) => [...cur.filter((x) => x.key !== f.key), f].slice(-8))
+  const addField = (f: FieldFilter) => setFields((cur) => [...cur.filter((x) => x.key !== f.key), f].slice(-maxFieldFilters))
 
   // With every app listed, a line is told apart by its app; within one app, by its instance.
   const mixed = app === allApps
@@ -660,23 +675,18 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
             <button type="button" aria-label="Show every trace's lines" className="hover:bg-muted rounded p-0.5" onClick={onClearTrace}><X className="size-3" /></button>
           </Badge>
         )}
-        {fields.map((f) => (
-          <Badge key={f.key} variant="secondary" className="gap-1 font-mono">
-            {f.key} {f.not ? "≠" : "="} {f.value || '""'}
-            <button type="button" aria-label={`Remove the filter on ${f.key}`} className="hover:bg-muted rounded p-0.5" onClick={() => setFields((cur) => cur.filter((x) => x.key !== f.key))}><X className="size-3" /></button>
-          </Badge>
-        ))}
+        <FieldFilterBadges fields={fields} onRemove={(key) => setFields((cur) => cur.filter((x) => x.key !== key))} />
         {(levels.length > 0 || fields.length > 0) && <Button variant="ghost" size="xs" onClick={() => { setLevels([]); setFields([]) }}>Clear</Button>}
         <span className="text-muted-foreground ml-auto flex items-center gap-2 text-xs">
-          <span className={cn("size-2 rounded-full", paused ? "bg-muted-foreground" : "bg-success")} />
-          {paused ? "Paused" : "Live"} <span className="tabular-nums">· {lines.length.toLocaleString()} lines</span>
+          <span className={cn("size-2 rounded-full", paused || !follow ? "bg-muted-foreground" : "bg-success")} />
+          {paused || !follow ? "Paused" : "Live"} <span className="tabular-nums">· {lines.length.toLocaleString()} lines</span>
         </span>
         <Button variant={follow ? "default" : "outline"} size="sm" aria-pressed={follow} onClick={toggleFollow}>
           <ArrowDownToLine />{follow ? "Following" : unseen ? `Follow (${unseen} new)` : "Follow logs"}
         </Button>
       </div>
-      <div ref={box} onScroll={onScroll}
-        className="dark bg-ctp-crust text-foreground border-border min-h-80 min-w-0 flex-1 overflow-y-auto rounded-lg border font-mono text-[12.5px] leading-5 shadow-inner">
+      <div ref={box} onScroll={onScroll} {...paneProps}
+        className="dark bg-ctp-crust text-foreground border-border min-h-80 min-w-0 flex-1 overflow-y-auto overscroll-contain rounded-lg border font-mono text-[12.5px] leading-5 shadow-inner focus-visible:outline-none">
         {stream.loading && lines.length === 0 ? (
           <p className="text-ctp-overlay1 px-4 py-6 text-center">Loading…</p>
         ) : lines.length === 0 ? (
@@ -946,8 +956,9 @@ function TraceDrawer({ base, traceId, at, names, onClose, onLogs }: {
 // requests they served, the lines they logged and the traces of their requests, with
 // nothing added to the apps.
 // With appId it is the Observability tab of one app: the same sections, narrowed to that app and
-// laid out to sit inside the app's panel instead of filling the page.
-export function ProjectObservability({ projectId, env, apps, canAlert, appId }: { projectId: string; env: Environment; apps: App[]; canAlert: boolean; appId?: string }) {
+// laid out to sit inside the app's panel instead of filling the page. metricsOnly leaves out
+// the other sections and their picker, for the app's Metrics tab.
+export function ProjectObservability({ projectId, env, apps, canAlert, appId, metricsOnly }: { projectId: string; env: Environment; apps: App[]; canAlert: boolean; appId?: string; metricsOnly?: boolean }) {
   const view = useView()
   const [paused, setPaused] = useState(false)
   const base = `/projects/${projectId}/environments/${env.id}`
@@ -956,7 +967,7 @@ export function ProjectObservability({ projectId, env, apps, canAlert, appId }: 
     queryFn: () => api.get<ObservabilityStatus>(`${base}/observability/status`),
     refetchInterval: 30_000,
   })
-  const section = view.section
+  const section: Section = metricsOnly ? "metrics" : view.section
   const app = appId ?? (apps.some((a) => a.id === view.app) ? view.app : allApps)
   const names = useMemo(() => new Map(apps.map((a) => [a.id, a.name])), [apps])
   const s = status.data
@@ -968,7 +979,7 @@ export function ProjectObservability({ projectId, env, apps, canAlert, appId }: 
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col", !appId && "overflow-auto")}>
       <div className={cn("flex flex-wrap items-center gap-2 border-b py-2", !appId && "px-4")}>
-        <nav aria-label="Observability sections" className="flex items-center gap-1">
+        {!metricsOnly && <nav aria-label="Observability sections" className="flex items-center gap-1">
           {sections.filter(([, , show]) => show).map(([value, label]) => (
             <Button key={value} variant={section === value ? "secondary" : "ghost"} size="sm" aria-current={section === value ? "page" : undefined}
               onClick={() => view.set({ section: value === "metrics" ? null : value })}>
@@ -978,7 +989,7 @@ export function ProjectObservability({ projectId, env, apps, canAlert, appId }: 
               )}
             </Button>
           ))}
-        </nav>
+        </nav>}
         <div className="ml-auto flex items-center gap-2">
           {!appId && (
             <Combobox value={app} onValueChange={(v) => view.set({ oapp: v === allApps ? null : v })} size="sm" align="end" aria-label="App" className="w-auto max-w-56"
@@ -1012,7 +1023,14 @@ export function ProjectObservability({ projectId, env, apps, canAlert, appId }: 
               They're turned on in <SettingsLink env={env} />.{section === "logs" && " Live logs are still in each app's panel."}
             </Notice>
           ) : section === "metrics" ? (
-            <Metrics base={base} app={app} range={view.range} paused={paused} names={names} onApp={(id) => view.set({ oapp: id })} clusterName={env.clusterName} />
+            metricsOnly ? (
+              <div className="grid gap-4">
+                <Metrics base={base} app={app} range={view.range} paused={paused} names={names} onApp={(id) => view.set({ oapp: id })} clusterName={env.clusterName} compact />
+                <Usage base={base} app={app} range={view.range} paused={paused} />
+              </div>
+            ) : (
+              <Metrics base={base} app={app} range={view.range} paused={paused} names={names} onApp={(id) => view.set({ oapp: id })} clusterName={env.clusterName} />
+            )
           ) : section === "logs" ? (
             <Logs base={base} app={app} range={view.range} paused={paused} names={names} clusterName={env.clusterName} onTrace={openTrace}
               traceId={view.traceLogs && /^[0-9a-f]{32}$/.test(view.traceLogs) ? view.traceLogs : null} onClearTrace={() => view.set({ tlog: null })} />

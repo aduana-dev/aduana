@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -93,6 +94,28 @@ type AppSpec struct {
 type Resources struct {
 	CPU    string `json:"cpu"`
 	Memory string `json:"memory"`
+}
+
+// Millicores is the CPU each instance requests, or 0 when it isn't one of CPUSteps' forms:
+// millicores ("250m") or whole cores ("2").
+func (r Resources) Millicores() int64 {
+	if v, ok := strings.CutSuffix(r.CPU, "m"); ok {
+		n, _ := strconv.ParseInt(v, 10, 64)
+		return n
+	}
+	n, _ := strconv.ParseInt(r.CPU, 10, 64)
+	return n * 1000
+}
+
+// MemoryBytes is each instance's memory limit, or 0 when it isn't in Mi or Gi.
+func (r Resources) MemoryBytes() int64 {
+	for suffix, unit := range map[string]int64{"Mi": 1 << 20, "Gi": 1 << 30} {
+		if v, ok := strings.CutSuffix(r.Memory, suffix); ok {
+			n, _ := strconv.ParseInt(v, 10, 64)
+			return n * unit
+		}
+	}
+	return 0
 }
 
 // Summary is how the change list shows resources.

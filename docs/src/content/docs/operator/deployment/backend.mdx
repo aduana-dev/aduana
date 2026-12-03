@@ -59,8 +59,8 @@ The backend is one Go binary. It needs PostgreSQL, a master key, a public URL, t
    Clusters pull the agent from a registry you choose. The backend writes that image into every install manifest.
 
    ```sh
-   docker build -f agent/Dockerfile -t registry.example.com/aduana/aduana-agent:0.15.0 .
-   docker push registry.example.com/aduana/aduana-agent:0.15.0
+   docker build -f agent/Dockerfile -t registry.example.com/aduana/aduana-agent:0.16.0 .
+   docker push registry.example.com/aduana/aduana-agent:0.16.0
    ```
 
    Run this from the repository root. Tag each release with its version, and set `ADUANA_AGENT_IMAGE` to it. The manifest uses `imagePullPolicy: IfNotPresent`, so reusing a tag for a new build means nodes keep running the old one.
@@ -73,7 +73,7 @@ The backend is one Go binary. It needs PostgreSQL, a master key, a public URL, t
    ADUANA_MIGRATE_DATABASE_URL=postgres://aduana_owner:change-me-owner@db.internal:5432/aduana?sslmode=require
    ADUANA_PUBLIC_URL=https://aduana.example.com
    ADUANA_MASTER_KEY=<output of openssl rand -base64 32>
-   ADUANA_AGENT_IMAGE=registry.example.com/aduana/aduana-agent:0.15.0
+   ADUANA_AGENT_IMAGE=registry.example.com/aduana/aduana-agent:0.16.0
    ADUANA_TRUST_PROXY_HEADERS=true
    ADUANA_TRIVY_SERVER=http://trivy.internal:4954
    ADUANA_OIDC_ISSUER=https://idp.example.com

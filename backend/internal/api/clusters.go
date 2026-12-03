@@ -44,6 +44,59 @@ type clusterView struct {
 	Telemetry render.Telemetry `json:"telemetry"`
 	// TelemetryPasswords says whether the store's passwords are saved. They are never sent.
 	TelemetryPasswords bool `json:"telemetryPasswords"`
+	// TelemetryDeploy is whether the cluster's agent applied the latest cluster-wide bundle,
+	// which carries the telemetry pod. Nil before the cluster had one.
+	TelemetryDeploy *bundleState `json:"telemetryDeploy"`
+	// TelemetryPod shadows the stored JSON: the telemetry DaemonSet as the agent last saw
+	// it. Nil until an agent 0.16.0 or later reports.
+	TelemetryPod *telemetryPodView `json:"telemetryPod"`
+}
+
+// bundleState is whether a cluster's agent applied a bundle.
+type bundleState struct {
+	Revision  int64      `json:"revision"`
+	CreatedAt time.Time  `json:"createdAt"`
+	AppliedAt *time.Time `json:"appliedAt"`
+	Error     string     `json:"error,omitempty"`
+}
+
+// telemetryPodStatus is what agents report in TelemetryStatus.
+type telemetryPodStatus struct {
+	Found     bool                `json:"found"`
+	Desired   int32               `json:"desired"`
+	Ready     int32               `json:"ready"`
+	Updated   int32               `json:"updated"`
+	Available int32               `json:"available"`
+	Pods      []telemetryPodState `json:"pods"`
+}
+
+type telemetryPodState struct {
+	Name     string `json:"name"`
+	Node     string `json:"node"`
+	Ready    bool   `json:"ready"`
+	Restarts int32  `json:"restarts"`
+	Reason   string `json:"reason,omitempty"`
+	Message  string `json:"message,omitempty"`
+}
+
+type telemetryPodView struct {
+	telemetryPodStatus
+	ReportedAt time.Time `json:"reportedAt"`
+	Stale      bool      `json:"stale"` // The last report is too old to be sure it still holds
+}
+
+func toTelemetryPodView(raw []byte, at *time.Time) *telemetryPodView {
+	if len(raw) == 0 || at == nil {
+		return nil
+	}
+	v := telemetryPodView{ReportedAt: *at, Stale: time.Since(*at) >= usageStaleAfter}
+	if json.Unmarshal(raw, &v.telemetryPodStatus) != nil {
+		return nil
+	}
+	if v.Pods == nil {
+		v.Pods = []telemetryPodState{}
+	}
+	return &v
 }
 
 type clusterStorage struct {
@@ -120,6 +173,8 @@ func toClusterView(c store.Cluster, domains []store.ListAllClusterDomainsRow) cl
 	v.Telemetry = render.ParseTelemetry(c.Telemetry)
 	v.Cluster.Telemetry, v.Cluster.TelemetrySecretsCipher, v.Cluster.TelemetrySecretsDek = nil, nil, nil
 	v.TelemetryPasswords = len(c.TelemetrySecretsCipher) > 0
+	v.TelemetryPod = toTelemetryPodView(c.TelemetryStatus, c.TelemetryStatusAt)
+	v.Cluster.TelemetryStatus, v.Cluster.TelemetryStatusAt = nil, nil
 	return v
 }
 
@@ -150,10 +205,24 @@ func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
 			storage[t.ClusterID] = &clusterStorage{UsedBytes: t.UsedBytes, CapacityBytes: t.CapacityBytes}
 		}
 	}
+	bundles, err := s.q.ClusterBundleStates(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	deploys := map[uuid.UUID]*bundleState{}
+	for _, b := range bundles {
+		st := &bundleState{Revision: b.Revision, CreatedAt: b.CreatedAt, AppliedAt: b.AppliedAt}
+		if b.ApplyError != nil {
+			st.Error = *b.ApplyError
+		}
+		deploys[b.ClusterID] = st
+	}
 	out := make([]clusterView, len(rows))
 	for i, c := range rows {
 		out[i] = toClusterView(c, byCluster[c.ID])
 		out[i].Storage = storage[c.ID]
+		out[i].TelemetryDeploy = deploys[c.ID]
 		out[i].Outdated = c.AgentVersion != "" && c.AgentVersion != s.cfg.AgentVersion
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"clusters": out, "telemetryAgent": minTelemetryAgent})
@@ -556,6 +625,22 @@ func (s *Server) recordClusterUsage(ctx context.Context, cluster store.Cluster, 
 	return s.q.SetClusterUsage(ctx, store.SetClusterUsageParams{ID: cluster.ID, Usage: raw})
 }
 
+func (s *Server) recordTelemetryStatus(ctx context.Context, cluster store.Cluster, m *agentv1.TelemetryStatus) error {
+	t := telemetryPodStatus{Found: m.Found, Desired: m.Desired, Ready: m.Ready, Updated: m.Updated, Available: m.Available, Pods: []telemetryPodState{}}
+	for i, p := range m.Pods {
+		if i == 20 {
+			break
+		}
+		t.Pods = append(t.Pods, telemetryPodState{Name: truncate(p.Name, 253), Node: truncate(p.Node, 253), Ready: p.Ready, Restarts: p.Restarts,
+			Reason: truncate(p.Reason, 64), Message: truncate(p.Message, 300)})
+	}
+	raw, err := json.Marshal(t)
+	if err != nil {
+		return err
+	}
+	return s.q.SetClusterTelemetryStatus(ctx, store.SetClusterTelemetryStatusParams{ID: cluster.ID, TelemetryStatus: raw})
+}
+
 func (s *Server) recordGatewayStatus(ctx context.Context, cluster store.Cluster, m *agentv1.GatewayStatus) error {
 	g := gatewayStatus{Found: m.Found, Programmed: m.Programmed, Reason: m.Reason, Message: m.Message, Addresses: []gatewayAddress{}}
 	for _, a := range m.Addresses {
@@ -719,8 +804,9 @@ subjects:
     name: aduana-agent
     namespace: aduana-system
 ---
-# What the telemetry pod reads to tell which app a process or a log file belongs to. The
-# agent creates that pod's namespace and ServiceAccount when observability is turned on.
+# What the telemetry pod reads to tell which app a process or a log file belongs to, and
+# the kubelet stats it reads apps' CPU and memory from. The agent creates that pod's
+# namespace and ServiceAccount when observability is turned on.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -729,6 +815,9 @@ rules:
   - apiGroups: [""]
     resources: [pods, namespaces, nodes, services]
     verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [nodes/stats]
+    verbs: [get]
   - apiGroups: [apps]
     resources: [replicasets]
     verbs: [get, list, watch]

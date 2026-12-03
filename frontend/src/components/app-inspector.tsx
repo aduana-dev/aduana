@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { LayoutTemplate, ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
 import { AutoDeploySettings } from "@/components/auto-deploy-settings"
@@ -13,6 +13,9 @@ import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
 import { DeleteAppDialog } from "@/components/delete-app-dialog"
 import { VariablesTab } from "@/components/variables-tab"
 import { BuildScan, SecurityFlag, SecurityTab } from "@/components/security"
+import { AdvisoryFlag, AppAdvisory, useAdvisory } from "@/components/advisory"
+import { FieldFilterBadges, FieldFilterForm, LineProperties, lineFields, matchesFields, maxFieldFilters, type FieldFilter } from "@/components/log-filters"
+import { useFollowScroll } from "@/hooks/use-follow-scroll"
 import { clearGateNotice, useGateNotice } from "@/components/changes"
 import { DeploySteps, type HeaderTone } from "@/components/deploy-steps"
 import { Link } from "react-router-dom"
@@ -1039,6 +1042,9 @@ function logSlots(app: App): { slot: string; label: string }[] {
 // inSlot tells whether a pod belongs to a slot: the slot's Deployment, app-blue, names it.
 const inSlot = (instance: string, appName: string, slot: string) => instance.startsWith(`${appName}-${slot}-`)
 
+// maxLiveLines is how many lines the live view keeps; older ones are dropped.
+const maxLiveLines = 500
+
 function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
   base: string; instances: Instance[]; initial?: string; appName: string; slots?: { slot: string; label: string }[]
 }) {
@@ -1048,25 +1054,38 @@ function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
   const [replica, setReplica] = useState(initial)
   const [hidden, setHidden] = useState<Set<Level | "other">>(new Set())
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
-  const [follow, setFollow] = useState(true)
+  const [fields, setFields] = useState<FieldFilter[]>([])
   const [unseen, setUnseen] = useState(0)
   const seq = useRef(0)
-  const box = useRef<HTMLDivElement>(null)
-  const followRef = useRef(true)
-  followRef.current = follow
+  const { box, follow, followRef, setFollow, toBottom, onScroll: followScroll, paneProps } = useFollowScroll()
 
+  // Lines that arrive while the reader isn't following wait here, so the view holds still
+  // until following resumes.
+  const held = useRef<LogLine[]>([])
   useEffect(() => {
     const source = new EventSource(`/api/v1${base}/logs`)
     source.onopen = () => setState("live")
-    source.onerror = () => { setState("unavailable"); source.close() }
+    // The reason stays out of the page; it's for whoever looks into it.
+    source.onerror = (e) => { console.error("Live logs stopped:", base, e); setState("unavailable"); source.close() }
     source.onmessage = (e) => {
       const m = JSON.parse(e.data) as { instance: string; text: string; time?: string }
       const line = parseLine(seq.current++, m.instance, m.time ?? "", m.text)
-      setLines((l) => [...l, line].slice(-2000))
-      if (!followRef.current) setUnseen((n) => n + 1)
+      if (followRef.current) {
+        setLines((l) => [...l, line].slice(-maxLiveLines))
+      } else {
+        held.current = [...held.current, line].slice(-maxLiveLines)
+        setUnseen(held.current.length)
+      }
     }
     return () => source.close()
-  }, [base])
+  }, [base, followRef])
+  useEffect(() => {
+    if (!follow || held.current.length === 0) return
+    const waiting = held.current
+    held.current = []
+    setLines((l) => [...l, ...waiting].slice(-maxLiveLines))
+    setUnseen(0)
+  }, [follow])
 
   const q = query.trim().toLowerCase()
   const replicas = [...new Set(lines.map((l) => l.instance))].sort()
@@ -1077,40 +1096,34 @@ function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
     : lines.filter((l) => l.instance === replica)
   const chips = [...levels, "other"] as const
   const counts = Object.fromEntries(chips.map((c) => [c, byReplica.filter((x) => (x.level ?? "other") === c).length])) as Record<(typeof chips)[number], number>
-  const shown = byReplica.filter((l) => !hidden.has(l.level ?? "other") && (!q || l.raw.toLowerCase().includes(q)))
+  const shown = byReplica.filter((l) => !hidden.has(l.level ?? "other") && (!q || l.raw.toLowerCase().includes(q)) && matchesFields(l, fields))
   const allOpen = shown.length > 0 && shown.every((l) => expanded.has(l.id))
+  // The properties seen in the newest lines, most common first, to suggest when filtering.
+  const fieldKeys = useMemo(() => {
+    const seen = new Map<string, number>()
+    for (const l of lines.slice(-500)) for (const [k] of lineFields(l)) seen.set(k, (seen.get(k) ?? 0) + 1)
+    return [...seen.entries()].sort((a, b) => b[1] - a[1]).slice(0, 60).map(([k]) => k)
+  }, [lines])
+  const addField = (f: FieldFilter) => setFields((cur) => [...cur.filter((x) => x.key !== f.key), f].slice(-maxFieldFilters))
 
-  useEffect(() => {
-    const el = box.current
-    if (el && follow) el.scrollTop = el.scrollHeight
-  }, [shown.length, follow, lines])
+  // Following keeps the newest line in view, before the browser paints.
+  useLayoutEffect(() => {
+    if (follow) toBottom()
+  }, [shown.length, follow, lines, toBottom])
 
   // Scrolling up pauses following; reaching the bottom again resumes it.
   function onScroll() {
-    const el = box.current
-    if (!el) return
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 16
-    if (atBottom !== followRef.current) {
-      followRef.current = atBottom
-      setFollow(atBottom)
-      if (atBottom) setUnseen(0)
-    }
+    if (followScroll()) setUnseen(0)
   }
 
   function toggleFollow() {
-    const next = !follow
-    followRef.current = next
-    setFollow(next)
-    if (next) {
-      setUnseen(0)
-      const el = box.current
-      if (el) el.scrollTop = el.scrollHeight
-    }
+    setFollow(!follow)
+    if (!follow) { setUnseen(0); toBottom() }
   }
 
   // Opening a line pauses following, so new output doesn't push it out of view.
   function toggle(id: number) {
-    if (!expanded.has(id)) { followRef.current = false; setFollow(false) }
+    if (!expanded.has(id)) setFollow(false)
     setExpanded((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n })
   }
 
@@ -1122,6 +1135,7 @@ function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
           <Input aria-label="Search logs" placeholder="Search messages and fields" className="pl-8" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
         <InstancePicker value={replica} onChange={setReplica} names={replicas} instances={instances} colorOf={colorOf} slots={slots} appName={appName} />
+        <FieldFilterForm fields={fieldKeys} onAdd={addField} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {chips.map((l) => (
@@ -1131,27 +1145,35 @@ function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
             {l} <span className="tabular-nums">{counts[l]}</span>
           </button>
         ))}
+        <FieldFilterBadges fields={fields} onRemove={(key) => setFields((cur) => cur.filter((x) => x.key !== key))} />
         <span className="text-muted-foreground ml-auto flex items-center gap-2 text-xs">
-          <span className={cn("size-2 rounded-full", state === "live" ? "bg-success" : state === "unavailable" ? "bg-destructive" : "animate-pulse bg-warning")} />
-          {state === "unavailable" ? "Unavailable" : state === "live" ? "Live" : "Connecting…"}
+          <span className={cn("size-2 rounded-full", state === "live" ? (follow ? "bg-success" : "bg-muted-foreground") : state === "unavailable" ? "bg-destructive" : "animate-pulse bg-warning")} />
+          {state === "unavailable" ? "Unavailable" : state === "live" ? (follow ? "Live" : "Paused") : "Connecting…"}
           <span className="tabular-nums">· {shown.length}/{lines.length} lines</span>
         </span>
         <Button variant="ghost" size="sm" disabled={!shown.length}
           onClick={() => setExpanded(allOpen ? new Set() : new Set(shown.map((l) => l.id)))}>
           {allOpen ? "Collapse all" : "Expand all"}
         </Button>
-        <Button variant="ghost" size="sm" disabled={!lines.length} onClick={() => { setLines([]); setExpanded(new Set()); setUnseen(0) }}>Clear</Button>
+        <Button variant="ghost" size="sm" disabled={!lines.length} onClick={() => { setLines([]); held.current = []; setExpanded(new Set()); setUnseen(0) }}>Clear</Button>
         <Button variant={follow ? "default" : "outline"} size="sm" aria-pressed={follow} onClick={toggleFollow}>
           <ArrowDownToLine />{follow ? "Following" : unseen ? `Follow (${unseen} new)` : "Follow logs"}
         </Button>
       </div>
       {state === "unavailable" && (
-        <p className="text-muted-foreground text-xs">Logs aren't available right now. The cluster may be unreachable.</p>
+        <p className="text-muted-foreground text-xs">Logs can't be shown right now.</p>
       )}
-      <div ref={box} onScroll={onScroll}
-        className="min-h-80 min-w-0 flex-1 overflow-y-auto dark rounded-lg border border-border bg-ctp-crust font-mono text-foreground text-[12.5px] leading-5 shadow-inner">
+      <div ref={box} onScroll={onScroll} {...paneProps}
+        className="min-h-80 min-w-0 flex-1 overflow-y-auto overscroll-contain dark rounded-lg border border-border bg-ctp-crust font-mono text-foreground text-[12.5px] leading-5 shadow-inner focus-visible:outline-none">
         {shown.length ? shown.map((l) => (
-          <LogRow key={l.id} line={l} open={expanded.has(l.id)} onToggle={() => toggle(l.id)} query={q} color={colorOf(l.instance)} />
+          <div key={l.id}>
+            <LogRow line={l} open={expanded.has(l.id)} onToggle={() => toggle(l.id)} query={q} color={colorOf(l.instance)} />
+            {expanded.has(l.id) && (
+              <div className="bg-ctp-mantle border-ctp-surface0/70 border-b px-3 pb-3 pl-[8.5rem] font-sans text-xs">
+                <LineProperties props={lineFields(l)} onFilter={addField} />
+              </div>
+            )}
+          </div>
         )) : (
           <p className="px-4 py-6 text-center text-ctp-overlay1">{lines.length ? "No lines match these filters." : "No output yet."}</p>
         )}
@@ -2007,8 +2029,8 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
   const canLogs = can(me, "app:observability", projectId, env?.name)
   const { spec, setSpec, status } = useAutosave(base, app, onChanged)
   const undeployed = app.deployedRevision !== app.latestRevision
-  // Open alerts. Acknowledging one closes it.
-  const openAlerts = app.alerts?.length ?? 0
+  // Read here too, so the tab can be flagged before it's opened.
+  const advisory = useAdvisory(`/projects/${projectId}/environments/${env.id}`, app.id, app.deployedRevision !== null)
 
   const [logsOpen, setLogsOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -2084,11 +2106,9 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
                 ["deploys", "Deployments", true],
                 ["variables", "Variables", true],
                 ["security", <span key="security" className="flex items-center gap-1.5">Security{app.security && <SecurityFlag scan={app.security} />}</span>, true],
-                ["observability", <span key="observability" className="flex items-center gap-1.5">Observability{openAlerts > 0 && (
-                  <span className="border-destructive/30 bg-destructive/10 text-destructive shrink-0 rounded border px-1.5 py-px text-[10px] font-medium tabular-nums"
-                    title={`${openAlerts} open ${openAlerts === 1 ? "alert" : "alerts"}`}
-                    aria-label={`${openAlerts} open ${openAlerts === 1 ? "alert" : "alerts"}`}>{openAlerts}</span>
-                )}</span>, !!observability && canLogs],
+                ["advisory", <span key="advisory" className="flex items-center gap-1.5">Advisory{advisory.data?.apps[0] && <AdvisoryFlag advice={advisory.data.apps[0].advice} />}</span>, true],
+                // Only the app's request metrics; logs, traces and alerts are in the Observability view.
+                ["observability", "Metrics", !!observability && canLogs],
                 ["settings", "Settings", true],
               ] as [string, ReactNode, boolean][]).filter(([, , show]) => show).map(([value, label]) => (
                 <TabsTrigger key={value as string} value={value as string}
@@ -2117,6 +2137,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
                 canEdit={can(me, "app:write", projectId, env?.name)} focus={policyFocus} />
             </TabsContent>
             <TabsContent value="observability">{observability}</TabsContent>
+            <TabsContent value="advisory"><AppAdvisory envBase={`/projects/${projectId}/environments/${env.id}`} appId={app.id} /></TabsContent>
             <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} systemVariables={app.systemVariables ?? []} appName={app.name} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
             <TabsContent value="settings">
               <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} focus={settingsFocus}

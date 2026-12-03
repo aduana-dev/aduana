@@ -35,7 +35,8 @@ func TestTelemetryPodFollowsTheClustersSettings(t *testing.T) {
 		t.Fatalf("kinds: %v", kinds)
 	}
 	for _, want := range []string{`"hostPID":true`, `"privileged":true`, "obi:1", "col:1", "file_log", "log_enricher", "cumulative_to_delta", `\"interval\": \"60s\"`,
-		`\"endpoint\": \"https://ch.test:8443\"`, `\"database\": \"obs_dev\"`, `\"username\": \"obs_writer\"`, `\"ttl\": \"168h\"`, "ADUANA_STORE_PASSWORD"} {
+		`\"endpoint\": \"https://ch.test:8443\"`, `\"database\": \"obs_dev\"`, `\"username\": \"obs_writer\"`, `\"ttl\": \"168h\"`, "ADUANA_STORE_PASSWORD",
+		"kubeletstats", "metrics/containers", ContainerCPU, ContainerMemory, "K8S_NODE_IP", "status.hostIP"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("lacks %s", want)
 		}
@@ -51,6 +52,10 @@ func TestTelemetryPodFollowsTheClustersSettings(t *testing.T) {
 	_, text := telemetryBundle(t, logsOnly)
 	if strings.Contains(text, `"privileged":true`) || strings.Contains(text, "obi:1") || !strings.Contains(text, `\"sampling_percentage\": 20`) {
 		t.Errorf("logs only: %s", text)
+	}
+	// Container usage is read with the metrics, and app logs still need the pods' labels.
+	if strings.Contains(text, "kubeletstats") || !strings.Contains(text, "k8s_attributes") {
+		t.Errorf("logs only: container usage or app labels wrong: %s", text)
 	}
 
 	// No logs: nothing reads the node's log files.

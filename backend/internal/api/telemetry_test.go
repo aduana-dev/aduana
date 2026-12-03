@@ -61,6 +61,9 @@ func newTestStore(t *testing.T) *testStore {
 			Attributes Map(LowCardinality(String), String), TimeUnix DateTime, Count UInt64, Sum Float64,
 			BucketCounts Array(UInt64), ExplicitBounds Array(Float64), AggregationTemporality Int32)
 			ENGINE = MergeTree ORDER BY (ServiceName, MetricName, TimeUnix)`,
+		`CREATE TABLE otel_metrics_gauge (ServiceName LowCardinality(String), MetricName LowCardinality(String),
+			ResourceAttributes Map(LowCardinality(String), String), TimeUnix DateTime64(9), Value Float64)
+			ENGINE = MergeTree ORDER BY (ServiceName, MetricName, toUnixTimestamp64Nano(TimeUnix))`,
 		`CREATE TABLE otel_traces (Timestamp DateTime64(9), TraceId String, SpanId String, ParentSpanId String, SpanName LowCardinality(String),
 			SpanKind LowCardinality(String), ServiceName LowCardinality(String), ResourceAttributes Map(LowCardinality(String), String),
 			SpanAttributes Map(LowCardinality(String), String), Duration UInt64, StatusCode LowCardinality(String), StatusMessage String)
