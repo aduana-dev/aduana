@@ -287,17 +287,12 @@ func (s *Server) observabilityLogs(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, badRequest("give before or after, not both"))
 		return
 	}
-	// A field filter is key=value, or key!=value for lines where it's anything else.
-	for _, raw := range q["field"] {
-		key, value, ok := strings.Cut(raw, "=")
-		not := strings.HasSuffix(key, "!")
-		key = strings.TrimSuffix(key, "!")
-		if !ok || !telemetry.ValidField(key) || len(value) > 500 || len(f.Fields) == telemetry.MaxFields {
-			s.fail(w, r, badRequest(fmt.Sprintf("a field filter is key=value or key!=value, with a key of letters, digits and dots; at most %d", telemetry.MaxFields)))
-			return
-		}
-		f.Fields = append(f.Fields, telemetry.FieldFilter{Key: key, Value: value, Not: not})
+	fields, err := fieldFilters(q["field"])
+	if err != nil {
+		s.fail(w, r, err)
+		return
 	}
+	f.Fields = fields
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
 	for _, l := range strings.Split(q.Get("level"), ",") {
 		if logLevels[l] {
@@ -341,7 +336,13 @@ func (s *Server) observabilityTraces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	f := telemetry.TraceFilter{Text: truncate(strings.TrimSpace(q.Get("q")), 200), ErrorsOnly: q.Get("errors") == "true", Before: q.Get("before")}
+	f := telemetry.TraceFilter{Text: truncate(strings.TrimSpace(q.Get("q")), 200), ErrorsOnly: q.Get("errors") == "true", OKOnly: q.Get("errors") == "false", Before: q.Get("before")}
+	fields, err := fieldFilters(q["field"])
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	f.Fields = fields
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
 	if v := q.Get("minMs"); v != "" {
 		ms, err := strconv.Atoi(v)
@@ -365,6 +366,21 @@ func (s *Server) observabilityTraces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"range": o.rng, "from": o.window.From, "to": o.window.To, "traces": traces, "more": more})
+}
+
+// fieldFilters reads field parameters: key=value, or key!=value for anything else.
+func fieldFilters(raw []string) ([]telemetry.FieldFilter, error) {
+	var out []telemetry.FieldFilter
+	for _, r := range raw {
+		key, value, ok := strings.Cut(r, "=")
+		not := strings.HasSuffix(key, "!")
+		key = strings.TrimSuffix(key, "!")
+		if !ok || !telemetry.ValidField(key) || len(value) > 500 || len(out) == telemetry.MaxFields {
+			return nil, badRequest(fmt.Sprintf("a field filter is key=value or key!=value, with a key of letters, digits and dots; at most %d", telemetry.MaxFields))
+		}
+		out = append(out, telemetry.FieldFilter{Key: key, Value: value, Not: not})
+	}
+	return out, nil
 }
 
 // observabilityTrace reads one trace's spans. It's looked for around at (a span's start,

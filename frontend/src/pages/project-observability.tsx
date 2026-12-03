@@ -1,11 +1,11 @@
 import { useQuery } from "@tanstack/react-query"
-import { ArrowDownToLine, Clock, Pause, Play, Search, Waypoints, X } from "lucide-react"
+import { ArrowDownToLine, Clock, Pause, Play, Waypoints } from "lucide-react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceLine, XAxis, YAxis } from "recharts"
 import { Link, useSearchParams } from "react-router-dom"
 
 import { AlertsSection } from "@/components/alerts"
-import { FieldFilterBadges, FieldFilterForm, LineProperties, lineFields, maxFieldFilters, type FieldFilter } from "@/components/log-filters"
+import { LineProperties, LogSearchBar, addFilter, pickKeys, lineFields, splitFilters, toggleLevel, tokenText, type FieldFilter, type Suggestion } from "@/components/log-filters"
 import { useFollowScroll } from "@/hooks/use-follow-scroll"
 import { ItemIcon, Value, opStyle, type ChangeItem } from "@/components/changes"
 import { LogRow, levelStyle, parseLine, type Level } from "@/components/app-inspector"
@@ -15,13 +15,10 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Combobox } from "@/components/ui/combobox"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
   api, ApiError, type App, type DeployMarker, type Environment, type ObservabilityLogs, type ObservabilityRed, type ObservabilityStatus,
@@ -564,15 +561,29 @@ function LineDetails({ line, onFilter, onTrace }: { line: Line; onFilter: (f: Fi
   )
 }
 
-function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, onClearTrace }: {
+function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, onTraceChange }: {
   base: string; app: string; range: string; paused: boolean; names: Map<string, string>; clusterName: string; onTrace: (traceId: string, at: string) => void
-  traceId: string | null; onClearTrace: () => void
+  traceId: string | null; onTraceChange: (traceId: string | null) => void
 }) {
   const [typed, setTyped] = useState("")
   const [text, setText] = useState("")
-  const [levels, setLevels] = useState<string[]>([])
-  const [instance, setInstance] = useState(allApps)
-  const [fields, setFields] = useState<FieldFilter[]>([])
+  // The search bar's pills. The trace one lives in the URL, so a link keeps it.
+  const [own, setOwn] = useState<FieldFilter[]>([])
+  const filters = useMemo(() => [...own, ...(traceId ? [{ key: "trace", value: traceId, not: false }] : [])], [own, traceId])
+  const setFilters = (next: FieldFilter[]) => {
+    const trace = next.find((f) => f.key === "trace" && !f.not)
+    // Only a whole trace ID narrows the lines; anything else goes back to the text to fix.
+    const id = trace && /^[0-9a-f]{32}$/i.test(trace.value) ? trace.value.toLowerCase() : null
+    if (trace && !id) setTyped((t) => [t.trim(), tokenText(trace)].filter(Boolean).join(" "))
+    if (id !== traceId) onTraceChange(id)
+    setOwn(next.filter((f) => f.key !== "trace"))
+  }
+  const want = splitFilters(own)
+  const { fields, instance } = want
+  // Levels left out are sent as the levels kept.
+  const levels = want.notLevels.length > 0
+    ? (want.levels.length ? want.levels : shownLevels).filter((l) => !want.notLevels.includes(l))
+    : want.levels
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [unseen, setUnseen] = useState(0)
   const { box, follow, followRef, setFollow, toBottom, onScroll: followScroll, paneProps } = useFollowScroll()
@@ -581,10 +592,10 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
     return () => clearTimeout(t)
   }, [typed])
   // An instance belongs to one app, so changing the app clears it.
-  useEffect(() => setInstance(allApps), [app])
+  useEffect(() => setOwn((cur) => cur.filter((f) => f.key !== "instance")), [app])
   const params = new URLSearchParams({ range })
   if (app !== allApps) params.set("app", app)
-  if (instance !== allApps) params.set("instance", instance)
+  if (instance) params.set("instance", instance)
   if (levels.length > 0) params.set("level", levels.join(","))
   if (text) params.set("q", text)
   for (const f of fields) params.append("field", `${f.key}${f.not ? "!" : ""}=${f.value}`)
@@ -635,7 +646,14 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
     if (!open.has(key)) setFollow(false)
     setOpen((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n })
   }
-  const addField = (f: FieldFilter) => setFields((cur) => [...cur.filter((x) => x.key !== f.key), f].slice(-maxFieldFilters))
+  const addField = (f: FieldFilter) => setFilters(addFilter(filters, f))
+  const levelShown = (l: string) => (want.levels.length === 0 || want.levels.includes(l)) && !want.notLevels.includes(l)
+  // What the search bar suggests after key=.
+  const values = (key: string): Suggestion[] => {
+    if (key === "level") return shownLevels.map((l) => ({ value: l, hint: l === "unknown" ? "no level" : (facets.levels?.[l] ?? 0).toLocaleString() }))
+    if (key === "instance") return (facets.instances ?? []).map((i) => ({ value: i }))
+    return []
+  }
 
   // With every app listed, a line is told apart by its app; within one app, by its instance.
   const mixed = app === allApps
@@ -643,40 +661,25 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
     const keys = [...new Set(lines.map((l) => (mixed ? l.appId : l.instance)))].sort()
     return (key: string) => instanceColors[keys.indexOf(key) % instanceColors.length]
   }, [lines, mixed])
-  const toggleLevel = (l: string) => setLevels((cur) => (cur.includes(l) ? cur.filter((x) => x !== l) : [...cur, l]))
   if (stream.error) return <Unread error={stream.error} clusterName={clusterName} />
-  const filtered = text || levels.length > 0 || instance !== allApps || fields.length > 0 || traceId
+  const filtered = text || filters.length > 0
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-48 flex-1">
-          <Search className="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
-          <Input aria-label="Search logs" placeholder="Search logs" className="pl-8" value={typed} onChange={(e) => setTyped(e.target.value)} />
-        </div>
-        {(facets.instances?.length ?? 0) > 1 && (
-          <Combobox value={instance} onValueChange={setInstance} size="sm" align="end" aria-label="Instance" className="w-auto max-w-56"
-            searchPlaceholder="Search instances" emptyText="No instance matches."
-            options={[{ value: allApps, label: "All instances" }, ...(facets.instances ?? []).map((i) => ({ value: i, label: i }))]} />
-        )}
-        <FieldFilterForm fields={facets.fields ?? []} onAdd={addField} />
+        <LogSearchBar filters={filters} onFiltersChange={setFilters} text={typed} onTextChange={setTyped}
+          keys={facets.fields ?? []} specialKeys={pickKeys("level", "instance", "trace")} values={values}
+          pillLabel={(f) => (f.key === "trace" && f.value.length > 12 ? `${f.value.slice(0, 12)}…` : f.key === "level" && f.value === "unknown" ? "no level" : undefined)} />
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        {shownLevels.filter((l) => (facets.levels?.[l] ?? 0) > 0 || levels.includes(l)).map((l) => (
-          <button key={l} type="button" aria-pressed={levels.includes(l)} onClick={() => toggleLevel(l)}
+        {shownLevels.filter((l) => (facets.levels?.[l] ?? 0) > 0 || want.levels.includes(l)).map((l) => (
+          <button key={l} type="button" aria-pressed={want.levels.includes(l)} title={`Only ${l === "unknown" ? "lines with no level" : `${l} lines`}`}
+            onClick={() => setFilters(toggleLevel(filters, l))}
             className={cn("dark rounded px-2 py-0.5 text-[11px] font-semibold uppercase transition-opacity",
               l === "unknown" ? "bg-ctp-surface0 text-ctp-subtext0" : levelStyle[l],
-              levels.length > 0 && !levels.includes(l) && "opacity-40")}>
+              !levelShown(l) && "opacity-40")}>
             {l === "unknown" ? "no level" : l} <span className="font-normal tabular-nums opacity-80">{(facets.levels?.[l] ?? 0).toLocaleString()}</span>
           </button>
         ))}
-        {traceId && (
-          <Badge variant="secondary" className="gap-1 font-mono">
-            trace = {traceId.slice(0, 12)}…
-            <button type="button" aria-label="Show every trace's lines" className="hover:bg-muted rounded p-0.5" onClick={onClearTrace}><X className="size-3" /></button>
-          </Badge>
-        )}
-        <FieldFilterBadges fields={fields} onRemove={(key) => setFields((cur) => cur.filter((x) => x.key !== key))} />
-        {(levels.length > 0 || fields.length > 0) && <Button variant="ghost" size="xs" onClick={() => { setLevels([]); setFields([]) }}>Clear</Button>}
         <span className="text-muted-foreground ml-auto flex items-center gap-2 text-xs">
           <span className={cn("size-2 rounded-full", paused || !follow ? "bg-muted-foreground" : "bg-success")} />
           {paused || !follow ? "Paused" : "Live"} <span className="tabular-nums">· {lines.length.toLocaleString()} lines</span>
@@ -716,13 +719,24 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
 
 // ---- Traces
 
-const minDurations = [
-  { value: "0", label: "Any duration" },
-  { value: "100", label: "Slower than 100 ms" },
-  { value: "500", label: "Slower than 500 ms" },
-  { value: "1000", label: "Slower than 1 s" },
-  { value: "5000", label: "Slower than 5 s" },
-]
+// traceKeys are what the requests' search bar filters by besides a span attribute.
+const traceKeys: Record<string, string> = {
+  method: "The HTTP method",
+  route: "The route or path",
+  status: "The response status",
+  instance: "The instance that served it",
+  trace: "The trace ID",
+  failed: "true or false",
+  min_duration: "At least this slow",
+}
+
+// durationMs reads a duration typed as 250, 250ms, 1.5s or 2m, in milliseconds.
+function durationMs(v: string): number | null {
+  const m = /^(\d+(?:\.\d+)?)(ms|s|m)?$/i.exec(v.trim())
+  if (!m) return null
+  const unit = (m[2] ?? "ms").toLowerCase()
+  return Math.round(Number(m[1]) * (unit === "m" ? 60000 : unit === "s" ? 1000 : 1))
+}
 
 const ms = (v: number) => duration(v / 1000)
 
@@ -735,8 +749,17 @@ function Traces({ base, app, range, paused, names, clusterName, onOpen }: {
 }) {
   const [typed, setTyped] = useState("")
   const [text, setText] = useState("")
-  const [errorsOnly, setErrorsOnly] = useState(false)
-  const [minMs, setMinMs] = useState("0")
+  const [filters, setOwn] = useState<FieldFilter[]>([])
+  // A failed or min_duration pill the requests can't be filtered by goes back to the text to fix.
+  const setFilters = (next: FieldFilter[]) => {
+    const bad = next.filter((f) =>
+      (f.key === "failed" && !["true", "false"].includes(f.value.toLowerCase())) || (f.key === "min_duration" && (f.not || durationMs(f.value) === null)))
+    if (bad.length) setTyped((t) => [t.trim(), ...bad.map(tokenText)].filter(Boolean).join(" "))
+    setOwn(next.filter((f) => !bad.includes(f)))
+  }
+  const failed = filters.find((f) => f.key === "failed")
+  const minPill = filters.find((f) => f.key === "min_duration")
+  const fields = filters.filter((f) => f.key !== "failed" && f.key !== "min_duration")
   const [older, setOlder] = useState<TraceSummary[]>([])
   const [more, setMore] = useState<boolean | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -747,8 +770,9 @@ function Traces({ base, app, range, paused, names, clusterName, onOpen }: {
   const params = new URLSearchParams({ range })
   if (app !== allApps) params.set("app", app)
   if (text) params.set("q", text)
-  if (errorsOnly) params.set("errors", "true")
-  if (minMs !== "0") params.set("minMs", minMs)
+  if (failed) params.set("errors", String((failed.value.toLowerCase() === "true") !== failed.not))
+  if (minPill) params.set("minMs", String(durationMs(minPill.value)))
+  for (const f of fields) params.append("field", `${f.key}${f.not ? "!" : ""}=${f.value}`)
   const query = params.toString()
   useEffect(() => { setOlder([]); setMore(null) }, [query])
   const traces = useQuery({
@@ -774,21 +798,23 @@ function Traces({ base, app, range, paused, names, clusterName, onOpen }: {
   }
   if (traces.isError) return <Unread error={traces.error} clusterName={clusterName} />
   const slowest = Math.max(1, ...list.map((t) => t.durationMs))
+  // What the search bar suggests after key=: the values in the requests listed.
+  const values = (key: string): Suggestion[] => {
+    if (key === "failed") return [{ value: "true", hint: "Only failed requests" }, { value: "false", hint: "Only requests that succeeded" }]
+    if (key === "min_duration") return ["100ms", "500ms", "1s", "5s"].map((v) => ({ value: v }))
+    const pick: Partial<Record<string, (t: TraceSummary) => string>> = { method: (t) => t.method, route: (t) => t.route, status: (t) => t.status, instance: (t) => t.instance, trace: (t) => t.traceId }
+    const of = pick[key]
+    if (!of) return []
+    const counts = new Map<string, number>()
+    for (const t of list) { const v = of(t); if (v) counts.set(v, (counts.get(v) ?? 0) + 1) }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 40).map(([value, n]) => ({ value, hint: `${n}` }))
+  }
   return (
     <div className="grid gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-48 flex-1">
-          <Search className="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
-          <Input aria-label="Search requests" placeholder="Search by route or name" className="pl-8" value={typed} onChange={(e) => setTyped(e.target.value)} />
-        </div>
-        <Select value={minMs} onValueChange={setMinMs}>
-          <SelectTrigger size="sm" className="w-auto" aria-label="Minimum duration"><SelectValue /></SelectTrigger>
-          <SelectContent align="end"><SelectGroup>{minDurations.map((d) => <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>)}</SelectGroup></SelectContent>
-        </Select>
-        <div className="flex items-center gap-2">
-          <Switch id="errors-only" checked={errorsOnly} onCheckedChange={setErrorsOnly} />
-          <Label htmlFor="errors-only" className="font-normal">Failed only</Label>
-        </div>
+        <LogSearchBar filters={filters} onFiltersChange={setFilters} text={typed} onTextChange={setTyped}
+          keys={[]} specialKeys={traceKeys} values={values} label="Search and filter requests" placeholder="Search by route or name, or filter with key=value"
+          pillLabel={(f) => (f.key === "trace" && f.value.length > 12 ? `${f.value.slice(0, 12)}…` : undefined)} />
       </div>
       {!traces.data ? <Skeleton className="h-64" /> : list.length === 0 ? (
         <Notice title="No traces in this time">
@@ -1033,7 +1059,7 @@ export function ProjectObservability({ projectId, env, apps, canAlert, appId, me
             )
           ) : section === "logs" ? (
             <Logs base={base} app={app} range={view.range} paused={paused} names={names} clusterName={env.clusterName} onTrace={openTrace}
-              traceId={view.traceLogs && /^[0-9a-f]{32}$/.test(view.traceLogs) ? view.traceLogs : null} onClearTrace={() => view.set({ tlog: null })} />
+              traceId={view.traceLogs && /^[0-9a-f]{32}$/.test(view.traceLogs) ? view.traceLogs : null} onTraceChange={(id) => view.set({ tlog: id })} />
           ) : (
             <Traces base={base} app={app} range={view.range} paused={paused} names={names} clusterName={env.clusterName} onOpen={(t) => openTrace(t.traceId, t.cursor)} />
           )}

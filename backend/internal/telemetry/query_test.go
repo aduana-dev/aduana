@@ -60,3 +60,37 @@ func TestLogShapes(t *testing.T) {
 		t.Errorf("got %v %v", got, err)
 	}
 }
+
+func TestTraceFilters(t *testing.T) {
+	app := uuid.New()
+	var gotSQL string
+	var gotParams map[string]string
+	run := func(_ context.Context, sql string, params map[string]string) ([]byte, error) {
+		gotSQL, gotParams = sql, params
+		return []byte(`{"data":[]}`), nil
+	}
+	w := Window{From: time.Unix(1700000000, 0), To: time.Unix(1700003600, 0)}
+	f := TraceFilter{OKOnly: true, Fields: []FieldFilter{
+		{Key: "method", Value: "get"},
+		{Key: "status", Value: "200", Not: true},
+		{Key: "trace", Value: "4BF92F3577B34DA6A3CE929D0E0E4736"},
+		{Key: "user.id", Value: "42"},
+	}}
+	if _, _, err := Traces(context.Background(), run, Scope{Apps: []uuid.UUID{app}}, w, f); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"NOT failed",
+		"upper(SpanAttributes['http.request.method']) = {t0v:String}",
+		"SpanAttributes['http.response.status_code'] != {t1v:String}",
+		"lower(TraceId) = {t2v:String}",
+		"SpanAttributes[{t3k:String}] = {t3v:String}",
+	} {
+		if !strings.Contains(gotSQL, want) {
+			t.Errorf("sql lacks %q:\n%s", want, gotSQL)
+		}
+	}
+	if gotParams["t0v"] != stringParam("GET") || gotParams["t2v"] != stringParam("4bf92f3577b34da6a3ce929d0e0e4736") || gotParams["t3k"] != stringParam("user.id") {
+		t.Errorf("params %v", gotParams)
+	}
+}

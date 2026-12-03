@@ -1,15 +1,11 @@
-import { Filter, X } from "lucide-react"
-import { useState, type FormEvent } from "react"
+import { Search, X } from "lucide-react"
+import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { cn } from "@/lib/utils"
 
 // FieldFilter matches log lines by one of their properties: a JSON field, nested with dots
 // (http.status), or a key=value pair of a logfmt line. not keeps the lines that don't match.
+// In the search bar a few keys mean something else: see searchKeys.
 export type FieldFilter = { key: string; value: string; not: boolean }
 
 // MaxFieldFilters is how many property filters a search keeps.
@@ -44,51 +40,244 @@ export function matchesFields(line: { json: Record<string, unknown> | null; raw:
   return filters.every((f) => props.some(([k, v]) => k === f.key && v === f.value) !== f.not)
 }
 
-// FieldFilterForm adds a filter on a property, suggesting the keys seen in the lines.
-export function FieldFilterForm({ fields, onAdd }: { fields: string[]; onAdd: (f: FieldFilter) => void }) {
-  const [open, setOpen] = useState(false)
-  const [key, setKey] = useState("")
-  const [value, setValue] = useState("")
-  const [not, setNot] = useState(false)
-  function submit(e: FormEvent) {
-    e.preventDefault()
-    if (!key.trim()) return
-    onAdd({ key: key.trim(), value, not })
-    setKey(""); setValue(""); setNot(false); setOpen(false)
-  }
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild><Button variant="outline" size="sm"><Filter /> Add filter</Button></PopoverTrigger>
-      <PopoverContent align="end" className="w-80">
-        <form onSubmit={submit} className="grid gap-3">
-          <p className="text-muted-foreground text-xs">Match a property of the line: a JSON field (nested with dots, like <code>http.status</code>) or a <code>key=value</code> pair.</p>
-          <div className="grid gap-1.5">
-            <Label htmlFor="field-key">Property</Label>
-            <Input id="field-key" list="field-keys" autoFocus required value={key} onChange={(e) => setKey(e.target.value)} placeholder="user_id" />
-            <datalist id="field-keys">{fields.map((f) => <option key={f} value={f} />)}</datalist>
-          </div>
-          <div className="grid grid-cols-[auto_1fr] items-end gap-2">
-            <Select value={not ? "ne" : "eq"} onValueChange={(v) => setNot(v === "ne")}>
-              <SelectTrigger aria-label="Comparison" className="w-20"><SelectValue /></SelectTrigger>
-              <SelectContent><SelectGroup><SelectItem value="eq">is</SelectItem><SelectItem value="ne">isn't</SelectItem></SelectGroup></SelectContent>
-            </Select>
-            <Input aria-label="Value" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Value" />
-          </div>
-          <Button type="submit" size="sm">Add filter</Button>
-        </form>
-      </PopoverContent>
-    </Popover>
-  )
+// ---- The search bar
+
+// searchKeys are the keys the logs' search bar reads as something other than a line's
+// property. A panel offers the ones it supports, with what each means.
+export const searchKeys = {
+  level: "The line's level",
+  instance: "The instance that wrote it",
+  slot: "The blue/green slot",
+  trace: "The request it was part of",
+} as const
+export type SearchKey = keyof typeof searchKeys
+const isSearchKey = (k: string): k is SearchKey => k in searchKeys
+export const pickKeys = (...keys: SearchKey[]): Record<string, string> => Object.fromEntries(keys.map((k) => [k, searchKeys[k]]))
+
+// SearchFilters is what a search bar's pills ask for.
+export type SearchFilters = {
+  fields: FieldFilter[]
+  levels: string[] // Lines at any of these levels
+  notLevels: string[] // Lines at none of these
+  instance?: string
+  slot?: string
+  trace?: string
 }
 
-// FieldFilterBadges shows the filters in use, each with a way to remove it.
-export function FieldFilterBadges({ fields, onRemove }: { fields: FieldFilter[]; onRemove: (key: string) => void }) {
-  return fields.map((f) => (
-    <Badge key={f.key} variant="secondary" className="gap-1 font-mono">
-      {f.key} {f.not ? "≠" : "="} {f.value || '""'}
-      <button type="button" aria-label={`Remove the filter on ${f.key}`} className="hover:bg-muted rounded p-0.5" onClick={() => onRemove(f.key)}><X className="size-3" /></button>
-    </Badge>
-  ))
+// splitFilters sorts the pills into what each panel filters by.
+export function splitFilters(filters: FieldFilter[]): SearchFilters {
+  const out: SearchFilters = { fields: [], levels: [], notLevels: [] }
+  for (const f of filters) {
+    if (f.key === "level") (f.not ? out.notLevels : out.levels).push(f.value)
+    else if (f.key === "instance" || f.key === "slot" || f.key === "trace") out[f.key] = f.value
+    else out.fields.push(f)
+  }
+  return out
+}
+
+// addFilter adds a pill. Levels may be listed several times; any other key replaces its
+// earlier pill, and at most maxFieldFilters properties are kept.
+export function addFilter(cur: FieldFilter[], f: FieldFilter): FieldFilter[] {
+  if (f.key === "level") f = { ...f, value: f.value.toLowerCase() }
+  const next = f.key === "level"
+    ? [...cur.filter((x) => !(x.key === "level" && x.value === f.value)), f]
+    : [...cur.filter((x) => x.key !== f.key), f]
+  const fields = next.filter((x) => !isSearchKey(x.key))
+  const drop = new Set(fields.slice(0, Math.max(0, fields.length - maxFieldFilters)))
+  return next.filter((x) => !drop.has(x))
+}
+
+// toggleLevel shows only a level's lines, or stops doing so.
+export function toggleLevel(cur: FieldFilter[], level: string): FieldFilter[] {
+  return cur.some((x) => x.key === "level" && x.value === level && !x.not)
+    ? cur.filter((x) => !(x.key === "level" && x.value === level))
+    : addFilter(cur, { key: "level", value: level, not: false })
+}
+
+// The same keys the stored-log search takes: words of letters, digits, _ @ $ -, joined with dots.
+const keyPattern = /^[A-Za-z0-9_@$-]+(\.[A-Za-z0-9_@$-]+){0,3}$/
+// A word is plain characters and quoted runs, which may hold spaces.
+const wordPattern = /(?:[^\s"]+|"[^"]*"?)+/g
+
+// parseToken reads a word typed in the search bar as a filter, or null when it's text to
+// search for. A value with spaces is quoted: msg="disk full".
+export function parseToken(word: string): FieldFilter | null {
+  const m = /^([^=!\s"]+)(!?=)(.*)$/.exec(word)
+  if (!m || !keyPattern.test(m[1])) return null
+  let value = m[3]
+  if (value.startsWith('"')) {
+    if (value.length < 2 || !value.endsWith('"')) return null
+    value = value.slice(1, -1)
+  } else if (!value || value.includes('"')) return null
+  if (value.length > 500) return null
+  return { key: m[1], value, not: m[2] === "!=" }
+}
+
+// tokenText writes a filter the way it's typed.
+export const tokenText = (f: FieldFilter) => `${f.key}${f.not ? "!=" : "="}${/[\s"]/.test(f.value) || !f.value ? `"${f.value}"` : f.value}`
+
+// extractTokens moves every complete filter out of text, leaving the words to search for.
+function extractTokens(text: string): { filters: FieldFilter[]; rest: string } {
+  const filters: FieldFilter[] = []
+  const rest = text.replace(wordPattern, (w) => {
+    const f = parseToken(w)
+    if (!f) return w
+    filters.push(f)
+    return ""
+  })
+  return { filters, rest: rest.replace(/\s+/g, " ").trimStart() }
+}
+
+// A Suggestion is a key or value offered while typing.
+export type Suggestion = { value: string; hint?: ReactNode; icon?: ReactNode }
+
+// LogSearchBar is the one place to search and filter logs or requests. Words are searched
+// for; key=value and key!=value become pills that filter by a property, or by one of the
+// panel's specialKeys.
+export function LogSearchBar({ filters, onFiltersChange, text, onTextChange, keys, specialKeys, values, pillLabel, label = "Search and filter logs", placeholder = "Search, or filter with key=value" }: {
+  filters: FieldFilter[]
+  onFiltersChange: (f: FieldFilter[]) => void
+  text: string
+  onTextChange: (t: string) => void
+  keys: string[] // Properties seen in the lines, most useful first
+  specialKeys: Record<string, string> // Keys with a meaning of their own here, and what each means
+  values: (key: string) => Suggestion[] // Known values of a key
+  pillLabel?: (f: FieldFilter) => string | undefined // A shorter way to show a value
+  label?: string
+  placeholder?: string
+}) {
+  const input = useRef<HTMLInputElement>(null)
+  const [focused, setFocused] = useState(false)
+  const [active, setActive] = useState(-1)
+  const [dismissed, setDismissed] = useState(false)
+
+  // A log key is only a filter in the panels that support it; elsewhere it's a property.
+  const accept = (f: FieldFilter) => !isSearchKey(f.key) || f.key in specialKeys
+  function commit(found: FieldFilter[], rest: string) {
+    let next = filters
+    const kept: string[] = []
+    for (const f of found) {
+      if (accept(f)) next = addFilter(next, f)
+      else kept.push(tokenText(f))
+    }
+    if (next !== filters) onFiltersChange(next)
+    onTextChange([...kept, rest].filter(Boolean).join(" "))
+  }
+
+  // The word being typed: the last one, when the caret is right after it.
+  const word = /(?:[^\s"]+|"[^"]*"?)+$/.exec(text)?.[0] ?? ""
+  const suggestions = useMemo((): { label: string; apply: string; hint?: ReactNode; icon?: ReactNode }[] => {
+    const m = /^([^=!\s"]+)(!?=)(.*)$/.exec(word)
+    if (m) {
+      const typed = m[3].replace(/^"/, "").toLowerCase()
+      return values(m[1])
+        .filter((v) => v.value.toLowerCase().includes(typed) && v.value !== m[3])
+        .slice(0, 8)
+        .map((v) => ({ label: v.value, apply: tokenText({ key: m[1], value: v.value, not: m[2] === "!=" }), hint: v.hint, icon: v.icon }))
+    }
+    const typed = word.toLowerCase()
+    const special = Object.entries(specialKeys).map(([k, hint]) => ({ label: `${k}=`, apply: `${k}=`, hint: hint as ReactNode }))
+    const props = keys.filter((k) => !isSearchKey(k) && !(k in specialKeys)).map((k) => ({ label: `${k}=`, apply: `${k}=`, hint: undefined }))
+    return [...special, ...props].filter((s) => s.label.toLowerCase().includes(typed) && s.label !== word).slice(0, 8)
+  }, [word, keys, specialKeys, values])
+  const open = focused && !dismissed && suggestions.length > 0
+
+  function change(next: string) {
+    setActive(-1)
+    setDismissed(false)
+    // A finished filter followed by a space becomes a pill.
+    const m = /((?:[^\s"]+|"[^"]*"?)+)\s+$/.exec(next)
+    if (m && m.index + m[0].length === next.length) {
+      const f = parseToken(m[1])
+      if (f && accept(f)) return commit([f], next.slice(0, m.index).trimEnd())
+    }
+    onTextChange(next)
+  }
+
+  function pick(s: { apply: string }) {
+    const before = text.slice(0, text.length - word.length)
+    const f = parseToken(s.apply)
+    if (f && accept(f)) commit([f], before.trimEnd())
+    else onTextChange(before + s.apply)
+    setActive(-1)
+    input.current?.focus()
+  }
+
+  // edit takes a pill back into the text to change it.
+  function edit(i: number) {
+    const f = filters[i]
+    onFiltersChange(filters.filter((_, j) => j !== i))
+    onTextChange([text.trimEnd(), tokenText(f)].filter(Boolean).join(" "))
+    input.current?.focus()
+  }
+
+  function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (open && e.key === "ArrowDown") { e.preventDefault(); setActive((a) => (a + 1) % suggestions.length) }
+    else if (open && e.key === "ArrowUp") { e.preventDefault(); setActive((a) => (a <= 0 ? suggestions.length : a) - 1) }
+    else if (open && e.key === "Tab" && !e.shiftKey) { e.preventDefault(); pick(suggestions[Math.max(0, active)]) }
+    else if (e.key === "Enter") {
+      e.preventDefault()
+      if (open && active >= 0) return pick(suggestions[active])
+      const { filters: found, rest } = extractTokens(text)
+      commit(found, rest.trimEnd())
+      setDismissed(true)
+    } else if (e.key === "Escape" && open) { e.preventDefault(); setDismissed(true) }
+    else if (e.key === "Backspace" && filters.length > 0 && e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0) {
+      e.preventDefault()
+      const last = filters[filters.length - 1]
+      onFiltersChange(filters.slice(0, -1))
+      onTextChange(tokenText(last) + (text ? " " + text : ""))
+    }
+  }
+
+  return (
+    <div className="relative w-full min-w-48">
+      <div onClick={(e) => { if (e.target === e.currentTarget) input.current?.focus() }}
+        className={cn("border-input dark:bg-input/30 flex min-h-8 w-full flex-wrap items-center gap-1 rounded-lg border bg-transparent py-1 pr-8 pl-8 transition-colors",
+          focused && "border-ring ring-ring/50 ring-3")}>
+        <Search className="text-muted-foreground pointer-events-none absolute top-2 left-2.5 size-4" />
+        {filters.map((f, i) => (
+          <span key={`${f.key}${f.not}${f.value}`} className="bg-secondary text-secondary-foreground inline-flex h-6 max-w-full items-center overflow-hidden rounded-md font-mono text-xs">
+            <button type="button" title={`${tokenText(f)}: click to change`} className="hover:bg-muted flex min-w-0 items-center gap-1 py-0.5 pr-1 pl-2" onClick={() => edit(i)}>
+              <span className="text-muted-foreground">{f.key}</span>
+              <span className={f.not ? "text-destructive" : "text-muted-foreground"}>{f.not ? "≠" : "="}</span>
+              <span className="truncate">{pillLabel?.(f) ?? (f.value || '""')}</span>
+            </button>
+            <button type="button" aria-label={`Remove ${tokenText(f)}`} className="hover:bg-muted h-full px-1" onClick={() => onFiltersChange(filters.filter((_, j) => j !== i))}>
+              <X className="size-3" />
+            </button>
+          </span>
+        ))}
+        <input ref={input} aria-label={label} role="combobox" aria-expanded={open} aria-autocomplete="list" aria-controls="log-search-suggestions"
+          aria-activedescendant={open && active >= 0 ? `log-search-suggestion-${active}` : undefined}
+          className="placeholder:text-muted-foreground h-6 min-w-32 flex-1 bg-transparent text-base outline-none md:text-sm"
+          placeholder={filters.length ? "" : placeholder} value={text} spellCheck={false} autoComplete="off"
+          onChange={(e) => change(e.target.value)} onKeyDown={onKeyDown}
+          onFocus={() => setFocused(true)}
+          onBlur={() => { setFocused(false); setActive(-1); setDismissed(false) }} />
+        {(filters.length > 0 || text) && (
+          <button type="button" aria-label="Clear the search" className="text-muted-foreground hover:text-foreground hover:bg-muted absolute top-1.5 right-1.5 rounded p-1"
+            onClick={() => { onFiltersChange([]); onTextChange(""); input.current?.focus() }}>
+            <X className="size-3.5" />
+          </button>
+        )}
+      </div>
+      {open && (
+        <ul id="log-search-suggestions" role="listbox"
+          className="bg-popover text-popover-foreground ring-foreground/10 absolute top-full left-0 z-50 mt-1 w-80 max-w-full overflow-hidden rounded-lg p-1 shadow-md ring-1">
+          {suggestions.map((s, i) => (
+            <li key={s.apply} id={`log-search-suggestion-${i}`} role="option" aria-selected={i === active}
+              className={cn("flex cursor-default items-center gap-2 rounded-md px-2 py-1 text-sm", i === active && "bg-accent text-accent-foreground")}
+              onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setActive(i)} onClick={() => pick(s)}>
+              {s.icon}
+              <span className="truncate font-mono text-xs">{s.label}</span>
+              {s.hint && <span className="text-muted-foreground ml-auto truncate text-xs">{s.hint}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
 }
 
 // LineProperties lists an open line's properties, each one a filter in or out.

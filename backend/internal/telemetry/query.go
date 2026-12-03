@@ -397,6 +397,35 @@ func fieldClause(i int, f FieldFilter, params map[string]string) string {
 	return match
 }
 
+// traceFieldClause is the condition for one filter on a request: a few keys name what the
+// trace list shows, and any other is an attribute of the request's span.
+func traceFieldClause(i int, f FieldFilter, params map[string]string) string {
+	value := f.Value
+	var col string
+	switch f.Key {
+	case "method":
+		col, value = "upper(SpanAttributes['http.request.method'])", strings.ToUpper(value)
+	case "route":
+		col = "route"
+	case "status":
+		col = "SpanAttributes['http.response.status_code']"
+	case "instance":
+		col = "ResourceAttributes['k8s.pod.name']"
+	case "trace":
+		col, value = "lower(TraceId)", strings.ToLower(value)
+	default:
+		key := fmt.Sprintf("t%dk", i)
+		params[key] = stringParam(f.Key)
+		col = "SpanAttributes[{" + key + ":String}]"
+	}
+	params[fmt.Sprintf("t%dv", i)] = stringParam(value)
+	op := "="
+	if f.Not {
+		op = "!="
+	}
+	return fmt.Sprintf("%s %s {t%dv:String}", col, op, i)
+}
+
 type LogLine struct {
 	Time     time.Time `json:"time"`
 	Cursor   string    `json:"cursor"` // Passed back as Before to read on
@@ -676,6 +705,8 @@ const (
 type TraceFilter struct {
 	Text        string        // Case-insensitive, in the request's name or route
 	ErrorsOnly  bool          // Only requests that failed
+	OKOnly      bool          // Only requests that didn't fail
+	Fields      []FieldFilter // By method, route, status, instance, trace, or an attribute of the request
 	MinDuration time.Duration // Only requests at least this slow
 	Before      string        // A trace's Cursor: only traces that started before it
 	Limit       int
@@ -722,6 +753,12 @@ func Traces(ctx context.Context, run Runner, sc Scope, w Window, f TraceFilter) 
 	}
 	if f.ErrorsOnly {
 		outer = append(outer, "failed")
+	}
+	if f.OKOnly {
+		outer = append(outer, "NOT failed")
+	}
+	for i, ff := range f.Fields {
+		outer = append(outer, traceFieldClause(i, ff, params))
 	}
 	if f.MinDuration > 0 {
 		outer, params["min"] = append(outer, "Duration >= {min:UInt64}"), strconv.FormatInt(int64(f.MinDuration), 10)

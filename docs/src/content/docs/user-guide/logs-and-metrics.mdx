@@ -21,10 +21,13 @@ You need the `app:observability` permission in the environment, and the app must
 
 In the drawer you can:
 
-- **Search** messages and fields with the search box.
-- **Pick an instance** to see only its lines, or **All instances**. Each instance's lines have their own color, and the picker shows each instance's health and restart count. During a blue/green deploy you can also pick a slot.
-- **Filter by level**: click a level chip (trace, debug, info, warn, error, fatal or other) to hide or show it. Each chip counts its lines.
-- **Filter by property**: **Add filter** matches a JSON field (nested with dots, like `http.status`) or a `key=value` pair, with **is** or **isn't**. In an expanded line, **=** and **≠** next to a property add the same filter.
+- **Search and filter** from one search bar. Words you type are searched for in messages and fields. A `key=value` word becomes a filter, shown as a pill in the bar, and `key!=value` leaves those lines out:
+  - `level=error` shows only error lines. Add more `level=` pills to show several levels, or use `level!=debug` to hide one. The levels are trace, debug, info, warn, error, fatal and other.
+  - `instance=<name>` shows one instance's lines. While you type, the bar lists the instances with their health and restart count. During a blue/green deploy, `slot=blue` or `slot=green` shows one slot.
+  - Any other key matches a JSON field (nested with dots, like `http.status=500`) or a `key=value` pair in a plain line. Quote a value with spaces: `msg="disk full"`.
+
+  The bar suggests keys and values as you type: pick one with the arrow keys and Enter or Tab. A filter becomes a pill when you type a space or press Enter. Click a pill, or press Backspace in an empty bar, to change it; **×** removes it. In an expanded line, **=** and **≠** next to a property add a pill.
+- **Level chips** under the bar count each level's lines. Click one to show only that level, which adds the same `level=` pill.
 - **Expand a line** to see its structured fields, and copy it as JSON or raw text. **Expand all** and **Collapse all** work on every shown line.
 - **Follow logs** keeps the newest lines in view. Scrolling up or opening a line pauses the stream, so the lines you're reading hold still; the button counts the lines waiting, and they appear when you follow again.
 - **Clear** empties the drawer.
@@ -62,7 +65,7 @@ When the app's cluster is observed, open the app and choose **Metrics** for its 
 
 CPU and memory show the average across instances and the busiest one, read every minute. Dashed lines on the request charts mark deployments.
 
-Errors, routes, logs and traces are in the **Observability** view, next to the environment picker. You need the `app:observability` permission.
+Errors, routes, logs and traces are in the **Observability** view, next to the environment picker. You need the `app:observability` permission. Its logs use the same search bar as the drawer, over the stored lines, and also take `trace=<trace ID>` to show one request's lines. Its traces use the same kind of bar: words search request names and routes, and `method=`, `route=`, `status=`, `instance=`, `trace=`, `failed=true` or `false`, and `min_duration=500ms` (or `1s`, `2m`) filter the requests. Any other key matches an attribute of the request, such as `user.id=42`.
 
 ## Instance health
 

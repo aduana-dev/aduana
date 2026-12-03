@@ -14,7 +14,7 @@ import { DeleteAppDialog } from "@/components/delete-app-dialog"
 import { VariablesTab } from "@/components/variables-tab"
 import { BuildScan, SecurityFlag, SecurityTab } from "@/components/security"
 import { AdvisoryFlag, AppAdvisory, useAdvisory } from "@/components/advisory"
-import { FieldFilterBadges, FieldFilterForm, LineProperties, lineFields, matchesFields, maxFieldFilters, type FieldFilter } from "@/components/log-filters"
+import { LineProperties, LogSearchBar, addFilter, pickKeys, lineFields, matchesFields, splitFilters, toggleLevel, type FieldFilter, type Suggestion } from "@/components/log-filters"
 import { useFollowScroll } from "@/hooks/use-follow-scroll"
 import { clearGateNotice, useGateNotice } from "@/components/changes"
 import { DeploySteps, type HeaderTone } from "@/components/deploy-steps"
@@ -23,8 +23,6 @@ import { toast } from "@yusufceng1z/ding-react"
 
 import { InstanceDot } from "@/components/instance-dot"
 import { dotLabel, dotOrder, dotState, slotDot, slotName, type DotState } from "@/lib/instances"
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Badge } from "@/components/ui/badge"
@@ -940,92 +938,6 @@ export function LogRow({ line, open, onToggle, query, color, label }: { line: Lo
   )
 }
 
-// InstancePicker filters logs by instance. Each one shows its live state, and typing
-// narrows the list, for apps with many instances.
-function InstancePicker({ value, onChange, names, instances, colorOf, slots, appName }: {
-  value: string; onChange: (v: string) => void; names: string[]; instances: Instance[]; colorOf: (name: string) => string
-  slots: { slot: string; label: string }[]; appName: string
-}) {
-  const slotOf = value.startsWith("slot:") ? value.slice(5) : null
-  const [open, setOpen] = useState(false)
-  const byName = new Map(instances.map((i) => [i.name, i]))
-  const stateOf = (name: string): DotState => { const i = byName.get(name); return i ? dotState(i) : "gone" }
-  const all = [...new Set([...instances.map((i) => i.name), ...names, ...(value === "all" || slotOf ? [] : [value])])]
-    .sort((a, b) => dotOrder[stateOf(a)] - dotOrder[stateOf(b)] || a.localeCompare(b))
-  const live = all.filter((n) => byName.has(n)).length
-  const pick = (v: string) => { onChange(v); setOpen(false) }
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button variant="outline" role="combobox" aria-expanded={open} aria-label="Instance" className="w-56 justify-between font-normal">
-          {slotOf ? (
-            <span className="flex min-w-0 items-center gap-2">
-              <span className={cn("size-2 shrink-0 rounded-full", slotDot[slotOf])} />
-              <span className="truncate">{slots.find((x) => x.slot === slotOf)?.label ?? slotName(slotOf)} ({all.filter((n) => inSlot(n, appName, slotOf)).length})</span>
-            </span>
-          ) : value === "all" ? (
-            <span className="flex min-w-0 items-center gap-2">
-              <span className="flex -space-x-0.5">
-                {all.slice(0, 4).map((n) => <InstanceDot key={n} state={stateOf(n)} className="ring-background rounded-full ring-1" />)}
-              </span>
-              <span className="truncate">All instances ({live || all.length})</span>
-            </span>
-          ) : (
-            <span className="flex min-w-0 items-center gap-2">
-              <InstanceDot state={stateOf(value)} />
-              <span className={cn("truncate font-mono text-xs", colorOf(value))}>{value}</span>
-            </span>
-          )}
-          <ChevronDown className="text-muted-foreground size-4 shrink-0" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 p-0">
-        <Command>
-          <CommandInput placeholder="Search instances" />
-          <CommandList>
-            <CommandEmpty>No instance matches.</CommandEmpty>
-            <CommandGroup>
-              <CommandItem value="all instances" data-checked={value === "all"} onSelect={() => pick("all")}>
-                All instances <span className="text-muted-foreground tabular-nums">({all.length})</span>
-              </CommandItem>
-            </CommandGroup>
-            {slots.length > 0 && (
-              <CommandGroup heading="Blue/Green slots">
-                {slots.map((x) => (
-                  <CommandItem key={x.slot} value={`slot ${x.label}`} data-checked={value === `slot:${x.slot}`} onSelect={() => pick(`slot:${x.slot}`)}>
-                    <span className={cn("size-2 shrink-0 rounded-full", slotDot[x.slot])} />
-                    {x.label} <span className="text-muted-foreground tabular-nums">({all.filter((n) => inSlot(n, appName, x.slot)).length})</span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-            {all.length > 0 && (
-              <CommandGroup heading="Instances">
-                {all.map((n) => {
-                  const state = stateOf(n)
-                  const inst = byName.get(n)
-                  const note = [dotLabel[state], inst?.restarts ? `${inst.restarts} ${inst.restarts === 1 ? "restart" : "restarts"}` : ""].filter(Boolean).join(" · ")
-                  return (
-                    <CommandItem key={n} value={n} data-checked={value === n} onSelect={() => pick(n)} title={inst?.message || undefined}>
-                      <InstanceDot state={state} />
-                      <span className="grid min-w-0">
-                        <span className={cn("truncate font-mono text-xs", colorOf(n))}>{n}</span>
-                        <span className={cn("truncate text-[11px]", state === "failed" ? "text-destructive" : "text-muted-foreground")}>
-                          {inst?.message && state === "failed" ? inst.message : note}
-                        </span>
-                      </span>
-                    </CommandItem>
-                  )
-                })}
-              </CommandGroup>
-            )}
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
-  )
-}
-
 // logSlots are the blue/green slots running now, for filtering logs by slot.
 function logSlots(app: App): { slot: string; label: string }[] {
   const r = app.rollout
@@ -1051,10 +963,10 @@ function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
   const [lines, setLines] = useState<LogLine[]>([])
   const [state, setState] = useState<"connecting" | "live" | "unavailable">("connecting")
   const [query, setQuery] = useState("")
-  const [replica, setReplica] = useState(initial)
-  const [hidden, setHidden] = useState<Set<Level | "other">>(new Set())
+  // The search bar's pills, starting at the instance or slot the logs were opened for.
+  const [filters, setFilters] = useState<FieldFilter[]>(() =>
+    initial === "all" ? [] : initial.startsWith("slot:") ? [{ key: "slot", value: initial.slice(5), not: false }] : [{ key: "instance", value: initial, not: false }])
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
-  const [fields, setFields] = useState<FieldFilter[]>([])
   const [unseen, setUnseen] = useState(0)
   const seq = useRef(0)
   const { box, follow, followRef, setFollow, toBottom, onScroll: followScroll, paneProps } = useFollowScroll()
@@ -1088,23 +1000,48 @@ function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
   }, [follow])
 
   const q = query.trim().toLowerCase()
+  const want = splitFilters(filters)
   const replicas = [...new Set(lines.map((l) => l.instance))].sort()
   const colorOf = (instance: string) => replicaColors[Math.max(0, replicas.indexOf(instance)) % replicaColors.length]
-  const slotFilter = replica.startsWith("slot:") ? replica.slice(5) : null
-  const byReplica = replica === "all" ? lines
-    : slotFilter ? lines.filter((l) => inSlot(l.instance, appName, slotFilter))
-    : lines.filter((l) => l.instance === replica)
+  const byReplica = lines.filter((l) => (!want.instance || l.instance === want.instance) && (!want.slot || inSlot(l.instance, appName, want.slot)))
   const chips = [...levels, "other"] as const
   const counts = Object.fromEntries(chips.map((c) => [c, byReplica.filter((x) => (x.level ?? "other") === c).length])) as Record<(typeof chips)[number], number>
-  const shown = byReplica.filter((l) => !hidden.has(l.level ?? "other") && (!q || l.raw.toLowerCase().includes(q)) && matchesFields(l, fields))
+  const levelShown = (l: string) => (want.levels.length === 0 || want.levels.includes(l)) && !want.notLevels.includes(l)
+  const shown = byReplica.filter((l) => levelShown(l.level ?? "other") && (!q || l.raw.toLowerCase().includes(q)) && matchesFields(l, want.fields))
   const allOpen = shown.length > 0 && shown.every((l) => expanded.has(l.id))
-  // The properties seen in the newest lines, most common first, to suggest when filtering.
-  const fieldKeys = useMemo(() => {
-    const seen = new Map<string, number>()
-    for (const l of lines.slice(-500)) for (const [k] of lineFields(l)) seen.set(k, (seen.get(k) ?? 0) + 1)
-    return [...seen.entries()].sort((a, b) => b[1] - a[1]).slice(0, 60).map(([k]) => k)
+  // The properties seen in the newest lines, most common first, and their values, to suggest
+  // when filtering.
+  const seen = useMemo(() => {
+    const keys = new Map<string, Map<string, number>>()
+    for (const l of lines.slice(-500)) {
+      for (const [k, v] of lineFields(l)) {
+        const vs = keys.get(k) ?? new Map<string, number>()
+        vs.set(v, (vs.get(v) ?? 0) + 1)
+        keys.set(k, vs)
+      }
+    }
+    const count = (vs: Map<string, number>) => [...vs.values()].reduce((a, b) => a + b, 0)
+    return { keys: [...keys.entries()].sort((a, b) => count(b[1]) - count(a[1])).slice(0, 60).map(([k]) => k), values: keys }
   }, [lines])
-  const addField = (f: FieldFilter) => setFields((cur) => [...cur.filter((x) => x.key !== f.key), f].slice(-maxFieldFilters))
+  const addField = (f: FieldFilter) => setFilters((cur) => addFilter(cur, f))
+
+  // What the search bar suggests after key=.
+  const byName = new Map(instances.map((i) => [i.name, i]))
+  const stateOf = (name: string): DotState => { const i = byName.get(name); return i ? dotState(i) : "gone" }
+  const values = (key: string): Suggestion[] => {
+    if (key === "level") return chips.map((c) => ({ value: c, hint: `${counts[c]} ${counts[c] === 1 ? "line" : "lines"}` }))
+    if (key === "slot") return slots.map((x) => ({ value: x.slot, hint: x.label, icon: <span className={cn("size-2 shrink-0 rounded-full", slotDot[x.slot])} /> }))
+    if (key === "instance") {
+      return [...new Set([...instances.map((i) => i.name), ...replicas])]
+        .sort((a, b) => dotOrder[stateOf(a)] - dotOrder[stateOf(b)] || a.localeCompare(b))
+        .map((n) => {
+          const inst = byName.get(n)
+          const note = [dotLabel[stateOf(n)], inst?.restarts ? `${inst.restarts} ${inst.restarts === 1 ? "restart" : "restarts"}` : ""].filter(Boolean).join(" · ")
+          return { value: n, hint: note, icon: <InstanceDot state={stateOf(n)} /> }
+        })
+    }
+    return [...(seen.values.get(key)?.entries() ?? [])].sort((a, b) => b[1] - a[1]).slice(0, 40).map(([v, n]) => ({ value: v, hint: `${n}` }))
+  }
 
   // Following keeps the newest line in view, before the browser paints.
   useLayoutEffect(() => {
@@ -1129,23 +1066,17 @@ function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-48 flex-1">
-          <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
-          <Input aria-label="Search logs" placeholder="Search messages and fields" className="pl-8" value={query} onChange={(e) => setQuery(e.target.value)} />
-        </div>
-        <InstancePicker value={replica} onChange={setReplica} names={replicas} instances={instances} colorOf={colorOf} slots={slots} appName={appName} />
-        <FieldFilterForm fields={fieldKeys} onAdd={addField} />
-      </div>
+      <LogSearchBar filters={filters} onFiltersChange={setFilters} text={query} onTextChange={setQuery}
+        keys={seen.keys} specialKeys={slots.length ? pickKeys("level", "instance", "slot") : pickKeys("level", "instance")} values={values}
+        pillLabel={(f) => (f.key === "slot" ? slots.find((x) => x.slot === f.value)?.label : undefined)} />
       <div className="flex flex-wrap items-center gap-2">
         {chips.map((l) => (
-          <button key={l} type="button" aria-pressed={!hidden.has(l)}
-            onClick={() => setHidden((h) => { const n = new Set(h); if (n.has(l)) n.delete(l); else n.add(l); return n })}
-            className={cn("rounded-md border px-2 py-0.5 text-[11px] font-medium uppercase transition-opacity", hidden.has(l) ? "opacity-40 line-through" : counts[l] ? "bg-muted" : "text-muted-foreground")}>
+          <button key={l} type="button" aria-pressed={want.levels.includes(l)} title={`Only ${l === "other" ? "lines with no level" : `${l} lines`}`}
+            onClick={() => setFilters((cur) => toggleLevel(cur, l))}
+            className={cn("rounded-md border px-2 py-0.5 text-[11px] font-medium uppercase transition-opacity", !levelShown(l) ? "opacity-40" : counts[l] ? "bg-muted" : "text-muted-foreground")}>
             {l} <span className="tabular-nums">{counts[l]}</span>
           </button>
         ))}
-        <FieldFilterBadges fields={fields} onRemove={(key) => setFields((cur) => cur.filter((x) => x.key !== key))} />
         <span className="text-muted-foreground ml-auto flex items-center gap-2 text-xs">
           <span className={cn("size-2 rounded-full", state === "live" ? (follow ? "bg-success" : "bg-muted-foreground") : state === "unavailable" ? "bg-destructive" : "animate-pulse bg-warning")} />
           {state === "unavailable" ? "Unavailable" : state === "live" ? (follow ? "Live" : "Paused") : "Connecting…"}
