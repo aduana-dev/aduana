@@ -210,9 +210,11 @@ export function TemplatePage({ me }: { me: Me }) {
                           <Select value={v.importance} onValueChange={(importance) => setImportance.mutate({ version: v.version, importance })}>
                             <SelectTrigger size="sm" className={cn("h-6 w-auto gap-1 px-2 text-xs capitalize", importanceStyle[v.importance])}><SelectValue /></SelectTrigger>
                             <SelectContent>
-                              <SelectItem value="normal">Normal</SelectItem>
-                              <SelectItem value="recommended">Recommended</SelectItem>
-                              <SelectItem value="urgent">Urgent</SelectItem>
+                              <SelectGroup>
+                                <SelectItem value="normal">Normal</SelectItem>
+                                <SelectItem value="recommended">Recommended</SelectItem>
+                                <SelectItem value="urgent">Urgent</SelectItem>
+                              </SelectGroup>
                             </SelectContent>
                           </Select>
                         ) : v.importance !== "normal" && <Badge variant="outline" className={cn("capitalize", importanceStyle[v.importance])}>{v.importance}</Badge>}

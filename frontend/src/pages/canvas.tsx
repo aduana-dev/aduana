@@ -4,7 +4,8 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ChartLine, Workflow, Hammer, LoaderCircle, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, History, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Webhook, Users } from "lucide-react"
+import { ChartLine, Workflow, Hammer, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, History, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Webhook, Users } from "lucide-react"
+import { Spinner } from "@/components/ui/spinner"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -27,7 +28,7 @@ import { LinkAppsDialog } from "@/components/link-apps-dialog"
 import { VolumeDialog } from "@/components/volume-dialog"
 import { AppConfigFileDialog, ConfigFileRows, type ConfigFileAt } from "@/components/config-file-dialog"
 import { dotOrder, dotState, slotDot, slotName, type DotState } from "@/lib/instances"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, DropdownMenuGroup } from "@/components/ui/dropdown-menu"
 import { ConfirmDialog } from "@/components/name-dialog"
 import { EmptyState, ErrorNotice } from "@/components/page"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -406,7 +407,7 @@ function StateBadge({ state }: { state: AppState }) {
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-xs" title={state.detail ? `${state.badge}: ${state.detail}` : state.badge}>
       <span className={cn("inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs font-medium", toneStyle[state.tone])}>
-        {state.tone === "progress" && <LoaderCircle className="size-3 animate-spin" />}
+        {state.tone === "progress" && <Spinner className="size-3" />}
         {state.badge}
       </span>
       {state.detail && <span className="text-muted-foreground truncate">{state.detail}</span>}
@@ -1919,10 +1920,12 @@ function EnvironmentSettings({ base, projectId, env, requests, canManage, canSec
                   onValueChange={(v) => setGate({ minSeverity: v as SecurityGate["minSeverity"] })}>
                   <SelectTrigger size="sm" className="ml-auto w-40" aria-label="Lowest severity to block"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="critical">Critical</SelectItem>
-                    <SelectItem value="high">High or worse</SelectItem>
-                    <SelectItem value="medium">Medium or worse</SelectItem>
-                    <SelectItem value="low">Low or worse</SelectItem>
+                    <SelectGroup>
+                      <SelectItem value="critical">Critical</SelectItem>
+                      <SelectItem value="high">High or worse</SelectItem>
+                      <SelectItem value="medium">Medium or worse</SelectItem>
+                      <SelectItem value="low">Low or worse</SelectItem>
+                    </SelectGroup>
                   </SelectContent>
                 </Select>
               </div>
@@ -2055,11 +2058,13 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
             <Select value={clusterId} onValueChange={chooseCluster}>
               <SelectTrigger aria-label="Destination"><SelectValue placeholder="Choose a destination" /></SelectTrigger>
               <SelectContent>
-                {clusters.data?.map((c) => (
-                  <SelectItem key={c.id} value={c.id}>
-                    {c.name}{c.production && <Badge variant="destructive" className="ml-1 px-1.5 py-0 text-xs">Production</Badge>}
-                  </SelectItem>
-                ))}
+                <SelectGroup>
+                  {clusters.data?.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>
+                      {c.name}{c.production && <Badge variant="destructive" className="ml-1 px-1.5 py-0 text-xs">Production</Badge>}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
               </SelectContent>
             </Select>
           </div>
@@ -2076,8 +2081,10 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
               <Select value={copyFrom} onValueChange={chooseBase}>
                 <SelectTrigger aria-label="Copy from"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={NO_COPY}>Nothing, start empty</SelectItem>
-                  {envs.data?.filter((e) => !e.pullRequest).map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
+                  <SelectGroup>
+                    <SelectItem value={NO_COPY}>Nothing, start empty</SelectItem>
+                    {envs.data?.filter((e) => !e.pullRequest).map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
+                  </SelectGroup>
                 </SelectContent>
               </Select>
               {copyFrom !== NO_COPY && (
@@ -2300,10 +2307,12 @@ export function CanvasPage({ me }: { me: Me }) {
               <Button variant="ghost" size="icon" className="size-8 lg:hidden" aria-label="More project actions"><Ellipsis /></Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => setAccessOpen(true)}><Users /> Access</DropdownMenuItem>
-              {can(me, "project:webhooks", projectId) && (
-                <DropdownMenuItem onSelect={() => setWebhooksOpen(true)}><Webhook /> Webhooks</DropdownMenuItem>
-              )}
+              <DropdownMenuGroup>
+                <DropdownMenuItem onSelect={() => setAccessOpen(true)}><Users /> Access</DropdownMenuItem>
+                {can(me, "project:webhooks", projectId) && (
+                  <DropdownMenuItem onSelect={() => setWebhooksOpen(true)}><Webhook /> Webhooks</DropdownMenuItem>
+                )}
+              </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
           <SpotlightButton onClick={() => setPalette(true)} />

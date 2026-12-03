@@ -1,13 +1,14 @@
 import { createPortal } from "react-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Box, Braces, Check, ChevronDown, CircleAlert, CircleCheck, CircleX, KeyRound, LoaderCircle, MoreVertical, Network, Settings2, TriangleAlert, Undo2, X } from "lucide-react"
+import { Box, Braces, Check, ChevronDown, CircleAlert, CircleCheck, CircleX, KeyRound, MoreVertical, Network, Settings2, TriangleAlert, Undo2, X } from "lucide-react"
+import { Spinner } from "@/components/ui/spinner"
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuGroup } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, ApiError, type DeployRequest, type Me } from "@/lib/api"
@@ -228,10 +229,12 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
             <Button variant="ghost" size="icon" className="size-8" aria-label="More change actions"><MoreVertical /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="z-[70]">
-            <DropdownMenuItem variant="destructive" disabled={discardAll.isPending} onSelect={() => discardAll.mutate()}>
-              <Undo2 /> Discard all changes
-            </DropdownMenuItem>
-            {hasNew && <p className="text-muted-foreground max-w-56 px-2 py-1 text-xs">New apps stay. Delete them to remove them.</p>}
+            <DropdownMenuGroup>
+              <DropdownMenuItem variant="destructive" disabled={discardAll.isPending} onSelect={() => discardAll.mutate()}>
+                <Undo2 /> Discard all changes
+              </DropdownMenuItem>
+              {hasNew && <p className="text-muted-foreground max-w-56 px-2 py-1 text-xs">New apps stay. Delete them to remove them.</p>}
+            </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
       )}
@@ -242,7 +245,7 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
 }
 
 function StatusLabel({ status }: { status: Status }) {
-  const Icon = status.tone === "busy" ? LoaderCircle : status.tone === "ok" ? CircleCheck : CircleX
+  const Icon = status.tone === "ok" ? CircleCheck : CircleX
   return (
     <span title={status.text} className={cn(
       "flex min-w-0 items-center gap-1.5 text-sm font-medium animate-in fade-in",
@@ -250,7 +253,7 @@ function StatusLabel({ status }: { status: Status }) {
       status.tone === "ok" && "text-success",
       status.tone === "error" && "text-destructive",
     )}>
-      <Icon className={cn("size-4 shrink-0", status.tone === "busy" && "animate-spin")} />
+      {status.tone === "busy" ? <Spinner className="shrink-0" aria-hidden="true" /> : <Icon className="size-4 shrink-0" />}
       <span className="max-w-72 truncate">{status.text}</span>
     </span>
   )

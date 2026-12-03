@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
@@ -311,9 +311,11 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName }: {
           <Select value={by} onValueChange={setBy}>
             <SelectTrigger size="sm" className="w-auto" aria-label="Split requests by"><SelectValue /></SelectTrigger>
             <SelectContent align="end">
-              {app === allApps && <SelectItem value="app">Split by app</SelectItem>}
-              <SelectItem value="route">Split by route</SelectItem>
-              <SelectItem value="status">Split by status</SelectItem>
+              <SelectGroup>
+                {app === allApps && <SelectItem value="app">Split by app</SelectItem>}
+                <SelectItem value="route">Split by route</SelectItem>
+                <SelectItem value="status">Split by status</SelectItem>
+              </SelectGroup>
             </SelectContent>
           </Select>
         </div>
@@ -492,7 +494,7 @@ function FieldFilterForm({ fields, onAdd }: { fields: string[]; onAdd: (f: Field
           <div className="grid grid-cols-[auto_1fr] items-end gap-2">
             <Select value={not ? "ne" : "eq"} onValueChange={(v) => setNot(v === "ne")}>
               <SelectTrigger aria-label="Comparison" className="w-20"><SelectValue /></SelectTrigger>
-              <SelectContent><SelectItem value="eq">is</SelectItem><SelectItem value="ne">isn't</SelectItem></SelectContent>
+              <SelectContent><SelectGroup><SelectItem value="eq">is</SelectItem><SelectItem value="ne">isn't</SelectItem></SelectGroup></SelectContent>
             </Select>
             <Input aria-label="Value" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Value" />
           </div>
@@ -636,8 +638,10 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
           <Select value={instance} onValueChange={setInstance}>
             <SelectTrigger size="sm" className="w-auto max-w-56" aria-label="Instance"><SelectValue /></SelectTrigger>
             <SelectContent align="end">
-              <SelectItem value={allApps}>All instances</SelectItem>
-              {facets.instances?.map((i) => <SelectItem key={i} value={i}>{i}</SelectItem>)}
+              <SelectGroup>
+                <SelectItem value={allApps}>All instances</SelectItem>
+                {facets.instances?.map((i) => <SelectItem key={i} value={i}>{i}</SelectItem>)}
+              </SelectGroup>
             </SelectContent>
           </Select>
         )}
@@ -771,7 +775,7 @@ function Traces({ base, app, range, paused, names, clusterName, onOpen }: {
         </div>
         <Select value={minMs} onValueChange={setMinMs}>
           <SelectTrigger size="sm" className="w-auto" aria-label="Minimum duration"><SelectValue /></SelectTrigger>
-          <SelectContent align="end">{minDurations.map((d) => <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>)}</SelectContent>
+          <SelectContent align="end"><SelectGroup>{minDurations.map((d) => <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>)}</SelectGroup></SelectContent>
         </Select>
         <div className="flex items-center gap-2">
           <Switch id="errors-only" checked={errorsOnly} onCheckedChange={setErrorsOnly} />
@@ -980,14 +984,16 @@ export function ProjectObservability({ projectId, env, apps, canAlert }: { proje
           <Select value={app} onValueChange={(v) => view.set({ oapp: v === allApps ? null : v })}>
             <SelectTrigger size="sm" className="w-auto max-w-56" aria-label="App"><SelectValue /></SelectTrigger>
             <SelectContent align="end">
-              <SelectItem value={allApps}>All apps</SelectItem>
-              {[...apps].sort((a, b) => a.name.localeCompare(b.name)).map((a) => <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>)}
+              <SelectGroup>
+                <SelectItem value={allApps}>All apps</SelectItem>
+                {[...apps].sort((a, b) => a.name.localeCompare(b.name)).map((a) => <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>)}
+              </SelectGroup>
             </SelectContent>
           </Select>
           {section !== "alerts" && (
             <Select value={view.range} onValueChange={(v) => view.set({ range: v === defaultRange ? null : v })}>
               <SelectTrigger size="sm" className="w-auto gap-2" aria-label="Time range"><Clock className="size-4" /><SelectValue /></SelectTrigger>
-              <SelectContent align="end">{ranges.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}</SelectContent>
+              <SelectContent align="end"><SelectGroup>{ranges.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}</SelectGroup></SelectContent>
             </Select>
           )}
           <Button variant="outline" size="icon" className="size-8" onClick={() => setPaused((p) => !p)}

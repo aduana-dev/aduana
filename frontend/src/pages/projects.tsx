@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowUpDown, Check, ChevronDown, Circle, Database, Ellipsis, GitBranch, Globe, LayoutGrid, List, ListFilter, LoaderCircle, MessagesSquare, Package, Plus, Search, Star, Trash2, TriangleAlert, Zap } from "lucide-react"
+import { ArrowUpDown, Check, ChevronDown, Circle, Database, Ellipsis, GitBranch, Globe, LayoutGrid, List, ListFilter, MessagesSquare, Package, Plus, Search, Star, Trash2, TriangleAlert, Zap } from "lucide-react"
+import { Spinner } from "@/components/ui/spinner"
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
 import { Link } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -9,7 +10,7 @@ import { EmptyState, ErrorNotice, Page } from "@/components/page"
 import { NewProjectDialog } from "@/components/project-access"
 import { Spotlight, SpotlightButton } from "@/components/spotlight"
 import { Button } from "@/components/ui/button"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger, DropdownMenuGroup } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, type Me, type Project, type ProjectApp, type ProjectEnvironment } from "@/lib/api"
@@ -104,7 +105,7 @@ function StateMark({ state }: { state: ProjectApp["state"] }) {
   return (
     <span aria-hidden className="bg-card ring-card absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full ring-2">
       {state === "failing" ? <TriangleAlert className="text-destructive size-3" />
-        : state === "deploying" ? <LoaderCircle className="text-warning size-3 animate-spin motion-reduce:animate-none" />
+        : state === "deploying" ? <Spinner className="text-warning size-3 motion-reduce:animate-none" />
         : <Circle className="text-muted-foreground size-2.5" />}
     </span>
   )
@@ -162,7 +163,9 @@ function ProjectMenu({ project, onDeleted }: { project: Project; onDeleted: () =
           <Button variant="ghost" size="icon" className="text-muted-foreground size-8" aria-label={`Actions for ${project.name}`}><Ellipsis /></Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem variant="destructive" onSelect={() => setConfirming(true)}><Trash2 /> Delete project…</DropdownMenuItem>
+          <DropdownMenuGroup>
+            <DropdownMenuItem variant="destructive" onSelect={() => setConfirming(true)}><Trash2 /> Delete project…</DropdownMenuItem>
+          </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
       <ConfirmDialog
@@ -188,12 +191,14 @@ function EnvPicker({ envs, env, onChange }: { envs: ProjectEnvironment[]; env: P
         {label} <ChevronDown className="size-3" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        {envs.map((e) => (
-          <DropdownMenuItem key={e.id} onSelect={() => onChange(e.id)}>
-            <span className={cn("size-2 rounded-full", envDot(e))} /> {e.name}
-            {e.id === env?.id && <Check className="ml-auto" />}
-          </DropdownMenuItem>
-        ))}
+        <DropdownMenuGroup>
+          {envs.map((e) => (
+            <DropdownMenuItem key={e.id} onSelect={() => onChange(e.id)}>
+              <span className={cn("size-2 rounded-full", envDot(e))} /> {e.name}
+              {e.id === env?.id && <Check className="ml-auto" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   )

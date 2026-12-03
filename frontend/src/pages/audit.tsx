@@ -6,7 +6,7 @@ import { ErrorNotice, Page } from "@/components/page"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -96,10 +96,12 @@ export function AuditPage() {
         <Select value={outcome} onValueChange={setOutcome}>
           <SelectTrigger className="w-40" aria-label="Filter by outcome"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All outcomes</SelectItem>
-            <SelectItem value="success">Success</SelectItem>
-            <SelectItem value="denied">Denied</SelectItem>
-            <SelectItem value="failed">Failed</SelectItem>
+            <SelectGroup>
+              <SelectItem value="all">All outcomes</SelectItem>
+              <SelectItem value="success">Success</SelectItem>
+              <SelectItem value="denied">Denied</SelectItem>
+              <SelectItem value="failed">Failed</SelectItem>
+            </SelectGroup>
           </SelectContent>
         </Select>
       </div>

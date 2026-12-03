@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react"
 import type { LucideIcon } from "lucide-react"
+import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { h2 } from "@/components/page"
@@ -52,7 +53,7 @@ export function Ranked({ title, description, rows, unit, picked, onPick, empty, 
           const cls = "grid w-full grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-center gap-3 rounded-md px-2 py-1.5 text-left"
           return onPick
             ? <button key={r.key} type="button" title={label} aria-pressed={picked === r.key} onClick={() => onPick(r.key)}
-                className={`${cls} hover:bg-muted/60 aria-pressed:bg-muted`}>{body}</button>
+                className={cn(cls, "hover:bg-muted/60 aria-pressed:bg-muted")}>{body}</button>
             : <div key={r.key} title={label} className={cls}>{body}</div>
         })}
         {sorted.length > 6 && (

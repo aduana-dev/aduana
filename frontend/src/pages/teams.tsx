@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -215,7 +215,9 @@ function MembersTab({ detail, me }: { detail: TeamDetail; me: Me }) {
           <Select value="" onValueChange={(v) => add.mutate(v)}>
             <SelectTrigger className="w-full sm:w-72" aria-label="Add a member"><SelectValue placeholder="Add a member…" /></SelectTrigger>
             <SelectContent>
-              {others.map((u) => <SelectItem key={u.id} value={u.id}>{u.email}</SelectItem>)}
+              <SelectGroup>
+                {others.map((u) => <SelectItem key={u.id} value={u.id}>{u.email}</SelectItem>)}
+              </SelectGroup>
             </SelectContent>
           </Select>
           <span className="text-muted-foreground text-xs">New members start with the team's default permissions.</span>

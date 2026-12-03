@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ReactFlowProvider } from "@xyflow/react"
-import { Check, ChevronRight, CircleAlert, Eye, Loader2, Plus, Settings2, Trash2, TriangleAlert, Upload, Users } from "lucide-react"
+import { Check, ChevronRight, CircleAlert, Eye, Plus, Settings2, Trash2, TriangleAlert, Upload, Users } from "lucide-react"
+import { Spinner } from "@/components/ui/spinner"
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { Link, useParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -102,7 +103,7 @@ function Editor({ template, draft, problems: initialProblems }: { template: Temp
         </nav>
         <Button variant="ghost" size="icon" className="size-8" aria-label="Template details" title="Name, description and icon" onClick={() => setInfo(true)}><Settings2 /></Button>
         <span className="text-muted-foreground ml-1 flex items-center gap-1.5 text-xs">
-          {state === "saving" ? <><Loader2 className="size-3.5 animate-spin" /> Saving</>
+          {state === "saving" ? <><Spinner className="size-3.5" aria-hidden="true" /> Saving</>
             : state === "pending" ? "Unsaved changes"
             : state === "error" ? <span className="text-destructive">Not saved</span>
             : <><Check className="size-3.5" /> Draft saved</>}
@@ -360,8 +361,10 @@ function TemplateAccessDialog({ open, onOpenChange, templateId }: { open: boolea
                 <Select value={g.level} onValueChange={(level) => setGrants(grants.map((x, j) => (j === i ? { ...x, level: level as GrantDraft["level"] } : x)))}>
                   <SelectTrigger size="sm" className="w-32"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="use">Can use</SelectItem>
-                    <SelectItem value="manage">Can manage</SelectItem>
+                    <SelectGroup>
+                      <SelectItem value="use">Can use</SelectItem>
+                      <SelectItem value="manage">Can manage</SelectItem>
+                    </SelectGroup>
                   </SelectContent>
                 </Select>
                 <Button variant="ghost" size="icon" className="size-8" aria-label={`Remove ${g.name}`} onClick={() => setGrants(grants.filter((_, j) => j !== i))}><Trash2 /></Button>

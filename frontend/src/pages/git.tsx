@@ -13,7 +13,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -98,7 +98,9 @@ function ConnectionDialog({ existing, trigger, onWebhook }: { existing?: GitConn
                   <Select value={form.provider} onValueChange={(provider) => { setForm({ ...form, provider }); test.reset() }}>
                     <SelectTrigger id="git-provider" className="w-full"><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      {Object.entries(providers).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                      <SelectGroup>
+                        {Object.entries(providers).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                      </SelectGroup>
                     </SelectContent>
                   </Select>
                 </div>

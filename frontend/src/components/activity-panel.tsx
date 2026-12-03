@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { BellOff, BellRing, Box, Braces, Check, ChevronRight, CircleX, FolderPlus, GitBranch, GitPullRequest, Globe, Hammer, History, LoaderCircle, Network, Pencil, Plus, Power, Rocket, RotateCcw, Settings2, Shield, Trash2, Undo2, X, type LucideIcon } from "lucide-react"
+import { BellOff, BellRing, Box, Braces, Check, ChevronRight, CircleX, FolderPlus, GitBranch, GitPullRequest, Globe, Hammer, History, Network, Pencil, Plus, Power, Rocket, RotateCcw, Settings2, Shield, Trash2, Undo2, X, type LucideIcon } from "lucide-react"
+import { Spinner } from "@/components/ui/spinner"
 
 import { ItemIcon, Value, opStyle, type AppChanges } from "@/components/changes"
 import { Button } from "@/components/ui/button"
@@ -196,7 +197,7 @@ export function ActivityPanel({ projectId, environmentId, appIds, onOpenApp, onC
         {activity.hasNextPage && (
           <div className="p-3">
             <Button variant="ghost" size="sm" className="w-full" disabled={activity.isFetchingNextPage} onClick={() => activity.fetchNextPage()}>
-              {activity.isFetchingNextPage && <LoaderCircle className="animate-spin" />} Show older
+              {activity.isFetchingNextPage && <Spinner />} Show older
             </Button>
           </div>
         )}

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, Check, Copy, Download, Minus, Plus, RefreshCw, Settings2, Trash2, X } from "lucide-react"
+import { cn } from "cn"
 import { useState, type FormEvent, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -14,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -370,11 +371,13 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
               onValueChange={(v) => setForm({ ...form, logs: { ...form.logs, minLevel: (v === "all" ? "" : v) as ClusterTelemetry["logs"]["minLevel"] } })}>
               <SelectTrigger aria-label="Lowest log level kept"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">Keep every level</SelectItem>
-                <SelectItem value="debug">Debug and above</SelectItem>
-                <SelectItem value="info">Info and above</SelectItem>
-                <SelectItem value="warn">Warnings and errors</SelectItem>
-                <SelectItem value="error">Errors only</SelectItem>
+                <SelectGroup>
+                  <SelectItem value="all">Keep every level</SelectItem>
+                  <SelectItem value="debug">Debug and above</SelectItem>
+                  <SelectItem value="info">Info and above</SelectItem>
+                  <SelectItem value="warn">Warnings and errors</SelectItem>
+                  <SelectItem value="error">Errors only</SelectItem>
+                </SelectGroup>
               </SelectContent>
             </Select>
             <p className="text-muted-foreground text-xs">Applied on the node, before anything is sent. Lines whose level can't be told are always kept.</p>
@@ -388,9 +391,11 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
               onValueChange={(v) => setForm({ ...form, metrics: { ...form.metrics, intervalSeconds: Number(v) as 15 | 30 | 60 } })}>
               <SelectTrigger aria-label="How often metrics are sent"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="15">Sent every 15 seconds</SelectItem>
-                <SelectItem value="30">Sent every 30 seconds</SelectItem>
-                <SelectItem value="60">Sent every 60 seconds</SelectItem>
+                <SelectGroup>
+                  <SelectItem value="15">Sent every 15 seconds</SelectItem>
+                  <SelectItem value="30">Sent every 30 seconds</SelectItem>
+                  <SelectItem value="60">Sent every 60 seconds</SelectItem>
+                </SelectGroup>
               </SelectContent>
             </Select>
             <div className="flex items-center gap-2">
@@ -462,8 +467,10 @@ function BuildSettings({ cluster, all, registry, manage, canRegistry }: {
         <Select value={cluster.buildClusterId ?? noCluster} disabled={!manage} onValueChange={(v) => setTarget.mutate(v)}>
           <SelectTrigger id={`build-${cluster.id}`}><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value={noCluster}>This cluster</SelectItem>
-            {all.filter((c) => c.id !== cluster.id).map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+            <SelectGroup>
+              <SelectItem value={noCluster}>This cluster</SelectItem>
+              {all.filter((c) => c.id !== cluster.id).map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+            </SelectGroup>
           </SelectContent>
         </Select>
       </div>
@@ -518,11 +525,11 @@ function Meter({ label, value, whole, detail }: { label: string; value: number |
     <div className="grid gap-1" title={detail(value)}>
       <div className="flex justify-between text-xs">
         <span className="text-muted-foreground" aria-hidden="true">{label}</span>
-        <span className={`font-medium tabular-nums ${levelText[l]}`} aria-hidden="true">{p}%</span>
+        <span className={cn("font-medium tabular-nums", levelText[l])} aria-hidden="true">{p}%</span>
       </div>
       <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(p, 100)} aria-valuetext={`${p}%, ${detail(value)}`}
         className="bg-muted h-1.5 overflow-hidden rounded-full">
-        <div className={`h-full rounded-full ${levelBar[l]}`} style={{ width: `${Math.min(p, 100)}%` }} />
+        <div className={cn("h-full rounded-full", levelBar[l])} style={{ width: `${Math.min(p, 100)}%` }} />
       </div>
     </div>
   )
@@ -604,7 +611,7 @@ function ClusterCard({ c, manage, onUpgrade }: { c: Cluster; manage: boolean; on
     <Card className="gap-4">
       <CardHeader>
         <CardTitle {...h2} className="flex min-w-0 items-center gap-2">
-          {h && <span className={`size-2 shrink-0 rounded-full ${levelBar[h]}`} title={healthText[h]}><span className="sr-only">{healthText[h]}: </span></span>}
+          {h && <span className={cn("size-2 shrink-0 rounded-full", levelBar[h])} title={healthText[h]}><span className="sr-only">{healthText[h]}: </span></span>}
           <Link to={`/clusters/${c.id}`} className="truncate hover:underline">{c.name}</Link>
           {c.production && <Badge variant="destructive">Production</Badge>}
         </CardTitle>
@@ -648,7 +655,7 @@ function Readiness({ c }: { c: Cluster }) {
         const Icon = ok === null ? Minus : ok ? Check : X
         return (
           <li key={label} className="flex items-start gap-2">
-            <Icon aria-hidden="true" className={`mt-0.5 size-4 shrink-0 ${ok === null ? "text-muted-foreground" : ok ? "text-success" : "text-destructive"}`} />
+            <Icon aria-hidden="true" className={cn("mt-0.5 size-4 shrink-0", ok === null ? "text-muted-foreground" : ok ? "text-success" : "text-destructive")} />
             <span><span className="font-medium">{label}</span><span className="text-muted-foreground"> · {note}</span></span>
           </li>
         )

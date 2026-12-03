@@ -8,7 +8,7 @@ import { ErrorNotice } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -317,11 +317,11 @@ export function AlertRulesDialog({ base, names, canWrite, trigger }: { base: str
                       <span className="flex flex-wrap items-center gap-2">
                         <Select value={r.appId} disabled={disabled} onValueChange={(appId) => update({ ...r, appId })}>
                           <SelectTrigger size="sm" className="w-36" aria-label="App"><SelectValue placeholder="deleted app" /></SelectTrigger>
-                          <SelectContent>{appIds.map((id) => <SelectItem key={id} value={id}>{names.get(id)}</SelectItem>)}</SelectContent>
+                          <SelectContent><SelectGroup>{appIds.map((id) => <SelectItem key={id} value={id}>{names.get(id)}</SelectItem>)}</SelectGroup></SelectContent>
                         </Select>
                         <Select value={r.kind} disabled={disabled} onValueChange={(k) => update({ ...envRule(k as BuiltinAlertKind)!, appId: r.appId, enabled: r.enabled })}>
                           <SelectTrigger size="sm" className="w-36" aria-label="Alert"><SelectValue /></SelectTrigger>
-                          <SelectContent>{alertKinds.map((k) => <SelectItem key={k} value={k}>{alertTitle[k]}</SelectItem>)}</SelectContent>
+                          <SelectContent><SelectGroup>{alertKinds.map((k) => <SelectItem key={k} value={k}>{alertTitle[k]}</SelectItem>)}</SelectGroup></SelectContent>
                         </Select>
                         {canWrite && (
                           <Button variant="ghost" size="icon" className="size-8" disabled={disabled} aria-label="Remove this app's rule"
@@ -482,8 +482,10 @@ function CustomRuleDialog({ base, names, rule, trigger, onSaved }: {
             <Select value={draft.appId ?? everyApp} onValueChange={(v) => set({ appId: v === everyApp ? null : v })}>
               <SelectTrigger aria-label="App"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value={everyApp}>Each app in the environment</SelectItem>
-                {appIds.map((id) => <SelectItem key={id} value={id}>{names.get(id)}</SelectItem>)}
+                <SelectGroup>
+                  <SelectItem value={everyApp}>Each app in the environment</SelectItem>
+                  {appIds.map((id) => <SelectItem key={id} value={id}>{names.get(id)}</SelectItem>)}
+                </SelectGroup>
               </SelectContent>
             </Select>
           </label>
@@ -501,14 +503,14 @@ function CustomRuleDialog({ base, names, rule, trigger, onSaved }: {
               <span className="text-muted-foreground">Measure</span>
               <Select value={draft.measure} onValueChange={(v) => set({ measure: v as AlertMeasure })}>
                 <SelectTrigger size="sm" className="w-40" aria-label="Measure"><SelectValue /></SelectTrigger>
-                <SelectContent>{(Object.keys(measureLabel) as AlertMeasure[]).map((m) => <SelectItem key={m} value={m}>{measureLabel[m]}</SelectItem>)}</SelectContent>
+                <SelectContent><SelectGroup>{(Object.keys(measureLabel) as AlertMeasure[]).map((m) => <SelectItem key={m} value={m}>{measureLabel[m]}</SelectItem>)}</SelectGroup></SelectContent>
               </Select>
             </label>
             <label className="grid gap-1 text-xs">
               <span className="text-muted-foreground">Opens</span>
               <Select value={draft.comparison} onValueChange={(v) => set({ comparison: v as "above" | "below" })}>
                 <SelectTrigger size="sm" className="w-24" aria-label="Comparison"><SelectValue /></SelectTrigger>
-                <SelectContent><SelectItem value="above">above</SelectItem><SelectItem value="below">below</SelectItem></SelectContent>
+                <SelectContent><SelectGroup><SelectItem value="above">above</SelectItem><SelectItem value="below">below</SelectItem></SelectGroup></SelectContent>
               </Select>
             </label>
             <NumberField label="Threshold" value={draft.threshold} unit={measureUnit[draft.measure]} step="any" onChange={(threshold) => set({ threshold })} />

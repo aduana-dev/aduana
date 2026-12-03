@@ -1,5 +1,6 @@
 import { useMutation } from "@tanstack/react-query"
-import { LoaderCircle, Search } from "lucide-react"
+import { Search } from "lucide-react"
+import { Spinner } from "@/components/ui/spinner"
 import { useState, type ReactNode } from "react"
 
 import { RadioCards } from "@/components/deploy-strategy-settings"
@@ -141,7 +142,7 @@ export function AutoDeploySettings({ base, status, canWrite, canDeploy, onSaved 
           <div className="grid gap-3 border-t pt-4">
             <div className="flex flex-wrap items-center gap-3">
               <Button type="button" variant="outline" size="sm" disabled={check.isPending} onClick={() => check.mutate(draft)}>
-                {check.isPending ? <LoaderCircle className="animate-spin" /> : <Search />}Check now
+                {check.isPending ? <Spinner /> : <Search />}Check now
               </Button>
               <span className="text-muted-foreground text-xs">
                 {save.isPending ? "Saving…" : status?.lastCheckedAt ? `Last checked ${timeAgo(status.lastCheckedAt)}` : "Not checked yet"}

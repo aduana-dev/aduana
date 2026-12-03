@@ -10,7 +10,7 @@ import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } f
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -228,7 +228,7 @@ function VolumeMetrics({ app, base }: { app: App; base: string }) {
       <div className="flex items-center justify-end gap-2">
         <Select value={range} onValueChange={setRange}>
           <SelectTrigger size="sm" className="w-auto gap-2"><Clock className="size-4" /><SelectValue /></SelectTrigger>
-          <SelectContent align="end">{ranges.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}</SelectContent>
+          <SelectContent align="end"><SelectGroup>{ranges.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}</SelectGroup></SelectContent>
         </Select>
         <Button variant="outline" size="icon" className="size-8" onClick={() => setPaused((p) => !p)}
           aria-label={paused ? "Resume live updates" : "Pause live updates"} title={paused ? "Resume live updates" : "Pause live updates"}>

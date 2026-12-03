@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { LayoutTemplate, ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, LoaderCircle, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
+import { LayoutTemplate, ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
+import { Spinner } from "@/components/ui/spinner"
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
@@ -25,10 +26,10 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuGroup } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
@@ -123,8 +124,10 @@ function ExtraPorts({ spec, setSpec, canWrite }: { spec: AppSpec; setSpec: (s: A
           <Select value={p.protocol} onValueChange={(v) => update(i, { ...p, protocol: v as AppPort["protocol"] })} disabled={!canWrite}>
             <SelectTrigger aria-label="Protocol" className="w-24"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="TCP">TCP</SelectItem>
-              <SelectItem value="UDP">UDP</SelectItem>
+              <SelectGroup>
+                <SelectItem value="TCP">TCP</SelectItem>
+                <SelectItem value="UDP">UDP</SelectItem>
+              </SelectGroup>
             </SelectContent>
           </Select>
           <Button variant="ghost" size="icon" aria-label={`Remove port ${p.name}`}
@@ -182,10 +185,12 @@ function HealthTab({ spec, setSpec, canWrite }: { spec: AppSpec; setSpec: (s: Ap
         <Select value={type} onValueChange={(v) => setSpec({ ...spec, health: v === "none" ? undefined : switchHealth(h, v as NonNullable<HealthSpec["type"]>) })}>
           <SelectTrigger id="health-type" className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="none">None</SelectItem>
-            <SelectItem value="http">HTTP request</SelectItem>
-            <SelectItem value="tcp">TCP connection</SelectItem>
-            <SelectItem value="exec">Command</SelectItem>
+            <SelectGroup>
+              <SelectItem value="none">None</SelectItem>
+              <SelectItem value="http">HTTP request</SelectItem>
+              <SelectItem value="tcp">TCP connection</SelectItem>
+              <SelectItem value="exec">Command</SelectItem>
+            </SelectGroup>
           </SelectContent>
         </Select>
         <p className="text-muted-foreground text-xs">
@@ -583,9 +588,11 @@ function PortSelect({ spec, ports, value, onChange, disabled, className }: {
     <Select value={value || "http"} onValueChange={(v) => onChange(v === "http" ? "" : v)} disabled={disabled}>
       <SelectTrigger aria-label="Port" className={cn("font-mono text-xs", missing && "border-destructive text-destructive", className)}><SelectValue /></SelectTrigger>
       <SelectContent>
-        <SelectItem value="http">{spec.port} · application</SelectItem>
-        {ports.map((p) => <SelectItem key={p.name} value={p.name}>{p.port} · {p.name}</SelectItem>)}
-        {missing && <SelectItem value={value}>{value} (removed)</SelectItem>}
+        <SelectGroup>
+          <SelectItem value="http">{spec.port} · application</SelectItem>
+          {ports.map((p) => <SelectItem key={p.name} value={p.name}>{p.port} · {p.name}</SelectItem>)}
+          {missing && <SelectItem value={value}>{value} (removed)</SelectItem>}
+        </SelectGroup>
       </SelectContent>
     </Select>
   )
@@ -715,7 +722,7 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
                 <span className="text-muted-foreground">.</span>
                 <Select value={domain} onValueChange={setDomain}>
                   <SelectTrigger aria-label="Base domain" className="max-w-48 min-w-0"><SelectValue /></SelectTrigger>
-                  <SelectContent>{env.domains.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent>
+                  <SelectContent><SelectGroup>{env.domains.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectGroup></SelectContent>
                 </Select>
               </div>
               <Input aria-label="Path" className="min-w-0 flex-1 basis-20 font-mono text-xs" placeholder="/ or /api" value={path} onChange={(e) => setPath(e.target.value)} />
@@ -1230,7 +1237,9 @@ function DeployMenu({ items }: { items: { label: string; icon: ReactNode; onSele
         <Button variant="ghost" size="icon" className="size-8" aria-label="Deployment actions"><EllipsisVertical /></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-52">
-        {items.map((i) => <DropdownMenuItem key={i.label} disabled={i.disabled} onSelect={i.onSelect}>{i.icon}{i.label}</DropdownMenuItem>)}
+        <DropdownMenuGroup>
+          {items.map((i) => <DropdownMenuItem key={i.label} disabled={i.disabled} onSelect={i.onSelect}>{i.icon}{i.label}</DropdownMenuItem>)}
+        </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -1322,7 +1331,7 @@ function RolloutPanel({ base, app, canDeploy, onChanged, onViewLogs }: {
       <div className="flex flex-wrap items-start gap-3">
         {tone === "failed" ? <CircleX className="text-destructive mt-0.5 size-4 shrink-0" />
           : tone === "done" ? <CircleCheck className="mt-0.5 size-4 shrink-0 text-success" />
-          : <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-warning" />}
+          : <Spinner className="mt-0.5 size-4 shrink-0 text-warning" />}
         <div className="grid min-w-0 flex-1 gap-1">
           <span className="text-sm font-medium">{title}</span>
           {detail && <span className="text-muted-foreground text-xs leading-relaxed">{detail}</span>}
@@ -1745,7 +1754,7 @@ function BuildGate({ gate }: { gate: Build["gate"] }) {
   if (gate.status === "waiting") {
     return (
       <p className="text-muted-foreground flex items-center gap-2 border-t px-4 py-2.5 text-xs">
-        <LoaderCircle className="size-3.5 shrink-0 animate-spin" />Deploy held by the security gate until the image's scan is checked.
+        <Spinner className="size-3.5 shrink-0" aria-hidden="true" />Deploy held by the security gate until the image's scan is checked.
       </p>
     )
   }
@@ -2116,7 +2125,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
         </Tabs>
         {canWrite && editsSpec && (
           <div className="bg-background flex items-center gap-2 border-t px-6 py-3 text-xs sm:px-8" aria-live="polite">
-            {status.state === "saving" ? <><LoaderCircle className="text-muted-foreground size-3.5 animate-spin" /><span className="text-muted-foreground">Saving…</span></>
+            {status.state === "saving" ? <><Spinner className="text-muted-foreground size-3.5" aria-hidden="true" /><span className="text-muted-foreground">Saving…</span></>
               : status.state === "error" ? <><CircleX className="text-destructive size-3.5 shrink-0" /><span className="text-destructive">Not saved: {status.message}</span></>
               : status.state === "pending" ? <span className="text-muted-foreground">Saving…</span>
               : <><Check className="text-muted-foreground size-3.5" /><span className="text-muted-foreground">Changes save automatically. Apply them with the other changes from the canvas.</span></>}
@@ -2186,7 +2195,7 @@ function GateNotice({ base, app, onViewFindings }: { base: string; app: App; onV
   return (
     <Alert className="mb-6 border-primary/40" role="status" aria-live="polite">
       <AlertDescription className="text-foreground flex items-start gap-2">
-        <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-primary" />
+        <Spinner className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
         <span className="grid gap-1">
           <span className="font-medium">Scanning the new image before it can deploy</span>
           <span className="text-muted-foreground text-xs">

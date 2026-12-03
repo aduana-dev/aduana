@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Copy, LoaderCircle, Lock, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react"
+import { Copy, Lock, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react"
+import { cn } from "cn"
+import { Spinner } from "@/components/ui/spinner"
 import { useMemo, useState, type FormEvent } from "react"
 import { toast } from "@yusufceng1z/ding-react"
 
@@ -108,7 +110,7 @@ function RoleDialog({ role, open, onOpenChange }: { role?: RoleDef; open: boolea
             <Textarea id="role-description" maxLength={280} rows={2} value={description}
               onChange={(e) => setDescription(e.target.value)} />
           </div>
-          <div className={`flex items-center gap-3 rounded-lg border p-3 ${allProjects ? "border-warning/50 bg-warning/5" : ""}`}>
+          <div className={cn("flex items-center gap-3 rounded-lg border p-3", allProjects && "border-warning/50 bg-warning/5")}>
             <Switch id="role-all-projects" checked={allProjects} onCheckedChange={setAllProjects} />
             <Label htmlFor="role-all-projects" className="grid gap-0.5 font-normal">
               <span>Every project</span>
@@ -153,7 +155,7 @@ function RoleDialog({ role, open, onOpenChange }: { role?: RoleDef; open: boolea
           </fieldset>
           <DialogFooter>
             <Button type="submit" disabled={save.isPending || !catalog.data} aria-busy={save.isPending}>
-              {save.isPending && <LoaderCircle className="animate-spin" aria-hidden="true" />}
+              {save.isPending && <Spinner aria-hidden="true" />}
               {save.isPending ? "Saving…" : role ? "Save role" : "Create role"}
             </Button>
           </DialogFooter>

@@ -1,4 +1,5 @@
-import { Check, CircleX, LoaderCircle, Lock } from "lucide-react"
+import { Check, CircleX, Lock } from "lucide-react"
+import { Spinner } from "@/components/ui/spinner"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { api } from "@/lib/api"
@@ -116,7 +117,7 @@ export function useAutosave<T>(path: string, draft: T, dirty: boolean, problem: 
   // Save what's left when the panel closes.
   useEffect(() => () => { void flush() }, [flush])
 
-  if (saving) return <span className="text-muted-foreground flex items-center gap-1.5"><LoaderCircle className="size-3.5 animate-spin" />Saving…</span>
+  if (saving) return <span className="text-muted-foreground flex items-center gap-1.5"><Spinner className="size-3.5" aria-hidden="true" />Saving…</span>
   if (dirty && problem) return <span className="text-muted-foreground">Not saved yet: {problem}</span>
   if (failure?.key === key) return <span className="text-destructive flex items-center gap-1.5"><CircleX className="size-3.5 shrink-0" />Not saved: {failure.message}</span>
   if (pending) return <span className="text-muted-foreground">Saving…</span>

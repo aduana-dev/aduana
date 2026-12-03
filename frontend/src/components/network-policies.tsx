@@ -5,7 +5,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 import { Section, useAutosave, useDraft } from "@/components/settings-section"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import {
   api, type AppSpec, type LabelSelector, type NetworkDestination, type NetworkSpec, type Peer,
   type PeerKind, type PolicyPort, type PolicyRule,
@@ -139,9 +139,11 @@ function WorkloadPicker({ peer, onChange, ctx, ports }: { peer: Peer; onChange: 
       <Select value={app ?? ""} onValueChange={(a) => onChange({ kind: "workload", environment: ctx.envId, app: a, ports: peer.ports })}>
         <SelectTrigger aria-label="App" className="w-full min-w-0"><SelectValue placeholder="App" /></SelectTrigger>
         <SelectContent>
-          <SelectItem value={ALL_APPS}>All apps</SelectItem>
-          {ctx.apps.map((a) => <SelectItem key={a} value={a}>{a}</SelectItem>)}
-          {app && app !== ALL_APPS && !ctx.apps.includes(app) && <SelectItem value={app}>{app} (deleted)</SelectItem>}
+          <SelectGroup>
+            <SelectItem value={ALL_APPS}>All apps</SelectItem>
+            {ctx.apps.map((a) => <SelectItem key={a} value={a}>{a}</SelectItem>)}
+            {app && app !== ALL_APPS && !ctx.apps.includes(app) && <SelectItem value={app}>{app} (deleted)</SelectItem>}
+          </SelectGroup>
         </SelectContent>
       </Select>
       {ports}
@@ -172,7 +174,7 @@ function PortsField({ ports, onChange, onProblem }: {
         setProtocol(next)
       }}>
         <SelectTrigger aria-label="Protocol" className="w-20 shrink-0 font-mono text-xs"><SelectValue /></SelectTrigger>
-        <SelectContent>{protocols.map((p) => <SelectItem key={p} value={p} className="font-mono text-xs">{p}</SelectItem>)}</SelectContent>
+        <SelectContent><SelectGroup>{protocols.map((p) => <SelectItem key={p} value={p} className="font-mono text-xs">{p}</SelectItem>)}</SelectGroup></SelectContent>
       </Select>
     </div>
   )
@@ -226,16 +228,18 @@ function PeerEditor({ peer, onChange, onRemove, ctx }: { peer: Peer; onChange: (
           ...(kind === "workload" ? { environment: ctx.envId } : {}),
         })}>
           <SelectTrigger aria-label="Kind" className="w-64"><SelectValue /></SelectTrigger>
-          <SelectContent>{peerKinds.map((k) => <SelectItem key={k.value} value={k.value}>{k.label}</SelectItem>)}</SelectContent>
+          <SelectContent><SelectGroup>{peerKinds.map((k) => <SelectItem key={k.value} value={k.value}>{k.label}</SelectItem>)}</SelectGroup></SelectContent>
         </Select>
         {workload && <span className="flex-1" />}
         {peer.kind === "destination" && (
           <Select value={peer.destination ?? ""} onValueChange={(destination) => onChange({ ...peer, destination })}>
             <SelectTrigger aria-label="Destination" className="min-w-0 flex-1"><SelectValue placeholder="Choose a destination" /></SelectTrigger>
             <SelectContent>
-              {ctx.destinations.map((d) => (
-                <SelectItem key={d.id} value={d.id}>{d.name} <span className="text-muted-foreground font-mono text-xs">{d.cidrs.join(", ")}</span></SelectItem>
-              ))}
+              <SelectGroup>
+                {ctx.destinations.map((d) => (
+                  <SelectItem key={d.id} value={d.id}>{d.name} <span className="text-muted-foreground font-mono text-xs">{d.cidrs.join(", ")}</span></SelectItem>
+                ))}
+              </SelectGroup>
             </SelectContent>
           </Select>
         )}

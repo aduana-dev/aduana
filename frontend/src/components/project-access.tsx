@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { api, type Me, type Project, type ProjectTeam, type Team } from "@/lib/api"
 import { can } from "@/lib/auth"
 
@@ -67,8 +67,10 @@ export function NewProjectDialog({ me, trigger, onCreated }: { me: Me; trigger: 
               <Select value={teamId} onValueChange={setTeamId}>
                 <SelectTrigger aria-label="Team"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={NO_TEAM}>Just me for now</SelectItem>
-                  {choices.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
+                  <SelectGroup>
+                    <SelectItem value={NO_TEAM}>Just me for now</SelectItem>
+                    {choices.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
+                  </SelectGroup>
                 </SelectContent>
               </Select>
               <p className="text-muted-foreground text-xs">Its members get their usual permissions in this project.</p>
@@ -145,7 +147,9 @@ export function ProjectAccessDialog({ me, projectId, projectName, open: controll
                 <Plus className="text-muted-foreground" /><SelectValue placeholder="Add a team…" />
               </SelectTrigger>
               <SelectContent>
-                {others.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
+                <SelectGroup>
+                  {others.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
+                </SelectGroup>
               </SelectContent>
             </Select>
           </DialogFooter>

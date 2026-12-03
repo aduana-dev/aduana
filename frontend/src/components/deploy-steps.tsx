@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
-import { Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Copy, ExternalLink, LoaderCircle, Minus, TriangleAlert, X } from "lucide-react"
+import { Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Copy, ExternalLink, Minus, TriangleAlert, X } from "lucide-react"
+import { Spinner } from "@/components/ui/spinner"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { toast } from "@yusufceng1z/ding-react"
 
@@ -39,7 +40,7 @@ const toneBorder: Record<HeaderTone, string> = {
 function ToneIcon({ tone }: { tone: HeaderTone }) {
   if (tone === "success") return <CircleCheck className="size-4 text-success" />
   if (tone === "danger") return <CircleX className="text-destructive size-4" />
-  if (tone === "progress") return <LoaderCircle className="size-4 animate-spin text-warning" />
+  if (tone === "progress") return <Spinner className="size-4 text-warning" />
   return <CircleDashed className="text-muted-foreground size-4" />
 }
 
@@ -80,7 +81,7 @@ export function DeploySteps({ base, target, defaultOpen, header, live, fallbackS
       </button>
       {open && (
         <div className="py-1 pr-4 pl-4 sm:pl-[8.5rem]">
-          {steps.isPending && <p className="text-muted-foreground flex items-center gap-2 py-3 text-xs"><LoaderCircle className="size-3.5 animate-spin" />Loading steps…</p>}
+          {steps.isPending && <p className="text-muted-foreground flex items-center gap-2 py-3 text-xs"><Spinner className="size-3.5" aria-hidden="true" />Loading steps…</p>}
           {steps.isError && <p className="text-destructive py-3 text-xs">{steps.error.message}</p>}
           {steps.data && (
             <ul>
@@ -96,7 +97,7 @@ export function DeploySteps({ base, target, defaultOpen, header, live, fallbackS
 function StepIcon({ state }: { state: DeployStep["state"] }) {
   switch (state) {
     case "done": return <Check className="size-4 text-success" />
-    case "running": return <LoaderCircle className="size-4 animate-spin text-warning" />
+    case "running": return <Spinner className="size-4 text-warning" />
     case "failed": return <X className="text-destructive size-4" />
     case "warning": return <TriangleAlert className="size-4 text-warning" />
     case "skipped": return <Minus className="text-muted-foreground/60 size-4" />

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { api, maxConfigFileBytes, maxConfigFiles, type App, type ConfigFile } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -131,7 +131,9 @@ function Editor({ owner, files, at, volumePath, canWrite, onSave, onSwitch, onCl
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {files.map((f, i) => <SelectItem key={i} value={String(i)} className="font-mono text-xs">{f.path}</SelectItem>)}
+            <SelectGroup>
+              {files.map((f, i) => <SelectItem key={i} value={String(i)} className="font-mono text-xs">{f.path}</SelectItem>)}
+            </SelectGroup>
           </SelectContent>
         </Select>
       )}

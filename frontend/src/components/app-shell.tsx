@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { BookOpen, Bot, Boxes, ChartLine, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, ExternalLink, KeyRound, LoaderCircle, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
+import { BookOpen, Bot, Boxes, ChartLine, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, ExternalLink, KeyRound, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
+import { Spinner } from "@/components/ui/spinner"
 import { useState } from "react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
 
@@ -176,7 +177,7 @@ export function AppShell({ me }: { me: Me }) {
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem variant="destructive" disabled={logout.isPending} onSelect={() => logout.mutate()}>
-                    {logout.isPending ? <LoaderCircle className="animate-spin" /> : <LogOut />}
+                    {logout.isPending ? <Spinner /> : <LogOut />}
                     {logout.isPending ? "Signing out…" : "Sign out"}
                   </DropdownMenuItem>
                 </DropdownMenuContent>

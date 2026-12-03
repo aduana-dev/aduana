@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Ban, Boxes, HardDrive, Pencil, Plus, Search, Tag, Trash2, TriangleAlert } from "lucide-react"
+import { cn } from "cn"
 import { useState, type FormEvent, type ReactNode } from "react"
 import { Link, useSearchParams } from "react-router-dom"
 
@@ -15,7 +16,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -119,7 +120,9 @@ function SourceDialog({ existing, trigger }: { existing?: RegistrySource; trigge
             <Select value={form.provider} onValueChange={pickProvider}>
               <SelectTrigger id="reg-type"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {Object.entries(registryProviders).map(([k, v]) => <SelectItem key={k} value={k}>{v.label}</SelectItem>)}
+                <SelectGroup>
+                  {Object.entries(registryProviders).map(([k, v]) => <SelectItem key={k} value={k}>{v.label}</SelectItem>)}
+                </SelectGroup>
               </SelectContent>
             </Select>
           </div>
@@ -339,7 +342,7 @@ function UsedByCell({ row }: { row: ImageRow }) {
       <ul className="grid gap-1">
         {row.uses.slice(0, 3).map((u) => (
           <li key={`${u.appId}${u.state}`} className="flex items-baseline gap-2">
-            <span aria-hidden className={`size-2 shrink-0 rounded-full ${useStates[u.state].dot}`} />
+            <span aria-hidden className={cn("size-2 shrink-0 rounded-full", useStates[u.state].dot)} />
             <span className="min-w-0">
               <Link to={canvasLink(u)} className="font-medium underline-offset-4 hover:underline">{u.appName}</Link>
               <span className="text-muted-foreground text-xs"> {u.projectName} · {u.environmentName} · {useStates[u.state].label.toLowerCase()}</span>

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "@yusufceng1z/ding-react"
-import { ChevronDown, ChevronRight, ExternalLink, KeyRound, LoaderCircle, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion, ShieldX } from "lucide-react"
+import { ChevronDown, ChevronRight, ExternalLink, KeyRound, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion, ShieldX } from "lucide-react"
+import { Spinner } from "@/components/ui/spinner"
 import { useMemo, useState, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -54,7 +55,7 @@ function ScanningFlag({ scan, className }: { scan: ScanSummary; className?: stri
   return (
     <span className={cn("text-muted-foreground flex shrink-0 items-center gap-1 rounded border px-1.5 py-px text-[10px] font-medium", className)}
       title={label} aria-label={label}>
-      <LoaderCircle className="size-3 animate-spin" />Scanning
+      <Spinner className="size-3" aria-hidden="true" />Scanning
     </span>
   )
 }
@@ -87,7 +88,7 @@ function ScanLine({ scan, action }: { scan: ScanSummary; action?: ReactNode }) {
   if (checking(scan) && !hasResult(scan)) {
     return (
       <p className="text-muted-foreground flex items-center gap-2 text-xs">
-        <LoaderCircle className="size-3.5 shrink-0 animate-spin" />Scanning for vulnerabilities. {scanStep(scan)}…
+        <Spinner className="size-3.5 shrink-0" aria-hidden="true" />Scanning for vulnerabilities. {scanStep(scan)}…
       </p>
     )
   }

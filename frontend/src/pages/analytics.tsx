@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { Activity, ExternalLink, FolderKanban, Hammer, HeartPulse, Bug, KeyRound, ScanSearch, ShieldAlert, Timer, Wrench } from "lucide-react"
+import { cn } from "cn"
 import type { ReactNode } from "react"
 import { Link, useSearchParams } from "react-router-dom"
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
@@ -11,7 +12,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -65,7 +66,9 @@ function FilterSelect({ label, value, onChange, options, disabled, className = "
     <Select value={value} onValueChange={onChange} disabled={disabled}>
       <SelectTrigger size="sm" className={className} aria-label={label}><SelectValue /></SelectTrigger>
       <SelectContent>
-        {options.map(([v, text]) => <SelectItem key={v} value={v}>{text}</SelectItem>)}
+        <SelectGroup>
+          {options.map(([v, text]) => <SelectItem key={v} value={v}>{text}</SelectItem>)}
+        </SelectGroup>
       </SelectContent>
     </Select>
   )
@@ -195,7 +198,7 @@ function Figure({ title, icon: Icon, iconClass, value, detail }: {
 }) {
   return (
     <div className="grid gap-1 rounded-lg border p-4">
-      <p className="text-muted-foreground flex items-center gap-2 text-sm"><Icon className={`size-4 ${iconClass ?? ""}`} />{title}</p>
+      <p className="text-muted-foreground flex items-center gap-2 text-sm"><Icon className={cn("size-4", iconClass)} />{title}</p>
       <p className="text-2xl font-semibold tabular-nums tracking-tight">{value}</p>
       <p className="text-muted-foreground text-sm">{detail}</p>
     </div>
@@ -284,7 +287,7 @@ function SecuritySection({ projects }: { projects: Project[] }) {
                             <p className="text-muted-foreground truncate text-xs">{s.projectName} · {s.environmentName}</p>
                           </TableCell>
                           <TableCell className="text-xs"><SeverityCounts counts={s.counts} /></TableCell>
-                          <TableCell className={`text-right text-sm tabular-nums ${s.secrets ? "text-destructive font-medium" : ""}`}>{s.secrets}</TableCell>
+                          <TableCell className={cn("text-right text-sm tabular-nums", s.secrets && "text-destructive font-medium")}>{s.secrets}</TableCell>
                           <TableCell className="text-right text-sm tabular-nums">{s.fixable}</TableCell>
                         </TableRow>
                       )

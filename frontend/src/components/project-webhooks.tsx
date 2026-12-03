@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import {
@@ -254,7 +254,7 @@ function WebhookForm({ base, projectId, hook, envs, onBack, onSaved }: {
         <div className="flex gap-2">
           <Select value={method} onValueChange={(v) => setMethod(v as WebhookMethod)}>
             <SelectTrigger className="w-28" aria-label="Method"><SelectValue /></SelectTrigger>
-            <SelectContent>{METHODS.map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectContent>
+            <SelectContent><SelectGroup>{METHODS.map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectGroup></SelectContent>
           </Select>
           <Input id="webhook-url" required type="url" maxLength={2048} placeholder="https://ci.example.com/hooks/aduana"
             value={url} onChange={(e) => setUrl(e.target.value)} />
