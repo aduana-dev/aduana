@@ -24,6 +24,13 @@ type alertsResponse struct {
 		AcknowledgedLabel string
 		RuleName          string
 	}
+	Silences []struct {
+		ID            uuid.UUID
+		AppID         uuid.UUID
+		Kind          string
+		DisabledFrom  time.Time
+		DisabledUntil *time.Time
+	}
 	Status alertsStatus
 }
 
@@ -109,7 +116,7 @@ func TestRedAlertsOpenAndResolve(t *testing.T) {
 		Apps        []alertRuleView
 	}
 	admin.must(200, "GET", c.envPath()+"/alert-rules", nil).json(t, &rules)
-	if len(rules.Environment) != 3 || len(rules.Apps) != 0 || rules.Environment[0] != telemetry.DefaultAlertRules["errors"] {
+	if len(rules.Environment) != len(telemetry.AlertKinds) || len(rules.Apps) != 0 || rules.Environment[0] != telemetry.DefaultAlertRules["errors"] {
 		t.Fatalf("default rules: %+v", rules)
 	}
 	traffic := telemetry.DefaultAlertRules["traffic"]
@@ -160,24 +167,129 @@ func TestRedAlertsOpenAndResolve(t *testing.T) {
 		t.Fatalf("acknowledging twice: %d", r.Status)
 	}
 	for _, a := range alerts().Alerts {
-		if a.ID == errorsAlert && (a.AcknowledgedAt == nil || a.AcknowledgedLabel != "ops@test.local") {
-			t.Fatalf("acknowledged: %+v", a)
+		if a.ID == errorsAlert && (a.AcknowledgedAt == nil || a.AcknowledgedLabel != "ops@test.local" || a.ResolvedAt == nil) {
+			t.Fatalf("acknowledging closes the alert: %+v", a)
 		}
+	}
+	// Acknowledging doesn't keep it quiet: web still fails, so the next check opens it again.
+	check := func() {
+		e.srv.forceAlertCheck(t, c.ID)
+		e.srv.checkAlerts(ctx)
+	}
+	openAlert := func() uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		n := 0
+		for _, a := range alerts().Alerts {
+			if a.ResolvedAt == nil {
+				id, n = a.ID, n+1
+				if a.AcknowledgedAt != nil {
+					t.Fatalf("a new alert starts unacknowledged: %+v", a)
+				}
+			}
+		}
+		if n != 1 {
+			t.Fatalf("%d open alerts, want 1: %v", n, open())
+		}
+		return id
+	}
+	check()
+	again := openAlert()
+	if again == errorsAlert {
+		t.Fatal("the acknowledged alert itself reopened")
+	}
+
+	// Turning it off for web closes it and keeps it closed; only with app:alerts-write.
+	disable := func(id uuid.UUID, from, until *time.Time) {
+		t.Helper()
+		ops.must(200, "POST", c.envPath()+"/alerts/"+id.String()+"/disable", map[string]any{"from": from, "until": until})
+	}
+	at := func(d time.Duration) *time.Time { v := time.Now().Add(d); return &v }
+	if r := dev.do("POST", c.envPath()+"/alerts/"+again.String()+"/disable", map[string]any{"until": at(time.Hour)}); r.Status != 403 {
+		t.Fatalf("disabling without permission: %d %s", r.Status, r.Body)
+	}
+	for name, b := range map[string]map[string]any{
+		"ending before it starts": {"from": at(2 * time.Hour), "until": at(time.Hour)},
+		"over 90 days":            {"until": at(91 * 24 * time.Hour)},
+		"ended":                   {"until": at(-time.Minute)},
+	} {
+		if r := ops.do("POST", c.envPath()+"/alerts/"+again.String()+"/disable", b); r.Status != 400 {
+			t.Fatalf("a time off %s: %d %s", name, r.Status, r.Body)
+		}
+	}
+	disable(again, nil, at(time.Hour))
+	check()
+	if got := open(); len(got) != 0 {
+		t.Fatalf("turned off for an hour: %v", got)
+	}
+	// A time off still to come replaces it and doesn't apply yet.
+	disable(again, at(time.Hour), at(2*time.Hour))
+	check()
+	third := openAlert()
+	if a := alerts(); len(a.Silences) != 1 || !a.Silences[0].DisabledFrom.After(time.Now()) {
+		t.Fatalf("one time off, still to come: %+v", a.Silences)
+	}
+	// Once a time off ends, the alert is on again and the Activity panel says so.
+	disable(third, nil, at(time.Hour))
+	e.srv.sql(t, "UPDATE alert_silences SET disabled_from = now() - interval '2 hours', disabled_until = now() - interval '1 minute'")
+	check()
+	fourth := openAlert()
+	if events := admin.audit("&action=alert.enable"); len(events) != 1 {
+		t.Fatalf("%d alert.enable events, want 1", len(events))
+	}
+	// Off until someone turns it back on.
+	disable(fourth, nil, nil)
+	check()
+	a := alerts()
+	if len(open()) != 0 || len(a.Silences) != 1 || a.Silences[0].DisabledUntil != nil {
+		t.Fatalf("turned off with no end: %v %+v", open(), a.Silences)
+	}
+	ops.must(204, "DELETE", c.envPath()+"/alert-silences/"+a.Silences[0].ID.String(), nil)
+	check()
+	openAlert()
+
+	// A rule off for a time: the alert closes, and opens again once the time ends.
+	errorsOff := telemetry.DefaultAlertRules["errors"]
+	errorsOff.OffRange = telemetry.OffRange{DisabledFrom: at(-time.Minute), DisabledUntil: at(time.Hour)}
+	body["environment"] = []telemetry.AlertRule{errorsOff, telemetry.DefaultAlertRules["duration"], traffic}
+	admin.must(200, "PUT", c.envPath()+"/alert-rules", body)
+	check()
+	if got := open(); len(got) != 0 {
+		t.Fatalf("errors off for an hour: %v", got)
+	}
+	e.srv.sql(t, "UPDATE alert_rules SET disabled_from = now() - interval '2 hours', disabled_until = now() - interval '1 minute' WHERE kind = 'errors' AND app_id IS NULL")
+	check()
+	openAlert()
+	if events := admin.audit("&action=environment.alert_rule_reenable"); len(events) != 1 {
+		t.Fatalf("%d reenable events, want 1", len(events))
+	}
+	admin.must(200, "GET", c.envPath()+"/alert-rules", nil).json(t, &rules)
+	if rules.Environment[0].DisabledUntil != nil {
+		t.Fatalf("an ended time off is cleared: %+v", rules.Environment[0])
 	}
 
 	// web recovers: its newest minutes are clean and outnumber the failures.
 	st.exec(st.database, "TRUNCATE TABLE otel_metrics_histogram")
 	st.insert("otel_metrics_histogram", histogramRow(web.ID.String(), end.Add(-50*time.Second), 1, "200", 500, []int{500, 0, 0}))
-	e.srv.forceAlertCheck(t, c.ID)
-	e.srv.checkAlerts(ctx)
+	check()
 	if got := open(); len(got) != 0 {
 		t.Fatalf("after recovery: %v", got)
 	}
-	if events := admin.audit("&action=alert.resolve"); len(events) != 3 {
-		t.Fatalf("%d alert.resolve events, want 3", len(events))
+	// duration and traffic when their rules changed, the alert closed by the rule's time
+	// off, and the last one now. Acknowledging and turning off close without one.
+	if events := admin.audit("&action=alert.resolve"); len(events) != 4 {
+		t.Fatalf("%d alert.resolve events, want 4", len(events))
 	}
-	if a := alerts(); len(a.Alerts) != 3 {
-		t.Fatalf("resolved alerts stay listed: %+v", a.Alerts)
+	if a := alerts(); len(a.Alerts) != 8 {
+		t.Fatalf("resolved alerts stay listed: %d", len(a.Alerts))
+	}
+}
+
+// sql runs a statement on the app's database, to move times along.
+func (s *Server) sql(t *testing.T, query string, args ...any) {
+	t.Helper()
+	if _, err := s.pool.Exec(context.Background(), query, args...); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -289,5 +401,94 @@ func TestCustomAlertRules(t *testing.T) {
 	admin.must(200, "GET", c.envPath()+"/alerts", nil).json(t, &a)
 	if len(a.Alerts) != 1 || a.Alerts[0].RuleName != "Slow orders" {
 		t.Fatalf("after deleting the rule: %+v", a.Alerts)
+	}
+}
+
+// Storage, memory and CPU alerts are judged on what the agent reports, without request
+// metrics, and open only once usage has stayed over the threshold for the rule's window.
+func TestResourceAlerts(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	db := e.createApp(admin, c, "db", render.AppSpec{Image: "postgres:18"})
+	ctx := audit.WithActor(context.Background(), audit.System)
+	open := func() map[string]float64 {
+		var a alertsResponse
+		admin.must(200, "GET", c.envPath()+"/alerts", nil).json(t, &a)
+		out := map[string]float64{}
+		for _, x := range a.Alerts {
+			if x.ResolvedAt == nil {
+				out[x.Kind] = x.Value
+			}
+		}
+		return out
+	}
+	check := func() {
+		t.Helper()
+		e.srv.sql(t, "UPDATE clusters SET last_seen_at = now() WHERE id = $1", c.ID)
+		e.srv.forceAlertCheck(t, c.ID)
+		e.srv.checkAlerts(ctx)
+	}
+	report := func(cpu, cpuRequest, mem, memLimit int64, volumes string) {
+		t.Helper()
+		e.srv.sql(t, `INSERT INTO workload_status (app_id, desired, ready, updated, restarts, phase, cpu_millicores, cpu_request_millicores, memory_bytes, memory_limit_bytes, volumes)
+			VALUES ($1, 1, 1, 1, 0, 'running', $2, $3, $4, $5, $6::jsonb)
+			ON CONFLICT (app_id) DO UPDATE SET cpu_millicores = $2, cpu_request_millicores = $3, memory_bytes = $4, memory_limit_bytes = $5, volumes = $6::jsonb`,
+			db.ID, cpu, cpuRequest, mem, memLimit, volumes)
+	}
+	// The scheduler only claims clusters it knows.
+	e.srv.checkAlerts(ctx)
+
+	// A volume 95% full opens at once (its window is a minute); memory at 95% of its limit
+	// and CPU at twice its request wait out their windows.
+	report(400, 200, 950<<20, 1000<<20, `[{"instance":"db-0","claim":"data-db-0","usedBytes":95,"capacityBytes":100},{"instance":"db-1","claim":"data-db-1","usedBytes":10,"capacityBytes":100}]`)
+	check()
+	if got := open(); len(got) != 0 {
+		t.Fatalf("on the first check over: %v", got)
+	}
+	e.srv.sql(t, "UPDATE resource_breaches SET since = since - interval '1 minute'")
+	check()
+	if got := open(); len(got) != 1 || got["storage"] != 95 {
+		t.Fatalf("after a minute over: %v", got)
+	}
+	e.srv.sql(t, "UPDATE resource_breaches SET since = since - interval '10 minutes'")
+	check()
+	if got := open(); len(got) != 3 || got["memory"] != 95 || got["cpu"] != 200 {
+		t.Fatalf("after ten minutes over: %v", got)
+	}
+
+	// A rule for the app raises CPU's threshold above what it uses: that alert resolves.
+	cpu := telemetry.DefaultAlertRules["cpu"]
+	cpu.Threshold = 300
+	var rules struct{ Environment []telemetry.AlertRule }
+	admin.must(200, "GET", c.envPath()+"/alert-rules", nil).json(t, &rules)
+	admin.must(200, "PUT", c.envPath()+"/alert-rules", map[string]any{"environment": rules.Environment, "apps": []alertRuleView{{AppID: &db.ID, AlertRule: cpu}}})
+	check()
+	if got := open(); len(got) != 2 || got["cpu"] != 0 {
+		t.Fatalf("after raising CPU's threshold: %v", got)
+	}
+
+	// While the agent is quiet nothing changes, even if the last report would clear them.
+	report(100, 200, 100<<20, 1000<<20, `[]`)
+	e.srv.sql(t, "UPDATE clusters SET last_seen_at = now() - interval '10 minutes' WHERE id = $1", c.ID)
+	e.srv.forceAlertCheck(t, c.ID)
+	e.srv.checkAlerts(ctx)
+	if got := open(); len(got) != 2 {
+		t.Fatalf("with the agent quiet: %v", got)
+	}
+	// Back under, everything resolves and no breach is left counting.
+	check()
+	if got := open(); len(got) != 0 {
+		t.Fatalf("back under: %v", got)
+	}
+	var breaches int
+	if err := e.srv.pool.QueryRow(context.Background(), "SELECT count(*) FROM resource_breaches").Scan(&breaches); err != nil || breaches != 0 {
+		t.Fatalf("%d breaches left: %v", breaches, err)
+	}
+	// Thresholds are checked.
+	bad := telemetry.DefaultAlertRules["memory"]
+	bad.Threshold = 120
+	if r := admin.do("PUT", c.envPath()+"/alert-rules", map[string]any{"environment": []telemetry.AlertRule{bad}, "apps": []alertRuleView{}}); r.Status != 400 {
+		t.Fatalf("memory above 100%%: %d %s", r.Status, r.Body)
 	}
 }

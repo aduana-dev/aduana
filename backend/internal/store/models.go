@@ -54,6 +54,22 @@ type AlertRule struct {
 	WindowMinutes int32      `json:"windowMinutes"`
 	MinRequests   int32      `json:"minRequests"`
 	UpdatedAt     time.Time  `json:"updatedAt"`
+	DisabledFrom  *time.Time `json:"disabledFrom"`
+	DisabledUntil *time.Time `json:"disabledUntil"`
+}
+
+type AlertSilence struct {
+	ID            uuid.UUID  `json:"id"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	AppID         uuid.UUID  `json:"appId"`
+	Kind          string     `json:"kind"`
+	RuleID        *uuid.UUID `json:"ruleId"`
+	RuleName      string     `json:"ruleName"`
+	DisabledFrom  time.Time  `json:"disabledFrom"`
+	DisabledUntil *time.Time `json:"disabledUntil"`
+	CreatedBy     *uuid.UUID `json:"createdBy"`
+	CreatedLabel  string     `json:"createdLabel"`
+	CreatedAt     time.Time  `json:"createdAt"`
 }
 
 type App struct {
@@ -247,6 +263,8 @@ type CustomAlertRule struct {
 	Status        string     `json:"status"`
 	CreatedAt     time.Time  `json:"createdAt"`
 	UpdatedAt     time.Time  `json:"updatedAt"`
+	DisabledFrom  *time.Time `json:"disabledFrom"`
+	DisabledUntil *time.Time `json:"disabledUntil"`
 }
 
 type CustomDomain struct {
@@ -599,6 +617,12 @@ type RepoLink struct {
 	BuildTarget     string     `json:"buildTarget"`
 	BuildArgs       []byte     `json:"buildArgs"`
 	Follow          bool       `json:"follow"`
+}
+
+type ResourceBreach struct {
+	AppID uuid.UUID `json:"appId"`
+	Kind  string    `json:"kind"`
+	Since time.Time `json:"since"`
 }
 
 type Role struct {

@@ -382,13 +382,11 @@ const healthDot: Record<StatusTone, string> = {
 
 function environmentHealth(apps: App[]): { tone: StatusTone; label: string } {
   // An open alert says more than any instance count: requests are failing, slow or gone.
-  // Once acknowledged, someone is on it, so it no longer turns the dot red.
   const alerting = apps.filter((a) => a.alerts?.length)
   if (alerting.length > 0) {
-    const fresh = alerting.some((a) => a.alerts!.some((f) => !f.acknowledged))
     const names = alerting.slice(0, 3).map((a) => `${a.name} (${a.alerts!.map((f) => alertName(f).toLowerCase()).join(", ")})`).join(", ")
     const more = alerting.length > 3 ? ` and ${alerting.length - 3} more` : ""
-    return { tone: fresh ? "bad" : "warn", label: `Open alerts: ${names}${more}` }
+    return { tone: "bad", label: `Open alerts: ${names}${more}` }
   }
   const states = apps.map((a) => ({ name: a.name, state: appState(a) })).filter((x) => x.state.tone !== "muted")
   if (states.length === 0) return { tone: "muted", label: apps.length === 0 ? "No apps yet" : "No app is running" }
@@ -2185,7 +2183,7 @@ export function CanvasPage({ me }: { me: Me }) {
   const apps = useApps(projectId, env?.id)
   const health = useEnvironmentHealth(projectId, envs.data)
   useAlertToasts(env?.id, apps.data?.apps)
-  const openAlerts = (apps.data?.apps ?? []).reduce((n, a) => n + (a.alerts?.filter((f) => !f.acknowledged).length ?? 0), 0)
+  const openAlerts = (apps.data?.apps ?? []).reduce((n, a) => n + (a.alerts?.length ?? 0), 0)
   const appCount = apps.data?.apps.length
   const changes = useChanges(env ? `/projects/${projectId}/environments/${env.id}` : undefined, apps.dataUpdatedAt)
   const changeTotal = countChanges(changes.data).total
@@ -2297,7 +2295,7 @@ export function CanvasPage({ me }: { me: Me }) {
                 <ChartLine /> <span className="hidden md:inline">Observability</span>
                 {openAlerts > 0 && (
                   <span className="bg-destructive text-destructive-foreground rounded-full px-1.5 text-xs leading-4 font-medium tabular-nums"
-                    title={`${openAlerts} open ${openAlerts === 1 ? "alert" : "alerts"} nobody has acknowledged`} aria-hidden>{openAlerts}</span>
+                    title={`${openAlerts} open ${openAlerts === 1 ? "alert" : "alerts"}`} aria-hidden>{openAlerts}</span>
                 )}
               </Button>
             )}

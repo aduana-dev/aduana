@@ -6,7 +6,7 @@ import { ItemIcon, Value, opStyle, type AppChanges } from "@/components/changes"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
-import { alertName } from "@/components/alerts"
+import { alertName, offSpan } from "@/components/alerts"
 import { api, type AlertKind } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { useState } from "react"
@@ -26,7 +26,7 @@ export interface ActivityEvent {
   failed: boolean
   via?: string // The MCP client, such as Claude Code, the person acted through
   details: { apps?: string[]; app?: string; name?: string; pullRequest?: number; toRevision?: number; host?: string; summary?: string; commit?: string; kind?: AlertKind
-    revision?: number; abortedRevision?: number; stopped?: number; step?: string }
+    revision?: number; abortedRevision?: number; stopped?: number; step?: string; from?: string; until?: string | null }
 }
 
 type Page = { events: ActivityEvent[]; next: number | null }
@@ -94,6 +94,12 @@ export function describe(e: ActivityEvent): { text: string; icon: LucideIcon } {
     case "alert.open": return { text: `${d.kind ? alertName({ kind: d.kind, name: d.name }) : "An"} alert opened${d.summary ? `: ${d.summary}` : ""}`, icon: BellRing }
     case "alert.resolve": return { text: `${d.kind ? alertName({ kind: d.kind, name: d.name }) : "An"} alert resolved${d.summary ? `: ${d.summary.toLowerCase()}` : ""}`, icon: BellOff }
     case "alert.acknowledge": return { text: d.kind ? `Acknowledged the alert "${alertName({ kind: d.kind, name: d.name })}"` : "Acknowledged an alert", icon: Check }
+    case "alert.disable": {
+      const what = d.kind ? `the alert "${alertName({ kind: d.kind, name: d.name })}"` : "an alert"
+      return { text: `Turned off ${what} for this app ${offSpan(d.from ?? null, d.until ?? null)}`, icon: BellOff }
+    }
+    case "alert.enable": return { text: `${d.kind ? alertName({ kind: d.kind, name: d.name }) : "An"} alert is on again for this app${d.summary ? `, ${d.summary}` : ""}`, icon: BellRing }
+    case "environment.alert_rule_reenable": return { text: `${d.kind ? alertName({ kind: d.kind, name: d.name }) : "An"} alert rule is on again${d.summary ? `, ${d.summary}` : ""}`, icon: BellRing }
     case "environment.alert_rules_update": return { text: "Changed the built-in alert rules", icon: BellRing }
     case "environment.alert_rule_create": return { text: d.name ? `Added the alert rule "${d.name}"` : "Added an alert rule", icon: BellRing }
     case "environment.alert_rule_update": return { text: d.name ? `Changed the alert rule "${d.name}"` : "Changed an alert rule", icon: BellRing }

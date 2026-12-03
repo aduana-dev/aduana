@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -64,6 +65,9 @@ func (s *Server) checkAlerts(ctx context.Context) {
 
 // checkClusterAlerts evaluates one cluster and records how that went.
 func (s *Server) checkClusterAlerts(ctx context.Context, clusterID uuid.UUID) {
+	if err := s.endTimesOff(ctx, clusterID); err != nil && ctx.Err() == nil {
+		slog.Error("alerts: turning rules back on", "cluster", clusterID, "error", err)
+	}
 	failure := ""
 	if err := s.evaluateAlerts(ctx, clusterID); err != nil {
 		if ctx.Err() != nil {
@@ -85,6 +89,93 @@ func (s *Server) checkClusterAlerts(ctx context.Context, clusterID uuid.UUID) {
 	}
 }
 
+// endTimesOff turns back on the cluster's rules and silenced alerts whose time off has
+// run out, each in the Activity panel.
+func (s *Server) endTimesOff(ctx context.Context, clusterID uuid.UUID) error {
+	rules, err := s.q.EndedAlertRuleRanges(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	for _, r := range rules {
+		changes := map[string]any{"kind": r.Kind, "summary": "back on after its time off ran out"}
+		if r.AppID != nil {
+			changes["app"] = *r.AppID
+		}
+		ev := audit.Event{Action: "environment.alert_rule_reenable", TargetType: "environment", TargetID: r.EnvironmentID.String(), ProjectID: &r.ProjectID, Changes: changes}
+		err := s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+			n, err := q.ClearAlertRuleRange(ctx, store.ClearAlertRuleRangeParams{EnvironmentID: r.EnvironmentID, AppID: r.AppID, Kind: r.Kind})
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return audit.ErrNoChange // Another replica did
+			}
+			return notifyAgent(ctx, q, agentEvent{Env: r.EnvironmentID})
+		})
+		if err != nil && !errors.Is(err, audit.ErrNoChange) {
+			return err
+		}
+	}
+	custom, err := s.q.EndedCustomAlertRuleRanges(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	for _, r := range custom {
+		ev := audit.Event{Action: "environment.alert_rule_reenable", TargetType: "environment", TargetID: r.EnvironmentID.String(), ProjectID: &r.ProjectID,
+			Changes: map[string]any{"kind": telemetry.AlertCustom, "rule": r.ID, "name": r.Name, "summary": "back on after its time off ran out"}}
+		err := s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+			n, err := q.ClearCustomAlertRuleRange(ctx, r.ID)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return audit.ErrNoChange
+			}
+			return notifyAgent(ctx, q, agentEvent{Env: r.EnvironmentID})
+		})
+		if err != nil && !errors.Is(err, audit.ErrNoChange) {
+			return err
+		}
+	}
+	silences, err := s.q.EndedAlertSilences(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	for _, si := range silences {
+		ev := audit.Event{Action: "alert.enable", TargetType: "app", TargetID: si.AppID.String(), ProjectID: &si.ProjectID,
+			Changes: map[string]any{"kind": si.Kind, "name": si.RuleName, "summary": "back on after its time off ran out"}}
+		err := s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+			n, err := q.DeleteEndedAlertSilence(ctx, si.ID)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return audit.ErrNoChange
+			}
+			return notifyAgent(ctx, q, agentEvent{Env: si.EnvironmentID})
+		})
+		if err != nil && !errors.Is(err, audit.ErrNoChange) {
+			return err
+		}
+	}
+	return nil
+}
+
+// silenceKey is one app's alert of a built-in kind, or of a custom rule.
+type silenceKey struct {
+	app  uuid.UUID
+	kind string
+	rule uuid.UUID
+}
+
+func silenceKeyOf(app uuid.UUID, kind string, rule *uuid.UUID) silenceKey {
+	k := silenceKey{app: app, kind: kind}
+	if rule != nil {
+		k.rule = *rule
+	}
+	return k
+}
+
 type alertKey struct {
 	app  uuid.UUID
 	kind string
@@ -100,7 +191,8 @@ type alertRules struct {
 func newAlertRules(rows []store.AlertRule) alertRules {
 	r := alertRules{env: map[uuid.UUID]map[string]telemetry.AlertRule{}, app: map[uuid.UUID]map[string]telemetry.AlertRule{}}
 	for _, row := range rows {
-		rule := telemetry.AlertRule{Kind: row.Kind, Enabled: row.Enabled, Threshold: row.Threshold, WindowMinutes: int(row.WindowMinutes), MinRequests: int(row.MinRequests)}
+		rule := telemetry.AlertRule{Kind: row.Kind, Enabled: row.Enabled, Threshold: row.Threshold, WindowMinutes: int(row.WindowMinutes), MinRequests: int(row.MinRequests),
+			OffRange: telemetry.OffRange{DisabledFrom: row.DisabledFrom, DisabledUntil: row.DisabledUntil}}
 		set, id := r.env, row.EnvironmentID
 		if row.AppID != nil {
 			set, id = r.app, *row.AppID
@@ -146,12 +238,31 @@ func (s *Server) evaluateAlerts(ctx context.Context, clusterID uuid.UUID) error 
 	if err != nil {
 		return err
 	}
+	silenceRows, err := s.q.ClusterAlertSilences(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	silenced := map[silenceKey]bool{}
+	for _, si := range silenceRows {
+		silenced[silenceKeyOf(si.AppID, si.Kind, si.RuleID)] = true
+	}
+	rules := newAlertRules(ruleRows)
+	if err := s.evaluateResourceAlerts(ctx, c, apps, rules, openRows, silenced); err != nil {
+		return err
+	}
+	// The rest is judged on request metrics.
+	var redRows []store.Alert
 	open := map[alertKey]store.Alert{}
 	for _, a := range openRows {
+		if telemetry.IsResourceAlert(a.Kind) {
+			continue
+		}
+		redRows = append(redRows, a)
 		if a.Kind != telemetry.AlertCustom {
 			open[alertKey{a.AppID, a.Kind}] = a
 		}
 	}
+	openRows = redRows
 	// Without request metrics nothing can be judged, so whatever is open resolves.
 	t := render.ParseTelemetry(c.Telemetry)
 	if !t.Enabled || !t.Metrics.On {
@@ -181,18 +292,19 @@ func (s *Server) evaluateAlerts(ctx context.Context, clusterID uuid.UUID) error 
 	for t := window.From; t.Before(window.To); t = t.Add(time.Minute) {
 		quiet = append(quiet, telemetry.RedPoint{T: t})
 	}
-	rules := newAlertRules(ruleRows)
+	now := time.Now()
 	for _, app := range apps {
 		p, ok := points[app.ID.String()]
 		if !ok {
 			p = quiet
 		}
-		for _, kind := range telemetry.AlertKinds {
+		for _, kind := range telemetry.RedAlertKinds {
 			rule := rules.forApp(app.EnvironmentID, app.ID, kind)
 			current, isOpen := open[alertKey{app.ID, kind}]
 			var reading telemetry.Reading
 			switch {
-			case !rule.Enabled:
+			case !rule.On(now):
+			case silenced[silenceKeyOf(app.ID, kind, nil)]: // Turned off for this app
 			case app.StoppedAt != nil: // Shut down on purpose: silence and errors are expected
 			default:
 				reading = telemetry.Evaluate(rule, p, isOpen)
@@ -210,19 +322,129 @@ func (s *Server) evaluateAlerts(ctx context.Context, clusterID uuid.UUID) error 
 			}
 		}
 	}
-	return s.evaluateCustomAlerts(ctx, c, apps, openRows, end)
+	return s.evaluateCustomAlerts(ctx, c, apps, openRows, silenced, end)
+}
+
+// agentQuiet is how long since an agent last reported before its apps' usage is too old
+// to judge.
+const agentQuiet = 3 * time.Minute
+
+// resourceReading is how much of what it may use an app uses for a usage alert, in
+// percent, and whether there is anything to judge: an app without volumes, limits or
+// requests has none.
+func resourceReading(kind string, u store.ClusterResourceUsageRow) (float64, bool) {
+	switch kind {
+	case telemetry.AlertStorage:
+		var volumes []volumeRecord
+		if json.Unmarshal(u.Volumes, &volumes) != nil {
+			return 0, false
+		}
+		fullest, any := 0.0, false
+		for _, v := range volumes {
+			if v.CapacityBytes > 0 {
+				fullest, any = max(fullest, 100*float64(v.UsedBytes)/float64(v.CapacityBytes)), true
+			}
+		}
+		return fullest, any
+	case telemetry.AlertMemory:
+		if u.MemoryBytes == nil || u.MemoryLimitBytes <= 0 {
+			return 0, false
+		}
+		return 100 * float64(*u.MemoryBytes) / float64(u.MemoryLimitBytes), true
+	case telemetry.AlertCPU:
+		if u.CpuMillicores == nil || u.CpuRequestMillicores <= 0 {
+			return 0, false
+		}
+		return 100 * float64(*u.CpuMillicores) / float64(u.CpuRequestMillicores), true
+	}
+	return 0, false
+}
+
+// evaluateResourceAlerts judges storage, memory and CPU on what each app's agent last
+// reported. An alert opens once usage has stayed over the threshold for the rule's window,
+// and resolves at the first check under it. While the agent is quiet, they stay as they are.
+func (s *Server) evaluateResourceAlerts(ctx context.Context, c store.Cluster, apps []store.ClusterAlertAppsRow, rules alertRules, openRows []store.Alert, silenced map[silenceKey]bool) error {
+	if c.LastSeenAt == nil || time.Since(*c.LastSeenAt) > agentQuiet {
+		return nil
+	}
+	usageRows, err := s.q.ClusterResourceUsage(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	usage := map[uuid.UUID]store.ClusterResourceUsageRow{}
+	for _, u := range usageRows {
+		usage[u.AppID] = u
+	}
+	breachRows, err := s.q.ClusterResourceBreaches(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	breaches := map[alertKey]time.Time{}
+	for _, b := range breachRows {
+		breaches[alertKey{b.AppID, b.Kind}] = b.Since
+	}
+	open := map[alertKey]store.Alert{}
+	for _, a := range openRows {
+		if telemetry.IsResourceAlert(a.Kind) {
+			open[alertKey{a.AppID, a.Kind}] = a
+		}
+	}
+	now := time.Now()
+	for _, app := range apps {
+		u, reported := usage[app.ID]
+		for _, kind := range telemetry.ResourceAlertKinds {
+			rule := rules.forApp(app.EnvironmentID, app.ID, kind)
+			key := alertKey{app.ID, kind}
+			var value float64
+			over := false
+			if reported && rule.On(now) && !silenced[silenceKeyOf(app.ID, kind, nil)] && app.StoppedAt == nil {
+				var judged bool
+				value, judged = resourceReading(kind, u)
+				over = judged && value > rule.Threshold
+			}
+			since, breaching := breaches[key]
+			switch {
+			case over && !breaching:
+				if err := s.q.StartResourceBreach(ctx, store.StartResourceBreachParams{AppID: app.ID, Kind: kind}); err != nil {
+					return err
+				}
+				since = now
+			case !over && breaching:
+				if err := s.q.EndResourceBreach(ctx, store.EndResourceBreachParams{AppID: app.ID, Kind: kind}); err != nil {
+					return err
+				}
+			}
+			// Checks come about a minute apart, so a little slack lets a window of n
+			// minutes open at the nth check after the first one over.
+			lasted := now.Sub(since) >= time.Duration(rule.WindowMinutes)*time.Minute-15*time.Second
+			current, isOpen := open[key]
+			switch {
+			case over && !isOpen && lasted:
+				err = s.openAlert(ctx, app, rule, telemetry.Reading{Firing: true, Value: value})
+			case over && isOpen:
+				err = s.q.UpdateAlertValue(ctx, store.UpdateAlertValueParams{ID: current.ID, Value: value, HigherIsWorse: true})
+			case !over && isOpen:
+				err = s.resolveAlert(ctx, current, "")
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // customRule is a stored custom rule as the telemetry package judges it.
 func customRule(row store.CustomAlertRule) telemetry.CustomRule {
 	return telemetry.CustomRule{Name: row.Name, Enabled: row.Enabled, Measure: row.Measure, Comparison: row.Comparison, Threshold: row.Threshold,
 		WindowMinutes: int(row.WindowMinutes), MinRequests: int(row.MinRequests),
-		RequestFilter: telemetry.RequestFilter{Route: row.Route, Method: row.Method, Status: row.Status}}
+		RequestFilter: telemetry.RequestFilter{Route: row.Route, Method: row.Method, Status: row.Status},
+		OffRange:      telemetry.OffRange{DisabledFrom: row.DisabledFrom, DisabledUntil: row.DisabledUntil}}
 }
 
-// evaluateCustomAlerts judges the cluster's enabled custom rules, each with one query over
-// its own window and filter, and resolves alerts whose rule was turned off or deleted.
-func (s *Server) evaluateCustomAlerts(ctx context.Context, c store.Cluster, apps []store.ClusterAlertAppsRow, openRows []store.Alert, end time.Time) error {
+// evaluateCustomAlerts judges the cluster's custom rules that are on, each with one query
+// over its own window and filter, and resolves alerts whose rule was turned off or deleted.
+func (s *Server) evaluateCustomAlerts(ctx context.Context, c store.Cluster, apps []store.ClusterAlertAppsRow, openRows []store.Alert, silenced map[silenceKey]bool, end time.Time) error {
 	rows, err := s.q.ClusterCustomAlertRules(ctx, c.ID)
 	if err != nil {
 		return err
@@ -262,7 +484,7 @@ func (s *Server) evaluateCustomAlerts(ctx context.Context, c store.Cluster, apps
 			judged[k] = true
 			current, isOpen := open[k]
 			var reading telemetry.Reading
-			if app.StoppedAt == nil {
+			if app.StoppedAt == nil && !silenced[silenceKeyOf(app.ID, telemetry.AlertCustom, &row.ID)] {
 				reading = rule.Judge(totals[app.ID.String()], row.AppID != nil, isOpen)
 			}
 			switch {
@@ -335,6 +557,12 @@ func alertSummary(kind string, threshold float64, window int32, value float64) s
 		return fmt.Sprintf("%.1f%% of requests failed over %d min (alerts above %g%%)", value, window, threshold)
 	case telemetry.AlertDuration:
 		return fmt.Sprintf("p95 was %.0f ms over %d min (alerts above %g ms)", value, window, threshold)
+	case telemetry.AlertStorage:
+		return fmt.Sprintf("A volume was %.0f%% full (alerts above %g%%)", value, threshold)
+	case telemetry.AlertMemory:
+		return fmt.Sprintf("Memory at %.0f%% of the limits for %d min (alerts above %g%%)", value, window, threshold)
+	case telemetry.AlertCPU:
+		return fmt.Sprintf("CPU at %.0f%% of the requests for %d min (alerts above %g%%)", value, window, threshold)
 	default:
 		return fmt.Sprintf("No requests for %d min, after %.1f a minute", window, value)
 	}
@@ -360,6 +588,9 @@ func (s *Server) openAlert(ctx context.Context, app store.ClusterAlertAppsRow, r
 
 func (s *Server) resolveAlert(ctx context.Context, a store.Alert, why string) error {
 	summary := "Back within the threshold"
+	if a.Kind == telemetry.AlertStorage {
+		summary = "Back below the threshold"
+	}
 	if a.Kind == telemetry.AlertTraffic {
 		summary = "Requests arrive again"
 	}
@@ -426,11 +657,19 @@ func (s *Server) listAlerts(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"alerts": alerts, "status": st})
+	silences, err := s.q.EnvironmentAlertSilences(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if silences == nil {
+		silences = []store.AlertSilence{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"alerts": alerts, "silences": silences, "status": st})
 }
 
-// acknowledgeAlert marks an alert as seen, so others know someone is on it. It stays
-// open until its condition clears.
+// acknowledgeAlert marks an alert as seen and closes it. If its rule still holds at the
+// next check, a new alert opens: only turning the rule off keeps it quiet.
 func (s *Server) acknowledgeAlert(w http.ResponseWriter, r *http.Request) {
 	env, err := s.environmentFrom(r)
 	if err != nil {
@@ -449,7 +688,7 @@ func (s *Server) acknowledgeAlert(w http.ResponseWriter, r *http.Request) {
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		a, err := q.AcknowledgeAlert(ctx, store.AcknowledgeAlertParams{ID: id, EnvironmentID: env.ID, UserID: &sess.UserID, Label: sess.User.DisplayName})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound // Not this environment's, or already acknowledged
+			return errNotFound // Not this environment's, or already closed
 		}
 		if err != nil {
 			return err
@@ -464,6 +703,106 @@ func (s *Server) acknowledgeAlert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// disableAlert turns an alert's rule off for its app alone: now until a time, from one
+// time until another, or until someone turns it back on. If that covers now, the alert
+// closes.
+func (s *Server) disableAlert(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	id, err := pathUUID(r, "alertID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var body struct {
+		From  *time.Time `json:"from"`
+		Until *time.Time `json:"until"`
+	}
+	if err := decode(r, &body); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	now := time.Now()
+	from := now
+	if body.From != nil && body.From.After(now) {
+		from = *body.From
+	}
+	if err := telemetry.ValidOff(&from, body.Until, false, now); err != nil {
+		s.fail(w, r, badRequest(err.Error()))
+		return
+	}
+	ctx := r.Context()
+	sess := sessionFrom(ctx)
+	var out store.AlertSilence
+	ev := audit.Event{Action: "alert.disable", TargetType: "alert", TargetID: id.String(), ProjectID: &env.ProjectID}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		a, err := q.GetEnvironmentAlert(ctx, store.GetEnvironmentAlertParams{ID: id, EnvironmentID: env.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if a.Kind == telemetry.AlertCustom && a.RuleID == nil {
+			return conflict("the alert's rule was deleted")
+		}
+		out, err = q.UpsertAlertSilence(ctx, store.UpsertAlertSilenceParams{EnvironmentID: env.ID, AppID: a.AppID, Kind: a.Kind, RuleID: a.RuleID,
+			RuleName: a.RuleName, DisabledFrom: from, DisabledUntil: body.Until, CreatedBy: &sess.UserID, CreatedLabel: sess.User.DisplayName})
+		if err != nil {
+			return err
+		}
+		if !from.After(now) && a.ResolvedAt == nil {
+			if _, err := q.ResolveAlert(ctx, a.ID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		ev.TargetType, ev.TargetID = "app", a.AppID.String()
+		ev.Changes = map[string]any{"alert": a.ID, "kind": a.Kind, "name": a.RuleName, "from": from, "until": body.Until}
+		return notifyAgent(ctx, q, agentEvent{Env: env.ID})
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// enableAlert turns an alert that was off for one app back on.
+func (s *Server) enableAlert(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	id, err := pathUUID(r, "silenceID")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	ev := audit.Event{Action: "alert.enable", TargetType: "environment", TargetID: env.ID.String(), ProjectID: &env.ProjectID}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		si, err := q.DeleteAlertSilence(ctx, store.DeleteAlertSilenceParams{ID: id, EnvironmentID: env.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		ev.TargetType, ev.TargetID = "app", si.AppID.String()
+		ev.Changes = map[string]any{"kind": si.Kind, "name": si.RuleName}
+		return notifyAgent(ctx, q, agentEvent{Env: env.ID})
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // --- Rules ---
@@ -593,17 +932,18 @@ func (s *Server) setAlertRules(w http.ResponseWriter, r *http.Request) {
 		}
 		insert := func(app *uuid.UUID, rule telemetry.AlertRule) error {
 			return q.InsertAlertRule(ctx, store.InsertAlertRuleParams{EnvironmentID: env.ID, AppID: app, Kind: rule.Kind, Enabled: rule.Enabled,
-				Threshold: rule.Threshold, WindowMinutes: int32(rule.WindowMinutes), MinRequests: int32(rule.MinRequests)})
+				Threshold: rule.Threshold, WindowMinutes: int32(rule.WindowMinutes), MinRequests: int32(rule.MinRequests),
+				DisabledFrom: rule.DisabledFrom, DisabledUntil: rule.DisabledUntil})
 		}
 		for _, rule := range envRules {
-			if rule != telemetry.DefaultAlertRules[rule.Kind] {
+			if !rule.Equal(telemetry.DefaultAlertRules[rule.Kind]) {
 				if err := insert(nil, rule); err != nil {
 					return err
 				}
 			}
 		}
 		for _, rule := range body.Apps {
-			if rule.AlertRule != inherited(rule.Kind) {
+			if !rule.AlertRule.Equal(inherited(rule.Kind)) {
 				if err := insert(rule.AppID, rule.AlertRule); err != nil {
 					return err
 				}
@@ -625,15 +965,14 @@ func (s *Server) setAlertRules(w http.ResponseWriter, r *http.Request) {
 
 // environmentAlertFlags lists the open alerts of an environment's apps, for the canvas.
 type alertFlag struct {
-	ID           uuid.UUID `json:"id"`
-	Kind         string    `json:"kind"`
-	Name         string    `json:"name"`       // A custom rule's
-	Measure      string    `json:"measure"`    // A custom rule's
-	Comparison   string    `json:"comparison"` // A custom rule's
-	Value        float64   `json:"value"`
-	Threshold    float64   `json:"threshold"`
-	OpenedAt     time.Time `json:"openedAt"`
-	Acknowledged bool      `json:"acknowledged"`
+	ID         uuid.UUID `json:"id"`
+	Kind       string    `json:"kind"`
+	Name       string    `json:"name"`       // A custom rule's
+	Measure    string    `json:"measure"`    // A custom rule's
+	Comparison string    `json:"comparison"` // A custom rule's
+	Value      float64   `json:"value"`
+	Threshold  float64   `json:"threshold"`
+	OpenedAt   time.Time `json:"openedAt"`
 }
 
 func (s *Server) environmentAlertFlags(ctx context.Context, env uuid.UUID) (map[string][]alertFlag, error) {
@@ -644,7 +983,7 @@ func (s *Server) environmentAlertFlags(ctx context.Context, env uuid.UUID) (map[
 	out := map[string][]alertFlag{}
 	for _, a := range rows {
 		out[a.AppID.String()] = append(out[a.AppID.String()], alertFlag{ID: a.ID, Kind: a.Kind, Name: a.RuleName, Measure: a.Measure, Comparison: a.Comparison, Value: a.Value, Threshold: a.Threshold,
-			OpenedAt: a.OpenedAt, Acknowledged: a.AcknowledgedAt != nil})
+			OpenedAt: a.OpenedAt})
 	}
 	return out, nil
 }
@@ -676,6 +1015,9 @@ func (s *Server) checkCustomRule(ctx context.Context, env store.Environment, req
 	req.Route = strings.TrimSpace(req.Route)
 	req.Method = strings.ToUpper(strings.TrimSpace(req.Method))
 	req.Status = strings.ToLower(strings.TrimSpace(req.Status))
+	if req.Ended(time.Now()) {
+		req.OffRange = telemetry.OffRange{}
+	}
 	if err := req.Validate(); err != nil {
 		return badRequest(err.Error())
 	}
@@ -692,7 +1034,7 @@ func (s *Server) checkCustomRule(ctx context.Context, env store.Environment, req
 func customRuleChanges(req customRuleRequest) map[string]any {
 	return map[string]any{"name": req.Name, "app": req.AppID, "enabled": req.Enabled, "measure": req.Measure, "comparison": req.Comparison,
 		"threshold": req.Threshold, "windowMinutes": req.WindowMinutes, "minRequests": req.MinRequests,
-		"route": req.Route, "method": req.Method, "status": req.Status}
+		"route": req.Route, "method": req.Method, "status": req.Status, "disabledFrom": req.DisabledFrom, "disabledUntil": req.DisabledUntil}
 }
 
 func (s *Server) createCustomAlertRule(w http.ResponseWriter, r *http.Request) {
@@ -723,7 +1065,7 @@ func (s *Server) createCustomAlertRule(w http.ResponseWriter, r *http.Request) {
 		}
 		out, err = q.CreateCustomAlertRule(ctx, store.CreateCustomAlertRuleParams{EnvironmentID: env.ID, AppID: req.AppID, Name: req.Name, Enabled: req.Enabled,
 			Measure: req.Measure, Comparison: req.Comparison, Threshold: req.Threshold, WindowMinutes: int32(req.WindowMinutes), MinRequests: int32(req.MinRequests),
-			Route: req.Route, Method: req.Method, Status: req.Status})
+			Route: req.Route, Method: req.Method, Status: req.Status, DisabledFrom: req.DisabledFrom, DisabledUntil: req.DisabledUntil})
 		ev.Changes.(map[string]any)["rule"] = out.ID
 		return err
 	})
@@ -763,7 +1105,7 @@ func (s *Server) updateCustomAlertRule(w http.ResponseWriter, r *http.Request) {
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
 		out, err = q.UpdateCustomAlertRule(ctx, store.UpdateCustomAlertRuleParams{ID: id, EnvironmentID: env.ID, AppID: req.AppID, Name: req.Name, Enabled: req.Enabled,
 			Measure: req.Measure, Comparison: req.Comparison, Threshold: req.Threshold, WindowMinutes: int32(req.WindowMinutes), MinRequests: int32(req.MinRequests),
-			Route: req.Route, Method: req.Method, Status: req.Status})
+			Route: req.Route, Method: req.Method, Status: req.Status, DisabledFrom: req.DisabledFrom, DisabledUntil: req.DisabledUntil})
 		if err != nil {
 			return err
 		}

@@ -1359,9 +1359,13 @@ export interface RedPoint extends RedStats {
 }
 
 // RED alerts: every app has one of each kind, with thresholds set per environment or app.
-export type BuiltinAlertKind = "errors" | "duration" | "traffic"
+// storage, memory and cpu are judged on what the instances use, in percent: of the fullest
+// volume, of the memory limits and of the CPU requests.
+export type ResourceAlertKind = "storage" | "memory" | "cpu"
+export type BuiltinAlertKind = "errors" | "duration" | "traffic" | ResourceAlertKind
 export type AlertKind = BuiltinAlertKind | "custom" // custom: from a rule someone wrote
-export const alertKinds: BuiltinAlertKind[] = ["errors", "duration", "traffic"]
+export const alertKinds: BuiltinAlertKind[] = ["errors", "duration", "traffic", "storage", "memory", "cpu"]
+export const isResourceAlert = (k: AlertKind): k is ResourceAlertKind => k === "storage" || k === "memory" || k === "cpu"
 export type AlertMeasure = "rate" | "error_rate" | "p50" | "p95" | "p99"
 
 // AlertFlag is an open alert as the canvas shows it on an app's card.
@@ -1371,7 +1375,6 @@ export interface AlertFlag {
   value: number // errors: percent failed; duration: p95 in ms; traffic: requests a minute before it stopped
   threshold: number
   openedAt: string
-  acknowledged: boolean
   name: string // A custom rule's, and its measure and comparison
   measure: AlertMeasure | ""
   comparison: "above" | "below" | ""
@@ -1387,7 +1390,7 @@ export interface Alert {
   peak: number
   openedAt: string
   resolvedAt: string | null
-  acknowledgedAt: string | null
+  acknowledgedAt: string | null // Acknowledging closes it
   acknowledgedLabel: string
   ruleId: string | null // A custom rule's, while it exists; its name, measure and comparison are kept
   ruleName: string
@@ -1395,16 +1398,36 @@ export interface Alert {
   comparison: "above" | "below" | ""
 }
 
+// AlertSilence is one app's alert turned off: from disabledFrom until disabledUntil, or
+// with no end until someone turns it back on.
+export interface AlertSilence {
+  id: string
+  appId: string
+  kind: AlertKind
+  ruleId: string | null
+  ruleName: string
+  disabledFrom: string
+  disabledUntil: string | null
+  createdLabel: string
+}
+
+// OffRange is a time a rule is off whatever enabled says. Both are set or neither.
+export interface OffRange {
+  disabledFrom: string | null
+  disabledUntil: string | null
+}
+
 export interface Alerts {
   alerts: Alert[] // Open first, then resolved in the last 7 days
+  silences: AlertSilence[] // In force or still to come
   status: { observed: boolean; checkedAt: string | null; error: string }
 }
 
-export interface AlertRule {
+export interface AlertRule extends OffRange {
   kind: BuiltinAlertKind
   enabled: boolean
-  threshold: number // errors: percent; duration: p95 in ms; traffic: unused
-  windowMinutes: number
+  threshold: number // errors: percent; duration: p95 in ms; traffic: unused; storage, memory, cpu: percent
+  windowMinutes: number // storage, memory, cpu: how long usage stays over before it opens
   minRequests: number // errors and duration: requests needed to judge; traffic: requests the hour before needs
 }
 
@@ -1417,7 +1440,7 @@ export interface AlertRules {
 
 // CustomAlertRule is a rule someone wrote: a measure of the requests the filter matches,
 // above or below a threshold over a window, for one app or each app of the environment.
-export interface CustomAlertRuleInput {
+export interface CustomAlertRuleInput extends OffRange {
   appId: string | null
   name: string
   enabled: boolean

@@ -264,6 +264,8 @@ func (s *Server) Routes() []Route {
 		// Alerts are read with the view; acknowledging and tuning them takes app:alerts-write, which app:write includes.
 		{Method: "GET", Path: envPath + "/alerts", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", MCP: mcpRead, Handler: s.listAlerts},
 		{Method: "POST", Path: envPath + "/alerts/{alertID}/acknowledge", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", MCP: mcpWrite, Handler: s.acknowledgeAlert},
+		{Method: "POST", Path: envPath + "/alerts/{alertID}/disable", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.disableAlert},
+		{Method: "DELETE", Path: envPath + "/alert-silences/{silenceID}", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.enableAlert},
 		{Method: "GET", Path: envPath + "/alert-rules", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.getAlertRules},
 		{Method: "PUT", Path: envPath + "/alert-rules", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.setAlertRules},
 		{Method: "POST", Path: envPath + "/alert-rules/custom", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.createCustomAlertRule},

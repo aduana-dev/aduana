@@ -13,8 +13,8 @@ import (
 )
 
 const acknowledgeAlert = `-- name: AcknowledgeAlert :one
-UPDATE alerts SET acknowledged_at = now(), acknowledged_by = $3, acknowledged_label = $4::text
-WHERE id = $1 AND environment_id = $2 AND acknowledged_at IS NULL
+UPDATE alerts SET acknowledged_at = now(), acknowledged_by = $3, acknowledged_label = $4::text, resolved_at = now()
+WHERE id = $1 AND environment_id = $2 AND resolved_at IS NULL
 RETURNING id, project_id, environment_id, app_id, kind, threshold, window_minutes, value, peak, opened_at, resolved_at, acknowledged_at, acknowledged_by, acknowledged_label, rule_id, rule_name, measure, comparison
 `
 
@@ -25,6 +25,7 @@ type AcknowledgeAlertParams struct {
 	Label         string     `json:"label"`
 }
 
+// Acknowledging closes the alert. If its rule still holds at the next check, a new one opens.
 func (q *Queries) AcknowledgeAlert(ctx context.Context, arg AcknowledgeAlertParams) (Alert, error) {
 	row := q.db.QueryRow(ctx, acknowledgeAlert,
 		arg.ID,
@@ -60,14 +61,14 @@ const claimAlertChecks = `-- name: ClaimAlertChecks :many
 UPDATE alert_checks c
 SET next_check_at = now() + make_interval(secs => $1::int)
 WHERE c.cluster_id IN (
-  SELECT d.cluster_id FROM alert_checks d JOIN clusters k ON k.id = d.cluster_id
-  WHERE d.next_check_at <= now() AND COALESCE((k.telemetry->>'enabled')::boolean, false)
+  SELECT d.cluster_id FROM alert_checks d
+  WHERE d.next_check_at <= now()
   ORDER BY d.next_check_at LIMIT 20 FOR UPDATE OF d SKIP LOCKED)
 RETURNING c.cluster_id
 `
 
-// Each replica takes the observed clusters due now and moves them ahead, so no two
-// evaluate one at once.
+// Each replica takes the clusters due now and moves them ahead, so no two evaluate one
+// at once.
 func (q *Queries) ClaimAlertChecks(ctx context.Context, intervalSeconds int32) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, claimAlertChecks, intervalSeconds)
 	if err != nil {
@@ -86,6 +87,38 @@ func (q *Queries) ClaimAlertChecks(ctx context.Context, intervalSeconds int32) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const clearAlertRuleRange = `-- name: ClearAlertRuleRange :execrows
+UPDATE alert_rules SET disabled_from = NULL, disabled_until = NULL, updated_at = now()
+WHERE environment_id = $1 AND app_id IS NOT DISTINCT FROM $2::uuid AND kind = $3 AND disabled_until <= now()
+`
+
+type ClearAlertRuleRangeParams struct {
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	AppID         *uuid.UUID `json:"appId"`
+	Kind          string     `json:"kind"`
+}
+
+func (q *Queries) ClearAlertRuleRange(ctx context.Context, arg ClearAlertRuleRangeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, clearAlertRuleRange, arg.EnvironmentID, arg.AppID, arg.Kind)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const clearCustomAlertRuleRange = `-- name: ClearCustomAlertRuleRange :execrows
+UPDATE custom_alert_rules SET disabled_from = NULL, disabled_until = NULL, updated_at = now()
+WHERE id = $1 AND disabled_until <= now()
+`
+
+func (q *Queries) ClearCustomAlertRuleRange(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, clearCustomAlertRuleRange, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const clusterAlertApps = `-- name: ClusterAlertApps :many
@@ -130,7 +163,7 @@ func (q *Queries) ClusterAlertApps(ctx context.Context, clusterID uuid.UUID) ([]
 }
 
 const clusterAlertRules = `-- name: ClusterAlertRules :many
-SELECT r.environment_id, r.app_id, r.kind, r.enabled, r.threshold, r.window_minutes, r.min_requests, r.updated_at FROM alert_rules r JOIN environments e ON e.id = r.environment_id WHERE e.cluster_id = $1
+SELECT r.environment_id, r.app_id, r.kind, r.enabled, r.threshold, r.window_minutes, r.min_requests, r.updated_at, r.disabled_from, r.disabled_until FROM alert_rules r JOIN environments e ON e.id = r.environment_id WHERE e.cluster_id = $1
 `
 
 func (q *Queries) ClusterAlertRules(ctx context.Context, clusterID uuid.UUID) ([]AlertRule, error) {
@@ -151,6 +184,46 @@ func (q *Queries) ClusterAlertRules(ctx context.Context, clusterID uuid.UUID) ([
 			&i.WindowMinutes,
 			&i.MinRequests,
 			&i.UpdatedAt,
+			&i.DisabledFrom,
+			&i.DisabledUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const clusterAlertSilences = `-- name: ClusterAlertSilences :many
+SELECT s.id, s.environment_id, s.app_id, s.kind, s.rule_id, s.rule_name, s.disabled_from, s.disabled_until, s.created_by, s.created_label, s.created_at FROM alert_silences s JOIN environments e ON e.id = s.environment_id
+WHERE e.cluster_id = $1 AND s.disabled_from <= now() AND (s.disabled_until IS NULL OR s.disabled_until > now())
+`
+
+// The silences in force now on a cluster's apps.
+func (q *Queries) ClusterAlertSilences(ctx context.Context, clusterID uuid.UUID) ([]AlertSilence, error) {
+	rows, err := q.db.Query(ctx, clusterAlertSilences, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AlertSilence{}
+	for rows.Next() {
+		var i AlertSilence
+		if err := rows.Scan(
+			&i.ID,
+			&i.EnvironmentID,
+			&i.AppID,
+			&i.Kind,
+			&i.RuleID,
+			&i.RuleName,
+			&i.DisabledFrom,
+			&i.DisabledUntil,
+			&i.CreatedBy,
+			&i.CreatedLabel,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -163,8 +236,8 @@ func (q *Queries) ClusterAlertRules(ctx context.Context, clusterID uuid.UUID) ([
 }
 
 const clusterCustomAlertRules = `-- name: ClusterCustomAlertRules :many
-SELECT r.id, r.environment_id, r.app_id, r.name, r.enabled, r.measure, r.comparison, r.threshold, r.window_minutes, r.min_requests, r.route, r.method, r.status, r.created_at, r.updated_at FROM custom_alert_rules r JOIN environments e ON e.id = r.environment_id
-WHERE e.cluster_id = $1 AND r.enabled
+SELECT r.id, r.environment_id, r.app_id, r.name, r.enabled, r.measure, r.comparison, r.threshold, r.window_minutes, r.min_requests, r.route, r.method, r.status, r.created_at, r.updated_at, r.disabled_from, r.disabled_until FROM custom_alert_rules r JOIN environments e ON e.id = r.environment_id
+WHERE e.cluster_id = $1 AND r.enabled AND NOT COALESCE(r.disabled_from <= now() AND r.disabled_until > now(), false)
 `
 
 func (q *Queries) ClusterCustomAlertRules(ctx context.Context, clusterID uuid.UUID) ([]CustomAlertRule, error) {
@@ -192,6 +265,8 @@ func (q *Queries) ClusterCustomAlertRules(ctx context.Context, clusterID uuid.UU
 			&i.Status,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DisabledFrom,
+			&i.DisabledUntil,
 		); err != nil {
 			return nil, err
 		}
@@ -247,6 +322,74 @@ func (q *Queries) ClusterOpenAlerts(ctx context.Context, clusterID uuid.UUID) ([
 	return items, nil
 }
 
+const clusterResourceBreaches = `-- name: ClusterResourceBreaches :many
+SELECT b.app_id, b.kind, b.since FROM resource_breaches b JOIN apps a ON a.id = b.app_id JOIN environments e ON e.id = a.environment_id
+WHERE e.cluster_id = $1
+`
+
+func (q *Queries) ClusterResourceBreaches(ctx context.Context, clusterID uuid.UUID) ([]ResourceBreach, error) {
+	rows, err := q.db.Query(ctx, clusterResourceBreaches, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ResourceBreach{}
+	for rows.Next() {
+		var i ResourceBreach
+		if err := rows.Scan(&i.AppID, &i.Kind, &i.Since); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const clusterResourceUsage = `-- name: ClusterResourceUsage :many
+SELECT s.app_id, s.cpu_millicores, s.memory_bytes, s.cpu_request_millicores, s.memory_limit_bytes, s.volumes
+FROM workload_status s JOIN apps a ON a.id = s.app_id JOIN environments e ON e.id = a.environment_id
+WHERE e.cluster_id = $1
+`
+
+type ClusterResourceUsageRow struct {
+	AppID                uuid.UUID `json:"appId"`
+	CpuMillicores        *int64    `json:"cpuMillicores"`
+	MemoryBytes          *int64    `json:"memoryBytes"`
+	CpuRequestMillicores int64     `json:"cpuRequestMillicores"`
+	MemoryLimitBytes     int64     `json:"memoryLimitBytes"`
+	Volumes              []byte    `json:"volumes"`
+}
+
+// What each app on a cluster uses now, as its agent last reported.
+func (q *Queries) ClusterResourceUsage(ctx context.Context, clusterID uuid.UUID) ([]ClusterResourceUsageRow, error) {
+	rows, err := q.db.Query(ctx, clusterResourceUsage, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClusterResourceUsageRow{}
+	for rows.Next() {
+		var i ClusterResourceUsageRow
+		if err := rows.Scan(
+			&i.AppID,
+			&i.CpuMillicores,
+			&i.MemoryBytes,
+			&i.CpuRequestMillicores,
+			&i.MemoryLimitBytes,
+			&i.Volumes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countCustomAlertRules = `-- name: CountCustomAlertRules :one
 SELECT count(*) FROM custom_alert_rules WHERE environment_id = $1
 `
@@ -259,9 +402,9 @@ func (q *Queries) CountCustomAlertRules(ctx context.Context, environmentID uuid.
 }
 
 const createCustomAlertRule = `-- name: CreateCustomAlertRule :one
-INSERT INTO custom_alert_rules (environment_id, app_id, name, enabled, measure, comparison, threshold, window_minutes, min_requests, route, method, status)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-RETURNING id, environment_id, app_id, name, enabled, measure, comparison, threshold, window_minutes, min_requests, route, method, status, created_at, updated_at
+INSERT INTO custom_alert_rules (environment_id, app_id, name, enabled, measure, comparison, threshold, window_minutes, min_requests, route, method, status, disabled_from, disabled_until)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+RETURNING id, environment_id, app_id, name, enabled, measure, comparison, threshold, window_minutes, min_requests, route, method, status, created_at, updated_at, disabled_from, disabled_until
 `
 
 type CreateCustomAlertRuleParams struct {
@@ -277,6 +420,8 @@ type CreateCustomAlertRuleParams struct {
 	Route         string     `json:"route"`
 	Method        string     `json:"method"`
 	Status        string     `json:"status"`
+	DisabledFrom  *time.Time `json:"disabledFrom"`
+	DisabledUntil *time.Time `json:"disabledUntil"`
 }
 
 func (q *Queries) CreateCustomAlertRule(ctx context.Context, arg CreateCustomAlertRuleParams) (CustomAlertRule, error) {
@@ -293,6 +438,8 @@ func (q *Queries) CreateCustomAlertRule(ctx context.Context, arg CreateCustomAle
 		arg.Route,
 		arg.Method,
 		arg.Status,
+		arg.DisabledFrom,
+		arg.DisabledUntil,
 	)
 	var i CustomAlertRule
 	err := row.Scan(
@@ -311,12 +458,42 @@ func (q *Queries) CreateCustomAlertRule(ctx context.Context, arg CreateCustomAle
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DisabledFrom,
+		&i.DisabledUntil,
+	)
+	return i, err
+}
+
+const deleteAlertSilence = `-- name: DeleteAlertSilence :one
+DELETE FROM alert_silences WHERE id = $1 AND environment_id = $2 RETURNING id, environment_id, app_id, kind, rule_id, rule_name, disabled_from, disabled_until, created_by, created_label, created_at
+`
+
+type DeleteAlertSilenceParams struct {
+	ID            uuid.UUID `json:"id"`
+	EnvironmentID uuid.UUID `json:"environmentId"`
+}
+
+func (q *Queries) DeleteAlertSilence(ctx context.Context, arg DeleteAlertSilenceParams) (AlertSilence, error) {
+	row := q.db.QueryRow(ctx, deleteAlertSilence, arg.ID, arg.EnvironmentID)
+	var i AlertSilence
+	err := row.Scan(
+		&i.ID,
+		&i.EnvironmentID,
+		&i.AppID,
+		&i.Kind,
+		&i.RuleID,
+		&i.RuleName,
+		&i.DisabledFrom,
+		&i.DisabledUntil,
+		&i.CreatedBy,
+		&i.CreatedLabel,
+		&i.CreatedAt,
 	)
 	return i, err
 }
 
 const deleteCustomAlertRule = `-- name: DeleteCustomAlertRule :one
-DELETE FROM custom_alert_rules WHERE id = $1 AND environment_id = $2 RETURNING id, environment_id, app_id, name, enabled, measure, comparison, threshold, window_minutes, min_requests, route, method, status, created_at, updated_at
+DELETE FROM custom_alert_rules WHERE id = $1 AND environment_id = $2 RETURNING id, environment_id, app_id, name, enabled, measure, comparison, threshold, window_minutes, min_requests, route, method, status, created_at, updated_at, disabled_from, disabled_until
 `
 
 type DeleteCustomAlertRuleParams struct {
@@ -343,8 +520,22 @@ func (q *Queries) DeleteCustomAlertRule(ctx context.Context, arg DeleteCustomAle
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DisabledFrom,
+		&i.DisabledUntil,
 	)
 	return i, err
+}
+
+const deleteEndedAlertSilence = `-- name: DeleteEndedAlertSilence :execrows
+DELETE FROM alert_silences WHERE id = $1 AND disabled_until <= now()
+`
+
+func (q *Queries) DeleteEndedAlertSilence(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteEndedAlertSilence, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteEnvironmentAlertRules = `-- name: DeleteEnvironmentAlertRules :exec
@@ -356,20 +547,205 @@ func (q *Queries) DeleteEnvironmentAlertRules(ctx context.Context, environmentID
 	return err
 }
 
+const endResourceBreach = `-- name: EndResourceBreach :exec
+DELETE FROM resource_breaches WHERE app_id = $1 AND kind = $2
+`
+
+type EndResourceBreachParams struct {
+	AppID uuid.UUID `json:"appId"`
+	Kind  string    `json:"kind"`
+}
+
+func (q *Queries) EndResourceBreach(ctx context.Context, arg EndResourceBreachParams) error {
+	_, err := q.db.Exec(ctx, endResourceBreach, arg.AppID, arg.Kind)
+	return err
+}
+
+const endedAlertRuleRanges = `-- name: EndedAlertRuleRanges :many
+SELECT r.environment_id, r.app_id, r.kind, r.enabled, r.threshold, r.window_minutes, r.min_requests, r.updated_at, r.disabled_from, r.disabled_until, e.project_id FROM alert_rules r JOIN environments e ON e.id = r.environment_id
+WHERE e.cluster_id = $1 AND r.disabled_until <= now()
+`
+
+type EndedAlertRuleRangesRow struct {
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	AppID         *uuid.UUID `json:"appId"`
+	Kind          string     `json:"kind"`
+	Enabled       bool       `json:"enabled"`
+	Threshold     float64    `json:"threshold"`
+	WindowMinutes int32      `json:"windowMinutes"`
+	MinRequests   int32      `json:"minRequests"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+	DisabledFrom  *time.Time `json:"disabledFrom"`
+	DisabledUntil *time.Time `json:"disabledUntil"`
+	ProjectID     uuid.UUID  `json:"projectId"`
+}
+
+// Rules whose time off has run out, to turn back on.
+func (q *Queries) EndedAlertRuleRanges(ctx context.Context, clusterID uuid.UUID) ([]EndedAlertRuleRangesRow, error) {
+	rows, err := q.db.Query(ctx, endedAlertRuleRanges, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EndedAlertRuleRangesRow{}
+	for rows.Next() {
+		var i EndedAlertRuleRangesRow
+		if err := rows.Scan(
+			&i.EnvironmentID,
+			&i.AppID,
+			&i.Kind,
+			&i.Enabled,
+			&i.Threshold,
+			&i.WindowMinutes,
+			&i.MinRequests,
+			&i.UpdatedAt,
+			&i.DisabledFrom,
+			&i.DisabledUntil,
+			&i.ProjectID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const endedAlertSilences = `-- name: EndedAlertSilences :many
+SELECT s.id, s.environment_id, s.app_id, s.kind, s.rule_id, s.rule_name, s.disabled_from, s.disabled_until, s.created_by, s.created_label, s.created_at, e.project_id FROM alert_silences s JOIN environments e ON e.id = s.environment_id
+WHERE e.cluster_id = $1 AND s.disabled_until <= now()
+`
+
+type EndedAlertSilencesRow struct {
+	ID            uuid.UUID  `json:"id"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	AppID         uuid.UUID  `json:"appId"`
+	Kind          string     `json:"kind"`
+	RuleID        *uuid.UUID `json:"ruleId"`
+	RuleName      string     `json:"ruleName"`
+	DisabledFrom  time.Time  `json:"disabledFrom"`
+	DisabledUntil *time.Time `json:"disabledUntil"`
+	CreatedBy     *uuid.UUID `json:"createdBy"`
+	CreatedLabel  string     `json:"createdLabel"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	ProjectID     uuid.UUID  `json:"projectId"`
+}
+
+func (q *Queries) EndedAlertSilences(ctx context.Context, clusterID uuid.UUID) ([]EndedAlertSilencesRow, error) {
+	rows, err := q.db.Query(ctx, endedAlertSilences, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EndedAlertSilencesRow{}
+	for rows.Next() {
+		var i EndedAlertSilencesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.EnvironmentID,
+			&i.AppID,
+			&i.Kind,
+			&i.RuleID,
+			&i.RuleName,
+			&i.DisabledFrom,
+			&i.DisabledUntil,
+			&i.CreatedBy,
+			&i.CreatedLabel,
+			&i.CreatedAt,
+			&i.ProjectID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const endedCustomAlertRuleRanges = `-- name: EndedCustomAlertRuleRanges :many
+SELECT r.id, r.environment_id, r.app_id, r.name, r.enabled, r.measure, r.comparison, r.threshold, r.window_minutes, r.min_requests, r.route, r.method, r.status, r.created_at, r.updated_at, r.disabled_from, r.disabled_until, e.project_id FROM custom_alert_rules r JOIN environments e ON e.id = r.environment_id
+WHERE e.cluster_id = $1 AND r.disabled_until <= now()
+`
+
+type EndedCustomAlertRuleRangesRow struct {
+	ID            uuid.UUID  `json:"id"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	AppID         *uuid.UUID `json:"appId"`
+	Name          string     `json:"name"`
+	Enabled       bool       `json:"enabled"`
+	Measure       string     `json:"measure"`
+	Comparison    string     `json:"comparison"`
+	Threshold     float64    `json:"threshold"`
+	WindowMinutes int32      `json:"windowMinutes"`
+	MinRequests   int32      `json:"minRequests"`
+	Route         string     `json:"route"`
+	Method        string     `json:"method"`
+	Status        string     `json:"status"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+	DisabledFrom  *time.Time `json:"disabledFrom"`
+	DisabledUntil *time.Time `json:"disabledUntil"`
+	ProjectID     uuid.UUID  `json:"projectId"`
+}
+
+func (q *Queries) EndedCustomAlertRuleRanges(ctx context.Context, clusterID uuid.UUID) ([]EndedCustomAlertRuleRangesRow, error) {
+	rows, err := q.db.Query(ctx, endedCustomAlertRuleRanges, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EndedCustomAlertRuleRangesRow{}
+	for rows.Next() {
+		var i EndedCustomAlertRuleRangesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.EnvironmentID,
+			&i.AppID,
+			&i.Name,
+			&i.Enabled,
+			&i.Measure,
+			&i.Comparison,
+			&i.Threshold,
+			&i.WindowMinutes,
+			&i.MinRequests,
+			&i.Route,
+			&i.Method,
+			&i.Status,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DisabledFrom,
+			&i.DisabledUntil,
+			&i.ProjectID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ensureAlertChecks = `-- name: EnsureAlertChecks :exec
 INSERT INTO alert_checks (cluster_id)
-SELECT id FROM clusters WHERE COALESCE((telemetry->>'enabled')::boolean, false)
+SELECT id FROM clusters
 ON CONFLICT (cluster_id) DO NOTHING
 `
 
-// Every observed cluster gets a schedule; clusters no longer observed keep theirs, unused.
+// Every cluster gets a schedule: usage alerts need only its agent, request alerts its
+// telemetry too.
 func (q *Queries) EnsureAlertChecks(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, ensureAlertChecks)
 	return err
 }
 
 const environmentAlertRules = `-- name: EnvironmentAlertRules :many
-SELECT environment_id, app_id, kind, enabled, threshold, window_minutes, min_requests, updated_at FROM alert_rules WHERE environment_id = $1 ORDER BY app_id NULLS FIRST, kind
+SELECT environment_id, app_id, kind, enabled, threshold, window_minutes, min_requests, updated_at, disabled_from, disabled_until FROM alert_rules WHERE environment_id = $1 ORDER BY app_id NULLS FIRST, kind
 `
 
 func (q *Queries) EnvironmentAlertRules(ctx context.Context, environmentID uuid.UUID) ([]AlertRule, error) {
@@ -390,6 +766,46 @@ func (q *Queries) EnvironmentAlertRules(ctx context.Context, environmentID uuid.
 			&i.WindowMinutes,
 			&i.MinRequests,
 			&i.UpdatedAt,
+			&i.DisabledFrom,
+			&i.DisabledUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const environmentAlertSilences = `-- name: EnvironmentAlertSilences :many
+SELECT id, environment_id, app_id, kind, rule_id, rule_name, disabled_from, disabled_until, created_by, created_label, created_at FROM alert_silences WHERE environment_id = $1 AND (disabled_until IS NULL OR disabled_until > now())
+ORDER BY disabled_from, created_at
+`
+
+// Those in force and those still to come.
+func (q *Queries) EnvironmentAlertSilences(ctx context.Context, environmentID uuid.UUID) ([]AlertSilence, error) {
+	rows, err := q.db.Query(ctx, environmentAlertSilences, environmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AlertSilence{}
+	for rows.Next() {
+		var i AlertSilence
+		if err := rows.Scan(
+			&i.ID,
+			&i.EnvironmentID,
+			&i.AppID,
+			&i.Kind,
+			&i.RuleID,
+			&i.RuleName,
+			&i.DisabledFrom,
+			&i.DisabledUntil,
+			&i.CreatedBy,
+			&i.CreatedLabel,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -454,7 +870,7 @@ func (q *Queries) EnvironmentAlerts(ctx context.Context, arg EnvironmentAlertsPa
 }
 
 const environmentCustomAlertRules = `-- name: EnvironmentCustomAlertRules :many
-SELECT id, environment_id, app_id, name, enabled, measure, comparison, threshold, window_minutes, min_requests, route, method, status, created_at, updated_at FROM custom_alert_rules WHERE environment_id = $1 ORDER BY created_at
+SELECT id, environment_id, app_id, name, enabled, measure, comparison, threshold, window_minutes, min_requests, route, method, status, created_at, updated_at, disabled_from, disabled_until FROM custom_alert_rules WHERE environment_id = $1 ORDER BY created_at
 `
 
 func (q *Queries) EnvironmentCustomAlertRules(ctx context.Context, environmentID uuid.UUID) ([]CustomAlertRule, error) {
@@ -482,6 +898,8 @@ func (q *Queries) EnvironmentCustomAlertRules(ctx context.Context, environmentID
 			&i.Status,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DisabledFrom,
+			&i.DisabledUntil,
 		); err != nil {
 			return nil, err
 		}
@@ -567,9 +985,44 @@ func (q *Queries) GetAlertCheck(ctx context.Context, clusterID uuid.UUID) (Alert
 	return i, err
 }
 
+const getEnvironmentAlert = `-- name: GetEnvironmentAlert :one
+SELECT id, project_id, environment_id, app_id, kind, threshold, window_minutes, value, peak, opened_at, resolved_at, acknowledged_at, acknowledged_by, acknowledged_label, rule_id, rule_name, measure, comparison FROM alerts WHERE id = $1 AND environment_id = $2
+`
+
+type GetEnvironmentAlertParams struct {
+	ID            uuid.UUID `json:"id"`
+	EnvironmentID uuid.UUID `json:"environmentId"`
+}
+
+func (q *Queries) GetEnvironmentAlert(ctx context.Context, arg GetEnvironmentAlertParams) (Alert, error) {
+	row := q.db.QueryRow(ctx, getEnvironmentAlert, arg.ID, arg.EnvironmentID)
+	var i Alert
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.EnvironmentID,
+		&i.AppID,
+		&i.Kind,
+		&i.Threshold,
+		&i.WindowMinutes,
+		&i.Value,
+		&i.Peak,
+		&i.OpenedAt,
+		&i.ResolvedAt,
+		&i.AcknowledgedAt,
+		&i.AcknowledgedBy,
+		&i.AcknowledgedLabel,
+		&i.RuleID,
+		&i.RuleName,
+		&i.Measure,
+		&i.Comparison,
+	)
+	return i, err
+}
+
 const insertAlertRule = `-- name: InsertAlertRule :exec
-INSERT INTO alert_rules (environment_id, app_id, kind, enabled, threshold, window_minutes, min_requests)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO alert_rules (environment_id, app_id, kind, enabled, threshold, window_minutes, min_requests, disabled_from, disabled_until)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 `
 
 type InsertAlertRuleParams struct {
@@ -580,6 +1033,8 @@ type InsertAlertRuleParams struct {
 	Threshold     float64    `json:"threshold"`
 	WindowMinutes int32      `json:"windowMinutes"`
 	MinRequests   int32      `json:"minRequests"`
+	DisabledFrom  *time.Time `json:"disabledFrom"`
+	DisabledUntil *time.Time `json:"disabledUntil"`
 }
 
 func (q *Queries) InsertAlertRule(ctx context.Context, arg InsertAlertRuleParams) error {
@@ -591,6 +1046,8 @@ func (q *Queries) InsertAlertRule(ctx context.Context, arg InsertAlertRuleParams
 		arg.Threshold,
 		arg.WindowMinutes,
 		arg.MinRequests,
+		arg.DisabledFrom,
+		arg.DisabledUntil,
 	)
 	return err
 }
@@ -777,6 +1234,20 @@ func (q *Queries) ResolveRuleAlerts(ctx context.Context, ruleID *uuid.UUID) ([]A
 	return items, nil
 }
 
+const startResourceBreach = `-- name: StartResourceBreach :exec
+INSERT INTO resource_breaches (app_id, kind) VALUES ($1, $2) ON CONFLICT (app_id, kind) DO NOTHING
+`
+
+type StartResourceBreachParams struct {
+	AppID uuid.UUID `json:"appId"`
+	Kind  string    `json:"kind"`
+}
+
+func (q *Queries) StartResourceBreach(ctx context.Context, arg StartResourceBreachParams) error {
+	_, err := q.db.Exec(ctx, startResourceBreach, arg.AppID, arg.Kind)
+	return err
+}
+
 const updateAlertValue = `-- name: UpdateAlertValue :exec
 UPDATE alerts SET value = $2::double precision,
   peak = CASE WHEN $3::boolean THEN GREATEST(peak, $2::double precision) ELSE LEAST(peak, $2::double precision) END
@@ -796,9 +1267,9 @@ func (q *Queries) UpdateAlertValue(ctx context.Context, arg UpdateAlertValuePara
 
 const updateCustomAlertRule = `-- name: UpdateCustomAlertRule :one
 UPDATE custom_alert_rules SET app_id = $3, name = $4, enabled = $5, measure = $6, comparison = $7, threshold = $8,
-  window_minutes = $9, min_requests = $10, route = $11, method = $12, status = $13, updated_at = now()
+  window_minutes = $9, min_requests = $10, route = $11, method = $12, status = $13, disabled_from = $14, disabled_until = $15, updated_at = now()
 WHERE id = $1 AND environment_id = $2
-RETURNING id, environment_id, app_id, name, enabled, measure, comparison, threshold, window_minutes, min_requests, route, method, status, created_at, updated_at
+RETURNING id, environment_id, app_id, name, enabled, measure, comparison, threshold, window_minutes, min_requests, route, method, status, created_at, updated_at, disabled_from, disabled_until
 `
 
 type UpdateCustomAlertRuleParams struct {
@@ -815,6 +1286,8 @@ type UpdateCustomAlertRuleParams struct {
 	Route         string     `json:"route"`
 	Method        string     `json:"method"`
 	Status        string     `json:"status"`
+	DisabledFrom  *time.Time `json:"disabledFrom"`
+	DisabledUntil *time.Time `json:"disabledUntil"`
 }
 
 func (q *Queries) UpdateCustomAlertRule(ctx context.Context, arg UpdateCustomAlertRuleParams) (CustomAlertRule, error) {
@@ -832,6 +1305,8 @@ func (q *Queries) UpdateCustomAlertRule(ctx context.Context, arg UpdateCustomAle
 		arg.Route,
 		arg.Method,
 		arg.Status,
+		arg.DisabledFrom,
+		arg.DisabledUntil,
 	)
 	var i CustomAlertRule
 	err := row.Scan(
@@ -850,6 +1325,57 @@ func (q *Queries) UpdateCustomAlertRule(ctx context.Context, arg UpdateCustomAle
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DisabledFrom,
+		&i.DisabledUntil,
+	)
+	return i, err
+}
+
+const upsertAlertSilence = `-- name: UpsertAlertSilence :one
+INSERT INTO alert_silences (environment_id, app_id, kind, rule_id, rule_name, disabled_from, disabled_until, created_by, created_label)
+VALUES ($1, $2, $3, $4, $5, $8::timestamptz, $9::timestamptz, $6, $7)
+ON CONFLICT (app_id, kind, rule_id) DO UPDATE SET rule_name = EXCLUDED.rule_name, disabled_from = EXCLUDED.disabled_from,
+  disabled_until = EXCLUDED.disabled_until, created_by = EXCLUDED.created_by, created_label = EXCLUDED.created_label, created_at = now()
+RETURNING id, environment_id, app_id, kind, rule_id, rule_name, disabled_from, disabled_until, created_by, created_label, created_at
+`
+
+type UpsertAlertSilenceParams struct {
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	AppID         uuid.UUID  `json:"appId"`
+	Kind          string     `json:"kind"`
+	RuleID        *uuid.UUID `json:"ruleId"`
+	RuleName      string     `json:"ruleName"`
+	CreatedBy     *uuid.UUID `json:"createdBy"`
+	CreatedLabel  string     `json:"createdLabel"`
+	DisabledFrom  time.Time  `json:"disabledFrom"`
+	DisabledUntil *time.Time `json:"disabledUntil"`
+}
+
+func (q *Queries) UpsertAlertSilence(ctx context.Context, arg UpsertAlertSilenceParams) (AlertSilence, error) {
+	row := q.db.QueryRow(ctx, upsertAlertSilence,
+		arg.EnvironmentID,
+		arg.AppID,
+		arg.Kind,
+		arg.RuleID,
+		arg.RuleName,
+		arg.CreatedBy,
+		arg.CreatedLabel,
+		arg.DisabledFrom,
+		arg.DisabledUntil,
+	)
+	var i AlertSilence
+	err := row.Scan(
+		&i.ID,
+		&i.EnvironmentID,
+		&i.AppID,
+		&i.Kind,
+		&i.RuleID,
+		&i.RuleName,
+		&i.DisabledFrom,
+		&i.DisabledUntil,
+		&i.CreatedBy,
+		&i.CreatedLabel,
+		&i.CreatedAt,
 	)
 	return i, err
 }

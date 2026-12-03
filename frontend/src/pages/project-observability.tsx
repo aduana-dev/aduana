@@ -968,8 +968,7 @@ export function ProjectObservability({ projectId, env, apps, canAlert, appId }: 
   const sections: [Section, string, boolean][] = [["metrics", "Metrics", true], ["logs", "Logs", true], ["traces", "Traces", true], ["alerts", "Alerts", true]]
   // Alerts are judged on the request metrics.
   const signal = { metrics: "metrics", logs: "logs", traces: "traces", alerts: "metrics" } as const
-  // Like the switch above, the count is of alerts nobody has acknowledged yet.
-  const openAlerts = apps.filter((a) => !appId || a.id === appId).reduce((n, a) => n + (a.alerts?.filter((f) => !f.acknowledged).length ?? 0), 0)
+  const openAlerts = apps.filter((a) => !appId || a.id === appId).reduce((n, a) => n + (a.alerts?.length ?? 0), 0)
   const openTrace = (traceId: string, at: string | null) => view.set({ trace: traceId, at })
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col", !appId && "overflow-auto")}>
@@ -1012,16 +1011,17 @@ export function ProjectObservability({ projectId, env, apps, canAlert, appId }: 
       <div className={cn("flex min-h-0 flex-1 flex-col", appId ? "pt-4" : "p-4")}>
         {status.isError ? <ErrorNotice error={status.error} />
           : !s ? <Skeleton className="h-64" />
-          : !s.enabled ? (
+          // Storage, memory and CPU alerts need only the cluster's agent.
+          : section === "alerts" ? (
+            <AlertsSection base={base} app={app === allApps ? null : app} names={names} canWrite={canAlert} paused={paused} />
+          ) : !s.enabled ? (
             <Notice title={`${env.clusterName} isn't observed`}>
               Observability is turned on per cluster, in <SettingsLink env={env} />. Once it's on, this environment's apps show up here without any change to them.
             </Notice>
           ) : !s.signals[signal[section]] ? (
-            <Notice title={section === "alerts" ? "Alerts need this cluster's metrics, which are off" : `${section[0].toUpperCase()}${section.slice(1)} are off for this cluster`}>
+            <Notice title={`${section[0].toUpperCase()}${section.slice(1)} are off for this cluster`}>
               They're turned on in <SettingsLink env={env} />.{section === "logs" && " Live logs are still in each app's panel."}
             </Notice>
-          ) : section === "alerts" ? (
-            <AlertsSection base={base} app={app === allApps ? null : app} names={names} canWrite={canAlert} paused={paused} />
           ) : section === "metrics" ? (
             <Metrics base={base} app={app} range={view.range} paused={paused} names={names} onApp={(id) => view.set({ oapp: id })} clusterName={env.clusterName} />
           ) : section === "logs" ? (

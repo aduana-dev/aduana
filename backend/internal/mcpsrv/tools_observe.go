@@ -274,6 +274,12 @@ func alertWhat(a apiAlertRow) string {
 		return fmt.Sprintf("slow requests: p95 %.0f ms over %d min (threshold %.0f ms, peak %.0f ms)", a.Value, a.WindowMinutes, a.Threshold, a.Peak)
 	case "traffic":
 		return fmt.Sprintf("traffic stopped: no requests for %d min", a.WindowMinutes)
+	case "storage":
+		return fmt.Sprintf("storage: a volume is %.0f%% full (threshold %.0f%%, peak %.0f%%)", a.Value, a.Threshold, a.Peak)
+	case "memory":
+		return fmt.Sprintf("memory: %.0f%% of the limits for %d min (threshold %.0f%%, peak %.0f%%)", a.Value, a.WindowMinutes, a.Threshold, a.Peak)
+	case "cpu":
+		return fmt.Sprintf("cpu: %.0f%% of the requests for %d min (threshold %.0f%%, peak %.0f%%)", a.Value, a.WindowMinutes, a.Threshold, a.Peak)
 	}
 	return fmt.Sprintf("%s: %s %s %.2f (now %.2f, peak %.2f) over %d min", a.RuleName, a.Measure, a.Comparison, a.Threshold, a.Value, a.Peak, a.WindowMinutes)
 }
@@ -738,7 +744,7 @@ func init() {
 
 	destructive := false
 	define(&mcp.Tool{Name: "acknowledge_alert", Title: "Acknowledge an alert",
-		Description: "Marks an open alert as seen, so the canvas shows it amber instead of red. It stays open until its condition clears.",
+		Description: "Marks an open alert as seen and closes it. If its rule still holds at the next check, a minute later, a new alert opens: only turning the rule off in the web app keeps it quiet.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, IdempotentHint: true}},
 		true, with(routeAcknowledge), func(ctx context.Context, c *call, in AlertIn) (ActionOut, error) {
 			ref, _, _, err := c.optionalApp(ctx, in.Project, in.Environment, "")
