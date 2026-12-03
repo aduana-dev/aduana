@@ -1446,15 +1446,19 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
           {canDelete && (deleted.data?.length ?? 0) > 0 && (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">Recently deleted</DropdownMenuLabel>
-                {deleted.data!.slice(0, 5).map((d) => (
-                  <DropdownMenuItem key={d.appId} title={`Deleted ${new Date(d.deletedAt).toLocaleString()}${d.deletedByEmail ? ` by ${d.deletedByEmail}` : ""}`}
-                    onSelect={() => void restoreApp(base, { id: d.appId, name: d.name }, () => { void refresh(); void deleted.refetch() })}>
-                    <Undo2 /> <span className="truncate">Restore {d.name}</span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuGroup>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger><Undo2 /> Recently deleted</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="max-h-80 w-60 overflow-y-auto">
+                  <DropdownMenuGroup>
+                    {deleted.data!.slice(0, 5).map((d) => (
+                      <DropdownMenuItem key={d.appId} title={`Deleted ${new Date(d.deletedAt).toLocaleString()}${d.deletedByEmail ? ` by ${d.deletedByEmail}` : ""}`}
+                        onSelect={() => void restoreApp(base, { id: d.appId, name: d.name }, () => { void refresh(); void deleted.refetch() })}>
+                        <Undo2 /> <span className="truncate">Restore {d.name}</span>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuGroup>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
             </>
           )}
         </DropdownMenuContent>
