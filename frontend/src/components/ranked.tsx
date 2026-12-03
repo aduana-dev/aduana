@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react"
 import type { LucideIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { h2 } from "@/components/page"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 
 // Pieces the analytics tabs share: a figure, a ranked list of bars, and the sums behind them.
@@ -32,7 +33,7 @@ export function Ranked({ title, description, rows, unit, picked, onPick, empty, 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{title}</CardTitle>
+        <CardTitle {...h2}>{title}</CardTitle>
         <CardDescription>{description}</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-1">

@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Ban, Boxes, HardDrive, Pencil, Plus, Search, Tag, Trash2 } from "lucide-react"
+import { Ban, Boxes, HardDrive, Pencil, Plus, Search, Tag, Trash2, TriangleAlert } from "lucide-react"
 import { useState, type FormEvent, type ReactNode } from "react"
 import { Link, useSearchParams } from "react-router-dom"
 
+import { CopyButton } from "@/components/copy-button"
+import { Facts } from "@/components/facts"
 import { ConfirmDialog } from "@/components/name-dialog"
-import { EmptyState, ErrorNotice, Page } from "@/components/page"
+import { EmptyState, ErrorNotice, h2, Page } from "@/components/page"
 import { count, Figure, Ranked, tally } from "@/components/ranked"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -19,6 +21,7 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api, type ImageUse, type RegistryAnalytics, type RegistrySource } from "@/lib/api"
+import { tech } from "@/lib/utils"
 
 // What each registry type expects. Only ECR behaves differently: it takes an AWS access
 // key, and aduana gets short-lived tokens itself. The rest sign in with a username and a
@@ -68,6 +71,7 @@ function SourceDialog({ existing, trigger }: { existing?: RegistrySource; trigge
   const [testImage, setTestImage] = useState("")
   const p = registryProviders[form.provider] ?? registryProviders.generic
   const hasSecret = !!existing && !existing.anonymous // An edit may keep the saved secret
+  const testBlocked = !form.address ? "Enter the registry address to test." : !form.anonymous && !form.username ? `Enter the ${p.user.toLowerCase()} to test.` : ""
   const body = () => ({
     name: form.name, provider: form.provider, address: form.address, insecure: form.insecure, anonymous: form.anonymous,
     username: form.anonymous ? "" : form.username, secret: form.anonymous ? "" : form.secret,
@@ -111,9 +115,9 @@ function SourceDialog({ existing, trigger }: { existing?: RegistrySource; trigge
             <Input id="reg-name" required placeholder="Nexus production" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           </div>
           <div className="grid gap-2">
-            <Label>Type</Label>
+            <Label htmlFor="reg-type">Type</Label>
             <Select value={form.provider} onValueChange={pickProvider}>
-              <SelectTrigger aria-label="Registry type"><SelectValue /></SelectTrigger>
+              <SelectTrigger id="reg-type"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {Object.entries(registryProviders).map(([k, v]) => <SelectItem key={k} value={k}>{v.label}</SelectItem>)}
               </SelectContent>
@@ -121,7 +125,7 @@ function SourceDialog({ existing, trigger }: { existing?: RegistrySource; trigge
           </div>
           <div className="grid gap-2">
             <Label htmlFor="reg-address">Registry address</Label>
-            <Input id="reg-address" required className="font-mono text-xs" placeholder={p.addressHint} value={form.address}
+            <Input id="reg-address" required {...tech} className="font-mono text-xs" placeholder={p.address || "registry.example.com"} value={form.address}
               onChange={(e) => setForm({ ...form, address: e.target.value })} />
             <p className="text-muted-foreground text-xs leading-relaxed">
               Images starting with this address are allowed, such as {p.addressHint}. Add a path to allow only part of the registry. When two registries match, the longer address wins.
@@ -144,11 +148,11 @@ function SourceDialog({ existing, trigger }: { existing?: RegistrySource; trigge
             <>
               <div className="grid gap-2">
                 <Label htmlFor="reg-user">{p.user}</Label>
-                <Input id="reg-user" required autoComplete="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+                <Input id="reg-user" required {...tech} value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="reg-secret">{p.secret}</Label>
-                <Input id="reg-secret" type="password" autoComplete="new-password" required={!hasSecret} value={form.secret}
+                <Input id="reg-secret" type="password" {...tech} autoComplete="new-password" required={!hasSecret} value={form.secret}
                   placeholder={hasSecret ? "Leave empty to keep the saved one" : undefined}
                   onChange={(e) => setForm({ ...form, secret: e.target.value })} />
                 <p className="text-muted-foreground text-xs leading-relaxed">{p.hint} It's stored encrypted and never shown again.</p>
@@ -169,12 +173,13 @@ function SourceDialog({ existing, trigger }: { existing?: RegistrySource; trigge
           <div className="grid gap-2 rounded-lg border p-3">
             <Label htmlFor="reg-test-image">Test these settings</Label>
             <div className="flex gap-2">
-              <Input id="reg-test-image" aria-label="Image to test" className="font-mono text-xs" placeholder="Optional image to check it can be read"
+              <Input id="reg-test-image" aria-label="Image to test" {...tech} className="font-mono text-xs" aria-describedby={testBlocked ? "reg-test-why" : undefined} placeholder="Optional image to check it can be read"
                 value={testImage} onChange={(e) => setTestImage(e.target.value)} />
-              <Button type="button" variant="outline" disabled={test.isPending || !form.address || (!form.anonymous && !form.username)} onClick={() => test.mutate()}>
+              <Button type="button" variant="outline" disabled={test.isPending || !!testBlocked} onClick={() => test.mutate()}>
                 {test.isPending ? "Testing…" : "Test"}
               </Button>
             </div>
+            {testBlocked && <p id="reg-test-why" className="text-muted-foreground text-xs">{testBlocked}</p>}
             {test.error && <p className="text-destructive text-xs">{test.error.message}</p>}
             {test.data && (
               <p role="status" className={test.data.ok ? "text-xs text-success" : "text-destructive text-xs break-words"}>{test.data.message}</p>
@@ -196,22 +201,19 @@ function RegistriesTab({ add }: { add: ReactNode }) {
   return (
     <div className="grid gap-4">
       {sources.isPending && <Skeleton className="h-24" />}
-      {sources.isError && <ErrorNotice error={sources.error} />}
+      {sources.isError && <ErrorNotice error={sources.error} onRetry={() => sources.refetch()} />}
       {sources.data?.length === 0 && (
         <EmptyState title="No registries are allowed" body="Until one is added, only apps built from a repo can be deployed." action={add} />
       )}
       {sources.data?.map((s) => (
         <Card key={s.id}>
           <CardHeader>
-            <CardTitle className="flex flex-wrap items-center gap-2">
+            <CardTitle className="flex flex-wrap items-center gap-2" {...h2}>
               {s.name}
               {s.anonymous && <Badge variant="outline">Public images only</Badge>}
               {s.insecure && <Badge variant="destructive">Certificate not checked</Badge>}
             </CardTitle>
-            <CardDescription>
-              {(registryProviders[s.provider]?.label ?? s.provider) !== s.name && `${registryProviders[s.provider]?.label ?? s.provider}, `}
-              <code className="font-mono text-xs">{s.address}</code>, {s.anonymous ? "without signing in" : `as ${s.username}`}
-            </CardDescription>
+            <CardDescription>{registryProviders[s.provider]?.label ?? s.provider}</CardDescription>
             <CardAction className="flex gap-1">
               <SourceDialog existing={s} trigger={<Button variant="ghost" size="icon" aria-label={`Edit ${s.name}`}><Pencil /></Button>} />
               <ConfirmDialog
@@ -223,6 +225,13 @@ function RegistriesTab({ add }: { add: ReactNode }) {
               />
             </CardAction>
           </CardHeader>
+          <CardContent>
+            <Facts items={[
+              { label: "Address", value: <code className="font-mono text-xs">{s.address}</code> },
+              { label: "Sign-in", value: s.anonymous ? "None, public images only" : `As ${s.username}` },
+              { label: "Images", value: <Link className="underline underline-offset-4" to={`/registries?tab=analytics&registry=${s.id}`}>See which images apps run from it</Link> },
+            ]} />
+          </CardContent>
         </Card>
       ))}
     </div>
@@ -273,6 +282,76 @@ function distinct(uses: ImageUse[]) {
   return [...seen.values()]
 }
 
+// The four cells of an image row, shared by the table and the stacked layout narrow screens get.
+type ImageRow = ImageUse & { uses: ImageUse[] }
+
+function ImageCell({ row }: { row: ImageRow }) {
+  return (
+    <>
+      <span className="flex items-start gap-1">
+        <span className="font-mono text-sm break-all" title={row.image}>{imageName(row)}</span>
+        <CopyButton text={row.image} label="image reference" className="shrink-0" />
+      </span>
+      <div className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
+        {row.digest && (
+          <span className="flex items-center gap-0.5">
+            <span className="font-mono" title={row.digest}>{row.digest.replace("sha256:", "").slice(0, 12)}</span>
+            <CopyButton text={row.digest} label="digest" />
+          </span>
+        )}
+        {floating(row) && (
+          <Badge variant="outline" className="border-warning/60">
+            <TriangleAlert className="text-warning" aria-hidden="true" />Floating tag
+          </Badge>
+        )}
+      </div>
+    </>
+  )
+}
+
+function RegistryCell({ row }: { row: ImageRow }) {
+  return (
+    <>
+      {registryLabel(row)}
+      <div className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
+        {!row.built && <span className="font-mono">{row.registry}</span>}
+        {!row.allowed && <Badge variant="destructive">Not allowed</Badge>}
+      </div>
+    </>
+  )
+}
+
+function SizeCell({ row }: { row: ImageRow }) {
+  return (
+    <>
+      {row.sizeBytes !== null
+        ? <span className="tabular-nums">{formatBytes(row.sizeBytes)}</span>
+        : <span className="text-muted-foreground text-sm">{row.sizeError ? "Couldn't be read" : "Not measured yet"}</span>}
+      {row.sizeBytes !== null && <div className="text-muted-foreground text-xs">{count(row.layers, "layer")}{row.platform && ` · ${row.platform}`}</div>}
+      {row.sizeBytes === null && row.sizeError && <div className="text-muted-foreground line-clamp-2 text-xs break-words" title={row.sizeError}>{row.sizeError}</div>}
+    </>
+  )
+}
+
+function UsedByCell({ row }: { row: ImageRow }) {
+  return (
+    <>
+      <ul className="grid gap-1">
+        {row.uses.slice(0, 3).map((u) => (
+          <li key={`${u.appId}${u.state}`} className="flex items-baseline gap-2">
+            <span aria-hidden className={`size-2 shrink-0 rounded-full ${useStates[u.state].dot}`} />
+            <span className="min-w-0">
+              <Link to={canvasLink(u)} className="font-medium underline-offset-4 hover:underline">{u.appName}</Link>
+              <span className="text-muted-foreground text-xs"> {u.projectName} · {u.environmentName} · {useStates[u.state].label.toLowerCase()}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {row.uses.length > 3 && <p className="text-muted-foreground mt-1 text-xs">and {row.uses.length - 3} more</p>}
+    </>
+  )
+}
+
 // AnalyticsTab shows which images apps run, from where, and what they weigh. Every figure
 // follows the filters, which live in the URL so a view can be shared.
 function AnalyticsTab() {
@@ -291,8 +370,16 @@ function AnalyticsTab() {
     queryFn: () => api.get<RegistryAnalytics>("/registry-sources/analytics"),
     refetchInterval: 60_000,
   })
-  if (analytics.isPending) return <Skeleton className="h-64" />
-  if (analytics.isError) return <ErrorNotice error={analytics.error} />
+  if (analytics.isPending) {
+    return (
+      <div className="grid gap-6" aria-busy="true">
+        <span className="sr-only" role="status">Loading images…</span>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Skeleton className="h-24" /><Skeleton className="h-24" /><Skeleton className="h-24" /><Skeleton className="h-24" /></div>
+        <Skeleton className="h-64" />
+      </div>
+    )
+  }
+  if (analytics.isError) return <ErrorNotice error={analytics.error} onRetry={() => analytics.refetch()} />
   const { registries, images } = analytics.data
   const registry = get("registry"), project = get("project"), state = get("state"), show = get("show")
   const needle = search.trim().toLowerCase()
@@ -336,8 +423,8 @@ function AnalyticsTab() {
     <div className="grid gap-6">
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-48 flex-1">
-          <Search className="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
-          <Input aria-label="Search images" className="pl-8" placeholder="Search images, registries, apps, projects" value={search} onChange={(e) => { setSearch(e.target.value); setLimit(PAGE) }} />
+          <Search className="text-muted-foreground absolute top-2.5 left-2.5 size-4" aria-hidden="true" />
+          <Input aria-label="Search images" {...tech} className="pl-8" placeholder="Search images, registries, apps, projects" value={search} onChange={(e) => { setSearch(e.target.value); setLimit(PAGE) }} />
         </div>
         <Select value={registry} onValueChange={(v) => set("registry", v)}>
           <SelectTrigger aria-label="Registry" className="w-48"><SelectValue /></SelectTrigger>
@@ -384,64 +471,52 @@ function AnalyticsTab() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Images</CardTitle>
+          <CardTitle {...h2}>Images</CardTitle>
           <CardDescription>
             {count(rows.length, "image")}{filtered ? " matching the filters" : ""}, largest first. Sizes are compressed, as a node downloads them, and are read from the registry in the background.
           </CardDescription>
         </CardHeader>
         <CardContent>
+          <p className="sr-only" role="status">{filtered ? `${count(rows.length, "image")} match the filters` : `${count(rows.length, "image")}`}</p>
           {rows.length === 0 && <p className="text-muted-foreground text-sm">{images.length ? "No image matches these filters." : "No app runs an image yet."}</p>}
           {rows.length > 0 && (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Image</TableHead>
-                  <TableHead>Registry</TableHead>
-                  <TableHead className="text-right">Size</TableHead>
-                  <TableHead>Used by</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+            <>
+              <div className="hidden md:block">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Image</TableHead>
+                      <TableHead>Registry</TableHead>
+                      <TableHead className="text-right">Size</TableHead>
+                      <TableHead>Used by</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {rows.slice(0, limit).map((row) => (
+                      <TableRow key={row.image}>
+                        <TableCell className="max-w-72 whitespace-normal"><ImageCell row={row} /></TableCell>
+                        <TableCell className="whitespace-normal"><RegistryCell row={row} /></TableCell>
+                        <TableCell className="text-right whitespace-nowrap"><SizeCell row={row} /></TableCell>
+                        <TableCell className="whitespace-normal"><UsedByCell row={row} /></TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+              {/* Below md the four columns don't fit, so each image is a block of its own. */}
+              <ul className="grid gap-3 md:hidden">
                 {rows.slice(0, limit).map((row) => (
-                  <TableRow key={row.image}>
-                    <TableCell className="max-w-72 whitespace-normal">
-                      <span className="font-mono text-sm break-all" title={row.image}>{imageName(row)}</span>
-                      <div className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
-                        {row.digest && <span className="font-mono" title={row.digest}>{row.digest.replace("sha256:", "").slice(0, 12)}</span>}
-                        {floating(row) && <Badge variant="outline" className="border-warning/50 text-warning">Floating tag</Badge>}
-                      </div>
-                    </TableCell>
-                    <TableCell className="whitespace-normal">
-                      {registryLabel(row)}
-                      <div className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
-                        {!row.built && <span className="font-mono">{row.registry}</span>}
-                        {!row.allowed && <Badge variant="destructive">Not allowed</Badge>}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right whitespace-nowrap">
-                      {row.sizeBytes !== null
-                        ? <span className="tabular-nums">{formatBytes(row.sizeBytes)}</span>
-                        : <span className="text-muted-foreground text-sm" title={row.sizeError || undefined}>{row.sizeError ? "Couldn't be read" : "Not measured yet"}</span>}
-                      {row.sizeBytes !== null && <div className="text-muted-foreground text-xs">{count(row.layers, "layer")}{row.platform && ` · ${row.platform}`}</div>}
-                    </TableCell>
-                    <TableCell className="whitespace-normal">
-                      <ul className="grid gap-1">
-                        {row.uses.slice(0, 3).map((u) => (
-                          <li key={`${u.appId}${u.state}`} className="flex items-baseline gap-2">
-                            <span className={`size-2 shrink-0 rounded-full ${useStates[u.state].dot}`} title={useStates[u.state].label} />
-                            <span className="min-w-0">
-                              <Link to={canvasLink(u)} className="font-medium underline-offset-4 hover:underline">{u.appName}</Link>
-                              <span className="text-muted-foreground text-xs"> {u.projectName} · {u.environmentName}{u.state !== "running" && ` · ${useStates[u.state].label.toLowerCase()}`}</span>
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                      {row.uses.length > 3 && <p className="text-muted-foreground mt-1 text-xs">and {row.uses.length - 3} more</p>}
-                    </TableCell>
-                  </TableRow>
+                  <li key={row.image} className="grid gap-3 rounded-lg border p-3">
+                    <div><ImageCell row={row} /></div>
+                    <dl className="grid gap-2 text-sm">
+                      <div><dt className="text-muted-foreground text-xs">Registry</dt><dd><RegistryCell row={row} /></dd></div>
+                      <div><dt className="text-muted-foreground text-xs">Size</dt><dd><SizeCell row={row} /></dd></div>
+                      <div><dt className="text-muted-foreground text-xs">Used by</dt><dd><UsedByCell row={row} /></dd></div>
+                    </dl>
+                  </li>
                 ))}
-              </TableBody>
-            </Table>
+              </ul>
+            </>
           )}
           {rows.length > limit && (
             <Button variant="outline" size="sm" className="mt-4" onClick={() => setLimit(limit + PAGE)}>Show {Math.min(PAGE, rows.length - limit)} more</Button>
