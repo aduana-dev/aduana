@@ -4,7 +4,7 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ChartLine, Workflow, Hammer, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, Activity, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Webhook, Users } from "lucide-react"
+import { ChartLine, Workflow, Hammer, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, Activity, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Settings } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
@@ -45,8 +45,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, type AlertFlag as AlertFlagData, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
-import { ProjectAccessDialog } from "@/components/project-access"
-import { ProjectWebhooksDialog } from "@/components/project-webhooks"
+import { ProjectSettings } from "@/components/project-settings"
 import { InfoTip } from "@/components/info-tip"
 import { PREnvironmentSettings } from "@/components/pr-environments"
 import { autoLayout, borderPoint, intersects, placeNear, rectOf, spreadAlong, type Direction, type Rect, type Side, type Size } from "@/lib/canvas-layout"
@@ -2143,19 +2142,20 @@ export function CanvasPage({ me }: { me: Me }) {
     else p.delete("env")
     return p
   }, { replace: true }), [setSearchParams])
-  // The project page has two views of an environment: the canvas, and what was observed.
-  // Only people who may see an environment's telemetry get the second view.
+  // The project page has three views: the canvas, what was observed of an environment, and the
+  // project's settings. Only people who may see an environment's telemetry get the second view.
   const canObserve = (envName?: string) => can(me, "app:observability", projectId, envName)
-  const wantsObserving = searchParams.get("view") === "observability"
-  const setObserving = useCallback((on: boolean) => setSearchParams((p) => {
-    if (on) p.set("view", "observability")
-    else for (const k of ["view", "section", "oapp", "range"]) p.delete(k)
+  const viewParam = searchParams.get("view")
+  const wantsObserving = viewParam === "observability"
+  const settingsView = viewParam === "settings"
+  const setView = useCallback((view: "canvas" | "observability" | "settings") => setSearchParams((p) => {
+    for (const k of ["section", "oapp", "range", "trace", "at", "tlog"]) p.delete(k)
+    if (view === "canvas") p.delete("view")
+    else p.set("view", view)
     return p
   }), [setSearchParams])
   const [creating, setCreating] = useState(false)
   const [creatingEnv, setCreatingEnv] = useState(false)
-  const [accessOpen, setAccessOpen] = useState(false)
-  const [webhooksOpen, setWebhooksOpen] = useState(false)
   const [createStep, setCreateStep] = useState<CreateStep>("source")
   const [reviewing, setReviewing] = useState(false)
   const [palette, setPalette] = useState(false)
@@ -2179,6 +2179,7 @@ export function CanvasPage({ me }: { me: Me }) {
     if (env && envParam !== env.name) chooseEnv(env.name)
   }, [env, envParam, chooseEnv])
   const observing = wantsObserving && !!env && canObserve(env.name)
+  const onCanvas = !observing && !settingsView
   const canEnv = can(me, "environment:manage", projectId)
   const canWrite = can(me, "app:write", projectId, env?.name)
   const apps = useApps(projectId, env?.id)
@@ -2225,14 +2226,14 @@ export function CanvasPage({ me }: { me: Me }) {
       const target = e.target as HTMLElement
       // Keys typed into a field, a menu or the open environment list belong to it (type-ahead).
       const typing = target.closest("input, textarea, select, [contenteditable], [role=dialog], [role=alertdialog], [role=listbox], [role=menu], [role=combobox]")
-      if (e.key.toLowerCase() === "n" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && !e.defaultPrevented && !typing && env && canWrite && !observing) {
+      if (e.key.toLowerCase() === "n" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && !e.defaultPrevented && !typing && env && canWrite && onCanvas) {
         e.preventDefault()
         startCreate()
       }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [env, canWrite, startCreate, observing])
+  }, [env, canWrite, startCreate, onCanvas])
 
   return (
     <div className="bg-sidebar flex h-svh flex-col">
@@ -2284,52 +2285,36 @@ export function CanvasPage({ me }: { me: Me }) {
         )}
         {env && !env.connected && <Badge variant="destructive" title="The cluster's agent isn't connected. Deploys wait until it is.">Unreachable</Badge>}
         </div>
-        {/* The two views of the environment, centred so they read as the page's tabs. */}
+        {/* The views of the project, centred so they read as the page's tabs. */}
         <div className="flex justify-center">
-          {env && canObserve(env.name) && (
-            <div role="group" aria-label="View" className="bg-muted flex items-center rounded-lg p-0.5">
-              <Button aria-pressed={!observing} aria-label="Canvas" variant={observing ? "ghost" : "outline"} size="sm" className="h-7" onClick={() => setObserving(false)}>
-                <Workflow /> <span className="hidden md:inline">Canvas</span>
-              </Button>
+          <div role="group" aria-label="View" className="bg-muted flex items-center rounded-lg p-0.5">
+            <Button aria-pressed={onCanvas} aria-label="Canvas" variant={onCanvas ? "outline" : "ghost"} size="sm" className="h-7" onClick={() => setView("canvas")}>
+              <Workflow /> <span className="hidden md:inline">Canvas</span>
+            </Button>
+            {env && canObserve(env.name) && (
               <Button aria-pressed={observing} aria-label={openAlerts > 0 ? `Observability, ${openAlerts} open ${openAlerts === 1 ? "alert" : "alerts"}` : "Observability"}
-                variant={observing ? "outline" : "ghost"} size="sm" className="h-7" onClick={() => setObserving(true)}>
+                variant={observing ? "outline" : "ghost"} size="sm" className="h-7" onClick={() => setView("observability")}>
                 <ChartLine /> <span className="hidden md:inline">Observability</span>
                 {openAlerts > 0 && (
                   <span className="bg-destructive text-destructive-foreground rounded-full px-1.5 text-xs leading-4 font-medium tabular-nums"
                     title={`${openAlerts} open ${openAlerts === 1 ? "alert" : "alerts"} nobody has acknowledged`} aria-hidden>{openAlerts}</span>
                 )}
               </Button>
-            </div>
-          )}
+            )}
+            <Button aria-pressed={settingsView} aria-label="Settings" variant={settingsView ? "outline" : "ghost"} size="sm" className="h-7" onClick={() => setView("settings")}>
+              <Settings /> <span className="hidden md:inline">Settings</span>
+            </Button>
+          </div>
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
           {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={(e) => chooseEnv(e.name)} open={creatingEnv} onOpenChange={setCreatingEnv} />}
-          {/* Waiting approvals come first, as they need someone. Access and webhooks are buttons from lg up, and live in the menu below that. */}
+          {/* Waiting approvals come first, as they need someone. */}
           {env && waiting > 0 && (
             <Button size="sm" variant="secondary" onClick={() => setReviewing(true)}>
               <Rocket /> {waiting} to approve
             </Button>
           )}
-          <ProjectAccessDialog me={me} projectId={projectId} projectName={project?.name}
-            open={accessOpen} onOpenChange={setAccessOpen} triggerClassName="max-lg:hidden" />
-          {can(me, "project:webhooks", projectId) && (
-            <ProjectWebhooksDialog projectId={projectId} projectName={project?.name}
-              open={webhooksOpen} onOpenChange={setWebhooksOpen} triggerClassName="max-lg:hidden" />
-          )}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="size-8 lg:hidden" aria-label="More project actions"><Ellipsis /></Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuGroup>
-                <DropdownMenuItem onSelect={() => setAccessOpen(true)}><Users /> Access</DropdownMenuItem>
-                {can(me, "project:webhooks", projectId) && (
-                  <DropdownMenuItem onSelect={() => setWebhooksOpen(true)}><Webhook /> Webhooks</DropdownMenuItem>
-                )}
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
           <SpotlightButton onClick={() => setPalette(true)} />
           {/* The activity panel opens on the right, so its toggle sits at the edge, next to it. */}
           <span aria-hidden className="bg-border mx-1 h-4 w-px" />
@@ -2341,9 +2326,9 @@ export function CanvasPage({ me }: { me: Me }) {
       </header>
       <div className="flex min-h-0 flex-1 gap-2 px-2 pb-2">
       <main className="bg-background relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border">
-      {envs.isPending && <div className="p-6"><Skeleton className="h-64" /></div>}
-      {envs.isError && <div className="p-6"><ErrorNotice error={envs.error} /></div>}
-      {envs.data?.length === 0 && (
+      {!settingsView && envs.isPending && <div className="p-6"><Skeleton className="h-64" /></div>}
+      {!settingsView && envs.isError && <div className="p-6"><ErrorNotice error={envs.error} /></div>}
+      {!settingsView && envs.data?.length === 0 && (
         <div className="p-6">
           <EmptyState
             title="No environments yet"
@@ -2352,8 +2337,9 @@ export function CanvasPage({ me }: { me: Me }) {
           />
         </div>
       )}
+      {settingsView && <ProjectSettings me={me} projectId={projectId} />}
       {env && observing && <ProjectObservability key={env.id} projectId={projectId} env={env} apps={apps.data?.apps ?? []} canAlert={can(me, "app:alerts-write", projectId, env.name)} />}
-      {env && !observing && (
+      {env && onCanvas && (
         <div className="relative flex min-h-0 flex-1 flex-col">
           {env.pullRequest && <PullRequestBanner env={env} />}
           {(apps.data?.templateInstances ?? []).filter((i) => newerVersion(i) > 0 && i.latestImportance === "urgent").slice(0, 1).map((i) => (

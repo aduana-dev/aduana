@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Plus, Users, X } from "lucide-react"
+import { Plus, X } from "lucide-react"
 import { useState, type FormEvent, type ReactNode } from "react"
 import { Link } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog"
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
@@ -83,22 +84,16 @@ export function NewProjectDialog({ me, trigger, onCreated }: { me: Me; trigger: 
   )
 }
 
-// ProjectAccessDialog lists the teams working on a project, and lets people allowed to
+// ProjectAccess lists the teams working on a project, and lets people allowed to
 // choose them add or remove teams.
-// Pass open and onOpenChange to control it from elsewhere, and triggerClassName to restyle or hide its button.
-export function ProjectAccessDialog({ me, projectId, projectName, open: controlled, onOpenChange, triggerClassName }: {
-  me: Me; projectId: string; projectName?: string; open?: boolean; onOpenChange?: (v: boolean) => void; triggerClassName?: string
-}) {
+export function ProjectAccess({ me, projectId }: { me: Me; projectId: string }) {
   const queryClient = useQueryClient()
-  const [own, setOwn] = useState(false)
-  const open = controlled ?? own
-  const setOpen = onOpenChange ?? setOwn
   const manage = can(me, "project:teams", projectId)
   const current = useQuery({
-    queryKey: ["project-teams", projectId], enabled: open,
+    queryKey: ["project-teams", projectId],
     queryFn: () => api.get<{ teams: ProjectTeam[] }>(`/projects/${projectId}/teams`).then((r) => r.teams),
   })
-  const teams = useMyTeams(open && manage)
+  const teams = useMyTeams(manage)
   const refresh = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: ["project-teams", projectId] }),
     queryClient.invalidateQueries({ queryKey: ["teams"] }),
@@ -115,17 +110,28 @@ export function ProjectAccessDialog({ me, projectId, projectName, open: controll
   })
   const others = teams.data?.filter((t) => !current.data?.some((c) => c.id === t.id)) ?? []
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="ghost" size="sm" className={triggerClassName} aria-label="Who has access"><Users /> <span className="hidden sm:inline">Access</span></Button>
-      </DialogTrigger>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Access to {projectName ?? "this project"}</DialogTitle>
-          <DialogDescription>
-            The project's owner, Admins and Platform have full access. Members of these teams have the permissions their team gives them.
-          </DialogDescription>
-        </DialogHeader>
+    <Card>
+      <CardHeader>
+        <CardTitle>Access</CardTitle>
+        <CardDescription>
+          The project's owner, Admins and Platform have full access. Members of these teams have the permissions their team gives them.
+        </CardDescription>
+        {manage && others.length > 0 && (
+          <CardAction>
+            <Select value="" onValueChange={(v) => add.mutate(v)}>
+              <SelectTrigger className="w-full sm:w-64" aria-label="Add a team">
+                <Plus className="text-muted-foreground" /><SelectValue placeholder="Add a team…" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {others.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </CardAction>
+        )}
+      </CardHeader>
+      <CardContent className="grid gap-4">
         {current.isError && <ErrorNotice error={current.error} />}
         <ul className="grid gap-1">
           {current.data?.length === 0 && <li className="text-muted-foreground text-sm">No teams yet.</li>}
@@ -140,21 +146,7 @@ export function ProjectAccessDialog({ me, projectId, projectName, open: controll
             </li>
           ))}
         </ul>
-        {manage && others.length > 0 && (
-          <DialogFooter className="sm:justify-start">
-            <Select value="" onValueChange={(v) => add.mutate(v)}>
-              <SelectTrigger className="w-full sm:w-64" aria-label="Add a team">
-                <Plus className="text-muted-foreground" /><SelectValue placeholder="Add a team…" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {others.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </DialogFooter>
-        )}
-      </DialogContent>
-    </Dialog>
+      </CardContent>
+    </Card>
   )
 }
