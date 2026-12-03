@@ -271,5 +271,16 @@ func (s *Server) activityChanges(w http.ResponseWriter, r *http.Request) {
 			apps = append(apps, activityApp{AppID: d.AppID.String(), Name: d.Name, New: d.PreviousRevision == 0, Items: items})
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+	// Settings an app revision recorded are in its diff already.
+	var skip []string
+	if len(apps) > 0 {
+		skip = []string{"settings", "apps", "app", "name", "revision", "newRevision", "deleted"}
+	}
+	resp := map[string]any{"apps": apps, "fields": activityFields(changes, skip...)}
+	if ev.Outcome == "failed" {
+		if msg, ok := changes["error"].(string); ok {
+			resp["error"] = msg
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

@@ -31,6 +31,10 @@ export interface ActivityEvent {
 
 type Page = { events: ActivityEvent[]; next: number | null }
 
+// ActivityChanges is what one activity event changed: each app's settings diff, the other
+// values it recorded, and why it failed.
+type ActivityChanges = { apps: AppChanges[]; fields: { key: string; label: string; before?: string; after: string }[]; error?: string }
+
 // actorName is who did something, as Activity names them: "Ada via Claude Code" for a
 // change made through an MCP connection.
 function actorName(e: Pick<ActivityEvent, "actor" | "actorType" | "via">): string {
@@ -224,17 +228,15 @@ function ActivityDialog({ projectId, row, onClose, onOpenApp }: {
   const changes = useQuery({
     queryKey: ["activity-changes", projectId, row?.id, row?.oldestId],
     enabled: !!row,
-    queryFn: () => api.get<{ apps: AppChanges[] }>(`/projects/${projectId}/activity/${row!.id}/changes${since}`),
+    queryFn: () => api.get<ActivityChanges>(`/projects/${projectId}/activity/${row!.id}/changes${since}`),
     staleTime: Infinity, // What happened doesn't change
   })
   if (!row) return null
   const { text } = describe(row)
-  const d = row.details
-  const facts: [string, string][] = ([
-    ["Apps", d.apps?.join(", ")], ["Domain", d.host], ["Commit", d.commit?.slice(0, 12)], ["Summary", d.summary],
-    ["Rolled back to", d.toRevision ? `revision ${d.toRevision}` : undefined],
-  ] as [string, string | undefined][]).filter((f): f is [string, string] => !!f[1])
   const apps = changes.data?.apps ?? []
+  const fields = changes.data?.fields ?? []
+  const error = changes.data?.error
+  const withBefore = fields.some((f) => f.before)
 
   return (
     <Dialog open onOpenChange={(v) => !v && onClose()}>
@@ -252,15 +254,28 @@ function ActivityDialog({ projectId, row, onClose, onOpenApp }: {
           </DialogDescription>
         </DialogHeader>
 
-        {facts.length > 0 && (
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-lg border px-3 py-2.5 text-sm">
-            {facts.map(([k, v]) => <div key={k} className="contents"><dt className="text-muted-foreground">{k}</dt><dd className="break-words">{v}</dd></div>)}
-          </dl>
-        )}
-
         {changes.isPending && <Skeleton className="h-24" />}
         {changes.isError && <p className="text-muted-foreground text-sm">{changes.error.message}</p>}
-        {changes.isSuccess && apps.length === 0 && facts.length === 0 && (
+        {error && (
+          <p className="border-destructive/40 bg-destructive/5 text-destructive rounded-lg border px-3 py-2.5 text-sm break-words">{error}</p>
+        )}
+        {fields.length > 0 && (
+          <section className="rounded-lg border px-3 pb-2">
+            <div className={cn("text-muted-foreground grid gap-2 py-2 text-xs", withBefore ? "grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)]" : "grid-cols-[minmax(0,1fr)_minmax(0,2fr)]")}>
+              <span>Field</span>{withBefore && <span>Before</span>}<span>{withBefore ? "After" : "Value"}</span>
+            </div>
+            {fields.map((f) => (
+              <div key={f.key} className={cn("grid items-start gap-2 py-1 text-sm", withBefore ? "grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)]" : "grid-cols-[minmax(0,1fr)_minmax(0,2fr)]")}>
+                <span className="text-muted-foreground break-words">{f.label}</span>
+                {withBefore && (f.before
+                  ? <span className={cn("break-words", f.before !== f.after && "text-muted-foreground line-through decoration-destructive/60")}>{f.before}</span>
+                  : <span className="text-muted-foreground text-xs italic">—</span>)}
+                <span className={cn("break-words", withBefore && f.before && f.before !== f.after && "text-emerald-600 dark:text-emerald-400")}>{f.after || <span className="text-muted-foreground text-xs italic">none</span>}</span>
+              </div>
+            ))}
+          </section>
+        )}
+        {changes.isSuccess && apps.length === 0 && fields.length === 0 && !error && (
           <p className="text-muted-foreground text-sm">There are no further details for this change.</p>
         )}
         {apps.map((app) => (
