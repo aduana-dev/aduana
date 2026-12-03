@@ -4,7 +4,7 @@ import type { Positions } from "@/lib/api"
 
 // Sizes to assume for nodes React Flow hasn't measured yet.
 const fallbackSize: Record<string, Size> = {
-  app: { width: 240, height: 110 },
+  app: { width: 288, height: 110 },
   url: { width: 200, height: 30 },
   world: { width: 90, height: 34 },
   external: { width: 224, height: 52 },

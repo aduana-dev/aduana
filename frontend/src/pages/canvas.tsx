@@ -431,7 +431,7 @@ function UsageMeter({ label, used, of, format, warnAt }: { label: string; used: 
     <div className="grid gap-1" title={of > 0 ? `${format(used)} of ${format(of)} (${Math.round(share * 100)}%)` : format(used)}>
       <div className="flex items-baseline justify-between gap-1 text-xs">
         <span className="text-muted-foreground uppercase tracking-wide">{label}</span>
-        <span className="tabular-nums">{format(used)}</span>
+        <span className="tabular-nums whitespace-nowrap">{format(used)}</span>
       </div>
       <div className="bg-muted h-1 overflow-hidden rounded-full">
         <div className={cn("h-full rounded-full transition-[width] duration-500", share >= warnAt ? "bg-destructive" : share >= warnAt * 0.8 ? "bg-warning" : "bg-success")}
@@ -477,7 +477,7 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
   const busy = rolling || buildActive(app)
   return (
     <div className={cn(
-      "group bg-card text-card-foreground relative w-60 rounded-xl border-2 p-3 shadow-sm transition-[box-shadow,border-color] duration-200",
+      "group bg-card text-card-foreground relative w-72 rounded-xl border-2 p-3 shadow-sm transition-[box-shadow,border-color] duration-200",
       busy ? "border-info/25" : changed ? "border-primary/70" : phase === "failed" ? "border-destructive" : phase === "ready" ? "border-warning" : ringColor(app), selected && "ring-ring ring-2 ring-offset-2 ring-offset-background",
       linking === "over" && "ring-2 ring-primary ring-offset-2 ring-offset-background",
     )}>
@@ -1747,7 +1747,7 @@ function groupFrames(nodes: Node[], instances: TemplateInstance[], draggable: bo
     const members = nodes.filter((n) => n.type === "app" && !n.hidden && (n.data as AppNodeData).app.templateInstance === inst.id)
     if (members.length === 0) return []
     const minX = Math.min(...members.map((n) => n.position.x)), minY = Math.min(...members.map((n) => n.position.y))
-    const maxX = Math.max(...members.map((n) => n.position.x + (n.measured?.width ?? 240)))
+    const maxX = Math.max(...members.map((n) => n.position.x + (n.measured?.width ?? 288)))
     const maxY = Math.max(...members.map((n) => n.position.y + (n.measured?.height ?? 130)))
     const width = maxX - minX + pad * 2, height = maxY - minY + pad + top
     return [{
