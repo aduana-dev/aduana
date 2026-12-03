@@ -25,7 +25,7 @@ import (
 const (
 	namespace  = "aduana-builds"
 	gitImage   = "alpine/git:v2.47.2"
-	buildImage = "moby/buildkit:v0.21.1-rootless"
+	buildImage = "moby/buildkit:v0.35.1-rootless"
 	deadline   = int64(1800)
 	cleanup    = int32(600)
 )
