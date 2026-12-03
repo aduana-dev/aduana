@@ -385,6 +385,17 @@ type Environment struct {
 	DefaultEgressApplied []uuid.UUID `json:"defaultEgressApplied"`
 }
 
+type EnvironmentAccess struct {
+	ID            uuid.UUID  `json:"id"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	TeamID        *uuid.UUID `json:"teamId"`
+	UserID        *uuid.UUID `json:"userId"`
+	Permissions   []string   `json:"permissions"`
+	CreatedBy     *uuid.UUID `json:"createdBy"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+}
+
 type EnvironmentSecurityGate struct {
 	EnvironmentID        uuid.UUID  `json:"environmentId"`
 	BlockVulnerabilities bool       `json:"blockVulnerabilities"`
@@ -560,23 +571,24 @@ type ProjectTeam struct {
 }
 
 type ProjectWebhook struct {
-	ID             uuid.UUID   `json:"id"`
-	ProjectID      uuid.UUID   `json:"projectId"`
-	Name           string      `json:"name"`
-	Url            string      `json:"url"`
-	Method         string      `json:"method"`
-	QueryParams    []byte      `json:"queryParams"`
-	BodyTemplate   string      `json:"bodyTemplate"`
-	HeadersCipher  []byte      `json:"headersCipher"`
-	HeadersDek     []byte      `json:"headersDek"`
-	SecretCipher   []byte      `json:"secretCipher"`
-	SecretDek      []byte      `json:"secretDek"`
-	Events         []string    `json:"events"`
-	EnvironmentIds []uuid.UUID `json:"environmentIds"`
-	Enabled        bool        `json:"enabled"`
-	CreatedBy      *uuid.UUID  `json:"createdBy"`
-	CreatedAt      time.Time   `json:"createdAt"`
-	UpdatedAt      time.Time   `json:"updatedAt"`
+	ID            uuid.UUID  `json:"id"`
+	ProjectID     uuid.UUID  `json:"projectId"`
+	Name          string     `json:"name"`
+	Url           string     `json:"url"`
+	Method        string     `json:"method"`
+	QueryParams   []byte     `json:"queryParams"`
+	BodyTemplate  string     `json:"bodyTemplate"`
+	HeadersCipher []byte     `json:"headersCipher"`
+	HeadersDek    []byte     `json:"headersDek"`
+	SecretCipher  []byte     `json:"secretCipher"`
+	SecretDek     []byte     `json:"secretDek"`
+	Events        []string   `json:"events"`
+	Enabled       bool       `json:"enabled"`
+	CreatedBy     *uuid.UUID `json:"createdBy"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	SealID        uuid.UUID  `json:"sealId"`
 }
 
 type Registry struct {
@@ -785,6 +797,12 @@ type WebhookDelivery struct {
 	LastError     string     `json:"lastError"`
 	CreatedAt     time.Time  `json:"createdAt"`
 	DeliveredAt   *time.Time `json:"deliveredAt"`
+}
+
+type WebhookSplit struct {
+	WebhookID     uuid.UUID `json:"webhookId"`
+	EnvironmentID uuid.UUID `json:"environmentId"`
+	N             int64     `json:"n"`
 }
 
 type WorkloadStatus struct {

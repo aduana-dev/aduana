@@ -393,7 +393,7 @@ func enqueueRunEvent(ctx context.Context, q *store.Queries, runID uuid.UUID, eve
 		return err
 	}
 	_, err = q.EnqueueDeliveries(ctx, store.EnqueueDeliveriesParams{
-		RunID: &runID, Event: event, Payload: raw, ProjectID: d.ProjectID, EnvironmentID: d.EnvironmentID,
+		RunID: &runID, Event: event, Payload: raw, EnvironmentID: d.EnvironmentID,
 	})
 	return err
 }

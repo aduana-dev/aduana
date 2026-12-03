@@ -24,15 +24,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/store"
 )
 
-// Project webhooks: outbound HTTP calls about a project's deploys. Deliveries are queued
-// with the change that caused them and sent by RunWebhooks, signed with the webhook's
-// secret and retried with backoff. They never hold a deploy up.
+// Environment webhooks: outbound HTTP calls about an environment's deploys, and its PR
+// environments'. Deliveries are queued with the change that caused them and sent by
+// RunWebhooks, signed with the webhook's secret and retried with backoff. They never hold
+// a deploy up.
 
 const (
 	eventPreDeploy  = "pre_deploy"
@@ -83,7 +83,9 @@ func linkLocal(ip net.IP) bool {
 	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
 }
 
-func webhookAAD(id uuid.UUID) []byte { return aad("webhook-secret", id) }
+// webhookAAD binds a webhook's sealed secret to its seal ID: its own ID, or for a copy
+// made when webhooks became per-environment, its original's.
+func webhookAAD(sealID uuid.UUID) []byte { return aad("webhook-secret", sealID) }
 
 // --- Configuration ---
 
@@ -91,7 +93,6 @@ type webhookRequest struct {
 	Name           string      `json:"name"`
 	URL            string      `json:"url"`
 	Events         []string    `json:"events"`
-	EnvironmentIDs []uuid.UUID `json:"environmentIds"` // Empty means every environment
 	Enabled        *bool       `json:"enabled"`
 	// How the URL is called. An empty method is POST; an empty body sends the event's JSON.
 	Method  string          `json:"method"`
@@ -105,7 +106,6 @@ type webhookView struct {
 	Name           string          `json:"name"`
 	URL            string          `json:"url"`
 	Events         []string        `json:"events"`
-	EnvironmentIDs []uuid.UUID     `json:"environmentIds"`
 	Enabled        bool            `json:"enabled"`
 	Method         string          `json:"method"`
 	Params         []webhookParam  `json:"params"`
@@ -119,7 +119,7 @@ type webhookView struct {
 }
 
 // validate checks a webhook's settings. previous are the headers saved before.
-func (req *webhookRequest) validate(ctx context.Context, q *store.Queries, projectID uuid.UUID, previous []webhookHeader) error {
+func (req *webhookRequest) validate(previous []webhookHeader) error {
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" || len(req.Name) > maxWebhookName {
 		return badRequest(fmt.Sprintf("give the webhook a name of up to %d characters", maxWebhookName))
@@ -146,23 +146,6 @@ func (req *webhookRequest) validate(ctx context.Context, q *store.Queries, proje
 		return badRequest("choose at least one event")
 	}
 	req.Events = events
-	ids := []uuid.UUID{}
-	for _, id := range req.EnvironmentIDs {
-		if slices.Contains(ids, id) {
-			continue
-		}
-		if _, err := q.GetEnvironment(ctx, store.GetEnvironmentParams{ID: id, ProjectID: projectID}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return badRequest("one of the environments isn't in this project")
-			}
-			return err
-		}
-		ids = append(ids, id)
-	}
-	req.EnvironmentIDs = ids
-	if len(ids) == 0 {
-		req.EnvironmentIDs = nil // Every environment, now and later
-	}
 	return nil
 }
 
@@ -188,10 +171,10 @@ func newWebhookSecret() (string, error) {
 	return "whsec_" + base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-func webhookHeadersAAD(id uuid.UUID) []byte { return aad("webhook-headers", id) }
+func webhookHeadersAAD(sealID uuid.UUID) []byte { return aad("webhook-headers", sealID) }
 
-// sealHeaders encrypts a webhook's headers. None seal to nothing.
-func (s *Server) sealHeaders(id uuid.UUID, hs []webhookHeader) ([]byte, []byte, error) {
+// sealHeaders encrypts a webhook's headers under its seal ID. None seal to nothing.
+func (s *Server) sealHeaders(sealID uuid.UUID, hs []webhookHeader) ([]byte, []byte, error) {
 	if len(hs) == 0 {
 		return nil, nil, nil
 	}
@@ -199,15 +182,15 @@ func (s *Server) sealHeaders(id uuid.UUID, hs []webhookHeader) ([]byte, []byte, 
 	if err != nil {
 		return nil, nil, err
 	}
-	return s.keys.EncryptSecret(raw, webhookHeadersAAD(id))
+	return s.keys.EncryptSecret(raw, webhookHeadersAAD(sealID))
 }
 
-func (s *Server) openHeaders(id uuid.UUID, cipher, dek []byte) ([]webhookHeader, error) {
+func (s *Server) openHeaders(sealID uuid.UUID, cipher, dek []byte) ([]webhookHeader, error) {
 	hs := []webhookHeader{}
 	if len(cipher) == 0 {
 		return hs, nil
 	}
-	raw, err := s.keys.DecryptSecret(cipher, dek, webhookHeadersAAD(id))
+	raw, err := s.keys.DecryptSecret(cipher, dek, webhookHeadersAAD(sealID))
 	if err != nil {
 		return nil, err
 	}
@@ -221,26 +204,22 @@ func parseParams(raw []byte) []webhookParam {
 }
 
 func (s *Server) viewWebhook(w store.ListWebhooksRow) (webhookView, error) {
-	ids := w.EnvironmentIds
-	if ids == nil {
-		ids = []uuid.UUID{}
-	}
-	hs, err := s.openHeaders(w.ID, w.HeadersCipher, w.HeadersDek)
+	hs, err := s.openHeaders(w.SealID, w.HeadersCipher, w.HeadersDek)
 	if err != nil {
 		return webhookView{}, err
 	}
-	return webhookView{ID: w.ID, Name: w.Name, URL: w.Url, Events: w.Events, EnvironmentIDs: ids, Enabled: w.Enabled,
+	return webhookView{ID: w.ID, Name: w.Name, URL: w.Url, Events: w.Events, Enabled: w.Enabled,
 		Method: w.Method, Params: parseParams(w.QueryParams), Headers: headerViews(hs), Body: w.BodyTemplate,
 		CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt, LastStatus: w.LastStatus}, nil
 }
 
 func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request) {
-	projectID, err := projectIDFrom(r)
+	env, err := s.environmentFrom(r)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	rows, err := s.q.ListWebhooks(r.Context(), projectID)
+	rows, err := s.q.ListWebhooks(r.Context(), env.ID)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -258,7 +237,7 @@ func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createWebhook(w http.ResponseWriter, r *http.Request) {
-	projectID, err := projectIDFrom(r)
+	env, err := s.environmentFrom(r)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -282,9 +261,9 @@ func (s *Server) createWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var view webhookView
-	ev := audit.Event{Action: "webhook.create", TargetType: "webhook", TargetID: id.String(), ProjectID: &projectID}
+	ev := audit.Event{Action: "webhook.create", TargetType: "webhook", TargetID: id.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		if err := req.validate(ctx, q, projectID, nil); err != nil {
+		if err := req.validate(nil); err != nil {
 			return err
 		}
 		enabled := req.Enabled == nil || *req.Enabled
@@ -297,14 +276,14 @@ func (s *Server) createWebhook(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := q.CreateWebhook(ctx, store.CreateWebhookParams{
-			ID: id, ProjectID: projectID, Name: req.Name, Url: req.URL, SecretCipher: cipher, SecretDek: dek,
+			ID: id, ProjectID: env.ProjectID, EnvironmentID: env.ID, Name: req.Name, Url: req.URL, SecretCipher: cipher, SecretDek: dek,
 			Method: req.Method, QueryParams: params, BodyTemplate: req.Body, HeadersCipher: hCipher, HeadersDek: hDek,
-			Events: req.Events, EnvironmentIds: req.EnvironmentIDs, Enabled: enabled, CreatedBy: &by,
+			Events: req.Events, Enabled: enabled, CreatedBy: &by,
 		}); err != nil {
 			return err
 		}
-		ev.Changes = webhookChanges(req, enabled)
-		view, err = s.webhookView(ctx, q, projectID, id)
+		ev.Changes = webhookChanges(env, req, enabled)
+		view, err = s.webhookView(ctx, q, env.ID, id)
 		return err
 	})
 	if err != nil {
@@ -315,11 +294,7 @@ func (s *Server) createWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, view)
 }
 
-func webhookChanges(req webhookRequest, enabled bool) map[string]any {
-	envs := req.EnvironmentIDs
-	if envs == nil {
-		envs = []uuid.UUID{}
-	}
+func webhookChanges(env store.Environment, req webhookRequest, enabled bool) map[string]any {
 	// Header and parameter values can be credentials: only their names are recorded.
 	headers := []map[string]any{}
 	for _, h := range req.Headers {
@@ -329,7 +304,7 @@ func webhookChanges(req webhookRequest, enabled bool) map[string]any {
 	for _, p := range req.Params {
 		params = append(params, p.Name)
 	}
-	return map[string]any{"name": req.Name, "url": redactURL(req.URL), "events": req.Events, "environmentIds": envs, "enabled": enabled,
+	return map[string]any{"name": req.Name, "url": redactURL(req.URL), "events": req.Events, "environmentId": env.ID, "environment": env.Name, "enabled": enabled,
 		"method": req.Method, "params": params, "headers": headers, "customBody": req.Body != ""}
 }
 
@@ -346,8 +321,8 @@ func redactURL(raw string) string {
 	return u.String()
 }
 
-func (s *Server) webhookView(ctx context.Context, q *store.Queries, projectID, id uuid.UUID) (webhookView, error) {
-	rows, err := q.ListWebhooks(ctx, projectID)
+func (s *Server) webhookView(ctx context.Context, q *store.Queries, envID, id uuid.UUID) (webhookView, error) {
+	rows, err := q.ListWebhooks(ctx, envID)
 	if err != nil {
 		return webhookView{}, err
 	}
@@ -360,7 +335,7 @@ func (s *Server) webhookView(ctx context.Context, q *store.Queries, projectID, i
 }
 
 func (s *Server) updateWebhook(w http.ResponseWriter, r *http.Request) {
-	projectID, id, err := webhookIDs(r)
+	env, id, err := s.webhookIDs(r)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -372,24 +347,24 @@ func (s *Server) updateWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	var view webhookView
-	ev := audit.Event{Action: "webhook.update", TargetType: "webhook", TargetID: id.String(), ProjectID: &projectID}
+	ev := audit.Event{Action: "webhook.update", TargetType: "webhook", TargetID: id.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		current, err := q.GetWebhook(ctx, store.GetWebhookParams{ID: id, ProjectID: projectID})
+		current, err := q.GetWebhook(ctx, store.GetWebhookParams{ID: id, EnvironmentID: env.ID})
 		if err != nil {
 			return err
 		}
-		previous, err := s.openHeaders(id, current.HeadersCipher, current.HeadersDek)
+		previous, err := s.openHeaders(current.SealID, current.HeadersCipher, current.HeadersDek)
 		if err != nil {
 			return err
 		}
-		if err := req.validate(ctx, q, projectID, previous); err != nil {
+		if err := req.validate(previous); err != nil {
 			return err
 		}
 		enabled := current.Enabled
 		if req.Enabled != nil {
 			enabled = *req.Enabled
 		}
-		hCipher, hDek, err := s.sealHeaders(id, req.Headers)
+		hCipher, hDek, err := s.sealHeaders(current.SealID, req.Headers)
 		if err != nil {
 			return err
 		}
@@ -398,13 +373,13 @@ func (s *Server) updateWebhook(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if _, err := q.UpdateWebhook(ctx, store.UpdateWebhookParams{
-			ID: id, ProjectID: projectID, Name: req.Name, Url: req.URL, Events: req.Events, EnvironmentIds: req.EnvironmentIDs, Enabled: enabled,
+			ID: id, EnvironmentID: env.ID, Name: req.Name, Url: req.URL, Events: req.Events, Enabled: enabled,
 			Method: req.Method, QueryParams: params, BodyTemplate: req.Body, HeadersCipher: hCipher, HeadersDek: hDek,
 		}); err != nil {
 			return err
 		}
-		ev.Changes = webhookChanges(req, enabled)
-		view, err = s.webhookView(ctx, q, projectID, id)
+		ev.Changes = webhookChanges(env, req, enabled)
+		view, err = s.webhookView(ctx, q, env.ID, id)
 		return err
 	})
 	if err != nil {
@@ -415,20 +390,20 @@ func (s *Server) updateWebhook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteWebhook(w http.ResponseWriter, r *http.Request) {
-	projectID, id, err := webhookIDs(r)
+	env, id, err := s.webhookIDs(r)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	ctx := r.Context()
-	ev := audit.Event{Action: "webhook.delete", TargetType: "webhook", TargetID: id.String(), ProjectID: &projectID}
+	ev := audit.Event{Action: "webhook.delete", TargetType: "webhook", TargetID: id.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		current, err := q.GetWebhook(ctx, store.GetWebhookParams{ID: id, ProjectID: projectID})
+		current, err := q.GetWebhook(ctx, store.GetWebhookParams{ID: id, EnvironmentID: env.ID})
 		if err != nil {
 			return err
 		}
-		ev.Changes = map[string]any{"name": current.Name}
-		_, err = q.DeleteWebhook(ctx, store.DeleteWebhookParams{ID: id, ProjectID: projectID})
+		ev.Changes = map[string]any{"name": current.Name, "environment": env.Name}
+		_, err = q.DeleteWebhook(ctx, store.DeleteWebhookParams{ID: id, EnvironmentID: env.ID})
 		return err
 	})
 	if err != nil {
@@ -439,7 +414,7 @@ func (s *Server) deleteWebhook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) rotateWebhookSecret(w http.ResponseWriter, r *http.Request) {
-	projectID, id, err := webhookIDs(r)
+	env, id, err := s.webhookIDs(r)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -450,22 +425,25 @@ func (s *Server) rotateWebhookSecret(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	cipher, dek, err := s.keys.EncryptSecret([]byte(secret), webhookAAD(id))
-	if err != nil {
-		s.internal(w, r, err)
-		return
-	}
 	var view webhookView
-	ev := audit.Event{Action: "webhook.rotate_secret", TargetType: "webhook", TargetID: id.String(), ProjectID: &projectID}
+	ev := audit.Event{Action: "webhook.rotate_secret", TargetType: "webhook", TargetID: id.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		n, err := q.SetWebhookSecret(ctx, store.SetWebhookSecretParams{ID: id, ProjectID: projectID, SecretCipher: cipher, SecretDek: dek})
+		current, err := q.GetWebhook(ctx, store.GetWebhookParams{ID: id, EnvironmentID: env.ID})
+		if err != nil {
+			return err
+		}
+		cipher, dek, err := s.keys.EncryptSecret([]byte(secret), webhookAAD(current.SealID))
+		if err != nil {
+			return err
+		}
+		n, err := q.SetWebhookSecret(ctx, store.SetWebhookSecretParams{ID: id, EnvironmentID: env.ID, SecretCipher: cipher, SecretDek: dek})
 		if err != nil {
 			return err
 		}
 		if n == 0 {
 			return errNotFound
 		}
-		view, err = s.webhookView(ctx, q, projectID, id)
+		view, err = s.webhookView(ctx, q, env.ID, id)
 		ev.Changes = map[string]any{"name": view.Name}
 		return err
 	})
@@ -479,20 +457,20 @@ func (s *Server) rotateWebhookSecret(w http.ResponseWriter, r *http.Request) {
 
 // testWebhook queues a ping, so people can check their endpoint and its signature check.
 func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request) {
-	projectID, id, err := webhookIDs(r)
+	env, id, err := s.webhookIDs(r)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	ctx := r.Context()
 	var delivery uuid.UUID
-	ev := audit.Event{Action: "webhook.test", TargetType: "webhook", TargetID: id.String(), ProjectID: &projectID}
+	ev := audit.Event{Action: "webhook.test", TargetType: "webhook", TargetID: id.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		hook, err := q.GetWebhook(ctx, store.GetWebhookParams{ID: id, ProjectID: projectID})
+		hook, err := q.GetWebhook(ctx, store.GetWebhookParams{ID: id, EnvironmentID: env.ID})
 		if err != nil {
 			return err
 		}
-		project, err := q.GetProject(ctx, projectID)
+		project, err := q.GetProject(ctx, env.ProjectID)
 		if err != nil {
 			return err
 		}
@@ -527,13 +505,13 @@ type deliveryView struct {
 }
 
 func (s *Server) listDeliveries(w http.ResponseWriter, r *http.Request) {
-	projectID, id, err := webhookIDs(r)
+	env, id, err := s.webhookIDs(r)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	ctx := r.Context()
-	if _, err := s.q.GetWebhook(ctx, store.GetWebhookParams{ID: id, ProjectID: projectID}); err != nil {
+	if _, err := s.q.GetWebhook(ctx, store.GetWebhookParams{ID: id, EnvironmentID: env.ID}); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -557,7 +535,7 @@ func (s *Server) listDeliveries(w http.ResponseWriter, r *http.Request) {
 
 // redeliverWebhook sends a past delivery again, as a new delivery with the same payload.
 func (s *Server) redeliverWebhook(w http.ResponseWriter, r *http.Request) {
-	projectID, id, err := webhookIDs(r)
+	env, id, err := s.webhookIDs(r)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -569,9 +547,9 @@ func (s *Server) redeliverWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	var delivery uuid.UUID
-	ev := audit.Event{Action: "webhook.redeliver", TargetType: "webhook", TargetID: id.String(), ProjectID: &projectID}
+	ev := audit.Event{Action: "webhook.redeliver", TargetType: "webhook", TargetID: id.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		if _, err := q.GetWebhook(ctx, store.GetWebhookParams{ID: id, ProjectID: projectID}); err != nil {
+		if _, err := q.GetWebhook(ctx, store.GetWebhookParams{ID: id, EnvironmentID: env.ID}); err != nil {
 			return err
 		}
 		old, err := q.GetDelivery(ctx, store.GetDeliveryParams{ID: deliveryID, WebhookID: id})
@@ -592,13 +570,14 @@ func (s *Server) redeliverWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"deliveryId": delivery})
 }
 
-func webhookIDs(r *http.Request) (uuid.UUID, uuid.UUID, error) {
-	projectID, err := projectIDFrom(r)
+// webhookIDs reads the environment and the webhook a route names.
+func (s *Server) webhookIDs(r *http.Request) (store.Environment, uuid.UUID, error) {
+	env, err := s.environmentFrom(r)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, err
+		return store.Environment{}, uuid.Nil, err
 	}
 	id, err := pathUUID(r, "webhookID")
-	return projectID, id, err
+	return env, id, err
 }
 
 // --- Delivery ---
@@ -674,11 +653,11 @@ func (s *Server) deliver(ctx context.Context, d store.ClaimDueDeliveriesRow) err
 }
 
 func (s *Server) send(ctx context.Context, d store.ClaimDueDeliveriesRow) (int32, error) {
-	secret, err := s.keys.DecryptSecret(d.SecretCipher, d.SecretDek, webhookAAD(d.WebhookID))
+	secret, err := s.keys.DecryptSecret(d.SecretCipher, d.SecretDek, webhookAAD(d.SealID))
 	if err != nil {
 		return 0, errors.New("the webhook's secret couldn't be read")
 	}
-	headers, err := s.openHeaders(d.WebhookID, d.HeadersCipher, d.HeadersDek)
+	headers, err := s.openHeaders(d.SealID, d.HeadersCipher, d.HeadersDek)
 	if err != nil {
 		return 0, errors.New("the webhook's headers couldn't be read")
 	}

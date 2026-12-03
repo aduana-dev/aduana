@@ -7,9 +7,11 @@ sidebar:
 
 import { Aside, Steps } from "@astrojs/starlight/components"
 
-Project webhooks call a URL of yours when a deploy starts and when it settles. Use them to post to chat, update a deploy tracker, or trigger tests after a deploy. Each call is signed so you can check it came from aduana.
+Webhooks call a URL of yours when a deploy starts and when it settles. Use them to post to chat, update a deploy tracker, or trigger tests after a deploy. Each call is signed so you can check it came from aduana.
 
-You need the `project:webhooks` permission on the project.
+A webhook belongs to one environment. It hears about deploys in that environment and in its PR environments.
+
+You need the `environment:webhooks` permission in the environment. Without it, **Webhooks** doesn't show.
 
 <Aside>
 These are outbound calls about deploys. Webhooks from your Git server into aduana, for builds and PR environments, are set up by your platform team on the Git connection.
@@ -19,23 +21,27 @@ These are outbound calls about deploys. Webhooks from your Git server into aduan
 
 <Steps>
 
-1. On the canvas, choose **Webhooks** in the header. **Webhooks for &lt;project&gt;** opens.
+1. Open the project, pick the environment in the environment picker, and choose **Settings**.
 
-2. Choose **Add webhook**.
+2. Choose **Webhooks**, then **Add webhook**.
 
 3. Enter a **Name** and the **URL**, and pick the method: `POST` (default), `PUT`, `PATCH`, `DELETE` or `GET`.
 
 4. Under **Events**, tick **Pre deploy**, **Post deploy**, or both.
 
-5. Under **Environments**, keep **Every environment, including ones added later**, or tick the environments you want.
+5. Optionally add **Query parameters**, **Headers** and a **Body** (see below).
 
-6. Optionally add **Query parameters**, **Headers** and a **Body** (see below).
-
-7. Choose **Add webhook**.
+6. Choose **Add webhook**.
 
 </Steps>
 
 aduana then shows the webhook's **signing secret**. Copy it now: it won't be shown again.
+
+To hear about several environments, add a webhook in each.
+
+<Aside>
+Webhooks used to belong to the project, and could cover several environments or every environment. Each of those was copied once into every environment it covered that existed then, with the same signing secret and headers. A webhook set for a PR environment moved to its base environment, and one that named only deleted environments was removed.
+</Aside>
 
 ## Events
 

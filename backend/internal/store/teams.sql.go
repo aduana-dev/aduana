@@ -651,6 +651,47 @@ func (q *Queries) TeamsForClaims(ctx context.Context, claims []string) ([]uuid.U
 	return items, nil
 }
 
+const userEnvironmentAccess = `-- name: UserEnvironmentAccess :many
+SELECT e.project_id, e.name AS environment, a.team_id, a.permissions
+FROM environment_access a JOIN environments e ON e.id = a.environment_id
+WHERE a.user_id = $1::uuid
+   OR a.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1::uuid)
+`
+
+type UserEnvironmentAccessRow struct {
+	ProjectID   uuid.UUID  `json:"projectId"`
+	Environment string     `json:"environment"`
+	TeamID      *uuid.UUID `json:"teamId"`
+	Permissions []string   `json:"permissions"`
+}
+
+// Environment access set for the user or one of their teams. team_id is null for the
+// user's own.
+func (q *Queries) UserEnvironmentAccess(ctx context.Context, userID uuid.UUID) ([]UserEnvironmentAccessRow, error) {
+	rows, err := q.db.Query(ctx, userEnvironmentAccess, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UserEnvironmentAccessRow{}
+	for rows.Next() {
+		var i UserEnvironmentAccessRow
+		if err := rows.Scan(
+			&i.ProjectID,
+			&i.Environment,
+			&i.TeamID,
+			&i.Permissions,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const userOIDCTeams = `-- name: UserOIDCTeams :many
 SELECT team_id FROM team_members WHERE user_id = $1 AND source = 'oidc'
 `
@@ -676,17 +717,19 @@ func (q *Queries) UserOIDCTeams(ctx context.Context, userID uuid.UUID) ([]uuid.U
 }
 
 const userProjectGrants = `-- name: UserProjectGrants :many
-SELECT pt.project_id, p.permission, p.environments
+SELECT pt.project_id, pt.team_id, p.permission, p.environments
 FROM team_member_permissions p JOIN project_teams pt ON pt.team_id = p.team_id
 WHERE p.user_id = $1
 `
 
 type UserProjectGrantsRow struct {
 	ProjectID    uuid.UUID `json:"projectId"`
+	TeamID       uuid.UUID `json:"teamId"`
 	Permission   string    `json:"permission"`
 	Environments []string  `json:"environments"`
 }
 
+// The user's own permissions in each team, in the projects the team works on.
 func (q *Queries) UserProjectGrants(ctx context.Context, userID uuid.UUID) ([]UserProjectGrantsRow, error) {
 	rows, err := q.db.Query(ctx, userProjectGrants, userID)
 	if err != nil {
@@ -696,7 +739,12 @@ func (q *Queries) UserProjectGrants(ctx context.Context, userID uuid.UUID) ([]Us
 	items := []UserProjectGrantsRow{}
 	for rows.Next() {
 		var i UserProjectGrantsRow
-		if err := rows.Scan(&i.ProjectID, &i.Permission, &i.Environments); err != nil {
+		if err := rows.Scan(
+			&i.ProjectID,
+			&i.TeamID,
+			&i.Permission,
+			&i.Environments,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -708,23 +756,24 @@ func (q *Queries) UserProjectGrants(ctx context.Context, userID uuid.UUID) ([]Us
 }
 
 const userTeamProjects = `-- name: UserTeamProjects :many
-SELECT DISTINCT pt.project_id FROM team_members m JOIN project_teams pt ON pt.team_id = m.team_id
+SELECT pt.project_id, pt.team_id FROM team_members m JOIN project_teams pt ON pt.team_id = m.team_id
 WHERE m.user_id = $1
 `
 
-func (q *Queries) UserTeamProjects(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+// The projects each of the user's teams works on.
+func (q *Queries) UserTeamProjects(ctx context.Context, userID uuid.UUID) ([]ProjectTeam, error) {
 	rows, err := q.db.Query(ctx, userTeamProjects, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []uuid.UUID{}
+	items := []ProjectTeam{}
 	for rows.Next() {
-		var project_id uuid.UUID
-		if err := rows.Scan(&project_id); err != nil {
+		var i ProjectTeam
+		if err := rows.Scan(&i.ProjectID, &i.TeamID); err != nil {
 			return nil, err
 		}
-		items = append(items, project_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -526,6 +526,10 @@ func (s *Server) removeProjectTeam(w http.ResponseWriter, r *http.Request) {
 		if err == nil && n == 0 {
 			return errNotFound
 		}
+		if err == nil {
+			// Taken off the project, the team loses what its environments gave it too.
+			_, err = q.DeleteProjectTeamEnvironmentAccess(ctx, store.DeleteProjectTeamEnvironmentAccessParams{ProjectID: projectID, TeamID: &teamID})
+		}
 		return err
 	})
 	if err != nil {

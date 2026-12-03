@@ -86,13 +86,23 @@ DELETE FROM project_teams WHERE project_id = $1 AND team_id = $2;
 SELECT team_id, maintainer FROM team_members WHERE user_id = $1;
 
 -- name: UserTeamProjects :many
-SELECT DISTINCT pt.project_id FROM team_members m JOIN project_teams pt ON pt.team_id = m.team_id
+-- The projects each of the user's teams works on.
+SELECT pt.project_id, pt.team_id FROM team_members m JOIN project_teams pt ON pt.team_id = m.team_id
 WHERE m.user_id = $1;
 
 -- name: UserProjectGrants :many
-SELECT pt.project_id, p.permission, p.environments
+-- The user's own permissions in each team, in the projects the team works on.
+SELECT pt.project_id, pt.team_id, p.permission, p.environments
 FROM team_member_permissions p JOIN project_teams pt ON pt.team_id = p.team_id
 WHERE p.user_id = $1;
+
+-- name: UserEnvironmentAccess :many
+-- Environment access set for the user or one of their teams. team_id is null for the
+-- user's own.
+SELECT e.project_id, e.name AS environment, a.team_id, a.permissions
+FROM environment_access a JOIN environments e ON e.id = a.environment_id
+WHERE a.user_id = @user_id::uuid
+   OR a.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = @user_id::uuid);
 
 -- name: ProjectsCreatedBy :many
 SELECT id FROM projects WHERE created_by = $1;

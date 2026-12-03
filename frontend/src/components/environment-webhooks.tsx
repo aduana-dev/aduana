@@ -1,20 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, Copy, Eye, EyeOff, KeyRound, Pencil, Plus, RotateCw, Send, Trash2, X } from "lucide-react"
+import { Copy, Eye, EyeOff, KeyRound, Pencil, Plus, RotateCw, Send, Trash2, X } from "lucide-react"
 import { useState, type FormEvent } from "react"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { ErrorNotice } from "@/components/page"
+import { SettingsPane } from "@/components/settings-pane"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import {
-  api, type Environment, type Webhook, type WebhookDelivery, type WebhookEvent, type WebhookHeader, type WebhookMethod, type WebhookParam,
+  api, type Webhook, type WebhookDelivery, type WebhookEvent, type WebhookHeader, type WebhookMethod, type WebhookParam,
 } from "@/lib/api"
 import { timeAgo } from "@/lib/utils"
 
@@ -32,60 +32,47 @@ const PLACEHOLDERS = [
 
 // settings is what saving a webhook sends. Secret headers go without a value, which keeps the saved one.
 function settings(h: Webhook) {
-  return { name: h.name, url: h.url, events: h.events, environmentIds: h.environmentIds, enabled: h.enabled,
-    method: h.method, params: h.params, headers: h.headers, body: h.body }
+  return { name: h.name, url: h.url, events: h.events, enabled: h.enabled, method: h.method, params: h.params, headers: h.headers, body: h.body }
 }
 
 type View = { mode: "list" } | { mode: "edit"; hook?: Webhook } | { mode: "deliveries"; hook: Webhook }
 
-// ProjectWebhooks manages the project's outbound webhooks, which hear about its deploys.
-export function ProjectWebhooks({ projectId }: { projectId: string }) {
+// EnvironmentWebhooks manages an environment's outbound webhooks, which hear about its
+// deploys and its PR environments' deploys. base is the environment's API path.
+export function EnvironmentWebhooks({ base, envName }: { base: string; envName: string }) {
   const [view, setView] = useState<View>({ mode: "list" })
   const [secret, setSecret] = useState<{ name: string; value: string } | null>(null)
-  const base = `/projects/${projectId}/webhooks`
+  const path = `${base}/webhooks`
   const hooks = useQuery({
-    queryKey: ["webhooks", projectId],
-    queryFn: () => api.get<{ webhooks: Webhook[] }>(base).then((r) => r.webhooks),
+    queryKey: ["webhooks", base],
+    queryFn: () => api.get<{ webhooks: Webhook[] }>(path).then((r) => r.webhooks),
   })
-  const envs = useQuery({
-    queryKey: ["environments", projectId],
-    queryFn: () => api.get<{ environments: Environment[] }>(`/projects/${projectId}/environments`).then((r) => r.environments),
-  })
+  if (view.mode === "edit") {
+    return (
+      <WebhookForm path={path} base={base} hook={view.hook} envName={envName}
+        onBack={() => setView({ mode: "list" })}
+        onSaved={(saved) => {
+          if (saved.secret) setSecret({ name: saved.name, value: saved.secret })
+          setView({ mode: "list" })
+        }} />
+    )
+  }
+  if (view.mode === "deliveries") return <Deliveries path={path} hook={view.hook} onBack={() => setView({ mode: "list" })} />
   return (
-    <Card>
-      {view.mode === "list" && (
-        <>
-          <CardHeader>
-            <CardTitle>Webhooks</CardTitle>
-            <CardDescription>
-              Aduana calls these URLs when deploys start and when they settle. Each call is signed with the webhook's secret.
-            </CardDescription>
-            <CardAction>
-              <Button size="sm" onClick={() => { setSecret(null); setView({ mode: "edit" }) }}><Plus /> Add webhook</Button>
-            </CardAction>
-          </CardHeader>
-          <CardContent className="grid gap-4">
-            {secret && <SecretNotice name={secret.name} value={secret.value} onDone={() => setSecret(null)} />}
-            {hooks.isError && <ErrorNotice error={hooks.error} />}
-            <WebhookList base={base} projectId={projectId} hooks={hooks.data} envs={envs.data ?? []}
-              onEdit={(hook) => setView({ mode: "edit", hook })}
-              onDeliveries={(hook) => setView({ mode: "deliveries", hook })}
-              onSecret={setSecret} />
-          </CardContent>
-        </>
-      )}
-      {view.mode === "edit" && (
-        <WebhookForm base={base} projectId={projectId} hook={view.hook} envs={envs.data ?? []}
-          onBack={() => setView({ mode: "list" })}
-          onSaved={(saved) => {
-            if (saved.secret) setSecret({ name: saved.name, value: saved.secret })
-            setView({ mode: "list" })
-          }} />
-      )}
-      {view.mode === "deliveries" && (
-        <Deliveries base={base} hook={view.hook} onBack={() => setView({ mode: "list" })} />
-      )}
-    </Card>
+    <SettingsPane
+      title="Webhooks"
+      description={<>Aduana calls these URLs when deploys in {envName} and its PR environments start and when they settle. Each call is signed with the webhook&apos;s secret.</>}
+      action={<Button size="sm" onClick={() => { setSecret(null); setView({ mode: "edit" }) }}><Plus /> Add webhook</Button>}
+    >
+      <div className="grid gap-4">
+        {secret && <SecretNotice name={secret.name} value={secret.value} onDone={() => setSecret(null)} />}
+        {hooks.isError && <ErrorNotice error={hooks.error} />}
+        <WebhookList path={path} base={base} hooks={hooks.data}
+          onEdit={(hook) => setView({ mode: "edit", hook })}
+          onDeliveries={(hook) => setView({ mode: "deliveries", hook })}
+          onSecret={setSecret} />
+      </div>
+    </SettingsPane>
   )
 }
 
@@ -118,32 +105,31 @@ function statusBadge(status: string) {
   return null
 }
 
-function WebhookList({ base, projectId, hooks, envs, onEdit, onDeliveries, onSecret }: {
-  base: string; projectId: string; hooks?: Webhook[]; envs: Environment[]
+function WebhookList({ path, base, hooks, onEdit, onDeliveries, onSecret }: {
+  path: string; base: string; hooks?: Webhook[]
   onEdit: (h: Webhook) => void; onDeliveries: (h: Webhook) => void; onSecret: (s: { name: string; value: string }) => void
 }) {
   const queryClient = useQueryClient()
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ["webhooks", projectId] })
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["webhooks", base] })
   const toggle = useMutation({
-    mutationFn: (h: Webhook) => api.patch<Webhook>(`${base}/${h.id}`, { ...settings(h), enabled: !h.enabled }),
+    mutationFn: (h: Webhook) => api.patch<Webhook>(`${path}/${h.id}`, { ...settings(h), enabled: !h.enabled }),
     onSuccess: refresh, onError: (e) => toast.error(e.message),
   })
   const remove = useMutation({
-    mutationFn: (h: Webhook) => api.delete(`${base}/${h.id}`),
+    mutationFn: (h: Webhook) => api.delete(`${path}/${h.id}`),
     onSuccess: refresh, onError: (e) => toast.error(e.message),
   })
   const test = useMutation({
-    mutationFn: (h: Webhook) => api.post(`${base}/${h.id}/test`),
+    mutationFn: (h: Webhook) => api.post(`${path}/${h.id}/test`),
     onSuccess: () => { toast.success("Test ping queued"); void refresh() }, onError: (e) => toast.error(e.message),
   })
   const rotate = useMutation({
-    mutationFn: (h: Webhook) => api.post<Webhook>(`${base}/${h.id}/rotate-secret`),
+    mutationFn: (h: Webhook) => api.post<Webhook>(`${path}/${h.id}/rotate-secret`),
     onSuccess: (h) => { if (h.secret) onSecret({ name: h.name, value: h.secret }) }, onError: (e) => toast.error(e.message),
   })
   const [confirming, setConfirming] = useState<string | null>(null)
   if (!hooks) return null
-  if (hooks.length === 0) return <p className="text-muted-foreground text-sm">No webhooks yet.</p>
-  const envName = (id: string) => envs.find((e) => e.id === id)?.name ?? "removed environment"
+  if (hooks.length === 0) return <p className="text-muted-foreground rounded-lg border border-dashed px-4 py-6 text-center text-sm">No webhooks yet.</p>
   return (
     <ul className="grid gap-2">
       {hooks.map((h) => (
@@ -174,8 +160,6 @@ function WebhookList({ base, projectId, hooks, envs, onEdit, onDeliveries, onSec
           <p className="text-muted-foreground text-xs">
             {h.events.map((e) => EVENTS.find((x) => x.id === e)?.label ?? e).join(", ")}
             {" · "}
-            {h.environmentIds.length === 0 ? "every environment" : h.environmentIds.map(envName).join(", ")}
-            {" · "}
             {h.method}{h.body ? ", custom body" : ""}{h.headers.length > 0 ? `, ${h.headers.length} ${h.headers.length === 1 ? "header" : "headers"}` : ""}
           </p>
         </li>
@@ -184,14 +168,13 @@ function WebhookList({ base, projectId, hooks, envs, onEdit, onDeliveries, onSec
   )
 }
 
-function WebhookForm({ base, projectId, hook, envs, onBack, onSaved }: {
-  base: string; projectId: string; hook?: Webhook; envs: Environment[]; onBack: () => void; onSaved: (h: Webhook) => void
+function WebhookForm({ path, base, hook, envName, onBack, onSaved }: {
+  path: string; base: string; hook?: Webhook; envName: string; onBack: () => void; onSaved: (h: Webhook) => void
 }) {
   const queryClient = useQueryClient()
   const [name, setName] = useState(hook?.name ?? "")
   const [url, setUrl] = useState(hook?.url ?? "")
   const [events, setEvents] = useState<WebhookEvent[]>(hook?.events ?? ["pre_deploy", "post_deploy"])
-  const [envIds, setEnvIds] = useState<string[]>(hook?.environmentIds ?? [])
   const [method, setMethod] = useState<WebhookMethod>(hook?.method ?? "POST")
   const [params, setParams] = useState<WebhookParam[]>(hook?.params ?? [])
   // saved marks secret headers whose value stays on the server.
@@ -201,14 +184,14 @@ function WebhookForm({ base, projectId, hook, envs, onBack, onSaved }: {
   const save = useMutation({
     mutationFn: () => {
       const payload = {
-        name, url, events, environmentIds: envIds, enabled: hook?.enabled ?? true, method, body: method === "GET" ? "" : body,
+        name, url, events, enabled: hook?.enabled ?? true, method, body: method === "GET" ? "" : body,
         params: params.filter((p) => p.name || p.value),
         headers: headers.filter((h) => h.name || h.value).map(({ name, value, secret }) => ({ name, value, secret })),
       }
-      return hook ? api.patch<Webhook>(`${base}/${hook.id}`, payload) : api.post<Webhook>(base, payload)
+      return hook ? api.patch<Webhook>(`${path}/${hook.id}`, payload) : api.post<Webhook>(path, payload)
     },
     onSuccess: async (saved) => {
-      await queryClient.invalidateQueries({ queryKey: ["webhooks", projectId] })
+      await queryClient.invalidateQueries({ queryKey: ["webhooks", base] })
       onSaved(saved)
     },
   })
@@ -218,15 +201,9 @@ function WebhookForm({ base, projectId, hook, envs, onBack, onSaved }: {
   }
   const toggle = <T,>(list: T[], v: T, on: boolean) => (on ? [...list, v] : list.filter((x) => x !== v))
   return (
-    <form onSubmit={submit} className="contents">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <Button type="button" variant="ghost" size="icon" className="size-7" aria-label="Back" onClick={onBack}><ArrowLeft /></Button>
-          {hook ? `Edit ${hook.name}` : "Add webhook"}
-        </CardTitle>
-        <CardDescription>Any 2xx answer counts as delivered; others are retried for about two hours.</CardDescription>
-      </CardHeader>
-      <CardContent className="grid gap-4">
+    <SettingsPane title={hook ? `Edit ${hook.name}` : `Add a webhook to ${envName}`} onBack={onBack}
+      description="Any 2xx answer counts as delivered; others are retried for about two hours.">
+    <form onSubmit={submit} className="grid gap-4">
         {save.error && <ErrorNotice error={save.error} />}
         <div className="grid gap-2">
           <Label htmlFor="webhook-name">Name</Label>
@@ -250,19 +227,6 @@ function WebhookForm({ base, projectId, hook, envs, onBack, onSaved }: {
               <Checkbox className="mt-0.5" checked={events.includes(ev.id)}
                 onCheckedChange={(v) => setEvents(toggle(events, ev.id, v === true))} />
               <span><span className="font-medium">{ev.label}</span><span className="text-muted-foreground block text-xs">{ev.help}</span></span>
-            </label>
-          ))}
-        </fieldset>
-        <fieldset className="grid gap-2">
-          <legend className="mb-2 text-sm font-medium">Environments</legend>
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={envIds.length === 0} onCheckedChange={(v) => { if (v === true) setEnvIds([]) }} />
-            Every environment, including ones added later
-          </label>
-          {envs.map((env) => (
-            <label key={env.id} className="flex items-center gap-2 text-sm">
-              <Checkbox checked={envIds.includes(env.id)} onCheckedChange={(v) => setEnvIds(toggle(envIds, env.id, v === true))} />
-              {env.name}
             </label>
           ))}
         </fieldset>
@@ -319,12 +283,12 @@ function WebhookForm({ base, projectId, hook, envs, onBack, onSaved }: {
             </p>
           </div>
         )}
-      </CardContent>
-      <CardFooter className="justify-end gap-2">
+      <div className="flex justify-end gap-2 border-t pt-4">
         <Button type="button" variant="ghost" onClick={onBack}>Cancel</Button>
         <Button type="submit" disabled={save.isPending || events.length === 0}>{hook ? "Save" : "Add webhook"}</Button>
-      </CardFooter>
+      </div>
     </form>
+    </SettingsPane>
   )
 }
 
@@ -336,31 +300,24 @@ function describe(d: WebhookDelivery) {
   return `${label.charAt(0).toUpperCase()}${label.slice(1).replace("_", " ")}${what ? ` · ${what}` : ""}`
 }
 
-function Deliveries({ base, hook, onBack }: { base: string; hook: Webhook; onBack: () => void }) {
+function Deliveries({ path, hook, onBack }: { path: string; hook: Webhook; onBack: () => void }) {
   const queryClient = useQueryClient()
   const key = ["webhook-deliveries", hook.id]
   const list = useQuery({
     queryKey: key, refetchInterval: 5000,
-    queryFn: () => api.get<{ deliveries: WebhookDelivery[] }>(`${base}/${hook.id}/deliveries`).then((r) => r.deliveries),
+    queryFn: () => api.get<{ deliveries: WebhookDelivery[] }>(`${path}/${hook.id}/deliveries`).then((r) => r.deliveries),
   })
   const redeliver = useMutation({
-    mutationFn: (d: WebhookDelivery) => api.post(`${base}/${hook.id}/deliveries/${d.id}/redeliver`),
+    mutationFn: (d: WebhookDelivery) => api.post(`${path}/${hook.id}/deliveries/${d.id}/redeliver`),
     onSuccess: () => { toast.success("Queued again"); void queryClient.invalidateQueries({ queryKey: key }) },
     onError: (e) => toast.error(e.message),
   })
   return (
-    <>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <Button type="button" variant="ghost" size="icon" className="size-7" aria-label="Back" onClick={onBack}><ArrowLeft /></Button>
-          Recent deliveries of {hook.name}
-        </CardTitle>
-        <CardDescription>The last 50 calls, newest first.</CardDescription>
-      </CardHeader>
-      <CardContent className="grid gap-4">
+    <SettingsPane title={`Recent deliveries of ${hook.name}`} description="The last 50 calls, newest first." onBack={onBack}>
+      <div className="grid gap-4">
         {list.isError && <ErrorNotice error={list.error} />}
         {list.data?.length === 0 && <p className="text-muted-foreground text-sm">Nothing sent yet.</p>}
-        <ul className="grid max-h-[60vh] gap-1 overflow-y-auto">
+        <ul className="grid gap-1">
           {list.data?.map((d) => (
             <li key={d.id} className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm">
               {statusBadge(d.status)}
@@ -380,7 +337,7 @@ function Deliveries({ base, hook, onBack }: { base: string; hook: Webhook; onBac
             </li>
           ))}
         </ul>
-      </CardContent>
-    </>
+      </div>
+    </SettingsPane>
   )
 }

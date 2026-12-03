@@ -1,20 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Plus, X } from "lucide-react"
 import { useState, type FormEvent, type ReactNode } from "react"
-import { Link } from "react-router-dom"
-import { toast } from "@yusufceng1z/ding-react"
 
 import { ErrorNotice } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog"
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
-import { api, type Me, type Project, type ProjectTeam, type Team } from "@/lib/api"
-import { can } from "@/lib/auth"
+import { api, type Me, type Project, type Team } from "@/lib/api"
 
 const NO_TEAM = "__none__"
 
@@ -81,72 +76,5 @@ export function NewProjectDialog({ me, trigger, onCreated }: { me: Me; trigger: 
         </form>
       </DialogContent>
     </Dialog>
-  )
-}
-
-// ProjectAccess lists the teams working on a project, and lets people allowed to
-// choose them add or remove teams.
-export function ProjectAccess({ me, projectId }: { me: Me; projectId: string }) {
-  const queryClient = useQueryClient()
-  const manage = can(me, "project:teams", projectId)
-  const current = useQuery({
-    queryKey: ["project-teams", projectId],
-    queryFn: () => api.get<{ teams: ProjectTeam[] }>(`/projects/${projectId}/teams`).then((r) => r.teams),
-  })
-  const teams = useMyTeams(manage)
-  const refresh = () => Promise.all([
-    queryClient.invalidateQueries({ queryKey: ["project-teams", projectId] }),
-    queryClient.invalidateQueries({ queryKey: ["teams"] }),
-  ])
-  const add = useMutation({
-    mutationFn: (teamId: string) => api.post(`/projects/${projectId}/teams`, { teamId }),
-    onSuccess: refresh,
-    onError: (e) => toast.error(e.message),
-  })
-  const remove = useMutation({
-    mutationFn: (teamId: string) => api.delete(`/projects/${projectId}/teams/${teamId}`),
-    onSuccess: refresh,
-    onError: (e) => toast.error(e.message),
-  })
-  const others = teams.data?.filter((t) => !current.data?.some((c) => c.id === t.id)) ?? []
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Access</CardTitle>
-        <CardDescription>
-          The project's owner, Admins and Platform have full access. Members of these teams have the permissions their team gives them.
-        </CardDescription>
-        {manage && others.length > 0 && (
-          <CardAction>
-            <Select value="" onValueChange={(v) => add.mutate(v)}>
-              <SelectTrigger className="w-full sm:w-64" aria-label="Add a team">
-                <Plus className="text-muted-foreground" /><SelectValue placeholder="Add a team…" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {others.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </CardAction>
-        )}
-      </CardHeader>
-      <CardContent className="grid gap-4">
-        {current.isError && <ErrorNotice error={current.error} />}
-        <ul className="grid gap-1">
-          {current.data?.length === 0 && <li className="text-muted-foreground text-sm">No teams yet.</li>}
-          {current.data?.map((t) => (
-            <li key={t.id} className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm">
-              <Link to={`/teams/${t.id}`} className="font-medium hover:underline">{t.name}</Link>
-              <span className="text-muted-foreground">{t.memberCount} {t.memberCount === 1 ? "member" : "members"}</span>
-              {manage && (
-                <Button variant="ghost" size="icon" className="ml-auto size-7" aria-label={`Remove ${t.name}`}
-                  disabled={remove.isPending} onClick={() => remove.mutate(t.id)}><X /></Button>
-              )}
-            </li>
-          ))}
-        </ul>
-      </CardContent>
-    </Card>
   )
 }

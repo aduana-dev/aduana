@@ -4,7 +4,7 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ChartLine, Workflow, Hammer, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, Activity, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Settings } from "lucide-react"
+import { ChartLine, Workflow, Hammer, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, Activity, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Settings } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
@@ -43,11 +43,9 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type SecurityGate, type Positions, type Project, type ScanSummary, type AlertFlag as AlertFlagData, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
+import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, type ScanSummary, type AlertFlag as AlertFlagData, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { ProjectSettings } from "@/components/project-settings"
-import { InfoTip } from "@/components/info-tip"
-import { PREnvironmentSettings } from "@/components/pr-environments"
 import { autoLayout, borderPoint, intersects, placeNear, rectOf, spreadAlong, type Direction, type Rect, type Side, type Size } from "@/lib/canvas-layout"
 import { cn } from "@/lib/utils"
 
@@ -1863,123 +1861,6 @@ function DuplicateDialog({ app, base, onClose, onDone }: { app: App | null; base
   )
 }
 
-// EnvironmentSettings holds approval, for people who manage the environment, the
-// security gate, which everyone can read and only people with environment:security change,
-// and PR environments, which a PR environment can't have.
-function EnvironmentSettings({ base, projectId, env, requests, canManage, canSecure, appCount, onDelete }: {
-  base: string; projectId: string; env: Environment; requests?: Requests; canManage: boolean; canSecure: boolean
-  appCount?: number; onDelete: () => Promise<unknown>
-}) {
-  const queryClient = useQueryClient()
-  const save = useMutation({
-    mutationFn: (v: { requireApproval: boolean; allowSelfApproval: boolean }) => api.put(`${base}/approval`, v),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["requests", base] }),
-    onError: (e) => toast.error(e.message),
-  })
-  const gate = useQuery({ queryKey: ["security-gate", base], queryFn: () => api.get<SecurityGate>(`${base}/security-gate`) })
-  const saveGate = useMutation({
-    mutationFn: (v: Omit<SecurityGate, "available">) => api.put<SecurityGate>(`${base}/security-gate`, v),
-    onSuccess: (g) => queryClient.setQueryData(["security-gate", base], g),
-    onError: (e) => toast.error(e.message),
-  })
-  const g = gate.data
-  const setGate = (patch: Partial<Omit<SecurityGate, "available">>) => g && saveGate.mutate({
-    blockVulnerabilities: g.blockVulnerabilities, minSeverity: g.minSeverity, blockSecrets: g.blockSecrets, ...patch,
-  })
-  const locked = !canSecure || !g?.available || saveGate.isPending
-  return (
-    <Dialog>
-      <DialogTrigger asChild><Button variant="ghost" size="icon" aria-label="Environment settings"><Settings2 /></Button></DialogTrigger>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>Environment settings</DialogTitle>
-          <DialogDescription>Control how changes reach this environment.</DialogDescription>
-        </DialogHeader>
-        {canManage && requests && (
-          <div className="grid gap-3">
-            <div className="flex items-center gap-3">
-              <Switch id="req-approval" checked={requests.requireApproval}
-                onCheckedChange={(v) => save.mutate({ requireApproval: v, allowSelfApproval: requests.allowSelfApproval })} />
-              <Label htmlFor="req-approval">Require deploy approval</Label>
-            </div>
-            <div className="flex items-center gap-3">
-              <Switch id="self-approval" checked={requests.allowSelfApproval} disabled={!requests.requireApproval}
-                onCheckedChange={(v) => save.mutate({ requireApproval: requests.requireApproval, allowSelfApproval: v })} />
-              <Label htmlFor="self-approval">Let people approve their own deploys</Label>
-            </div>
-          </div>
-        )}
-        <div className={cn("grid gap-3", canManage && "border-t pt-4")}>
-          <div className="flex items-center gap-2">
-            <h3 className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="size-4" />Security gate</h3>
-            <InfoTip>New images are scanned before they deploy here, and refused if the scan finds what you block. Rollbacks aren&apos;t checked.</InfoTip>
-          </div>
-          {gate.isPending && <Skeleton className="h-16" />}
-          {gate.isError && <p className="text-destructive text-xs">{gate.error.message}</p>}
-          {g && (
-            <>
-              {!g.available && <p className="text-muted-foreground rounded-md border border-dashed px-3 py-2 text-xs">Scanning is off on this platform, so the gate can&apos;t check anything.</p>}
-              <div className="flex flex-wrap items-center gap-3">
-                <Switch id="gate-vulns" checked={g.blockVulnerabilities} disabled={locked}
-                  onCheckedChange={(v) => setGate({ blockVulnerabilities: v })} />
-                <Label htmlFor="gate-vulns">Block known vulnerabilities</Label>
-                <Select value={g.minSeverity} disabled={locked || !g.blockVulnerabilities}
-                  onValueChange={(v) => setGate({ minSeverity: v as SecurityGate["minSeverity"] })}>
-                  <SelectTrigger size="sm" className="ml-auto w-40" aria-label="Lowest severity to block"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem value="critical">Critical</SelectItem>
-                      <SelectItem value="high">High or worse</SelectItem>
-                      <SelectItem value="medium">Medium or worse</SelectItem>
-                      <SelectItem value="low">Low or worse</SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="flex items-center gap-3">
-                <Switch id="gate-secrets" checked={g.blockSecrets} disabled={locked}
-                  onCheckedChange={(v) => setGate({ blockSecrets: v })} />
-                <Label htmlFor="gate-secrets">Block images with secrets in their files</Label>
-              </div>
-              {!canSecure && <p className="text-muted-foreground text-xs">Changing the gate needs the environment:security permission.</p>}
-            </>
-          )}
-        </div>
-        {env.production ? (
-          <p className="text-muted-foreground border-t pt-4 text-xs">PR environments aren&apos;t available here: a production cluster only runs the {PROD} environment.</p>
-        ) : !env.pullRequest && <PREnvironmentSettings base={base} projectId={projectId} canManage={canManage} />}
-        {canManage && (
-          <div className="grid gap-2 border-t pt-4">
-            <h3 className="text-destructive text-sm font-medium">Delete environment</h3>
-            {!env.pullRequest && appCount !== 0 ? (
-              <p className="text-muted-foreground text-xs">
-                {appCount === undefined ? "Checking for apps…" : "Delete this environment's apps first. An environment with apps can't be deleted."}
-              </p>
-            ) : (
-              <p className="text-muted-foreground text-xs">
-                {env.pullRequest
-                  ? `Its apps, secrets and volumes are removed from the cluster. It comes back if PR #${env.pullRequest.number} gets a new commit.`
-                  : "Everything aduana created for this environment is removed from the cluster. This can't be undone."}
-              </p>
-            )}
-            <div>
-              <ConfirmDialog
-                trigger={<Button variant="outline" size="sm" className="text-destructive hover:text-destructive" disabled={!env.pullRequest && appCount !== 0}><Trash2 /> Delete {env.name}</Button>}
-                title={`Delete ${env.name}?`}
-                description={env.pullRequest
-                  ? `Its apps, secrets and volumes are removed from the cluster. It comes back if PR #${env.pullRequest.number} gets a new commit.`
-                  : "Everything aduana created for this environment is removed from the cluster. This can't be undone."}
-                confirmLabel="Delete environment"
-                onConfirm={onDelete}
-              />
-            </div>
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 // PullRequestBanner says which pull request a PR environment shows, and that it's temporary.
 function PullRequestBanner({ env }: { env: Environment }) {
   const pr = env.pullRequest
@@ -2244,10 +2125,6 @@ export function CanvasPage({ me }: { me: Me }) {
           <ChevronRight aria-hidden className="text-muted-foreground hidden size-3.5 sm:inline" />
           <h1 className="truncate font-semibold tracking-tight">{project?.name ?? "Project"}</h1>
         </nav>
-        {envBase && env && (can(me, "environment:manage", projectId, env.name) || can(me, "app:read", projectId, env.name)) && (
-          <EnvironmentSettings key={env.id} base={envBase} projectId={projectId} env={env} requests={requests.data} appCount={appCount} onDelete={deleteEnvironment}
-            canManage={can(me, "environment:manage", projectId, env?.name)} canSecure={can(me, "environment:security", projectId, env?.name)} />
-        )}
         {env && !env.connected && <Badge variant="destructive" title="The cluster's agent isn't connected. Deploys wait until it is.">Unreachable</Badge>}
         </div>
         {/* The environment and the views of the project, centred together so what the
@@ -2338,7 +2215,9 @@ export function CanvasPage({ me }: { me: Me }) {
           />
         </div>
       )}
-      {settingsView && <ProjectSettings me={me} projectId={projectId} />}
+      {settingsView && (
+        <ProjectSettings me={me} projectId={projectId} env={env} approval={requests.data} appCount={appCount} onDeleteEnvironment={deleteEnvironment} />
+      )}
       {env && observing && <ProjectObservability key={env.id} projectId={projectId} env={env} apps={apps.data?.apps ?? []} canAlert={can(me, "app:alerts-write", projectId, env.name)} />}
       {env && onCanvas && (
         <div className="relative flex min-h-0 flex-1 flex-col">

@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ExternalLink, GitPullRequest } from "lucide-react"
+import { ExternalLink } from "lucide-react"
 import { useEffect, useState } from "react"
 
 import { InfoTip } from "@/components/info-tip"
+import { SettingsPane } from "@/components/settings-pane"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -65,15 +66,14 @@ export function PREnvironmentSettings({ base, projectId, canManage }: { base: st
   const onKeyDown = (e: React.KeyboardEvent) => { if (e.key === "Enter") { e.preventDefault(); commit() } }
   const open = v?.pullRequests.filter((p) => p.status !== "closed") ?? []
   return (
-    <div className="grid gap-3 border-t pt-4">
-      <div className="flex items-center gap-2">
-        <h3 className="flex items-center gap-2 text-sm font-medium"><GitPullRequest className="size-4" />PR environments</h3>
-        <InfoTip>
-          Each open pull request into the branch gets its own copy of this environment, removed when the PR is merged or closed. Apps
-          that build from the branch build the PR instead. Drafts, forks and bots get none. The Git webhook should send pull request
-          events so changes show up at once.
-        </InfoTip>
-      </div>
+    <SettingsPane title="PR environments" description={
+      <>
+        Each open pull request into the branch gets its own copy of this environment, removed when the PR is merged or closed. Apps
+        that build from the branch build the PR instead. Drafts, forks and bots get none. The Git webhook should send pull request
+        events so changes show up at once.
+      </>
+    }>
+    <div className="grid gap-3">
       {view.isPending && <Skeleton className="h-24" />}
       {view.isError && <p className="text-destructive text-xs">{view.error.message}</p>}
       {v && v.branches.length === 0 && !v.rule && (
@@ -141,5 +141,6 @@ export function PREnvironmentSettings({ base, projectId, canManage }: { base: st
         </ul>
       )}
     </div>
+    </SettingsPane>
   )
 }

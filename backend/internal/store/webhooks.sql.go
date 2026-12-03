@@ -119,7 +119,7 @@ WHERE w.id = d.webhook_id AND d.id IN (
       SELECT 1 FROM webhook_deliveries y
       WHERE y.webhook_id = x.webhook_id AND y.run_id = x.run_id AND y.status = 'pending' AND y.created_at < x.created_at)
   ORDER BY x.created_at LIMIT $1 FOR UPDATE SKIP LOCKED)
-RETURNING d.id, d.webhook_id, d.event, d.payload, d.attempts, w.url, w.method, w.query_params, w.body_template,
+RETURNING d.id, d.webhook_id, d.event, d.payload, d.attempts, w.seal_id, w.url, w.method, w.query_params, w.body_template,
   w.headers_cipher, w.headers_dek, w.secret_cipher, w.secret_dek
 `
 
@@ -129,6 +129,7 @@ type ClaimDueDeliveriesRow struct {
 	Event         string    `json:"event"`
 	Payload       []byte    `json:"payload"`
 	Attempts      int32     `json:"attempts"`
+	SealID        uuid.UUID `json:"sealId"`
 	Url           string    `json:"url"`
 	Method        string    `json:"method"`
 	QueryParams   []byte    `json:"queryParams"`
@@ -157,6 +158,7 @@ func (q *Queries) ClaimDueDeliveries(ctx context.Context, maxRows int32) ([]Clai
 			&i.Event,
 			&i.Payload,
 			&i.Attempts,
+			&i.SealID,
 			&i.Url,
 			&i.Method,
 			&i.QueryParams,
@@ -224,34 +226,35 @@ func (q *Queries) CreateRun(ctx context.Context, arg CreateRunParams) (DeployRun
 }
 
 const createWebhook = `-- name: CreateWebhook :exec
-INSERT INTO project_webhooks (id, project_id, name, url, method, query_params, body_template, headers_cipher, headers_dek,
-  secret_cipher, secret_dek, events, environment_ids, enabled, created_by)
-VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::bytea, $9::bytea,
-  $10, $11, $12::text[], $13::uuid[], $14, $15)
+INSERT INTO project_webhooks (id, project_id, environment_id, seal_id, name, url, method, query_params, body_template, headers_cipher, headers_dek,
+  secret_cipher, secret_dek, events, enabled, created_by)
+VALUES ($1, $2, $3, $1, $4, $5, $6, $7::jsonb, $8, $9::bytea, $10::bytea,
+  $11, $12, $13::text[], $14, $15)
 `
 
 type CreateWebhookParams struct {
-	ID             uuid.UUID   `json:"id"`
-	ProjectID      uuid.UUID   `json:"projectId"`
-	Name           string      `json:"name"`
-	Url            string      `json:"url"`
-	Method         string      `json:"method"`
-	QueryParams    []byte      `json:"queryParams"`
-	BodyTemplate   string      `json:"bodyTemplate"`
-	HeadersCipher  []byte      `json:"headersCipher"`
-	HeadersDek     []byte      `json:"headersDek"`
-	SecretCipher   []byte      `json:"secretCipher"`
-	SecretDek      []byte      `json:"secretDek"`
-	Events         []string    `json:"events"`
-	EnvironmentIds []uuid.UUID `json:"environmentIds"`
-	Enabled        bool        `json:"enabled"`
-	CreatedBy      *uuid.UUID  `json:"createdBy"`
+	ID            uuid.UUID  `json:"id"`
+	ProjectID     uuid.UUID  `json:"projectId"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	Name          string     `json:"name"`
+	Url           string     `json:"url"`
+	Method        string     `json:"method"`
+	QueryParams   []byte     `json:"queryParams"`
+	BodyTemplate  string     `json:"bodyTemplate"`
+	HeadersCipher []byte     `json:"headersCipher"`
+	HeadersDek    []byte     `json:"headersDek"`
+	SecretCipher  []byte     `json:"secretCipher"`
+	SecretDek     []byte     `json:"secretDek"`
+	Events        []string   `json:"events"`
+	Enabled       bool       `json:"enabled"`
+	CreatedBy     *uuid.UUID `json:"createdBy"`
 }
 
 func (q *Queries) CreateWebhook(ctx context.Context, arg CreateWebhookParams) error {
 	_, err := q.db.Exec(ctx, createWebhook,
 		arg.ID,
 		arg.ProjectID,
+		arg.EnvironmentID,
 		arg.Name,
 		arg.Url,
 		arg.Method,
@@ -262,7 +265,6 @@ func (q *Queries) CreateWebhook(ctx context.Context, arg CreateWebhookParams) er
 		arg.SecretCipher,
 		arg.SecretDek,
 		arg.Events,
-		arg.EnvironmentIds,
 		arg.Enabled,
 		arg.CreatedBy,
 	)
@@ -270,16 +272,16 @@ func (q *Queries) CreateWebhook(ctx context.Context, arg CreateWebhookParams) er
 }
 
 const deleteWebhook = `-- name: DeleteWebhook :execrows
-DELETE FROM project_webhooks WHERE id = $1 AND project_id = $2
+DELETE FROM project_webhooks WHERE id = $1 AND environment_id = $2
 `
 
 type DeleteWebhookParams struct {
-	ID        uuid.UUID `json:"id"`
-	ProjectID uuid.UUID `json:"projectId"`
+	ID            uuid.UUID `json:"id"`
+	EnvironmentID uuid.UUID `json:"environmentId"`
 }
 
 func (q *Queries) DeleteWebhook(ctx context.Context, arg DeleteWebhookParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteWebhook, arg.ID, arg.ProjectID)
+	result, err := q.db.Exec(ctx, deleteWebhook, arg.ID, arg.EnvironmentID)
 	if err != nil {
 		return 0, err
 	}
@@ -314,25 +316,27 @@ func (q *Queries) DeployingRun(ctx context.Context, appID uuid.UUID) (DeployRun,
 const enqueueDeliveries = `-- name: EnqueueDeliveries :execrows
 INSERT INTO webhook_deliveries (webhook_id, run_id, event, payload)
 SELECT w.id, $1, $2::text, $3::jsonb FROM project_webhooks w
-WHERE w.project_id = $4 AND w.enabled AND $2::text = ANY (w.events)
-  AND (w.environment_ids IS NULL OR $5::uuid = ANY (w.environment_ids))
+WHERE w.enabled AND $2::text = ANY (w.events)
+  AND w.environment_id IN (
+    SELECT $4::uuid
+    UNION ALL
+    SELECT base_environment_id FROM pr_environments WHERE environment_id = $4::uuid)
 `
 
 type EnqueueDeliveriesParams struct {
 	RunID         *uuid.UUID `json:"runId"`
 	Event         string     `json:"event"`
 	Payload       []byte     `json:"payload"`
-	ProjectID     uuid.UUID  `json:"projectId"`
 	EnvironmentID uuid.UUID  `json:"environmentId"`
 }
 
-// Queues an event for every enabled webhook of the project that wants it, here.
+// Queues an event for every enabled webhook of the environment that wants it. A PR
+// environment's deploys go to its base environment's webhooks.
 func (q *Queries) EnqueueDeliveries(ctx context.Context, arg EnqueueDeliveriesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, enqueueDeliveries,
 		arg.RunID,
 		arg.Event,
 		arg.Payload,
-		arg.ProjectID,
 		arg.EnvironmentID,
 	)
 	if err != nil {
@@ -478,16 +482,16 @@ func (q *Queries) GetRunForUpdate(ctx context.Context, id uuid.UUID) (DeployRun,
 }
 
 const getWebhook = `-- name: GetWebhook :one
-SELECT id, project_id, name, url, method, query_params, body_template, headers_cipher, headers_dek, secret_cipher, secret_dek, events, environment_ids, enabled, created_by, created_at, updated_at FROM project_webhooks WHERE id = $1 AND project_id = $2
+SELECT id, project_id, name, url, method, query_params, body_template, headers_cipher, headers_dek, secret_cipher, secret_dek, events, enabled, created_by, created_at, updated_at, environment_id, seal_id FROM project_webhooks WHERE id = $1 AND environment_id = $2
 `
 
 type GetWebhookParams struct {
-	ID        uuid.UUID `json:"id"`
-	ProjectID uuid.UUID `json:"projectId"`
+	ID            uuid.UUID `json:"id"`
+	EnvironmentID uuid.UUID `json:"environmentId"`
 }
 
 func (q *Queries) GetWebhook(ctx context.Context, arg GetWebhookParams) (ProjectWebhook, error) {
-	row := q.db.QueryRow(ctx, getWebhook, arg.ID, arg.ProjectID)
+	row := q.db.QueryRow(ctx, getWebhook, arg.ID, arg.EnvironmentID)
 	var i ProjectWebhook
 	err := row.Scan(
 		&i.ID,
@@ -502,11 +506,12 @@ func (q *Queries) GetWebhook(ctx context.Context, arg GetWebhookParams) (Project
 		&i.SecretCipher,
 		&i.SecretDek,
 		&i.Events,
-		&i.EnvironmentIds,
 		&i.Enabled,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.EnvironmentID,
+		&i.SealID,
 	)
 	return i, err
 }
@@ -563,34 +568,33 @@ func (q *Queries) ListDeliveries(ctx context.Context, webhookID uuid.UUID) ([]Li
 }
 
 const listWebhooks = `-- name: ListWebhooks :many
-SELECT w.id, w.project_id, w.name, w.url, w.method, w.query_params, w.body_template, w.headers_cipher, w.headers_dek, w.events, w.environment_ids, w.enabled, w.created_at, w.updated_at,
+SELECT w.id, w.seal_id, w.name, w.url, w.method, w.query_params, w.body_template, w.headers_cipher, w.headers_dek, w.events, w.enabled, w.created_at, w.updated_at,
   COALESCE(d.status, '')::text AS last_status
 FROM project_webhooks w
 LEFT JOIN LATERAL (SELECT status FROM webhook_deliveries WHERE webhook_id = w.id ORDER BY created_at DESC LIMIT 1) d ON true
-WHERE w.project_id = $1 ORDER BY w.created_at
+WHERE w.environment_id = $1 ORDER BY w.created_at
 `
 
 type ListWebhooksRow struct {
-	ID             uuid.UUID   `json:"id"`
-	ProjectID      uuid.UUID   `json:"projectId"`
-	Name           string      `json:"name"`
-	Url            string      `json:"url"`
-	Method         string      `json:"method"`
-	QueryParams    []byte      `json:"queryParams"`
-	BodyTemplate   string      `json:"bodyTemplate"`
-	HeadersCipher  []byte      `json:"headersCipher"`
-	HeadersDek     []byte      `json:"headersDek"`
-	Events         []string    `json:"events"`
-	EnvironmentIds []uuid.UUID `json:"environmentIds"`
-	Enabled        bool        `json:"enabled"`
-	CreatedAt      time.Time   `json:"createdAt"`
-	UpdatedAt      time.Time   `json:"updatedAt"`
-	LastStatus     string      `json:"lastStatus"`
+	ID            uuid.UUID `json:"id"`
+	SealID        uuid.UUID `json:"sealId"`
+	Name          string    `json:"name"`
+	Url           string    `json:"url"`
+	Method        string    `json:"method"`
+	QueryParams   []byte    `json:"queryParams"`
+	BodyTemplate  string    `json:"bodyTemplate"`
+	HeadersCipher []byte    `json:"headersCipher"`
+	HeadersDek    []byte    `json:"headersDek"`
+	Events        []string  `json:"events"`
+	Enabled       bool      `json:"enabled"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+	LastStatus    string    `json:"lastStatus"`
 }
 
-// The secret never leaves the database this way.
-func (q *Queries) ListWebhooks(ctx context.Context, projectID uuid.UUID) ([]ListWebhooksRow, error) {
-	rows, err := q.db.Query(ctx, listWebhooks, projectID)
+// An environment's webhooks. The secret never leaves the database this way.
+func (q *Queries) ListWebhooks(ctx context.Context, environmentID uuid.UUID) ([]ListWebhooksRow, error) {
+	rows, err := q.db.Query(ctx, listWebhooks, environmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -600,7 +604,7 @@ func (q *Queries) ListWebhooks(ctx context.Context, projectID uuid.UUID) ([]List
 		var i ListWebhooksRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.ProjectID,
+			&i.SealID,
 			&i.Name,
 			&i.Url,
 			&i.Method,
@@ -609,7 +613,6 @@ func (q *Queries) ListWebhooks(ctx context.Context, projectID uuid.UUID) ([]List
 			&i.HeadersCipher,
 			&i.HeadersDek,
 			&i.Events,
-			&i.EnvironmentIds,
 			&i.Enabled,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -785,14 +788,14 @@ func (q *Queries) SetRunStatus(ctx context.Context, arg SetRunStatusParams) erro
 
 const setWebhookSecret = `-- name: SetWebhookSecret :execrows
 UPDATE project_webhooks SET secret_cipher = $1, secret_dek = $2, updated_at = now()
-WHERE id = $3 AND project_id = $4
+WHERE id = $3 AND environment_id = $4
 `
 
 type SetWebhookSecretParams struct {
-	SecretCipher []byte    `json:"secretCipher"`
-	SecretDek    []byte    `json:"secretDek"`
-	ID           uuid.UUID `json:"id"`
-	ProjectID    uuid.UUID `json:"projectId"`
+	SecretCipher  []byte    `json:"secretCipher"`
+	SecretDek     []byte    `json:"secretDek"`
+	ID            uuid.UUID `json:"id"`
+	EnvironmentID uuid.UUID `json:"environmentId"`
 }
 
 func (q *Queries) SetWebhookSecret(ctx context.Context, arg SetWebhookSecretParams) (int64, error) {
@@ -800,7 +803,7 @@ func (q *Queries) SetWebhookSecret(ctx context.Context, arg SetWebhookSecretPara
 		arg.SecretCipher,
 		arg.SecretDek,
 		arg.ID,
-		arg.ProjectID,
+		arg.EnvironmentID,
 	)
 	if err != nil {
 		return 0, err
@@ -810,24 +813,23 @@ func (q *Queries) SetWebhookSecret(ctx context.Context, arg SetWebhookSecretPara
 
 const updateWebhook = `-- name: UpdateWebhook :execrows
 UPDATE project_webhooks SET name = $1, url = $2, method = $3, query_params = $4::jsonb, body_template = $5,
-  headers_cipher = $6::bytea, headers_dek = $7::bytea, events = $8::text[], environment_ids = $9::uuid[],
-  enabled = $10, updated_at = now()
-WHERE id = $11 AND project_id = $12
+  headers_cipher = $6::bytea, headers_dek = $7::bytea, events = $8::text[],
+  enabled = $9, updated_at = now()
+WHERE id = $10 AND environment_id = $11
 `
 
 type UpdateWebhookParams struct {
-	Name           string      `json:"name"`
-	Url            string      `json:"url"`
-	Method         string      `json:"method"`
-	QueryParams    []byte      `json:"queryParams"`
-	BodyTemplate   string      `json:"bodyTemplate"`
-	HeadersCipher  []byte      `json:"headersCipher"`
-	HeadersDek     []byte      `json:"headersDek"`
-	Events         []string    `json:"events"`
-	EnvironmentIds []uuid.UUID `json:"environmentIds"`
-	Enabled        bool        `json:"enabled"`
-	ID             uuid.UUID   `json:"id"`
-	ProjectID      uuid.UUID   `json:"projectId"`
+	Name          string    `json:"name"`
+	Url           string    `json:"url"`
+	Method        string    `json:"method"`
+	QueryParams   []byte    `json:"queryParams"`
+	BodyTemplate  string    `json:"bodyTemplate"`
+	HeadersCipher []byte    `json:"headersCipher"`
+	HeadersDek    []byte    `json:"headersDek"`
+	Events        []string  `json:"events"`
+	Enabled       bool      `json:"enabled"`
+	ID            uuid.UUID `json:"id"`
+	EnvironmentID uuid.UUID `json:"environmentId"`
 }
 
 func (q *Queries) UpdateWebhook(ctx context.Context, arg UpdateWebhookParams) (int64, error) {
@@ -840,10 +842,9 @@ func (q *Queries) UpdateWebhook(ctx context.Context, arg UpdateWebhookParams) (i
 		arg.HeadersCipher,
 		arg.HeadersDek,
 		arg.Events,
-		arg.EnvironmentIds,
 		arg.Enabled,
 		arg.ID,
-		arg.ProjectID,
+		arg.EnvironmentID,
 	)
 	if err != nil {
 		return 0, err

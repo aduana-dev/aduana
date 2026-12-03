@@ -174,7 +174,7 @@ These are problems you can fix yourself, or with someone in your team. For probl
 
 **Cause:** The image has open vulnerabilities at or above the gate's severity, or secrets in its files.
 
-**Fix:** Update the image's packages or remove the secrets, then deploy the new image. Someone with `environment:security` can change the gate in **Environment settings**. Rollbacks aren't checked, so you can always roll back.
+**Fix:** Update the image's packages or remove the secrets, then deploy the new image. Someone with `environment:security` can change the gate under **Settings** > **Security gate**. Rollbacks aren't checked, so you can always roll back.
 
 ### Scan now is refused
 

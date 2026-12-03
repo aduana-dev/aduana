@@ -87,7 +87,7 @@ func newHookHarness(t *testing.T) *hookHarness {
 	return h
 }
 
-func (h *hookHarness) hooksPath() string { return "/projects/" + h.c.Project.ID.String() + "/webhooks" }
+func (h *hookHarness) hooksPath() string { return h.c.envPath() + "/webhooks" }
 
 func (h *hookHarness) ctx() context.Context {
 	return audit.WithActor(context.Background(), audit.System)
@@ -213,7 +213,6 @@ func TestWebhookSettingsKeepTheSecretSecret(t *testing.T) {
 		{Name: "x", URL: "https://example.test", Events: []string{"deleted"}},
 		{Name: "x", URL: "https://example.test", Events: []string{}},
 		{Name: "", URL: "https://example.test", Events: []string{eventPreDeploy}},
-		{Name: "x", URL: "https://example.test", Events: []string{eventPreDeploy}, EnvironmentIDs: []uuid.UUID{uuid.New()}},
 	} {
 		if r := admin.do("POST", path, bad); r.Status != 400 {
 			t.Errorf("%+v: %d %s", bad, r.Status, r.Body)
@@ -392,7 +391,7 @@ func TestDeployWebhooksSupersedeFailAndFilter(t *testing.T) {
 		ID uuid.UUID `json:"id"`
 	}
 	h.admin.must(201, "POST", "/projects/"+h.c.Project.ID.String()+"/environments", createEnvironmentRequest{Name: "qa", ClusterID: h.c.ID}).json(t, &prod)
-	h.admin.must(201, "POST", h.hooksPath(), webhookRequest{Name: "prod only", URL: h.rc.URL + "/prod", Events: webhookEvents, EnvironmentIDs: []uuid.UUID{prod.ID}})
+	h.admin.must(201, "POST", "/projects/"+h.c.Project.ID.String()+"/environments/"+prod.ID.String()+"/webhooks", webhookRequest{Name: "prod only", URL: h.rc.URL + "/prod", Events: webhookEvents})
 	off := false
 	h.admin.must(201, "POST", h.hooksPath(), webhookRequest{Name: "off", URL: h.rc.URL + "/off", Events: webhookEvents, Enabled: &off})
 	h.admin.must(201, "POST", h.hooksPath(), webhookRequest{Name: "post only", URL: h.rc.URL + "/post", Events: []string{eventPostDeploy}})
@@ -443,7 +442,7 @@ func TestRepoAppWebhooksSpanBuildAndDeploy(t *testing.T) {
 	admin, _ := e.signInAdmin()
 	s := e.setupBuilds(admin)
 	rc := newReceiver(t)
-	admin.must(201, "POST", "/projects/"+s.Project.ID.String()+"/webhooks", webhookRequest{Name: "ci", URL: rc.URL, Events: webhookEvents})
+	admin.must(201, "POST", s.envPath()+"/webhooks", webhookRequest{Name: "ci", URL: rc.URL, Events: webhookEvents})
 	h := &hookHarness{t: t, e: e, admin: admin, c: s.cluster, agent: s.agent, rc: rc}
 
 	// The first build fails: one run, from the build's start to its failure.

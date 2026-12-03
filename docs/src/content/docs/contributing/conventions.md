@@ -58,7 +58,7 @@ The body describes the behaviour, as a user or operator would see it, not the co
 - Sentence case for every label, button and title.
 - Error messages say what happened and what to do: `delete this environment's apps first`, `volumes need the cluster agent at version 0.7.0 or later. Ask an admin to upgrade <cluster>`.
 - A 403 names the permission it needs, through `authz.Denied`.
-- Use the UI's terms everywhere, in code comments and docs too: Teams, External endpoints, Internal endpoint, Environment settings.
+- Use the UI's terms everywhere, in code comments and docs too: Teams, External endpoints, Internal endpoint, Settings view.
 
 ## Docs
 

@@ -8,7 +8,7 @@ import { toast } from "@yusufceng1z/ding-react"
 
 import { ConfirmDialog } from "@/components/name-dialog"
 import { EmptyState, ErrorNotice, Page } from "@/components/page"
-import { NewProjectDialog } from "@/components/project-access"
+import { NewProjectDialog } from "@/components/new-project-dialog"
 import { Spotlight, SpotlightButton } from "@/components/spotlight"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger, DropdownMenuGroup } from "@/components/ui/dropdown-menu"

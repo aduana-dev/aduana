@@ -14,14 +14,14 @@ aduana has two kinds of permissions:
 
 ## Who has access to a project
 
-Open the project's canvas and choose **Access** in the header. The **Access to &lt;project&gt;** dialog lists the teams working on it.
+Open the project, choose **Settings** in the view switcher at the top, then **Access**. It lists the teams that work on the project, whether each works on the whole project or on one environment only, what each holds in the environment chosen in the environment picker, and the people set one by one there.
 
 Full access belongs to:
 
 - The project's **owner**, the person who created it.
 - **Admins**, and people with a role that covers **Every project**, such as **Platform**.
 
-Everyone else gets access through a team. A member gets the permissions their team gives them, in every project the team works on.
+Everyone else gets access through a team. A member gets the permissions their team gives them, in every project the team works on. **Access** can change that for one environment. See [Environment access](#environment-access).
 
 Projects you have no access to don't appear at all. Opening one by its link shows "not found".
 
@@ -31,13 +31,15 @@ You need the `project:teams` permission on the project. The project's owner has 
 
 <Steps>
 
-1. Choose **Access** in the canvas header.
+1. Open **Settings**, then **Access**.
 
-2. Open **Add a team…** and pick a team. You can add teams you're in.
+2. Choose **Add team** and pick a team. You can add teams you're in.
+
+3. Under **Where**, keep **The whole project**, then choose **Add team**.
 
 </Steps>
 
-Remove a team with the cross next to it. Its members lose access unless another team or ownership gives it to them.
+Remove a team with the cross next to it. Its members lose access unless another team or ownership gives it to them. Removing a team from the project also removes what any environment set for it.
 
 ## Teams
 
@@ -68,6 +70,39 @@ A member with no permissions **Can see the projects only**.
 
 An environment limit also covers that environment's PR environments: `staging` covers `staging-pr-12`.
 
+## Environment access
+
+**Access** also sets what a team or one person holds in one environment, in place of what they'd hold otherwise. Use it to keep a team out of `prod`, or to let one person into a single environment.
+
+Open **Settings** > **Access** and pick the environment in the environment picker. Anyone who can see the project can see who has access. Changing it needs `project:teams`.
+
+<Steps>
+
+1. Choose **Add team** or **Add person**, or the sliders button next to a team or person already listed.
+
+2. Pick the team or person. For a new team, choose **Only &lt;environment&gt;** under **Where**.
+
+3. Tick the permissions they hold in this environment. Leave them all unticked to keep them out: **No access**.
+
+4. Choose **Save access**.
+
+</Steps>
+
+How a setting works:
+
+- **For a team**, it replaces each member's own permissions from that team, in this environment. Teams without a setting keep giving each member their own permissions, as set on the team's page.
+- **For a person**, it replaces everything their teams give them in this environment.
+- Only permissions marked "per environment" can be set. `project:teams` and `project:delete` stay project-wide.
+- Unless you have full access, you can only give permissions you hold in that environment yourself. So managing access can't raise your own.
+- A team that doesn't work on the project can be added to one environment. Its members then see the project, and only the environments that name the team. You can add teams you're in, or any team with `team:manage`.
+- A person can be added even if none of their teams works on the project.
+- PR environments follow their base environment's access and can't have their own.
+- The project's owner, Admins and roles that reach every project always have full access.
+
+To remove a setting, choose the button next to it. A team's members go back to their own permissions from the team; a team that only works on this environment loses access to it. A person goes back to what their teams give them.
+
+Changes are written to the audit log as `environment.access_set` and `environment.access_remove`.
+
 ## Project permissions
 
 Those marked "per environment" can be limited to some environments.
@@ -86,8 +121,8 @@ Those marked "per environment" can be limited to some environments.
 | `domain:custom` | Add custom domains | Yes |
 | `environment:manage` | Create and delete environments, and set approvals and PR environments | Yes |
 | `environment:security` | Change an environment's security gate | Yes |
-| `project:teams` | Choose which teams work on the project | No |
-| `project:webhooks` | Manage the project's deploy webhooks | No |
+| `environment:webhooks` | Manage an environment's deploy webhooks | Yes |
+| `project:teams` | Choose which teams work on the project, and set environment access | No |
 | `project:delete` | Delete the project | No |
 
 ## Platform roles

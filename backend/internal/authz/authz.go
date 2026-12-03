@@ -3,9 +3,10 @@
 // Access has two layers. A user's role decides what they may do in Aduana itself, such as
 // managing clusters. Admins define roles; admin and user are built in. Teams decide project access: a project
 // has teams, and each member of a team holds their own project permissions in that
-// team's projects, each optionally limited to some environments by name. A role may
-// reach every project, and whoever created a project holds every project
-// permission in it.
+// team's projects, each optionally limited to some environments by name. An environment
+// may set the permissions a team or one person holds in it, replacing what they'd hold
+// there otherwise. A role may reach every project, and whoever created a project holds
+// every project permission in it.
 package authz
 
 import (
@@ -40,9 +41,9 @@ const (
 	// Project permissions, granted to team members.
 	ProjectDelete       Permission = "project:delete"
 	ProjectTeams        Permission = "project:teams"
-	ProjectWebhooks     Permission = "project:webhooks"
 	EnvironmentManage   Permission = "environment:manage"
 	EnvironmentSecurity Permission = "environment:security"
+	EnvironmentWebhooks Permission = "environment:webhooks"
 	AppRead             Permission = "app:read"
 	AppWrite            Permission = "app:write"
 	AppDelete           Permission = "app:delete"
@@ -87,10 +88,10 @@ var Catalog = []Definition{
 	{DomainManage, ScopeGlobal, false, "Manage domains and approve endpoints on them"},
 
 	{ProjectDelete, ScopeProject, false, "Delete the project"},
-	{ProjectTeams, ScopeProject, false, "Choose which teams work on the project"},
-	{ProjectWebhooks, ScopeProject, false, "Manage the project's deploy webhooks"},
+	{ProjectTeams, ScopeProject, false, "Choose which teams work on the project, and who has access to each environment"},
 	{EnvironmentManage, ScopeProject, true, "Create and delete environments, and set approvals"},
 	{EnvironmentSecurity, ScopeProject, true, "Turn an environment's security gate on or off"},
+	{EnvironmentWebhooks, ScopeProject, true, "Manage an environment's deploy webhooks"},
 	{AppRead, ScopeProject, true, "See apps"},
 	{AppWrite, ScopeProject, true, "Create and change apps, including their network policies"},
 	{AppDelete, ScopeProject, true, "Delete apps"},
@@ -226,15 +227,57 @@ func PRBase(env string) (string, bool) {
 	return "", false
 }
 
+// teamReach is what one of the user's teams gives them in one project.
+type teamReach struct {
+	onProject bool                    // The team works on the project
+	grants    map[Permission]*envSet  // The user's own permissions in the team, while it works on the project
+	envs      map[string][]Permission // Access the project's environments set for the team, by name
+}
+
+// projectReach is how the user reaches one project through teams and environment access.
+type projectReach struct {
+	teams map[uuid.UUID]*teamReach
+	own   map[string][]Permission // Access environments set for the user, by name
+}
+
+func (r *projectReach) team(id uuid.UUID) *teamReach {
+	t := r.teams[id]
+	if t == nil {
+		t = &teamReach{grants: map[Permission]*envSet{}, envs: map[string][]Permission{}}
+		r.teams[id] = t
+	}
+	return t
+}
+
 // Effective is what one user may do.
 type Effective struct {
 	role     Role
 	global   map[Permission]bool
 	owned    map[uuid.UUID]bool
-	member   map[uuid.UUID]bool // Projects reached through a team
-	grants   map[uuid.UUID]map[Permission]*envSet
+	projects map[uuid.UUID]*projectReach
 	teams    map[uuid.UUID]bool // Team memberships, true for a maintainer
 	external bool               // The role reaches every project
+}
+
+func (e *Effective) reach(project uuid.UUID) *projectReach {
+	r := e.projects[project]
+	if r == nil {
+		r = &projectReach{teams: map[uuid.UUID]*teamReach{}, own: map[string][]Permission{}}
+		e.projects[project] = r
+	}
+	return r
+}
+
+// EnvPermissions keeps the environment-scoped project permissions among names, in
+// catalog order. Others grant nothing in an environment's access.
+func EnvPermissions(names []string) []Permission {
+	out := []Permission{}
+	for _, d := range Catalog {
+		if d.Scope == ScopeProject && d.EnvScoped && slices.Contains(names, string(d.Name)) {
+			out = append(out, d.Name)
+		}
+	}
+	return out
 }
 
 // Load computes a user's effective permissions.
@@ -242,6 +285,11 @@ func Load(ctx context.Context, q *store.Queries, userID uuid.UUID) (*Effective, 
 	u, err := q.GetUser(ctx, userID)
 	if err != nil {
 		return nil, err
+	}
+	e := &Effective{global: map[Permission]bool{}, owned: map[uuid.UUID]bool{}, projects: map[uuid.UUID]*projectReach{},
+		teams: map[uuid.UUID]bool{}}
+	if u.Role == nil {
+		return e, nil // No role, no access: the IdP maps none of their groups
 	}
 	created, err := q.ProjectsCreatedBy(ctx, &userID)
 	if err != nil {
@@ -251,7 +299,7 @@ func Load(ctx context.Context, q *store.Queries, userID uuid.UUID) (*Effective, 
 	if err != nil {
 		return nil, err
 	}
-	reach, err := q.UserTeamProjects(ctx, userID)
+	onProjects, err := q.UserTeamProjects(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -259,22 +307,16 @@ func Load(ctx context.Context, q *store.Queries, userID uuid.UUID) (*Effective, 
 	if err != nil {
 		return nil, err
 	}
-	e := &Effective{
-		global: map[Permission]bool{}, owned: map[uuid.UUID]bool{}, member: map[uuid.UUID]bool{},
-		grants: map[uuid.UUID]map[Permission]*envSet{}, teams: map[uuid.UUID]bool{},
-	}
-	if u.Role == nil {
-		return e, nil // No role, no access: the IdP maps none of their groups
+	envRows, err := q.UserEnvironmentAccess(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
 	roleRow, err := q.GetRole(ctx, *u.Role)
 	if err != nil {
 		return nil, err
 	}
-	e = &Effective{
-		role: Role(*u.Role), global: map[Permission]bool{}, owned: map[uuid.UUID]bool{}, member: map[uuid.UUID]bool{},
-		grants: map[uuid.UUID]map[Permission]*envSet{}, teams: map[uuid.UUID]bool{},
-		external: RoleReachesAll(roleRow),
-	}
+	e.role = Role(*u.Role)
+	e.external = RoleReachesAll(roleRow)
 	for _, p := range RolePermissions(roleRow) {
 		e.global[p] = true
 	}
@@ -284,28 +326,32 @@ func Load(ctx context.Context, q *store.Queries, userID uuid.UUID) (*Effective, 
 	for _, m := range memberships {
 		e.teams[m.TeamID] = m.Maintainer
 	}
-	for _, id := range reach {
-		e.member[id] = true
+	for _, r := range onProjects {
+		e.reach(r.ProjectID).team(r.TeamID).onProject = true
 	}
 	for _, r := range rows {
 		p := Permission(r.Permission)
 		if !ProjectPermission(r.Permission) {
 			continue // A permission removed from code grants nothing.
 		}
-		byPerm := e.grants[r.ProjectID]
-		if byPerm == nil {
-			byPerm = map[Permission]*envSet{}
-			e.grants[r.ProjectID] = byPerm
-		}
-		set := byPerm[p]
+		grants := e.reach(r.ProjectID).team(r.TeamID).grants
+		set := grants[p]
 		if set == nil {
 			set = &envSet{names: map[string]struct{}{}}
-			byPerm[p] = set
+			grants[p] = set
 		}
 		if EnvScoped(p) {
 			set.add(r.Environments)
 		} else {
 			set.all = true
+		}
+	}
+	for _, r := range envRows {
+		pr := e.reach(r.ProjectID)
+		if r.TeamID == nil {
+			pr.own[r.Environment] = EnvPermissions(r.Permissions)
+		} else {
+			pr.team(*r.TeamID).envs[r.Environment] = EnvPermissions(r.Permissions)
 		}
 	}
 	return e, nil
@@ -317,8 +363,83 @@ func (e *Effective) Role() Role { return e.role }
 // full reports whether the user holds every project permission in the project.
 func (e *Effective) full(project uuid.UUID) bool { return e.external || e.owned[project] }
 
+// accessKey is the name environment access is set under for env: a PR environment
+// follows its base environment's.
+func accessKey(env string) string {
+	if base, ok := PRBase(env); ok {
+		return base
+	}
+	return env
+}
+
+// inEnvironment is what the user holds in one environment of a project they don't fully
+// hold, among environment-scoped permissions. Access set for the user there replaces
+// everything else; otherwise each team gives what the environment sets for it, or, when
+// it sets nothing and the team works on the project, the user's own permissions in it.
+func (e *Effective) inEnvironment(project uuid.UUID, env string) map[Permission]bool {
+	out := map[Permission]bool{}
+	r := e.projects[project]
+	if r == nil {
+		return out
+	}
+	key := accessKey(env)
+	if own, ok := r.own[key]; ok {
+		for _, p := range own {
+			out[p] = true
+		}
+		return out
+	}
+	for _, t := range r.teams {
+		if set, ok := t.envs[key]; ok {
+			for _, p := range set {
+				out[p] = true
+			}
+			continue
+		}
+		if !t.onProject {
+			continue
+		}
+		for p, set := range t.grants {
+			if EnvScoped(p) && set.covers(env) {
+				out[p] = true
+			}
+		}
+	}
+	return out
+}
+
+// holds reports whether the user holds a project permission somewhere in a project they
+// don't fully hold: anywhere for an environment-scoped one.
+func (e *Effective) holds(p Permission, project uuid.UUID) bool {
+	r := e.projects[project]
+	if r == nil {
+		return false
+	}
+	for _, t := range r.teams {
+		if t.onProject && t.grants[p] != nil {
+			return true
+		}
+		if !EnvScoped(p) {
+			continue
+		}
+		for _, set := range t.envs {
+			if slices.Contains(set, p) {
+				return true
+			}
+		}
+	}
+	if EnvScoped(p) {
+		for _, set := range r.own {
+			if slices.Contains(set, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Can answers for one permission. For a project permission, a nil project asks whether
-// the user holds it in any project, and an environment limit counts as holding it.
+// the user holds it in any project, and holding it in some environment counts.
 func (e *Effective) Can(p Permission, project *uuid.UUID) bool {
 	if wider, ok := includedIn[p]; ok && e.Can(wider, project) {
 		return true
@@ -334,14 +455,14 @@ func (e *Effective) Can(p Permission, project *uuid.UUID) bool {
 		if e.external || len(e.owned) > 0 {
 			return true
 		}
-		for _, byPerm := range e.grants {
-			if byPerm[p] != nil {
+		for id := range e.projects {
+			if e.holds(p, id) {
 				return true
 			}
 		}
 		return false
 	}
-	return e.full(*project) || e.grants[*project][p] != nil
+	return e.full(*project) || e.holds(p, *project)
 }
 
 // CanIn answers for a project permission in one environment of the project.
@@ -349,29 +470,43 @@ func (e *Effective) CanIn(p Permission, project uuid.UUID, env string) bool {
 	if wider, ok := includedIn[p]; ok && e.CanIn(wider, project, env) {
 		return true
 	}
-	if e.full(project) {
+	if e.full(project) || !EnvScoped(p) {
 		return e.Can(p, &project)
 	}
-	set := e.grants[project][p]
-	return set != nil && (!EnvScoped(p) || set.covers(env))
+	return e.inEnvironment(project, env)[p]
 }
 
-// CanSee reports whether the user may see a project at all.
+// CanSee reports whether the user may see a project at all: one of their teams works on
+// it, or one of its environments gives them or their team something.
 func (e *Effective) CanSee(project uuid.UUID) bool {
-	return e.full(project) || e.member[project]
-}
-
-// SeesEnvironment reports whether any of the user's permissions apply to an environment.
-func (e *Effective) SeesEnvironment(project uuid.UUID, env string) bool {
 	if e.full(project) {
 		return true
 	}
-	for p, set := range e.grants[project] {
-		if EnvScoped(p) && set.covers(env) {
+	r := e.projects[project]
+	if r == nil {
+		return false
+	}
+	for _, t := range r.teams {
+		if t.onProject {
+			return true
+		}
+		for _, set := range t.envs {
+			if len(set) > 0 {
+				return true
+			}
+		}
+	}
+	for _, set := range r.own {
+		if len(set) > 0 {
 			return true
 		}
 	}
 	return false
+}
+
+// SeesEnvironment reports whether any of the user's permissions apply to an environment.
+func (e *Effective) SeesEnvironment(project uuid.UUID, env string) bool {
+	return e.full(project) || len(e.inEnvironment(project, env)) > 0
 }
 
 // InTeam reports whether the user belongs to a team.
@@ -396,7 +531,10 @@ type ProjectGrant struct {
 type ProjectAccess struct {
 	ID          uuid.UUID      `json:"id"`
 	Owner       bool           `json:"owner"`
-	Permissions []ProjectGrant `json:"permissions"`
+	Permissions []ProjectGrant `json:"permissions"` // From the teams that work on the project
+	// What the user holds in the environments whose access settings name them or one of
+	// their teams, replacing Permissions there. PR environments follow their base's.
+	Environments map[string][]Permission `json:"environments"`
 }
 
 // Access is what the UI needs to hide unavailable actions.
@@ -422,14 +560,35 @@ func (e *Effective) Access() Access {
 	for id := range e.owned {
 		ids[id] = true
 	}
-	for id := range e.member {
-		ids[id] = true
+	for id := range e.projects {
+		if e.CanSee(id) {
+			ids[id] = true
+		}
 	}
 	for id := range ids {
-		pa := ProjectAccess{ID: id, Owner: e.owned[id], Permissions: []ProjectGrant{}}
+		pa := ProjectAccess{ID: id, Owner: e.owned[id], Permissions: []ProjectGrant{}, Environments: map[string][]Permission{}}
+		r := e.projects[id]
+		if r == nil {
+			a.Projects = append(a.Projects, pa)
+			continue
+		}
 		for _, d := range Catalog {
-			set := e.grants[id][d.Name]
-			if d.Scope != ScopeProject || set == nil {
+			if d.Scope != ScopeProject {
+				continue
+			}
+			var set *envSet
+			for _, t := range r.teams {
+				if g := t.grants[d.Name]; t.onProject && g != nil {
+					if set == nil {
+						set = &envSet{names: map[string]struct{}{}}
+					}
+					set.all = set.all || g.all
+					for n := range g.names {
+						set.names[n] = struct{}{}
+					}
+				}
+			}
+			if set == nil {
 				continue
 			}
 			g := ProjectGrant{Name: d.Name, Environments: []string{}}
@@ -440,6 +599,25 @@ func (e *Effective) Access() Access {
 				slices.Sort(g.Environments)
 			}
 			pa.Permissions = append(pa.Permissions, g)
+		}
+		envs := map[string]bool{}
+		for name := range r.own {
+			envs[name] = true
+		}
+		for _, t := range r.teams {
+			for name := range t.envs {
+				envs[name] = true
+			}
+		}
+		for name := range envs {
+			held := []Permission{}
+			in := e.inEnvironment(id, name)
+			for _, d := range Catalog {
+				if in[d.Name] {
+					held = append(held, d.Name)
+				}
+			}
+			pa.Environments[name] = held
 		}
 		a.Projects = append(a.Projects, pa)
 	}

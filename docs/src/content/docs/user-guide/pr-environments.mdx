@@ -21,9 +21,9 @@ You need `environment:manage` to turn PR environments on.
 
 <Steps>
 
-1. On the canvas, pick the base environment, such as `staging`, and open **Environment settings** (the gear).
+1. Pick the base environment, such as `staging`, in the environment picker, and choose **Settings** in the view switcher at the top.
 
-2. Under **PR environments**, turn on **Create PR environments**.
+2. Choose **PR environments**, and turn on **Preview environments**.
 
 3. In **For pull requests into**, enter the target branch, such as `main`. aduana suggests the branches the environment's apps build from.
 
@@ -31,13 +31,11 @@ You need `environment:manage` to turn PR environments on.
 
 5. Optionally list logins under **Ignore pull requests by**, separated by commas. Bots the Git server marks as such are always ignored.
 
-6. Optionally turn on **Comment on the pull request with its URLs**.
-
-7. Choose **Save**.
+6. Optionally turn on **Allow comments**, to comment on each pull request with its URLs.
 
 </Steps>
 
-The settings list which apps will be built from the pull request.
+The settings save as you change them, and list which apps will be built from the pull request.
 
 ## What a PR environment contains
 
@@ -68,6 +66,8 @@ If you delete a PR environment by hand, it comes back on the pull request's next
 
 <Aside type="caution">
 Permissions limited to an environment also cover its PR environments: a permission for `staging` also covers `staging-pr-12`.
+
+A PR environment also follows its base environment's [access](/docs/user-guide/access/#environment-access) and webhooks, and can't have its own.
 </Aside>
 
 ## Not in production

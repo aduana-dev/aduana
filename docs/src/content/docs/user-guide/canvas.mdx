@@ -111,15 +111,28 @@ Following new image versions is the exception: it saves at once and isn't a chan
 | Control | What it does |
 | --- | --- |
 | Environment picker | Switch environment. Lists **Environments** and, when there are any, **Pull requests**. **+ New environment** creates one (needs `environment:manage`). |
-| Bin | Deletes the environment, once it has no apps. |
-| Gear | **Environment settings**: approval rules, the security gate and PR environments. |
-| **Access** | Which teams work on the project. See [Access and permissions](/docs/user-guide/access/). |
-| **Webhooks** | Calls to your own URLs when deploys start and finish. See [Webhooks](/docs/user-guide/webhooks/). |
+| **Canvas** / **Observability** / **Settings** | Switch view, next to the environment picker. **Observability** needs `app:observability`. See [The Settings view](#the-settings-view). |
 | **⌘K** | Find an app, project or action. |
 | **N to approve** | Shows when deploy requests wait for approval. |
 | **Activity** | What happened in the project: deploys, approvals, setting changes, deleted and restored apps. |
 
 If the environment's cluster can't be reached, a badge reads **Unreachable, deploys will wait**. You can keep editing; deploys go out when it is back.
+
+## The Settings view
+
+**Settings** holds the settings of the environment chosen in the environment picker, including who has access. To change another environment's settings, switch with the picker. The menu on the side is headed **Environment**, with the environment's name:
+
+| Item | What it holds |
+| --- | --- |
+| **General** | **Require deploy approval** and **Let people approve their own deploys**. See [Approvals](/docs/user-guide/approvals/). **Delete environment**, once it has no apps. |
+| **Security gate** | What new images are checked for before they deploy. See [Security](/docs/user-guide/security/#the-security-gate). |
+| **PR environments** | A copy of the environment for each open pull request. See [PR environments](/docs/user-guide/pr-environments/). Not available in a production environment. |
+| **Access** | All permissions in one place: the teams that work on the whole project, and what a team or one person holds in this environment. See [Access and permissions](/docs/user-guide/access/). |
+| **Webhooks** | Calls to your own URLs when deploys start and finish. Shown with `environment:webhooks`. See [Webhooks](/docs/user-guide/webhooks/). |
+
+A PR environment shows **General**, **Security gate** and **Access**; it has the same access as its base environment.
+
+Before the project has an environment, the menu only has **Access**, with the project's teams.
 
 ## Canvas controls
 

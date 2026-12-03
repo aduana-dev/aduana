@@ -78,7 +78,7 @@ When you add a project permission in `backend/internal/authz`, also add it to th
 
 - Write plain, short sentences. Say what something does for the user, not how Kubernetes does it.
 - Use sentence case for labels, buttons and titles: **Add a domain**, **Require deploy approval**.
-- Call things what the rest of the UI calls them: Teams, External endpoints, Internal endpoint, Environment settings.
+- Call things what the rest of the UI calls them: Teams, External endpoints, Internal endpoint, Settings view.
 - Most error text comes from the backend, so write it there with the same care.
 
 ## Theme

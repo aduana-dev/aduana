@@ -78,7 +78,10 @@ export interface ProjectGrant {
 export interface ProjectAccess {
   id: string
   owner: boolean // Created it, so holds every project permission
-  permissions: ProjectGrant[]
+  permissions: ProjectGrant[] // From the teams that work on the project
+  // What the user holds in environments whose access settings name them or their team,
+  // replacing permissions there. PR environments follow their base environment's.
+  environments: Record<string, string[]>
 }
 
 export interface Access {
@@ -206,6 +209,13 @@ export interface ProjectTeam {
   memberCount: number
 }
 
+// EnvironmentAccess is what an environment sets for teams and people. A team's
+// permissions are null while each member holds their own from the team.
+export interface EnvironmentAccess {
+  teams: { id: string; name: string; memberCount: number; onProject: boolean; permissions: string[] | null }[]
+  users: { id: string; email: string; displayName: string; permissions: string[] }[]
+}
+
 export type WebhookEvent = "pre_deploy" | "post_deploy"
 export type WebhookMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
 
@@ -225,7 +235,6 @@ export interface Webhook {
   name: string
   url: string
   events: WebhookEvent[]
-  environmentIds: string[] // Empty means every environment
   enabled: boolean
   method: WebhookMethod
   params: WebhookParam[]

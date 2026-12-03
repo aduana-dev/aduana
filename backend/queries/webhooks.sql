@@ -1,39 +1,43 @@
 -- name: CreateWebhook :exec
-INSERT INTO project_webhooks (id, project_id, name, url, method, query_params, body_template, headers_cipher, headers_dek,
-  secret_cipher, secret_dek, events, environment_ids, enabled, created_by)
-VALUES (@id, @project_id, @name, @url, @method, @query_params::jsonb, @body_template, sqlc.narg(headers_cipher)::bytea, sqlc.narg(headers_dek)::bytea,
-  @secret_cipher, @secret_dek, @events::text[], sqlc.narg(environment_ids)::uuid[], @enabled, @created_by);
+INSERT INTO project_webhooks (id, project_id, environment_id, seal_id, name, url, method, query_params, body_template, headers_cipher, headers_dek,
+  secret_cipher, secret_dek, events, enabled, created_by)
+VALUES (@id, @project_id, @environment_id, @id, @name, @url, @method, @query_params::jsonb, @body_template, sqlc.narg(headers_cipher)::bytea, sqlc.narg(headers_dek)::bytea,
+  @secret_cipher, @secret_dek, @events::text[], @enabled, @created_by);
 
 -- name: ListWebhooks :many
--- The secret never leaves the database this way.
-SELECT w.id, w.project_id, w.name, w.url, w.method, w.query_params, w.body_template, w.headers_cipher, w.headers_dek, w.events, w.environment_ids, w.enabled, w.created_at, w.updated_at,
+-- An environment's webhooks. The secret never leaves the database this way.
+SELECT w.id, w.seal_id, w.name, w.url, w.method, w.query_params, w.body_template, w.headers_cipher, w.headers_dek, w.events, w.enabled, w.created_at, w.updated_at,
   COALESCE(d.status, '')::text AS last_status
 FROM project_webhooks w
 LEFT JOIN LATERAL (SELECT status FROM webhook_deliveries WHERE webhook_id = w.id ORDER BY created_at DESC LIMIT 1) d ON true
-WHERE w.project_id = $1 ORDER BY w.created_at;
+WHERE w.environment_id = $1 ORDER BY w.created_at;
 
 -- name: GetWebhook :one
-SELECT * FROM project_webhooks WHERE id = @id AND project_id = @project_id;
+SELECT * FROM project_webhooks WHERE id = @id AND environment_id = @environment_id;
 
 -- name: UpdateWebhook :execrows
 UPDATE project_webhooks SET name = @name, url = @url, method = @method, query_params = @query_params::jsonb, body_template = @body_template,
-  headers_cipher = sqlc.narg(headers_cipher)::bytea, headers_dek = sqlc.narg(headers_dek)::bytea, events = @events::text[], environment_ids = sqlc.narg(environment_ids)::uuid[],
+  headers_cipher = sqlc.narg(headers_cipher)::bytea, headers_dek = sqlc.narg(headers_dek)::bytea, events = @events::text[],
   enabled = @enabled, updated_at = now()
-WHERE id = @id AND project_id = @project_id;
+WHERE id = @id AND environment_id = @environment_id;
 
 -- name: SetWebhookSecret :execrows
 UPDATE project_webhooks SET secret_cipher = @secret_cipher, secret_dek = @secret_dek, updated_at = now()
-WHERE id = @id AND project_id = @project_id;
+WHERE id = @id AND environment_id = @environment_id;
 
 -- name: DeleteWebhook :execrows
-DELETE FROM project_webhooks WHERE id = @id AND project_id = @project_id;
+DELETE FROM project_webhooks WHERE id = @id AND environment_id = @environment_id;
 
 -- name: EnqueueDeliveries :execrows
--- Queues an event for every enabled webhook of the project that wants it, here.
+-- Queues an event for every enabled webhook of the environment that wants it. A PR
+-- environment's deploys go to its base environment's webhooks.
 INSERT INTO webhook_deliveries (webhook_id, run_id, event, payload)
 SELECT w.id, @run_id, @event::text, @payload::jsonb FROM project_webhooks w
-WHERE w.project_id = @project_id AND w.enabled AND @event::text = ANY (w.events)
-  AND (w.environment_ids IS NULL OR @environment_id::uuid = ANY (w.environment_ids));
+WHERE w.enabled AND @event::text = ANY (w.events)
+  AND w.environment_id IN (
+    SELECT @environment_id::uuid
+    UNION ALL
+    SELECT base_environment_id FROM pr_environments WHERE environment_id = @environment_id::uuid);
 
 -- name: EnqueueDelivery :one
 INSERT INTO webhook_deliveries (webhook_id, run_id, event, payload)
@@ -52,7 +56,7 @@ WHERE w.id = d.webhook_id AND d.id IN (
       SELECT 1 FROM webhook_deliveries y
       WHERE y.webhook_id = x.webhook_id AND y.run_id = x.run_id AND y.status = 'pending' AND y.created_at < x.created_at)
   ORDER BY x.created_at LIMIT @max_rows FOR UPDATE SKIP LOCKED)
-RETURNING d.id, d.webhook_id, d.event, d.payload, d.attempts, w.url, w.method, w.query_params, w.body_template,
+RETURNING d.id, d.webhook_id, d.event, d.payload, d.attempts, w.seal_id, w.url, w.method, w.query_params, w.body_template,
   w.headers_cipher, w.headers_dek, w.secret_cipher, w.secret_dek;
 
 -- name: FinishDelivery :exec
