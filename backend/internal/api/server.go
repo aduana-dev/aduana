@@ -153,6 +153,7 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: "/templates/{templateID}/access", Access: accessSelf, Handler: s.setTemplateAccess},                // Managers
 		{Method: "PUT", Path: "/templates/{templateID}/versions/{version}", Access: accessSelf, Handler: s.setVersionImportance}, // Managers
 		{Method: "POST", Path: "/templates/{templateID}/versions/{version}/rollback", Access: accessSelf, Handler: s.rollbackTemplate}, // Managers
+		{Method: "GET", Path: "/templates/{templateID}/manifests", Access: accessPerm, Perm: authz.ManifestRead, Handler: s.templateManifests},
 		{Method: "GET", Path: "/templates/{templateID}/deploys", Access: accessSelf, Handler: s.templateDeploys},                 // Managers
 		{Method: "POST", Path: "/templates/{templateID}/archive", Access: accessSelf, Handler: s.archiveTemplate},
 		{Method: "POST", Path: "/templates/{templateID}/unarchive", Access: accessSelf, Handler: s.unarchiveTemplate},

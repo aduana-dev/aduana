@@ -131,7 +131,7 @@ Admins assign roles under **Users**. aduana comes with three:
 - **Platform**: every platform permission except managing roles, and every project permission in every project.
 - **Admin**: everything.
 
-Platform and Admin can also see an app's manifests (`manifest:read`): right-click an app on the canvas and choose **Manifests** to read the Kubernetes objects aduana sent its cluster in the latest deploy, with secrets as references only. It's a role permission, so teams can't grant it; admins can add it to other roles under **Roles**.
+Platform and Admin can also see an app's manifests (`manifest:read`): right-click an app on the canvas and choose **Manifests** to read the Kubernetes objects aduana sent its cluster in the latest deploy, with secrets as references only. Templates have a **Manifests** button too, on the template's page (latest published version) and in its editor (the draft). It's a role permission, so teams can't grant it; admins can add it to other roles under **Roles**.
 
 Your role comes from your identity provider's groups and is set again at every sign-in. Admins can create other roles under **Roles**, which shows each role's groups. To change your role, ask to be added to a different group. If none of your groups gives a role, you can't sign in.
 

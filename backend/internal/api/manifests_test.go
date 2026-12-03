@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -44,5 +45,37 @@ func TestManifestsAreForPlatformRoles(t *testing.T) {
 	e.addTeam(admin, "shop", []uuid.UUID{c.Project.ID}, devID, "app:read", "app:write", "app:deploy")
 	if r := dev.do("GET", path, nil); r.Status != 403 {
 		t.Fatalf("a developer read manifests: %d", r.Status)
+	}
+}
+
+// A template's manifests show what its services would become, for platform roles only.
+func TestTemplateManifests(t *testing.T) {
+	e := newEnv(t)
+	platform, _ := e.addUser("platform@test.local", "Platform")
+	dev, _ := e.addUser("dev@test.local")
+	var created templateView
+	platform.must(201, "POST", "/templates", templateInfoRequest{Name: "Queue", Category: "Messaging"}).json(t, &created)
+	path := "/templates/" + created.ID.String()
+	platform.must(200, "PUT", path+"/draft", map[string]any{"doc": rabbitDoc()})
+	platform.must(400, "GET", path+"/manifests", nil) // Nothing published yet
+
+	var got struct {
+		Source  string           `json:"source"`
+		Objects []map[string]any `json:"objects"`
+	}
+	platform.must(200, "GET", path+"/manifests?draft=1", nil).json(t, &got)
+	kinds := []string{}
+	for _, o := range got.Objects {
+		kinds = append(kinds, o["kind"].(string))
+	}
+	all := strings.Join(kinds, ",")
+	if got.Source != "draft" || !strings.Contains(all, "StatefulSet") || strings.Contains(all, "Namespace") {
+		t.Fatalf("draft manifests: %s %s", got.Source, all)
+	}
+	if strings.Contains(fmt.Sprint(got.Objects), "secret(32)") {
+		t.Fatal("a secret's template value shows in the manifests")
+	}
+	if r := dev.do("GET", path+"/manifests?draft=1", nil); r.Status != 403 {
+		t.Fatalf("a developer read a template's manifests: %d", r.Status)
 	}
 }

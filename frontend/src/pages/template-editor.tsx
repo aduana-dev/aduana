@@ -5,6 +5,9 @@ import { Spinner } from "@/components/ui/spinner"
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { Link, useParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
+import { FileCode } from "lucide-react"
+import { TemplateManifestsDialog } from "@/components/manifests-dialog"
+import { can, useMe } from "@/lib/auth"
 
 import { ErrorNotice } from "@/components/page"
 import { RadioCards } from "@/components/deploy-strategy-settings"
@@ -73,6 +76,8 @@ export function TemplateEditorPage() {
 
 function Editor({ template, draft, problems: initialProblems }: { template: Template; draft: TemplateDoc; problems: TemplateProblem[] }) {
   const queryClient = useQueryClient()
+  const me = useMe()
+  const [showManifests, setShowManifests] = useState(false)
   const { doc, setDoc, problems, state, flush } = useDraftAutosave(template.id, draft, initialProblems)
   const [selected, setSelected] = useState<string | null>(null)
   const [volumeFor, setVolumeFor] = useState<string | null>(null)
@@ -134,6 +139,10 @@ function Editor({ template, draft, problems: initialProblems }: { template: Temp
           </Popover>
           <Button variant="ghost" size="sm" asChild><Link to={`/templates/${template.id}`}><Eye /> View</Link></Button>
           <Button variant="ghost" size="sm" onClick={() => setAccess(true)}><Users /> Access</Button>
+          {can(me.data, "manifest:read") && (
+            <Button variant="ghost" size="sm" onClick={async () => { await flush(); setShowManifests(true) }}><FileCode /> Manifests</Button>
+          )}
+          <TemplateManifestsDialog templateId={template.id} draft open={showManifests} onClose={() => setShowManifests(false)} />
           <Button size="sm" disabled={problems.length > 0 || state === "error"} onClick={async () => { await flush(); setPublishing(true) }}>
             <Upload /> Publish
           </Button>

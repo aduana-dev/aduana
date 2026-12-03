@@ -4,6 +4,8 @@ import { Activity, Archive, ArchiveRestore, CalendarDays, ChevronRight, Download
 import { useState, type ReactNode } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
+import { FileCode } from "lucide-react"
+import { TemplateManifestsDialog } from "@/components/manifests-dialog"
 
 import { ErrorNotice } from "@/components/page"
 import { TemplateCanvas } from "@/components/template-canvas"
@@ -95,6 +97,7 @@ function health(t: { succeeded: number; failed: number; deploys: number }) {
 }
 
 export function TemplatePage({ me }: { me: Me }) {
+  const [showManifests, setShowManifests] = useState(false)
   const { id = "" } = useParams()
   const [choosing, setChoosing] = useState(false)
   const detail = useTemplate(id)
@@ -178,6 +181,10 @@ export function TemplatePage({ me }: { me: Me }) {
               {t.canManage && (
                 <Button size="lg" variant="outline" asChild><Link to={`/templates/${t.id}/edit`}><Pencil /> Edit template</Link></Button>
               )}
+              {can(me, "manifest:read") && t.latestVersion > 0 && (
+                <Button size="lg" variant="ghost" onClick={() => setShowManifests(true)}><FileCode /> Manifests</Button>
+              )}
+              <TemplateManifestsDialog templateId={t.id} open={showManifests} onClose={() => setShowManifests(false)} />
             </div>
             <ul className="grid gap-3 border-t pt-6">
               <Fact icon={<UserRound />}>{t.ownerEmail || "No owner"}</Fact>
