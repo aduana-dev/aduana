@@ -2008,6 +2008,8 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
   const canLogs = can(me, "app:observability", projectId, env?.name)
   const { spec, setSpec, status } = useAutosave(base, app, onChanged)
   const undeployed = app.deployedRevision !== app.latestRevision
+  // Alerts nobody has acknowledged yet, as in the canvas switch.
+  const openAlerts = app.alerts?.filter((a) => !a.acknowledged).length ?? 0
 
   const [logsOpen, setLogsOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -2079,8 +2081,12 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
               {([
                 ["deploys", "Deployments", true],
                 ["variables", "Variables", true],
-                ["observability", "Observability", !!observability && canLogs],
                 ["security", <span key="security" className="flex items-center gap-1.5">Security{app.security && <SecurityFlag scan={app.security} />}</span>, true],
+                ["observability", <span key="observability" className="flex items-center gap-1.5">Observability{openAlerts > 0 && (
+                  <span className="border-destructive/30 bg-destructive/10 text-destructive shrink-0 rounded border px-1.5 py-px text-[10px] font-medium tabular-nums"
+                    title={`${openAlerts} open ${openAlerts === 1 ? "alert" : "alerts"} nobody has acknowledged`}
+                    aria-label={`${openAlerts} open ${openAlerts === 1 ? "alert" : "alerts"}`}>{openAlerts}</span>
+                )}</span>, !!observability && canLogs],
                 ["settings", "Settings", true],
               ] as [string, ReactNode, boolean][]).filter(([, , show]) => show).map(([value, label]) => (
                 <TabsTrigger key={value as string} value={value as string}
