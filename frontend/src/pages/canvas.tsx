@@ -4,14 +4,13 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ChartLine, Workflow, Hammer, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Bot, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, History, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Webhook, Users } from "lucide-react"
+import { ChartLine, Workflow, Hammer, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, Activity, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, ShieldCheck, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Webhook, Users } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { ActivityPanel, activityKey } from "@/components/activity-panel"
-import { AgentPanel } from "@/components/agent-panel"
 import { AppInspector } from "@/components/app-inspector"
 import { ProjectObservability } from "@/pages/project-observability"
 import type { FocusTarget, PolicyFocus } from "@/components/network-policies"
@@ -2116,11 +2115,11 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
 const NEW_ENV = "__new_environment__"
 
 // The side panel beside the canvas, remembered across visits on this browser.
-type SidePanel = "activity" | "agent" | null
+type SidePanel = "activity" | null
 function readPanel(): SidePanel {
   try {
     const v = localStorage.getItem("aduana.canvasPanel")
-    return v === "activity" || v === "agent" ? v : null
+    return v === "activity" ? v : null
   } catch {
     return null
   }
@@ -2306,16 +2305,23 @@ export function CanvasPage({ me }: { me: Me }) {
 
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
           {canEnv && <NewEnvironmentDialog projectId={projectId} onCreated={(e) => chooseEnv(e.name)} open={creatingEnv} onOpenChange={setCreatingEnv} />}
-          {/* Access and webhooks are buttons from lg up, and live in the menu below that. */}
+          {/* Access and webhooks are project settings people rarely open, so they live in the menu and keep their dialogs here. */}
           <ProjectAccessDialog me={me} projectId={projectId} projectName={project?.name}
-            open={accessOpen} onOpenChange={setAccessOpen} triggerClassName="max-lg:hidden" />
+            open={accessOpen} onOpenChange={setAccessOpen} triggerClassName="hidden" />
           {can(me, "project:webhooks", projectId) && (
             <ProjectWebhooksDialog projectId={projectId} projectName={project?.name}
-              open={webhooksOpen} onOpenChange={setWebhooksOpen} triggerClassName="max-lg:hidden" />
+              open={webhooksOpen} onOpenChange={setWebhooksOpen} triggerClassName="hidden" />
           )}
+          {/* Waiting approvals come first, as they need someone. Then finding things, project settings, and the page's main action. */}
+          {env && waiting > 0 && (
+            <Button size="sm" variant="secondary" onClick={() => setReviewing(true)}>
+              <Rocket /> {waiting} to approve
+            </Button>
+          )}
+          <SpotlightButton onClick={() => setPalette(true)} />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="size-8 lg:hidden" aria-label="More project actions"><Ellipsis /></Button>
+              <Button variant="ghost" size="icon" className="size-8" aria-label="Project settings" title="Project settings"><Ellipsis /></Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuGroup>
@@ -2326,23 +2332,11 @@ export function CanvasPage({ me }: { me: Me }) {
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
-          <SpotlightButton onClick={() => setPalette(true)} />
-          {env && waiting > 0 && (
-            <Button size="sm" variant="secondary" onClick={() => setReviewing(true)}>
-              <Rocket /> {waiting} to approve
-            </Button>
-          )}
-          {env && canWrite && !observing && (
-            <Button size="sm" onClick={() => startCreate()} aria-label="New app" title="New app (N)">
-              <Plus /> <span className="hidden sm:inline">New app</span>
-            </Button>
-          )}
+          {/* The activity panel opens on the right, so its toggle sits at the edge, next to it. */}
           <span aria-hidden className="bg-border mx-1 h-4 w-px" />
-          <Button variant={panel === "activity" ? "secondary" : "ghost"} size="sm" aria-pressed={panel === "activity"} aria-label="Activity" onClick={() => togglePanel("activity")}>
-            <History /> <span className="hidden sm:inline">Activity</span>
-          </Button>
-          <Button variant={panel === "agent" ? "secondary" : "ghost"} size="sm" aria-pressed={panel === "agent"} aria-label="Agent" onClick={() => togglePanel("agent")}>
-            <Bot /> <span className="hidden sm:inline">Agent</span>
+          <Button variant={panel === "activity" ? "secondary" : "ghost"} size="icon" className="size-8" aria-pressed={panel === "activity"} aria-label="Activity" title="Activity"
+            onClick={() => togglePanel("activity")}>
+            <Activity />
           </Button>
         </div>
       </header>
@@ -2390,12 +2384,8 @@ export function CanvasPage({ me }: { me: Me }) {
       </main>
       {panel && (
         <div className="max-md:bg-sidebar flex w-80 shrink-0 flex-col max-md:fixed max-md:inset-0 max-md:z-40 max-md:w-auto max-md:p-2 xl:w-96">
-          {panel === "activity" ? (
-            <ActivityPanel projectId={projectId} environmentId={env?.id} appIds={new Set(apps.data?.apps.map((a) => a.id) ?? [])}
-              onOpenApp={setSelectedId} onClose={() => togglePanel("activity")} />
-          ) : (
-            <AgentPanel projectName={project?.name ?? "this project"} onClose={() => togglePanel("agent")} />
-          )}
+          <ActivityPanel projectId={projectId} environmentId={env?.id} appIds={new Set(apps.data?.apps.map((a) => a.id) ?? [])}
+            onOpenApp={setSelectedId} onClose={() => togglePanel("activity")} />
         </div>
       )}
       </div>
