@@ -77,7 +77,6 @@ type App struct {
 	Spec        AppSpec
 	Image       string // Pinned image if already resolved, otherwise the spec's image
 	Secrets     []Secret
-	CustomHosts []string // Verified custom domains
 	Built       bool     // Its image comes from aduana builds, so it pulls with registry credentials
 	PullSecrets []string // Pull secrets of the registry sources that cover its image
 	RestartedAt string   // Set by a rolling restart. A new value replaces the pods
@@ -340,9 +339,6 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 	b.networkPolicies(e, a, labels, appSelector)
 
 	routes := append([]Route{}, s.Routes...)
-	for _, h := range a.CustomHosts {
-		routes = append(routes, Route{Host: h, Path: "/"}) // Verified custom domains serve the whole app
-	}
 	if !s.Networking() {
 		routes = nil // Nothing to send them to
 	}
@@ -352,11 +348,6 @@ func (b *builder) app(e Environment, a App, refs lookup) {
 	if previewing && preview.Spec.Deploy.IsBlueGreen() && preview.Spec.Deploy.BlueGreen.Preview.Mode != PreviewNone {
 		mode = preview.Spec.Deploy.BlueGreen.Preview.Mode
 		previewRoutes = append([]Route{}, preview.Spec.Routes...)
-		if mode == PreviewHeader {
-			for _, h := range a.CustomHosts {
-				previewRoutes = append(previewRoutes, Route{Host: h, Path: "/"})
-			}
-		}
 	}
 	if len(routes) > 0 {
 		// One HTTPRoute per host, since a route's rules apply to all of its hostnames.
@@ -766,7 +757,7 @@ func EmptyBundle(scope, clusterID string, revision int64) (*agentv1.BundlePayloa
 
 // ClusterBundle renders the shared Gateway, with one HTTPS listener per base domain, and
 // the telemetry pod when the cluster is observed (telemetry is nil when it isn't).
-func ClusterBundle(clusterID, gatewayClass, issuer string, domains, customHosts []string, telemetry *TelemetryTarget, revision int64) (*agentv1.BundlePayload, error) {
+func ClusterBundle(clusterID, gatewayClass, issuer string, domains []string, telemetry *TelemetryTarget, revision int64) (*agentv1.BundlePayload, error) {
 	b := &builder{payload: &agentv1.BundlePayload{Scope: ClusterScope, Revision: revision, ClusterId: clusterID}}
 	labels := map[string]string{labelManaged: "true", labelScope: ClusterScope}
 	b.add(obj{"apiVersion": "v1", "kind": "Namespace", "metadata": meta(gatewayNamespace, "", labels)})
@@ -781,9 +772,6 @@ func ClusterBundle(clusterID, gatewayClass, issuer string, domains, customHosts 
 	}
 	for _, d := range domains {
 		listener("d-", "*."+d, listenerID(d))
-	}
-	for _, h := range customHosts {
-		listener("c-", h, listenerID(h))
 	}
 	m := meta(gatewayName, gatewayNamespace, labels)
 	m["annotations"] = map[string]string{"cert-manager.io/cluster-issuer": issuer}

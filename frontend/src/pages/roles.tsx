@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Copy, Lock, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react"
 import { cn } from "cn"
 import { Spinner } from "@/components/ui/spinner"
-import { useMemo, useState, type FormEvent } from "react"
+import { useState, type FormEvent } from "react"
 import { toast } from "@yusufceng1z/ding-react"
 
 import { ConfirmDialog } from "@/components/name-dialog"
@@ -10,6 +10,7 @@ import { EmptyState, ErrorNotice, Page } from "@/components/page"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
+import { PermissionSections } from "@/components/permission-sections"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog"
@@ -36,16 +37,6 @@ function useRolePermissions() {
 // The first permission badges a row shows before "+n more".
 const visiblePermissions = 4
 
-// groupOf buckets permissions by their prefix ("cluster:read" -> "Cluster") so a long list scans.
-function groupPermissions(perms: PermissionDef[]) {
-  const groups = new Map<string, PermissionDef[]>()
-  for (const p of perms) {
-    const key = p.name.split(":")[0]
-    groups.set(key, [...(groups.get(key) ?? []), p])
-  }
-  return [...groups].map(([key, items]) => ({ title: key.charAt(0).toUpperCase() + key.slice(1), items }))
-}
-
 function copy(text: string) {
   navigator.clipboard.writeText(text).then(() => toast.success("Copied"), () => toast.error("Couldn't copy"))
 }
@@ -62,7 +53,6 @@ function RoleDialog({ role, open, onOpenChange }: { role?: RoleDef; open: boolea
   const dirty = label !== (role?.label ?? "") || description !== (role?.description ?? "")
     || allProjects !== (role?.allProjects ?? false)
     || held.size !== (role?.permissions.length ?? 0) || [...held].some((n) => !role?.permissions.includes(n))
-  const groups = useMemo(() => groupPermissions(catalog.data ?? []), [catalog.data])
   const save = useMutation({
     mutationFn: () => {
       const body = { label, description, allProjects, permissions: [...held] }
@@ -131,27 +121,20 @@ function RoleDialog({ role, open, onOpenChange }: { role?: RoleDef; open: boolea
             </p>
             {catalog.isPending && <Skeleton className="h-32" aria-label="Loading permissions" />}
             {catalog.isError && <ErrorNotice error={catalog.error} onRetry={() => catalog.refetch()} />}
-            {groups.map((g) => (
-              <div key={g.title} className="grid gap-2">
-                <h3 className="text-muted-foreground text-xs font-medium tracking-wide uppercase">{g.title}</h3>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {g.items.map((p) => (
-                    <div key={p.name} className="flex items-start gap-2">
-                      <Checkbox id={`role-perm-${p.name}`} className="mt-0.5" checked={held.has(p.name)} onCheckedChange={(v) => {
-                        const next = new Set(held)
-                        if (v === true) next.add(p.name)
-                        else next.delete(p.name)
-                        setHeld(next)
-                      }} />
-                      <Label htmlFor={`role-perm-${p.name}`} className="grid gap-0.5 font-normal">
-                        <span>{p.description}</span>
-                        <code className="text-muted-foreground text-xs">{p.name}</code>
-                      </Label>
-                    </div>
-                  ))}
-                </div>
+            {catalog.data && <PermissionSections permissions={catalog.data} columns={2}>{(p) => (
+              <div className="flex items-start gap-2">
+                <Checkbox id={`role-perm-${p.name}`} className="mt-0.5" checked={held.has(p.name)} onCheckedChange={(v) => {
+                  const next = new Set(held)
+                  if (v === true) next.add(p.name)
+                  else next.delete(p.name)
+                  setHeld(next)
+                }} />
+                <Label htmlFor={`role-perm-${p.name}`} className="grid gap-0.5 font-normal">
+                  <span>{p.description}</span>
+                  <code className="text-muted-foreground text-xs">{p.name}</code>
+                </Label>
               </div>
-            ))}
+            )}</PermissionSections>}
           </fieldset>
           <DialogFooter>
             <Button type="submit" disabled={save.isPending || !catalog.data} aria-busy={save.isPending}>

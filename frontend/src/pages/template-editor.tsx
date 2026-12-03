@@ -16,7 +16,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
@@ -371,19 +372,15 @@ function TemplateAccessDialog({ open, onOpenChange, templateId }: { open: boolea
               </li>
             ))}
           </ul>
-          <Select value={adding} onValueChange={add}>
-            <SelectTrigger className="w-full"><SelectValue placeholder="Add a team or person" /></SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectLabel>Teams</SelectLabel>
-                {(teams.data ?? []).filter((t) => !has("team", t.id)).map((t) => <SelectItem key={t.id} value={`team:${t.id}`}>{t.name}</SelectItem>)}
-              </SelectGroup>
-              <SelectGroup>
-                <SelectLabel>People</SelectLabel>
-                {(users.data ?? []).filter((u) => !has("user", u.id)).map((u) => <SelectItem key={u.id} value={`user:${u.id}`}>{u.displayName || u.email} <span className="text-muted-foreground">{u.email}</span></SelectItem>)}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          <Combobox value={adding} onValueChange={add} aria-label="Add a team or person" placeholder="Add a team or person" className="w-full"
+            searchPlaceholder="Search teams and people" emptyText="No team or person matches."
+            groups={[
+              { heading: "Teams", options: (teams.data ?? []).filter((t) => !has("team", t.id)).map((t) => ({ value: `team:${t.id}`, label: t.name })) },
+              { heading: "People", options: (users.data ?? []).filter((u) => !has("user", u.id)).map((u) => ({
+                value: `user:${u.id}`, text: `${u.displayName ?? ""} ${u.email}`,
+                label: <>{u.displayName || u.email} <span className="text-muted-foreground">{u.email}</span></>,
+              })) },
+            ]} />
           <p className="text-muted-foreground text-xs">You can add teams you're in. Platform people can add any team.</p>
         </div>
         <DialogFooter>

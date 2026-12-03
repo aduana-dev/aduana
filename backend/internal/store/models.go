@@ -267,16 +267,6 @@ type CustomAlertRule struct {
 	DisabledUntil *time.Time `json:"disabledUntil"`
 }
 
-type CustomDomain struct {
-	ID         uuid.UUID  `json:"id"`
-	AppID      uuid.UUID  `json:"appId"`
-	ClusterID  uuid.UUID  `json:"clusterId"`
-	Host       string     `json:"host"`
-	Target     string     `json:"target"`
-	VerifiedAt *time.Time `json:"verifiedAt"`
-	CreatedAt  time.Time  `json:"createdAt"`
-}
-
 type DeletedApp struct {
 	AppID         uuid.UUID  `json:"appId"`
 	EnvironmentID uuid.UUID  `json:"environmentId"`

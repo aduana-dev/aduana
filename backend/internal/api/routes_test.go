@@ -109,7 +109,7 @@ func TestSeededPermissionsAreInCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Permissions a later migration took away from everyone who held them, or renamed.
-	retired := map[string]bool{"app:network_policies": true, "app:logs": true} // 00038; 00059 made app:logs app:observability
+	retired := map[string]bool{"app:network_policies": true, "app:logs": true, "domain:custom": true, "app:manifests": true} // 00038; 00059 made app:logs app:observability; 00066; 00067
 	seen := 0
 	for _, m := range regexp.MustCompile(`'([a-z]+:[a-z_]+)'`).FindAllStringSubmatch(string(sql), -1) {
 		seen++
@@ -130,7 +130,6 @@ var mcpRoutes = map[string]mcpAccess{
 	"GET /projects/{projectID}/environments": mcpRead,
 	"GET " + envPath + "/apps":               mcpRead,
 	"GET " + envPath + "/changes":            mcpRead,
-	"GET " + appPath + "/domains":            mcpRead,
 	// Phase 2: change and deploy.
 	"POST " + envPath + "/apps":        mcpWrite,
 	"PATCH " + appPath:                 mcpWrite,
@@ -162,8 +161,6 @@ var mcpRoutes = map[string]mcpAccess{
 	"GET /templates":                                     mcpRead,
 	"GET /templates/{templateID}":                        mcpRead,
 	"POST " + envPath + "/templates/{templateID}/deploy": mcpWrite,
-	"POST " + appPath + "/domains":                       mcpWrite,
-	"POST " + appPath + "/domains/{domainID}/verify":     mcpWrite,
 	// Creating templates, for people whose role allows it.
 	"POST /templates":                      mcpWrite,
 	"PUT /templates/{templateID}/draft":    mcpWrite,
@@ -179,7 +176,6 @@ var mcpRolePermissions = map[authz.Permission]bool{authz.TemplateCreate: true}
 var neverMCP = []string{
 	"DELETE " + appPath,
 	"POST " + envPath + "/deleted-apps/{appID}/restore",
-	"DELETE " + appPath + "/domains/{domainID}",
 }
 
 func TestMCPRoutes(t *testing.T) {

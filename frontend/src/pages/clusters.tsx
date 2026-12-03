@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -464,15 +465,9 @@ function BuildSettings({ cluster, all, registry, manage, canRegistry }: {
     <div className="grid max-w-sm gap-3">
       <div className="grid gap-2">
         <Label htmlFor={`build-${cluster.id}`}>Run builds on</Label>
-        <Select value={cluster.buildClusterId ?? noCluster} disabled={!manage} onValueChange={(v) => setTarget.mutate(v)}>
-          <SelectTrigger id={`build-${cluster.id}`}><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              <SelectItem value={noCluster}>This cluster</SelectItem>
-              {all.filter((c) => c.id !== cluster.id).map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
+        <Combobox id={`build-${cluster.id}`} value={cluster.buildClusterId ?? noCluster} disabled={!manage} onValueChange={(v) => setTarget.mutate(v)}
+          className="w-full" searchPlaceholder="Search clusters" emptyText="No cluster matches."
+          options={[{ value: noCluster, label: "This cluster" }, ...all.filter((c) => c.id !== cluster.id).map((c) => ({ value: c.id, label: c.name }))]} />
       </div>
       {canRegistry && (
         <form onSubmit={submit} className="grid gap-2">

@@ -27,7 +27,6 @@ type appSnapshot struct {
 	Secrets        json.RawMessage `json:"secrets"`
 	SecretVersions json.RawMessage `json:"secretVersions"`
 	RepoLinks      json.RawMessage `json:"repoLinks"`
-	Domains        json.RawMessage `json:"domains"`
 	Deployments    json.RawMessage `json:"deployments"`
 	Rollouts       json.RawMessage `json:"rollouts"`
 	AutoDeploy     json.RawMessage `json:"autoDeploy"` // Missing from snapshots taken before auto-deploy
@@ -122,9 +121,6 @@ func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request) {
 			if err := step.put(ctx, step.rows); err != nil {
 				return err
 			}
-		}
-		if _, err := q.RestoreDomains(ctx, snap.Domains); err != nil {
-			return err
 		}
 		restored, err = q.GetApp(ctx, store.GetAppParams{ID: id, EnvironmentID: env.ID})
 		if err != nil {

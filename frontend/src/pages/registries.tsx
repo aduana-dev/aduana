@@ -17,6 +17,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -429,14 +430,10 @@ function AnalyticsTab() {
           <Search className="text-muted-foreground absolute top-2.5 left-2.5 size-4" aria-hidden="true" />
           <Input aria-label="Search images" {...tech} className="pl-8" placeholder="Search images, registries, apps, projects" value={search} onChange={(e) => { setSearch(e.target.value); setLimit(PAGE) }} />
         </div>
-        <Select value={registry} onValueChange={(v) => set("registry", v)}>
-          <SelectTrigger aria-label="Registry" className="w-48"><SelectValue /></SelectTrigger>
-          <SelectContent>{option(ALL, "All registries")}{registryOptions.map((r) => option(r.key, r.label))}</SelectContent>
-        </Select>
-        <Select value={project} onValueChange={(v) => set("project", v)}>
-          <SelectTrigger aria-label="Project" className="w-44"><SelectValue /></SelectTrigger>
-          <SelectContent>{option(ALL, "All projects")}{projects.map((p) => option(p.key, p.label))}</SelectContent>
-        </Select>
+        <Combobox value={registry} onValueChange={(v) => set("registry", v)} aria-label="Registry" className="w-48" searchPlaceholder="Search registries" emptyText="No registry matches."
+          options={[{ value: ALL, label: "All registries" }, ...registryOptions.map((r) => ({ value: r.key, label: r.label }))]} />
+        <Combobox value={project} onValueChange={(v) => set("project", v)} aria-label="Project" className="w-44" searchPlaceholder="Search projects" emptyText="No project matches."
+          options={[{ value: ALL, label: "All projects" }, ...projects.map((p) => ({ value: p.key, label: p.label }))]} />
         <Select value={state} onValueChange={(v) => set("state", v)}>
           <SelectTrigger aria-label="State" className="w-36"><SelectValue /></SelectTrigger>
           <SelectContent>{option(ALL, "Any state")}{Object.entries(useStates).map(([k, v]) => option(k, v.label))}</SelectContent>

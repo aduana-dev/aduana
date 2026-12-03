@@ -14,7 +14,6 @@ const (
 	routeEnvironments = "GET /projects/{projectID}/environments"
 	routeApps         = "GET /projects/{projectID}/environments/{environmentID}/apps"
 	routeChanges      = "GET /projects/{projectID}/environments/{environmentID}/changes"
-	routeAppDomains   = "GET /projects/{projectID}/environments/{environmentID}/apps/{appID}/domains"
 )
 
 // What the API returns, the fields the tools use.
@@ -374,7 +373,6 @@ type AppOut struct {
 	Pending          []PendingItem    `json:"pendingChangeDetails,omitempty"`
 	Alerts           []apiAlert       `json:"alerts,omitempty"`
 	EndpointNotices  []EndpointNotice `json:"endpointNotices,omitempty" jsonschema:"external endpoints that don't serve yet"`
-	CustomDomains    []any            `json:"customDomains,omitempty"`
 	FromTemplate     string           `json:"fromTemplate,omitempty"`
 }
 
@@ -474,7 +472,7 @@ func init() {
 
 	define(&mcp.Tool{Name: "get_app", Title: "Get an app",
 		Description: "One app in full: its settings, source, latest build, instances, secret names, changes waiting to be deployed, open alerts, and endpoints or custom domains."},
-		false, []string{routeProjects, routeEnvironments, routeApps, routeChanges, routeAppDomains},
+		false, []string{routeProjects, routeEnvironments, routeApps, routeChanges},
 		func(ctx context.Context, c *call, in AppIn) (AppOut, error) {
 			ref, _, err := c.environment(ctx, in.Project, in.Environment)
 			if err != nil {
@@ -519,15 +517,6 @@ func init() {
 					out.Pending = append(out.Pending, PendingItem{Kind: it.Kind, Op: it.Op, Name: it.Name, From: it.From, To: it.To})
 				}
 			}
-			params := ref.params()
-			params["appID"] = a.ID
-			var domains struct {
-				Domains []any `json:"domains"`
-			}
-			if err := c.get(ctx, routeAppDomains, params, nil, &domains); err != nil {
-				return AppOut{}, err
-			}
-			out.CustomDomains = domains.Domains
 			return out, nil
 		})
 }

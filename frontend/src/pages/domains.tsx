@@ -16,6 +16,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -409,14 +410,10 @@ function AnalyticsTab() {
           <Search className="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
           <Input aria-label="Search endpoints" className="pl-8" placeholder="Search hostnames, paths, ports, apps, people" value={search} onChange={(e) => { setSearch(e.target.value); setLimit(PAGE) }} />
         </div>
-        <Select value={domain} onValueChange={(v) => set("domain", v)}>
-          <SelectTrigger aria-label="Domain" className="w-48"><SelectValue /></SelectTrigger>
-          <SelectContent>{option(ALL, "All domains")}{domains.map((d) => option(d.name, d.name))}</SelectContent>
-        </Select>
-        <Select value={project} onValueChange={(v) => set("project", v)}>
-          <SelectTrigger aria-label="Project" className="w-44"><SelectValue /></SelectTrigger>
-          <SelectContent>{option(ALL, "All projects")}{projects.map((p) => option(p.key, p.label))}</SelectContent>
-        </Select>
+        <Combobox value={domain} onValueChange={(v) => set("domain", v)} aria-label="Domain" className="w-48" searchPlaceholder="Search domains" emptyText="No domain matches."
+          options={[{ value: ALL, label: "All domains" }, ...domains.map((d) => ({ value: d.name, label: d.name }))]} />
+        <Combobox value={project} onValueChange={(v) => set("project", v)} aria-label="Project" className="w-44" searchPlaceholder="Search projects" emptyText="No project matches."
+          options={[{ value: ALL, label: "All projects" }, ...projects.map((p) => ({ value: p.key, label: p.label }))]} />
         <Select value={state} onValueChange={(v) => set("state", v)}>
           <SelectTrigger aria-label="State" className="w-48"><SelectValue /></SelectTrigger>
           <SelectContent>{option(ALL, "Any state")}{Object.entries(states).map(([k, v]) => option(k, v.label))}</SelectContent>

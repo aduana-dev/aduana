@@ -12,7 +12,8 @@ import { Button } from "@/components/ui/button"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import { api, type Me, type Project, type TemplateDeploy, type TemplateDetail } from "@/lib/api"
 import { importanceStyle } from "@/components/template-upgrade-dialog"
 import { cn } from "@/lib/utils"
@@ -46,20 +47,12 @@ function DeployTargetDialog({ me, open, onOpenChange, templateId }: { me: Me; op
         {projects.data && targets.length === 0 ? (
           <p className="text-muted-foreground text-sm">You can't add apps to any environment yet.</p>
         ) : (
-          <Select value={target} onValueChange={setTarget}>
-            <SelectTrigger className="w-full"><SelectValue placeholder="Choose an environment" /></SelectTrigger>
-            <SelectContent>
-              {(projects.data ?? []).map((p) => {
-                const envs = targets.filter((x) => x.p.id === p.id)
-                return envs.length > 0 && (
-                  <SelectGroup key={p.id}>
-                    <SelectLabel>{p.name}</SelectLabel>
-                    {envs.map(({ e }) => <SelectItem key={e.id} value={`${p.id}/${e.id}`}>{e.name}</SelectItem>)}
-                  </SelectGroup>
-                )
-              })}
-            </SelectContent>
-          </Select>
+          <Combobox value={target} onValueChange={setTarget} aria-label="Environment" placeholder="Choose an environment" className="w-full"
+            searchPlaceholder="Search environments" emptyText="No environment matches."
+            groups={(projects.data ?? []).map((p) => ({
+              heading: p.name,
+              options: targets.filter((x) => x.p.id === p.id).map(({ e }) => ({ value: `${p.id}/${e.id}`, text: `${p.name} ${e.name}`, label: e.name })),
+            })).filter((g) => g.options.length > 0)} />
         )}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>

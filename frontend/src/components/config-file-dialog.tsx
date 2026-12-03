@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import { Textarea } from "@/components/ui/textarea"
 import { api, maxConfigFileBytes, maxConfigFiles, type App, type ConfigFile } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -126,16 +126,10 @@ function Editor({ owner, files, at, volumePath, canWrite, onSave, onSwitch, onCl
         </DialogDescription>
       </DialogHeader>
       {current && files.length > 1 && (
-        <Select value={String(at)} onValueChange={(v) => onSwitch(Number(v))} disabled={dirty && canWrite}>
-          <SelectTrigger size="sm" className="w-full font-mono text-xs" title={dirty && canWrite ? "Save or cancel this file first" : "Open another config file"}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              {files.map((f, i) => <SelectItem key={i} value={String(i)} className="font-mono text-xs">{f.path}</SelectItem>)}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
+        <Combobox value={String(at)} onValueChange={(v) => onSwitch(Number(v))} disabled={dirty && canWrite} size="sm" aria-label="Config file"
+          className="w-full font-mono text-xs" title={dirty && canWrite ? "Save or cancel this file first" : "Open another config file"}
+          searchPlaceholder="Search files" emptyText="No file matches."
+          options={files.map((f, i) => ({ value: String(i), label: f.path, className: "font-mono text-xs" }))} />
       )}
       <div className="grid gap-2">
         <Label htmlFor="config-file-path">Path</Label>

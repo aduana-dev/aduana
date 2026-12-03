@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -750,15 +751,12 @@ function RuleForm({ base, names, rules, target, onSaved }: {
         )}
         <label className="grid gap-1 text-sm">
           <span>For</span>
-          <Select value={draft.appId ?? everyApp} disabled={appFixed} onValueChange={(v) => set({ appId: v === everyApp ? null : v })}>
-            <SelectTrigger aria-label="App"><SelectValue placeholder="deleted app" /></SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {(!builtin || appFixed) && <SelectItem value={everyApp}>Each app in the environment</SelectItem>}
-                {appIds.map((id) => <SelectItem key={id} value={id}>{names.get(id)}</SelectItem>)}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          <Combobox value={draft.appId ?? everyApp} disabled={appFixed} onValueChange={(v) => set({ appId: v === everyApp ? null : v })}
+            aria-label="App" placeholder="deleted app" className="w-full" searchPlaceholder="Search apps" emptyText="No app matches."
+            options={[
+              ...((!builtin || appFixed) ? [{ value: everyApp, label: "Each app in the environment" }] : []),
+              ...appIds.map((id) => ({ value: id, label: names.get(id) ?? id })),
+            ]} />
           {builtin && draft.appId && <span className="text-muted-foreground text-xs">This app follows this rule instead of the one for every app.</span>}
         </label>
         {!builtin && (

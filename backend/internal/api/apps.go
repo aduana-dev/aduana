@@ -406,17 +406,8 @@ func (s *Server) buildEnvironmentBundle(ctx context.Context, q *store.Queries, e
 	for _, id := range repoApps {
 		built[id.String()] = true
 	}
-	domains, err := q.EnvironmentVerifiedDomains(ctx, env.ID)
-	if err != nil {
-		return store.Bundle{}, err
-	}
-	hosts := map[string][]string{}
-	for _, d := range domains {
-		hosts[d.AppID.String()] = append(hosts[d.AppID.String()], d.Host)
-	}
 	for i := range apps {
 		apps[i].Built = built[apps[i].ID]
-		apps[i].CustomHosts = hosts[apps[i].ID]
 	}
 	sources, err := q.ListRegistrySources(ctx)
 	if err != nil {

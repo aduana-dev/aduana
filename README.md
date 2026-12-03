@@ -6,7 +6,7 @@
   <h1 style="border: none; padding-top: 10px">Aduana</h1>
 </div>
 
-An internal developer platform. Developers ship apps from a visual canvas without needing to know Kubernetes runs them. Teams can ship from an image or a Git push, connect apps on a live canvas, read logs, roll back, use custom domains, and require deploy approval.
+An internal developer platform. Developers ship apps from a visual canvas without needing to know Kubernetes runs them. Teams can ship from an image or a Git push, connect apps on a live canvas, read logs, roll back, and require deploy approval.
 
 ## Run it locally
 

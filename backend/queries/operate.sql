@@ -33,27 +33,3 @@ INSERT INTO app_revisions (app_id, number, spec, secrets, resolved_image, create
 SELECT r.app_id, @new_number, (r.spec - 'volume') || @volume::jsonb, r.secrets, r.resolved_image, @created_by FROM app_revisions r
 WHERE r.app_id = @app_id AND r.number = @from_number;
 
--- name: CreateCustomDomain :one
-INSERT INTO custom_domains (app_id, cluster_id, host, target) VALUES ($1, $2, $3, $4) RETURNING *;
-
--- name: ListAppDomains :many
-SELECT * FROM custom_domains WHERE app_id = $1 ORDER BY host;
-
--- name: GetCustomDomain :one
-SELECT * FROM custom_domains WHERE id = $1 AND app_id = $2 FOR UPDATE;
-
--- name: VerifyCustomDomain :exec
-UPDATE custom_domains SET verified_at = now() WHERE id = $1;
-
--- name: DeleteCustomDomain :exec
-DELETE FROM custom_domains WHERE id = $1;
-
--- name: ClusterVerifiedDomains :many
-SELECT host FROM custom_domains WHERE cluster_id = $1 AND verified_at IS NOT NULL ORDER BY host;
-
--- name: EnvironmentVerifiedDomains :many
-SELECT d.app_id, d.host FROM custom_domains d JOIN apps a ON a.id = d.app_id
-WHERE a.environment_id = $1 AND d.verified_at IS NOT NULL ORDER BY d.host;
-
--- name: CountClusterDomains :one
-SELECT count(*) FROM custom_domains WHERE cluster_id = $1;

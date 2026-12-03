@@ -22,8 +22,8 @@ function useHtmlTheme() {
   return dark ? "dark" : "light"
 }
 
-// Every notification shows at the top center. While the floating Apply bar is there, toasts
-// sit just below it instead of on top of it (see index.css).
+// Every notification shows at the top right, so it stays clear of the page header's centred tabs
+// and of the floating Apply bar.
 export function Toaster() {
-  return <Ding position="top-center" theme={useHtmlTheme()} />
+  return <Ding position="top-right" theme={useHtmlTheme()} />
 }

@@ -39,7 +39,7 @@ export function TemplateServicePanel({ doc, service, problems, onChange, onRenam
     <Sheet open={!!service} modal={false} onOpenChange={(v) => !v && onClose()}>
       <SheetContent showCloseButton={false}
         className="flex flex-col gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-none data-[side=right]:md:w-[60vw] data-[side=right]:md:min-w-[36rem]"
-        onInteractOutside={(e) => e.preventDefault()}>
+        style={{ pointerEvents: "auto" }} onInteractOutside={(e) => e.preventDefault()}>
         {service && <Panel key={service.key} doc={doc} service={service} problems={problems} onChange={onChange} onRename={onRename}
           onDelete={onDelete} onClose={onClose} onOpenVolume={onOpenVolume} />}
       </SheetContent>

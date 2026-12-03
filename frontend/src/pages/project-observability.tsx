@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
@@ -638,15 +639,9 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
           <Input aria-label="Search logs" placeholder="Search logs" className="pl-8" value={typed} onChange={(e) => setTyped(e.target.value)} />
         </div>
         {(facets.instances?.length ?? 0) > 1 && (
-          <Select value={instance} onValueChange={setInstance}>
-            <SelectTrigger size="sm" className="w-auto max-w-56" aria-label="Instance"><SelectValue /></SelectTrigger>
-            <SelectContent align="end">
-              <SelectGroup>
-                <SelectItem value={allApps}>All instances</SelectItem>
-                {facets.instances?.map((i) => <SelectItem key={i} value={i}>{i}</SelectItem>)}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          <Combobox value={instance} onValueChange={setInstance} size="sm" align="end" aria-label="Instance" className="w-auto max-w-56"
+            searchPlaceholder="Search instances" emptyText="No instance matches."
+            options={[{ value: allApps, label: "All instances" }, ...(facets.instances ?? []).map((i) => ({ value: i, label: i }))]} />
         )}
         <FieldFilterForm fields={facets.fields ?? []} onAdd={addField} />
       </div>
@@ -986,15 +981,9 @@ export function ProjectObservability({ projectId, env, apps, canAlert, appId }: 
         </nav>
         <div className="ml-auto flex items-center gap-2">
           {!appId && (
-            <Select value={app} onValueChange={(v) => view.set({ oapp: v === allApps ? null : v })}>
-              <SelectTrigger size="sm" className="w-auto max-w-56" aria-label="App"><SelectValue /></SelectTrigger>
-              <SelectContent align="end">
-                <SelectGroup>
-                  <SelectItem value={allApps}>All apps</SelectItem>
-                  {[...apps].sort((a, b) => a.name.localeCompare(b.name)).map((a) => <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>)}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
+            <Combobox value={app} onValueChange={(v) => view.set({ oapp: v === allApps ? null : v })} size="sm" align="end" aria-label="App" className="w-auto max-w-56"
+              searchPlaceholder="Search apps" emptyText="No app matches."
+              options={[{ value: allApps, label: "All apps" }, ...[...apps].sort((a, b) => a.name.localeCompare(b.name)).map((a) => ({ value: a.id, label: a.name }))]} />
           )}
           {section !== "alerts" && (
             <Select value={view.range} onValueChange={(v) => view.set({ range: v === defaultRange ? null : v })}>

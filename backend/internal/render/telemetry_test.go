@@ -8,7 +8,7 @@ import (
 
 func telemetryBundle(t *testing.T, s Telemetry) (kinds map[string]int, text string) {
 	t.Helper()
-	p, err := ClusterBundle("c1", "gc", "issuer", []string{"a.test"}, nil,
+	p, err := ClusterBundle("c1", "gc", "issuer", []string{"a.test"},
 		&TelemetryTarget{Settings: s, OBIImage: "obi:1", CollectorImage: "col:1", SecretsVersion: "3"}, 1)
 	if err != nil {
 		t.Fatal(err)

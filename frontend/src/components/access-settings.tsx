@@ -9,9 +9,10 @@ import { SettingsBlock, SettingsPane } from "@/components/settings-pane"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
+import { PermissionSections } from "@/components/permission-sections"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   api, type DirectoryUser, type EnvironmentAccess, type Environment, type Me, type PermissionDef, type ProjectTeam, type Team,
@@ -276,16 +277,9 @@ function AccessDialog({ me, projectId, env, editing, listed, onClose, onSaved }:
           {adding && (
             <div className="grid gap-2">
               <Label>{team ? "Team" : "Person"}</Label>
-              <Select value={subject} onValueChange={setSubject}>
-                <SelectTrigger aria-label={team ? "Team" : "Person"}>
-                  <SelectValue placeholder={team ? "Choose a team" : "Choose a person"} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {choices.map((c) => <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>)}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+              <Combobox value={subject} onValueChange={setSubject} aria-label={team ? "Team" : "Person"} className="w-full"
+                placeholder={team ? "Choose a team" : "Choose a person"} searchPlaceholder={team ? "Search teams" : "Search people"}
+                emptyText={team ? "No team matches." : "No one matches."} options={choices.map((c) => ({ value: c.id, label: c.label }))} />
               {team && <p className="text-muted-foreground text-xs">You can add the teams you&apos;re in.</p>}
             </div>
           )}
@@ -308,8 +302,8 @@ function AccessDialog({ me, projectId, env, editing, listed, onClose, onSaved }:
           {setsPermissions && (
             <div className="grid gap-3">
               {catalog.isPending && <Skeleton className="h-40" />}
-              {catalog.data?.map((p) => (
-                <div key={p.name} className="flex items-start gap-2">
+              {catalog.data && <PermissionSections permissions={catalog.data}>{(p) => (
+                <div className="flex items-start gap-2">
                   <Checkbox id={`env-perm-${p.name}`} className="mt-0.5" checked={held.has(p.name)} disabled={!grantable(p.name) && !held.has(p.name)}
                     onCheckedChange={(v) => toggle(p.name, v === true)} />
                   <Label htmlFor={`env-perm-${p.name}`} className="grid gap-0.5 font-normal">
@@ -319,7 +313,7 @@ function AccessDialog({ me, projectId, env, editing, listed, onClose, onSaved }:
                     </code>
                   </Label>
                 </div>
-              ))}
+              )}</PermissionSections>}
             </div>
           )}
           <DialogFooter>

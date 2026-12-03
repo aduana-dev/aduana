@@ -129,7 +129,7 @@ To add a tool:
 2. Mark those routes in `Routes()`, and add them to `mcpRoutes` in `routes_test.go`.
 3. Add a test in `mcp_test.go` that calls the tool through a real MCP session (`e.mcpSession(c.mcpConnect("write").access)`).
 
-`TestMCPRoutes` fails when a marked route is public, under `/auth`, `/oauth`, `/agent` or `/git`, behind a role permission other than those in `mcpRolePermissions`, or one of the routes that can't be undone (deleting or restoring an app, removing a custom domain). It also fails when a read route is not a GET, when a tool calls a route that isn't marked, or when a marked route has no tool. Name tools and write their descriptions with the words people use: Claude Code finds MCP tools by searching them.
+`TestMCPRoutes` fails when a marked route is public, under `/auth`, `/oauth`, `/agent` or `/git`, behind a role permission other than those in `mcpRolePermissions`, or one of the routes that can't be undone (deleting or restoring an app). It also fails when a read route is not a GET, when a tool calls a route that isn't marked, or when a marked route has no tool. Name tools and write their descriptions with the words people use: Claude Code finds MCP tools by searching them.
 
 ## Add a migration
 

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -250,65 +249,6 @@ func TestRollbackRestoresTheExactRevision(t *testing.T) {
 	}
 	if r := admin.do("POST", path+"/rollback", rollbackRequest{Revision: 999}); r.Status != 400 {
 		t.Fatalf("unknown revision: %d", r.Status)
-	}
-}
-
-func TestCustomDomainGoesLiveOnlyAfterVerification(t *testing.T) {
-	e := newEnv(t)
-	admin, _ := e.signInAdmin()
-	c := e.setupCluster(admin)
-	agent := e.newAgentKeys()
-	agent.enroll(e.client(), c.Token)
-	if err := agent.connect(); err != nil {
-		t.Fatal(err)
-	}
-	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", Port: 80, Routes: []render.Route{{Host: "web.apps.test", Path: "/"}}})
-	path := c.envPath() + "/apps/" + app.ID.String()
-	admin.must(202, "POST", path+"/deploy", map[string]any{})
-	agent.mustRead()
-
-	if r := admin.do("POST", path+"/domains", customDomainRequest{"x.apps.test"}); r.Status != 400 {
-		t.Fatalf("custom domain under a base domain: %d", r.Status)
-	}
-	var d domainView
-	admin.must(201, "POST", path+"/domains", customDomainRequest{"Shop.Example.com"}).json(t, &d)
-	if d.Host != "shop.example.com" || d.Target != "web.apps.test" {
-		t.Fatalf("domain: %+v", d)
-	}
-	dns := map[string]string{}
-	e.srv.lookupCNAME = func(_ context.Context, host string) (string, error) {
-		if v, ok := dns[host]; ok {
-			return v, nil
-		}
-		return "", errors.New("no such host")
-	}
-	verify := path + "/domains/" + d.ID.String() + "/verify"
-	if r := admin.do("POST", verify, map[string]any{}); r.Status != 400 {
-		t.Fatalf("verified without DNS: %d", r.Status)
-	}
-	dns["shop.example.com"] = "evil.test."
-	if r := admin.do("POST", verify, map[string]any{}); r.Status != 400 {
-		t.Fatalf("verified with the wrong target: %d", r.Status)
-	}
-	dns["shop.example.com"] = "web.apps.test."
-	admin.must(204, "POST", verify, map[string]any{})
-
-	seen := ""
-	first, second := agent.mustRead().GetRevisionAvailable(), agent.mustRead().GetRevisionAvailable()
-	for _, n := range []*agentv1.RevisionAvailable{first, second} {
-		p, _ := agent.fetch(n.Scope, n.Revision)
-		seen += string(joined(p))
-	}
-	if strings.Count(seen, "shop.example.com") < 2 {
-		t.Fatalf("listener and route not both rendered: %s", seen)
-	}
-
-	// A project member without domain:custom is told which permission is missing.
-	dev, devID := e.addUser("other@test.local")
-	e.addTeam(admin, "Readers", []uuid.UUID{c.Project.ID}, devID, "app:read")
-	r := dev.do("POST", path+"/domains", customDomainRequest{"a.example.com"})
-	if r.Status != 403 || !strings.Contains(string(r.Body), "domain:custom") {
-		t.Fatalf("no permission: %d %s", r.Status, r.Body)
 	}
 }
 

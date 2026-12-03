@@ -31,6 +31,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
@@ -722,10 +723,8 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
               <div className="flex min-w-0 flex-[3] basis-64 items-center gap-1">
                 <Input aria-label="Host name" required autoFocus className="min-w-24 flex-1" value={label} onChange={(e) => setLabel(e.target.value)} />
                 <span className="text-muted-foreground">.</span>
-                <Select value={domain} onValueChange={setDomain}>
-                  <SelectTrigger aria-label="Base domain" className="max-w-48 min-w-0"><SelectValue /></SelectTrigger>
-                  <SelectContent><SelectGroup>{env.domains.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectGroup></SelectContent>
-                </Select>
+                <Combobox value={domain} onValueChange={setDomain} aria-label="Base domain" searchPlaceholder="Search domains" emptyText="No domain matches."
+                  className="max-w-48 min-w-0" options={env.domains.map((d) => ({ value: d, label: d }))} />
               </div>
               <Input aria-label="Path" className="min-w-0 flex-1 basis-20 font-mono text-xs" placeholder="/ or /api" value={path} onChange={(e) => setPath(e.target.value)} />
               <PortSelect spec={spec} ports={tcpPorts} value={port} onChange={setPort} className="w-auto shrink-0" />
@@ -2043,10 +2042,13 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
     : { text: "Live", dot: "bg-success" }
 
   return (
+    // The drawer is not modal, so the canvas beside it stays usable. While a select or popover opened
+    // from it is showing, Radix turns the drawer's pointer events off, and the canvas nodes behind it
+    // set their own, so clicks on the drawer would reach them. The style keeps the drawer solid.
     <Sheet open modal={false} onOpenChange={(v) => !v && onClose()}>
       <SheetContent showCloseButton={false}
         className="flex flex-col gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-none data-[side=right]:md:w-[60vw] data-[side=right]:md:min-w-[36rem]"
-        onInteractOutside={(e) => e.preventDefault()}>
+        style={{ pointerEvents: "auto" }} onInteractOutside={(e) => e.preventDefault()}>
         <Tabs value={currentTab} onValueChange={setTab} className="min-h-0 flex-1 gap-0">
           <div className="px-6 pt-16 sm:px-8">{/* Room for the floating Apply bar */}
             <SheetHeader className="flex-row items-center gap-4 p-0">

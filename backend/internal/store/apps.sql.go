@@ -718,6 +718,26 @@ func (q *Queries) InsertSecretVersion(ctx context.Context, arg InsertSecretVersi
 	return err
 }
 
+const latestAppBundle = `-- name: LatestAppBundle :one
+SELECT d.app_revision, d.created_at, b.payload
+FROM deployments d JOIN bundles b ON b.id = d.bundle_id
+WHERE d.app_id = $1 ORDER BY d.created_at DESC LIMIT 1
+`
+
+type LatestAppBundleRow struct {
+	AppRevision int32     `json:"appRevision"`
+	CreatedAt   time.Time `json:"createdAt"`
+	Payload     []byte    `json:"payload"`
+}
+
+// The bundle of an app's latest deploy: what aduana last sent its cluster for it.
+func (q *Queries) LatestAppBundle(ctx context.Context, appID uuid.UUID) (LatestAppBundleRow, error) {
+	row := q.db.QueryRow(ctx, latestAppBundle, appID)
+	var i LatestAppBundleRow
+	err := row.Scan(&i.AppRevision, &i.CreatedAt, &i.Payload)
+	return i, err
+}
+
 const latestBundlePayload = `-- name: LatestBundlePayload :one
 SELECT payload FROM bundles WHERE cluster_id = $1 AND scope = $2 ORDER BY revision DESC LIMIT 1
 `

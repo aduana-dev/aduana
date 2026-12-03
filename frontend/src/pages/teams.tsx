@@ -9,12 +9,13 @@ import { ErrorNotice, Page } from "@/components/page"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
+import { PermissionSections } from "@/components/permission-sections"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -151,9 +152,8 @@ function MemberDialog({ teamId, member, open, onOpenChange }: {
               <span className="text-muted-foreground text-xs">Manages the team's members and their permissions.</span>
             </Label>
           </div>
-          <div className="grid gap-3">
-            {catalog.data?.map((p) => (
-              <div key={p.name} className="grid gap-1.5">
+          {catalog.data && <PermissionSections permissions={catalog.data}>{(p) => (
+              <div className="grid gap-1.5">
                 <div className="flex items-start gap-2">
                   <Checkbox id={`perm-${p.name}`} className="mt-0.5" checked={held.has(p.name)}
                     onCheckedChange={(v) => toggle(p.name, v === true)} />
@@ -168,8 +168,7 @@ function MemberDialog({ teamId, member, open, onOpenChange }: {
                     value={held.get(p.name)} onChange={(e) => setHeld(new Map(held).set(p.name, e.target.value))} />
                 )}
               </div>
-            ))}
-          </div>
+          )}</PermissionSections>}
           <DialogFooter><Button type="submit" disabled={save.isPending}>Save permissions</Button></DialogFooter>
         </form>
       </DialogContent>
@@ -212,14 +211,8 @@ function MembersTab({ detail, me }: { detail: TeamDetail; me: Me }) {
     <div className="flex flex-col gap-4">
       {detail.canManage && others.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
-          <Select value="" onValueChange={(v) => add.mutate(v)}>
-            <SelectTrigger className="w-full sm:w-72" aria-label="Add a member"><SelectValue placeholder="Add a member…" /></SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {others.map((u) => <SelectItem key={u.id} value={u.id}>{u.email}</SelectItem>)}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          <Combobox value="" onValueChange={(v) => add.mutate(v)} aria-label="Add a member" placeholder="Add a member…" className="w-full sm:w-72"
+            searchPlaceholder="Search people" emptyText="No one matches." options={others.map((u) => ({ value: u.id, label: u.email }))} />
           <span className="text-muted-foreground text-xs">New members start with the team's default permissions.</span>
         </div>
       )}
@@ -287,9 +280,9 @@ function DefaultsTab({ detail }: { detail: TeamDetail }) {
       <p className="text-muted-foreground text-sm">
         What a new member starts with, whether added here or by single sign-on. Changing these doesn't change current members.
       </p>
-      <div className="grid gap-3 rounded-lg border p-4 sm:grid-cols-2">
-        {catalog.data?.map((p) => (
-          <div key={p.name} className="flex items-start gap-2">
+      <div className="rounded-lg border p-4">
+        {catalog.data && <PermissionSections permissions={catalog.data} columns={2}>{(p) => (
+          <div className="flex items-start gap-2">
             <Checkbox id={`default-${p.name}`} className="mt-0.5" checked={selected.has(p.name)} onCheckedChange={(v) => {
               const next = new Set(selected)
               if (v === true) next.add(p.name)
@@ -301,7 +294,7 @@ function DefaultsTab({ detail }: { detail: TeamDetail }) {
               <code className="text-muted-foreground text-xs">{p.name}</code>
             </Label>
           </div>
-        ))}
+        )}</PermissionSections>}
       </div>
       <div><Button disabled={save.isPending} onClick={() => save.mutate()}>Save defaults</Button></div>
     </div>

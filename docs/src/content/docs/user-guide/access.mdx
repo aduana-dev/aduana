@@ -116,9 +116,7 @@ Those marked "per environment" can be limited to some environments.
 | `app:approve` | Approve deploy requests | Yes |
 | `app:observability` | Read apps' live logs, and see the Observability view: metrics, stored logs, traces and alerts | Yes |
 | `app:alerts-write` | Acknowledge alerts, turn them off for a while and change alert rules. `app:write` includes it | Yes |
-| `app:manifests` | View the generated configuration (no screen uses it yet) | Yes |
 | `secret:write` | Set and delete app secrets | Yes |
-| `domain:custom` | Add custom domains | Yes |
 | `environment:manage` | Create and delete environments, and set approvals and PR environments | Yes |
 | `environment:security` | Change an environment's security gate | Yes |
 | `environment:webhooks` | Manage an environment's deploy webhooks | Yes |
@@ -133,13 +131,15 @@ Admins assign roles under **Users**. aduana comes with three:
 - **Platform**: every platform permission except managing roles, and every project permission in every project.
 - **Admin**: everything.
 
+Platform and Admin can also see an app's manifests (`manifest:read`): right-click an app on the canvas and choose **Manifests** to read the Kubernetes objects aduana sent its cluster in the latest deploy, with secrets as references only. It's a role permission, so teams can't grant it; admins can add it to other roles under **Roles**.
+
 Your role comes from your identity provider's groups and is set again at every sign-in. Admins can create other roles under **Roles**, which shows each role's groups. To change your role, ask to be added to a different group. If none of your groups gives a role, you can't sign in.
 
 To see your details, open the menu with your name at the bottom of the sidebar and choose **Profile**. It lists your name, email, role, teams, and the groups your identity provider sent at your last sign-in, with the role or teams each one gives. Nothing on it can be edited in aduana.
 
 ## When you're missing a permission
 
-aduana tells you which permission an action needs, for example: `it needs "Add custom domains" (domain:custom)`. Ask a maintainer of one of the project's teams, the project's owner, or your platform team to grant it.
+aduana tells you which permission an action needs, for example: `it needs "Deploy apps" (app:deploy)`. Ask a maintainer of one of the project's teams, the project's owner, or your platform team to grant it.
 
 Buttons you can't use are usually turned off or hidden. For example, the logs item is greyed out without `app:observability`, and the Observability switch is hidden.
 

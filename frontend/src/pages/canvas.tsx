@@ -4,7 +4,7 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ChartLine, Workflow, Hammer, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Box, Boxes, Braces, ChevronRight, Copy, FileText, HardDrive, Activity, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Settings } from "lucide-react"
+import { ChartLine, Workflow, Hammer, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Box, Boxes, Braces, ChevronRight, Copy, FileCode, FileText, HardDrive, Activity, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Settings } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
@@ -40,12 +40,14 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, type ScanSummary, type AlertFlag as AlertFlagData, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { ProjectSettings } from "@/components/project-settings"
+import { ManifestsDialog } from "@/components/manifests-dialog"
+import { toYaml } from "@/lib/yaml"
 import { autoLayout, borderPoint, intersects, placeNear, rectOf, spreadAlong, type Direction, type Rect, type Side, type Size } from "@/lib/canvas-layout"
 import { cn } from "@/lib/utils"
 
@@ -54,27 +56,6 @@ type AppNodeData = { app: App; changeCount?: number }
 type ExternalNodeData = { node: ExternalNodeInfo; blocked: ExternalLink[]; uses?: { app: string; ports: string }[] }
 type ObservedPolicy = { namespace: string; name: string; spec: unknown }
 type External = { nodes: ExternalNodeInfo[]; links: ExternalLink[]; policies?: ObservedPolicy[] }
-
-// toYaml writes JSON the way kubectl shows it, which is how people know these policies.
-function toYaml(v: unknown, indent = ""): string {
-  if (v === null || v === undefined) return "null"
-  if (Array.isArray(v)) {
-    if (!v.length) return "[]"
-    return v.map((x) => {
-      const inner = toYaml(x, indent + "  ")
-      return `\n${indent}- ${inner.startsWith("\n") ? inner.trimStart().replace(/^/, "") : inner}`
-    }).join("")
-  }
-  if (typeof v === "object") {
-    const entries = Object.entries(v as Record<string, unknown>)
-    if (!entries.length) return "{}"
-    return entries.map(([k, x]) => {
-      const inner = toYaml(x, indent + "  ")
-      return `\n${indent}${k}:${inner.startsWith("\n") ? inner : ` ${inner}`}`
-    }).join("")
-  }
-  return typeof v === "string" && /^[\w./-]+$/.test(v) ? v : JSON.stringify(v)
-}
 
 // ForeignPolicyDialog shows what another namespace configured about this environment.
 // Its owners manage it; here it can only be read, and the apps' own side can be changed.
@@ -1369,6 +1350,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
   const [logsFor, setLogsFor] = useState<string | null>(null) // An app whose logs open once its panel is up
   const [duplicating, setDuplicating] = useState<App | null>(null)
   const [volumeFor, setVolumeFor] = useState<string | null>(null)
+  const [manifestsFor, setManifestsFor] = useState<string | null>(null)
   const [configFileFor, setConfigFileFor] = useState<{ appId: string; at: ConfigFileAt } | null>(null)
   const openConfigFile = useCallback((appId: string, at: ConfigFileAt) => setConfigFileFor({ appId, at }), [])
   const [groupMenu, setGroupMenu] = useState<{ x: number; y: number; instance: string; label: string } | null>(null)
@@ -1476,6 +1458,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
             {menuApp.fromRepo && <DropdownMenuItem onSelect={() => openApp(menuApp.id, "builds")}><Hammer /> Builds</DropdownMenuItem>}
             <DropdownMenuItem onSelect={() => openApp(menuApp.id, "settings")}><Settings2 /> Settings</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => openApp(menuApp.id, "variables")}><Braces /> Variables</DropdownMenuItem>
+            {can(me, "manifest:read") && <DropdownMenuItem onSelect={() => setManifestsFor(menuApp.id)}><FileCode /> Manifests</DropdownMenuItem>}
             <DropdownMenuSeparator />
             <DropdownMenuSub>
               <DropdownMenuSubTrigger><Network /> Network</DropdownMenuSubTrigger>
@@ -1597,6 +1580,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
       <DeleteAppDialog app={deleting} envBase={base} open={deleting !== null} onOpenChange={(v) => !v && setDeleting(null)}
         onDeleted={() => { if (deleting && selectedId === deleting.id) setSelectedId(null); void refresh(); void deleted.refetch() }}
         onRestored={() => { void refresh(); void deleted.refetch() }} />
+      <ManifestsDialog app={apps.find((a) => a.id === manifestsFor) ?? null} base={base} onClose={() => setManifestsFor(null)} />
       <VolumeDialog app={apps.find((a) => a.id === volumeFor) ?? null} base={base} canWrite={canWrite}
         onClose={() => setVolumeFor(null)} onSaved={() => void refresh()} />
       <AppConfigFileDialog app={apps.find((a) => a.id === configFileFor?.appId) ?? null} at={configFileFor?.at ?? null} base={base} canWrite={canWrite}
@@ -1943,18 +1927,12 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
           {save.error && <Alert variant="destructive"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
           <div className="grid gap-2">
             <Label>Destination</Label>
-            <Select value={clusterId} onValueChange={chooseCluster}>
-              <SelectTrigger aria-label="Destination"><SelectValue placeholder="Choose a destination" /></SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {clusters.data?.map((c) => (
-                    <SelectItem key={c.id} value={c.id}>
-                      {c.name}{c.production && <Badge variant="destructive" className="ml-1 px-1.5 py-0 text-xs">Production</Badge>}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
+            <Combobox value={clusterId} onValueChange={chooseCluster} aria-label="Destination" placeholder="Choose a destination" className="w-full"
+              searchPlaceholder="Search destinations" emptyText="No destination matches."
+              options={(clusters.data ?? []).map((c) => ({
+                value: c.id, text: c.name,
+                label: <>{c.name}{c.production && <Badge variant="destructive" className="ml-1 px-1.5 py-0 text-xs">Production</Badge>}</>,
+              }))} />
           </div>
           <div className="grid gap-2">
             <Label htmlFor="env-name">Name</Label>
@@ -1966,15 +1944,9 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
           {(envs.data?.length ?? 0) > 0 && (
             <div className="grid gap-2">
               <Label>Copy from</Label>
-              <Select value={copyFrom} onValueChange={chooseBase}>
-                <SelectTrigger aria-label="Copy from"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value={NO_COPY}>Nothing, start empty</SelectItem>
-                    {envs.data?.filter((e) => !e.pullRequest).map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+              <Combobox value={copyFrom} onValueChange={chooseBase} aria-label="Copy from" className="w-full"
+                searchPlaceholder="Search environments" emptyText="No environment matches."
+                options={[{ value: NO_COPY, label: "Nothing, start empty" }, ...(envs.data ?? []).filter((e) => !e.pullRequest).map((e) => ({ value: e.id, label: e.name }))]} />
               {copyFrom !== NO_COPY && (
                 <p className="text-xs text-muted-foreground">
                   Copies its apps with their settings, variables and network rules, plus approval settings and the canvas layout.
@@ -2133,31 +2105,19 @@ export function CanvasPage({ me }: { me: Me }) {
           <div className="bg-muted flex items-center gap-0.5 rounded-lg p-0.5">
           {envs.data && envs.data.length > 0 && (
             <>
-              <Select value={env?.id ?? ""} onValueChange={(v) => (v === NEW_ENV ? setCreatingEnv(true) : chooseEnv(envs.data?.find((e) => e.id === v)?.name ?? null))}>
-                <SelectTrigger size="sm" className={cn("bg-background dark:bg-background h-7 w-auto min-w-28 font-medium shadow-xs", env?.production && "border-destructive/60")} aria-label="Environment"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectLabel>Environments</SelectLabel>
-                    {envs.data.filter((e) => !e.pullRequest).map((e) => <SelectItem key={e.id} value={e.id}><HealthDot health={health.get(e.id)} />{e.name}</SelectItem>)}
-                  </SelectGroup>
-                  {envs.data.some((e) => e.pullRequest) && (
-                    <SelectGroup>
-                      <SelectLabel>Pull requests</SelectLabel>
-                      {envs.data.filter((e) => e.pullRequest).map((e) => (
-                        <SelectItem key={e.id} value={e.id} title={`#${e.pullRequest?.number} ${e.pullRequest?.title}`}>
-                          <HealthDot health={health.get(e.id)} /><GitPullRequest className="text-muted-foreground" />{e.name}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  )}
-                  {canEnv && (
-                    <>
-                      <SelectSeparator />
-                      <SelectItem value={NEW_ENV} className="text-muted-foreground"><Plus className="text-primary" /> New environment</SelectItem>
-                    </>
-                  )}
-                </SelectContent>
-              </Select>
+              <Combobox value={env?.id ?? ""} onValueChange={(v) => (v === NEW_ENV ? setCreatingEnv(true) : chooseEnv(envs.data?.find((e) => e.id === v)?.name ?? null))}
+                size="sm" aria-label="Environment" searchPlaceholder="Search environments" emptyText="No environment matches."
+                className={cn("bg-background dark:bg-background h-7 w-auto min-w-28 font-medium shadow-xs", env?.production && "border-destructive/60")}
+                groups={[
+                  { heading: "Environments", options: envs.data.filter((e) => !e.pullRequest).map((e) => ({
+                    value: e.id, text: e.name, label: <><HealthDot health={health.get(e.id)} />{e.name}</>,
+                  })) },
+                  ...(envs.data.some((e) => e.pullRequest) ? [{ heading: "Pull requests", options: envs.data.filter((e) => e.pullRequest).map((e) => ({
+                    value: e.id, text: `${e.name} #${e.pullRequest?.number} ${e.pullRequest?.title}`,
+                    label: <span title={`#${e.pullRequest?.number} ${e.pullRequest?.title}`} className="flex items-center gap-2"><HealthDot health={health.get(e.id)} /><GitPullRequest className="text-muted-foreground" />{e.name}</span>,
+                  })) }] : []),
+                  ...(canEnv ? [{ options: [{ value: NEW_ENV, text: "New environment", className: "text-muted-foreground", label: <><Plus className="text-primary" /> New environment</> }] }] : []),
+                ]} />
               {env?.production && (
                 <Badge variant="destructive" className="shrink-0 uppercase" title="This environment runs on a production cluster">Production</Badge>
               )}

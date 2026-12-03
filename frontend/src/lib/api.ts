@@ -1218,13 +1218,6 @@ export interface DeployRequest {
   requestedByEmail: string | null
 }
 
-export interface CustomDomain {
-  id: string
-  host: string
-  target: string
-  verified: boolean
-}
-
 export interface AnalyticsStats {
   days: number
   projects: number

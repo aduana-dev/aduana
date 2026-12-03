@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -858,7 +857,7 @@ func TestMCPNetworkRules(t *testing.T) {
 	}
 }
 
-func TestMCPTemplatesRoutesAndDomains(t *testing.T) {
+func TestMCPTemplatesAndRoutes(t *testing.T) {
 	e := newMCPEnv(t)
 	admin, _ := e.signInAdmin()
 	c := e.setupCluster(admin)
@@ -912,28 +911,6 @@ func TestMCPTemplatesRoutesAndDomains(t *testing.T) {
 		t.Fatalf("routes: %+v", sp.Routes)
 	}
 	callTool(t, s, "set_routes", at(map[string]any{"app": "web", "routes": []map[string]any{{"host": "evil.example.com"}}}), true, nil)
-
-	// Custom domains: add, then verify once DNS points at the target.
-	admin.must(202, "POST", c.envPath()+"/apps/"+web.ID.String()+"/deploy", map[string]any{})
-	var doms mcpsrv.DomainsOut
-	callTool(t, s, "add_domain", at(map[string]any{"app": "web", "host": "www.example.com"}), false, &doms)
-	if len(doms.Domains) != 1 || doms.Domains[0].Verified || doms.Domains[0].Target == "" || doms.Next == "" {
-		t.Fatalf("add domain: %+v", doms)
-	}
-	target := doms.Domains[0].Target
-	e.srv.lookupCNAME = func(context.Context, string) (string, error) { return "", errors.New("no such host") }
-	if msg := callTool(t, s, "verify_domain", at(map[string]any{"app": "web", "host": "www.example.com"}), true, nil); !strings.Contains(msg, "doesn't point") {
-		t.Fatalf("verify without DNS: %s", msg)
-	}
-	e.srv.lookupCNAME = func(context.Context, string) (string, error) { return target + ".", nil }
-	callTool(t, s, "verify_domain", at(map[string]any{"app": "web", "host": "www.example.com"}), false, &doms)
-	if !doms.Domains[0].Verified {
-		t.Fatalf("not verified: %+v", doms)
-	}
-	callTool(t, s, "list_domains", at(map[string]any{"app": "web"}), false, &doms)
-	if len(doms.Domains) != 1 {
-		t.Fatalf("list domains: %+v", doms)
-	}
 }
 
 func TestMCPCreatesTemplates(t *testing.T) {

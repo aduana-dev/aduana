@@ -8,7 +8,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import { api, type Me, type Project, type Team } from "@/lib/api"
 
 const NO_TEAM = "__none__"
@@ -60,15 +60,8 @@ export function NewProjectDialog({ me, trigger, onCreated }: { me: Me; trigger: 
           {choices.length > 0 && (
             <div className="grid gap-2">
               <Label>Team</Label>
-              <Select value={teamId} onValueChange={setTeamId}>
-                <SelectTrigger aria-label="Team"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value={NO_TEAM}>Just me for now</SelectItem>
-                    {choices.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+              <Combobox value={teamId} onValueChange={setTeamId} aria-label="Team" className="w-full" searchPlaceholder="Search teams" emptyText="No team matches."
+                options={[{ value: NO_TEAM, label: "Just me for now" }, ...choices.map((t) => ({ value: t.id, label: t.name }))]} />
               <p className="text-muted-foreground text-xs">Its members get their usual permissions in this project.</p>
             </div>
           )}

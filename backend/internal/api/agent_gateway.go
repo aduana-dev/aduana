@@ -510,11 +510,7 @@ func (s *Server) buildClusterBundle(ctx context.Context, q *store.Queries, c sto
 	if err != nil {
 		return err
 	}
-	custom, err := q.ClusterVerifiedDomains(ctx, c.ID)
-	if err != nil {
-		return err
-	}
-	payload, err := render.ClusterBundle(c.ID.String(), c.GatewayClass, c.ClusterIssuer, domains, custom, s.telemetryTarget(c), revision)
+	payload, err := render.ClusterBundle(c.ID.String(), c.GatewayClass, c.ClusterIssuer, domains, s.telemetryTarget(c), revision)
 	if err != nil {
 		return err
 	}

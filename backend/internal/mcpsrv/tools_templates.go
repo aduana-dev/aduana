@@ -19,8 +19,6 @@ const (
 	routeTemplates      = "GET /templates"
 	routeTemplate       = "GET /templates/{templateID}"
 	routeDeployTemplate = "POST /projects/{projectID}/environments/{environmentID}/templates/{templateID}/deploy"
-	routeAddDomain      = "POST /projects/{projectID}/environments/{environmentID}/apps/{appID}/domains"
-	routeVerifyDomain   = "POST /projects/{projectID}/environments/{environmentID}/apps/{appID}/domains/{domainID}/verify"
 )
 
 type apiTemplate struct {
@@ -170,47 +168,6 @@ type RoutesIn struct {
 	Environment string    `json:"environment"`
 	App         string    `json:"app"`
 	Routes      []RouteIn `json:"routes" jsonschema:"every external endpoint the app should have: this replaces the list. get_app shows the current one; an empty list removes them all"`
-}
-
-type DomainIn struct {
-	Project     string `json:"project"`
-	Environment string `json:"environment"`
-	App         string `json:"app"`
-	Host        string `json:"host" jsonschema:"the custom domain, such as www.example.com"`
-}
-
-type DomainOut struct {
-	Host     string `json:"host"`
-	Target   string `json:"target" jsonschema:"what the domain's CNAME record must point at"`
-	Verified bool   `json:"verified"`
-}
-
-type DomainsOut struct {
-	App     string      `json:"app"`
-	Domains []DomainOut `json:"domains"`
-	Next    string      `json:"next,omitempty"`
-}
-
-type apiDomain struct {
-	ID       string `json:"id"`
-	Host     string `json:"host"`
-	Target   string `json:"target"`
-	Verified bool   `json:"verified"`
-}
-
-func (c *call) appDomains(ctx context.Context, a appRef) ([]apiDomain, error) {
-	var res struct {
-		Domains []apiDomain `json:"domains"`
-	}
-	return res.Domains, c.get(ctx, routeAppDomains, a.params(), nil, &res)
-}
-
-func domainsOut(app string, ds []apiDomain) DomainsOut {
-	out := DomainsOut{App: app, Domains: []DomainOut{}}
-	for _, d := range ds {
-		out.Domains = append(out.Domains, DomainOut{Host: d.Host, Target: d.Target, Verified: d.Verified})
-	}
-	return out
 }
 
 func init() {
@@ -375,71 +332,5 @@ func init() {
 				return SavedOut{}, err
 			}
 			return c.saved(ctx, a.env, a.app.ID, fmt.Sprintf("%d external endpoints for %s", len(routes), a.app.Name))
-		})
-
-	define(&mcp.Tool{Name: "list_domains", Title: "List an app's custom domains",
-		Description: "An app's custom domains (names outside the platform's domains, verified by a CNAME record) and whether each is verified."},
-		false, with(routeAppDomains), func(ctx context.Context, c *call, in AppIn) (DomainsOut, error) {
-			a, err := c.resolveApp(ctx, in)
-			if err != nil {
-				return DomainsOut{}, err
-			}
-			ds, err := c.appDomains(ctx, a)
-			if err != nil {
-				return DomainsOut{}, err
-			}
-			return domainsOut(a.app.Name, ds), nil
-		})
-
-	define(&mcp.Tool{Name: "add_domain", Title: "Add a custom domain",
-		Description: "Adds a custom domain to an app that has an external endpoint. It serves once its DNS has a CNAME record pointing at the target this returns and verify_domain succeeds. Removing a custom domain is only done in the web app.",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: &safe}},
-		true, with(routeAddDomain, routeAppDomains), func(ctx context.Context, c *call, in DomainIn) (DomainsOut, error) {
-			a, err := c.resolveApp(ctx, AppIn{in.Project, in.Environment, in.App})
-			if err != nil {
-				return DomainsOut{}, err
-			}
-			var d apiDomain
-			if err := c.do(ctx, routeAddDomain, a.params(), nil, map[string]string{"host": strings.ToLower(strings.TrimSpace(in.Host))}, &d); err != nil {
-				return DomainsOut{}, err
-			}
-			ds, err := c.appDomains(ctx, a)
-			if err != nil {
-				return DomainsOut{}, err
-			}
-			out := domainsOut(a.app.Name, ds)
-			out.Next = fmt.Sprintf("Create a CNAME record for %s pointing at %s, then call verify_domain.", d.Host, d.Target)
-			return out, nil
-		})
-
-	define(&mcp.Tool{Name: "verify_domain", Title: "Verify a custom domain",
-		Description: "Checks that a custom domain's CNAME record points where add_domain said, and marks it verified so it serves. DNS changes can take a while to show.",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: &safe, IdempotentHint: true}},
-		true, with(routeAppDomains, routeVerifyDomain), func(ctx context.Context, c *call, in DomainIn) (DomainsOut, error) {
-			a, err := c.resolveApp(ctx, AppIn{in.Project, in.Environment, in.App})
-			if err != nil {
-				return DomainsOut{}, err
-			}
-			ds, err := c.appDomains(ctx, a)
-			if err != nil {
-				return DomainsOut{}, err
-			}
-			host := strings.ToLower(strings.TrimSpace(in.Host))
-			for _, d := range ds {
-				if d.Host == host {
-					params := a.params()
-					params["domainID"] = d.ID
-					if err := c.do(ctx, routeVerifyDomain, params, nil, map[string]any{}, nil); err != nil {
-						return DomainsOut{}, err
-					}
-					ds, err := c.appDomains(ctx, a)
-					return domainsOut(a.app.Name, ds), err
-				}
-			}
-			names := make([]string, len(ds))
-			for i, d := range ds {
-				names[i] = d.Host
-			}
-			return DomainsOut{}, notFound("custom domain on "+a.app.Name, in.Host, names)
 		})
 }

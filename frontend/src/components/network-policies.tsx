@@ -6,6 +6,7 @@ import { Section, useAutosave, useDraft } from "@/components/settings-section"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
+import { Combobox } from "@/components/ui/combobox"
 import {
   api, type AppSpec, type LabelSelector, type NetworkDestination, type NetworkSpec, type Peer,
   type PeerKind, type PolicyPort, type PolicyRule,
@@ -136,16 +137,13 @@ function WorkloadPicker({ peer, onChange, ctx, ports }: { peer: Peer; onChange: 
   const app = peer.app
   return (
     <div className="grid grid-cols-[1fr_15rem] items-start gap-2">
-      <Select value={app ?? ""} onValueChange={(a) => onChange({ kind: "workload", environment: ctx.envId, app: a, ports: peer.ports })}>
-        <SelectTrigger aria-label="App" className="w-full min-w-0"><SelectValue placeholder="App" /></SelectTrigger>
-        <SelectContent>
-          <SelectGroup>
-            <SelectItem value={ALL_APPS}>All apps</SelectItem>
-            {ctx.apps.map((a) => <SelectItem key={a} value={a}>{a}</SelectItem>)}
-            {app && app !== ALL_APPS && !ctx.apps.includes(app) && <SelectItem value={app}>{app} (deleted)</SelectItem>}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
+      <Combobox value={app ?? ""} onValueChange={(a) => onChange({ kind: "workload", environment: ctx.envId, app: a, ports: peer.ports })}
+        aria-label="App" placeholder="App" searchPlaceholder="Search apps" emptyText="No app matches." className="w-full min-w-0"
+        options={[
+          { value: ALL_APPS, label: "All apps" },
+          ...ctx.apps.map((a) => ({ value: a, label: a })),
+          ...(app && app !== ALL_APPS && !ctx.apps.includes(app) ? [{ value: app, label: `${app} (deleted)` }] : []),
+        ]} />
       {ports}
     </div>
   )
@@ -232,16 +230,12 @@ function PeerEditor({ peer, onChange, onRemove, ctx }: { peer: Peer; onChange: (
         </Select>
         {workload && <span className="flex-1" />}
         {peer.kind === "destination" && (
-          <Select value={peer.destination ?? ""} onValueChange={(destination) => onChange({ ...peer, destination })}>
-            <SelectTrigger aria-label="Destination" className="min-w-0 flex-1"><SelectValue placeholder="Choose a destination" /></SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {ctx.destinations.map((d) => (
-                  <SelectItem key={d.id} value={d.id}>{d.name} <span className="text-muted-foreground font-mono text-xs">{d.cidrs.join(", ")}</span></SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          <Combobox value={peer.destination ?? ""} onValueChange={(destination) => onChange({ ...peer, destination })}
+            aria-label="Destination" placeholder="Choose a destination" searchPlaceholder="Search destinations" emptyText="No destination matches." className="min-w-0 flex-1"
+            options={ctx.destinations.map((d) => ({
+              value: d.id, text: `${d.name} ${d.cidrs.join(" ")}`, display: d.name,
+              label: <>{d.name} <span className="text-muted-foreground font-mono text-xs">{d.cidrs.join(", ")}</span></>,
+            }))} />
         )}
         {!workload && <div className="w-60 shrink-0">{ports}</div>}
         <Button variant="ghost" size="icon" className="size-8 shrink-0" aria-label="Remove peer" onClick={onRemove}><Trash2 /></Button>

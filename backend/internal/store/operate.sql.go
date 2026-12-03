@@ -12,30 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const clusterVerifiedDomains = `-- name: ClusterVerifiedDomains :many
-SELECT host FROM custom_domains WHERE cluster_id = $1 AND verified_at IS NOT NULL ORDER BY host
-`
-
-func (q *Queries) ClusterVerifiedDomains(ctx context.Context, clusterID uuid.UUID) ([]string, error) {
-	rows, err := q.db.Query(ctx, clusterVerifiedDomains, clusterID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var host string
-		if err := rows.Scan(&host); err != nil {
-			return nil, err
-		}
-		items = append(items, host)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const copyRevision = `-- name: CopyRevision :exec
 INSERT INTO app_revisions (app_id, number, spec, secrets, resolved_image, created_by)
 SELECT r.app_id, $1, (r.spec - 'volume') || $2::jsonb, r.secrets, r.resolved_image, $3 FROM app_revisions r
@@ -60,48 +36,6 @@ func (q *Queries) CopyRevision(ctx context.Context, arg CopyRevisionParams) erro
 		arg.FromNumber,
 	)
 	return err
-}
-
-const countClusterDomains = `-- name: CountClusterDomains :one
-SELECT count(*) FROM custom_domains WHERE cluster_id = $1
-`
-
-func (q *Queries) CountClusterDomains(ctx context.Context, clusterID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countClusterDomains, clusterID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const createCustomDomain = `-- name: CreateCustomDomain :one
-INSERT INTO custom_domains (app_id, cluster_id, host, target) VALUES ($1, $2, $3, $4) RETURNING id, app_id, cluster_id, host, target, verified_at, created_at
-`
-
-type CreateCustomDomainParams struct {
-	AppID     uuid.UUID `json:"appId"`
-	ClusterID uuid.UUID `json:"clusterId"`
-	Host      string    `json:"host"`
-	Target    string    `json:"target"`
-}
-
-func (q *Queries) CreateCustomDomain(ctx context.Context, arg CreateCustomDomainParams) (CustomDomain, error) {
-	row := q.db.QueryRow(ctx, createCustomDomain,
-		arg.AppID,
-		arg.ClusterID,
-		arg.Host,
-		arg.Target,
-	)
-	var i CustomDomain
-	err := row.Scan(
-		&i.ID,
-		&i.AppID,
-		&i.ClusterID,
-		&i.Host,
-		&i.Target,
-		&i.VerifiedAt,
-		&i.CreatedAt,
-	)
-	return i, err
 }
 
 const createDeployRequest = `-- name: CreateDeployRequest :one
@@ -156,69 +90,6 @@ type DecideDeployRequestParams struct {
 func (q *Queries) DecideDeployRequest(ctx context.Context, arg DecideDeployRequestParams) error {
 	_, err := q.db.Exec(ctx, decideDeployRequest, arg.ID, arg.Status, arg.DecidedBy)
 	return err
-}
-
-const deleteCustomDomain = `-- name: DeleteCustomDomain :exec
-DELETE FROM custom_domains WHERE id = $1
-`
-
-func (q *Queries) DeleteCustomDomain(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteCustomDomain, id)
-	return err
-}
-
-const environmentVerifiedDomains = `-- name: EnvironmentVerifiedDomains :many
-SELECT d.app_id, d.host FROM custom_domains d JOIN apps a ON a.id = d.app_id
-WHERE a.environment_id = $1 AND d.verified_at IS NOT NULL ORDER BY d.host
-`
-
-type EnvironmentVerifiedDomainsRow struct {
-	AppID uuid.UUID `json:"appId"`
-	Host  string    `json:"host"`
-}
-
-func (q *Queries) EnvironmentVerifiedDomains(ctx context.Context, environmentID uuid.UUID) ([]EnvironmentVerifiedDomainsRow, error) {
-	rows, err := q.db.Query(ctx, environmentVerifiedDomains, environmentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []EnvironmentVerifiedDomainsRow{}
-	for rows.Next() {
-		var i EnvironmentVerifiedDomainsRow
-		if err := rows.Scan(&i.AppID, &i.Host); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const getCustomDomain = `-- name: GetCustomDomain :one
-SELECT id, app_id, cluster_id, host, target, verified_at, created_at FROM custom_domains WHERE id = $1 AND app_id = $2 FOR UPDATE
-`
-
-type GetCustomDomainParams struct {
-	ID    uuid.UUID `json:"id"`
-	AppID uuid.UUID `json:"appId"`
-}
-
-func (q *Queries) GetCustomDomain(ctx context.Context, arg GetCustomDomainParams) (CustomDomain, error) {
-	row := q.db.QueryRow(ctx, getCustomDomain, arg.ID, arg.AppID)
-	var i CustomDomain
-	err := row.Scan(
-		&i.ID,
-		&i.AppID,
-		&i.ClusterID,
-		&i.Host,
-		&i.Target,
-		&i.VerifiedAt,
-		&i.CreatedAt,
-	)
-	return i, err
 }
 
 const getDeployRequest = `-- name: GetDeployRequest :one
@@ -292,38 +163,6 @@ func (q *Queries) HasPendingEnvironmentRequest(ctx context.Context, arg HasPendi
 	return exists, err
 }
 
-const listAppDomains = `-- name: ListAppDomains :many
-SELECT id, app_id, cluster_id, host, target, verified_at, created_at FROM custom_domains WHERE app_id = $1 ORDER BY host
-`
-
-func (q *Queries) ListAppDomains(ctx context.Context, appID uuid.UUID) ([]CustomDomain, error) {
-	rows, err := q.db.Query(ctx, listAppDomains, appID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []CustomDomain{}
-	for rows.Next() {
-		var i CustomDomain
-		if err := rows.Scan(
-			&i.ID,
-			&i.AppID,
-			&i.ClusterID,
-			&i.Host,
-			&i.Target,
-			&i.VerifiedAt,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listDeployRequests = `-- name: ListDeployRequests :many
 SELECT r.id, r.app_id, r.summary, r.status, r.created_at, r.requested_by, u.email AS requested_by_email
 FROM deploy_requests r LEFT JOIN users u ON u.id = r.requested_by
@@ -394,14 +233,5 @@ type SetEnvironmentApprovalParams struct {
 
 func (q *Queries) SetEnvironmentApproval(ctx context.Context, arg SetEnvironmentApprovalParams) error {
 	_, err := q.db.Exec(ctx, setEnvironmentApproval, arg.ID, arg.RequireApproval, arg.AllowSelfApproval)
-	return err
-}
-
-const verifyCustomDomain = `-- name: VerifyCustomDomain :exec
-UPDATE custom_domains SET verified_at = now() WHERE id = $1
-`
-
-func (q *Queries) VerifyCustomDomain(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, verifyCustomDomain, id)
 	return err
 }

@@ -6,7 +6,6 @@ SELECT jsonb_build_object(
   'secrets', COALESCE((SELECT jsonb_agg(to_jsonb(s)) FROM secrets s WHERE s.app_id = @app_id), '[]'::jsonb),
   'secretVersions', COALESCE((SELECT jsonb_agg(to_jsonb(v)) FROM secret_versions v JOIN secrets s ON s.id = v.secret_id WHERE s.app_id = @app_id), '[]'::jsonb),
   'repoLinks', COALESCE((SELECT jsonb_agg(to_jsonb(l)) FROM repo_links l WHERE l.app_id = @app_id), '[]'::jsonb),
-  'domains', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM custom_domains d WHERE d.app_id = @app_id), '[]'::jsonb),
   'deployments', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM deployments d WHERE d.app_id = @app_id), '[]'::jsonb),
   'rollouts', COALESCE((SELECT jsonb_agg(to_jsonb(o)) FROM app_rollouts o WHERE o.app_id = @app_id), '[]'::jsonb),
   'autoDeploy', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM app_auto_deploy d WHERE d.app_id = @app_id), '[]'::jsonb)
@@ -43,11 +42,6 @@ INSERT INTO secret_versions SELECT (r.v).* FROM (SELECT jsonb_populate_recordset
 -- A Git connection removed since can't be linked again; the app then builds no more.
 INSERT INTO repo_links SELECT (r.v).* FROM (SELECT jsonb_populate_recordset(NULL::repo_links, @rows::jsonb) AS v) r
 WHERE EXISTS (SELECT 1 FROM git_connections c WHERE c.id = (r.v).git_connection_id);
-
--- name: RestoreDomains :execrows
--- A host another app claimed since stays with that app.
-INSERT INTO custom_domains SELECT (r.v).* FROM (SELECT jsonb_populate_recordset(NULL::custom_domains, @rows::jsonb) AS v) r
-WHERE NOT EXISTS (SELECT 1 FROM custom_domains o WHERE o.cluster_id = (r.v).cluster_id AND o.host = (r.v).host);
 
 -- name: RestoreDeployments :exec
 -- History whose bundle is gone can't be linked again, so it is left out.

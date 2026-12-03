@@ -209,9 +209,7 @@ func TestBlueGreenScaledDownSlotAndAutoscaler(t *testing.T) {
 }
 
 func TestBlueGreenHeaderPreview(t *testing.T) {
-	a := app(blueGreen(PreviewSpec{Mode: PreviewHeader, HeaderName: "X-Canary", HeaderValue: "yes"}), func(a *App) {
-		a.CustomHosts = []string{"shop.example.org"}
-	})
+	a := app(blueGreen(PreviewSpec{Mode: PreviewHeader, HeaderName: "X-Canary", HeaderValue: "yes"}))
 	slots(&a, nil)
 	p, err := EnvironmentBundle(env, []App{a}, "c1", 1)
 	if err != nil {
@@ -237,17 +235,10 @@ func TestBlueGreenHeaderPreview(t *testing.T) {
 	if strings.Count(got, "X-Forwarded-Prefix") != 2 {
 		t.Errorf("filters not copied: %s", got)
 	}
-	// Verified custom hosts can be previewed by header too.
-	custom := mustJSON(t, objs["HTTPRoute/checkout-"+listenerID("shop.example.org")])
-	if !strings.Contains(custom, "checkout-preview") {
-		t.Errorf("custom host has no preview: %s", custom)
-	}
 }
 
 func TestBlueGreenSubdomainPreview(t *testing.T) {
-	a := app(blueGreen(PreviewSpec{Mode: PreviewSubdomain, Suffix: "next"}), func(a *App) {
-		a.CustomHosts = []string{"shop.example.org"}
-	})
+	a := app(blueGreen(PreviewSpec{Mode: PreviewSubdomain, Suffix: "next"}))
 	slots(&a, func(s *AppSpec) {
 		s.Routes = append(s.Routes, Route{Host: "checkout.apps.example.com", Path: "/v2"})
 	})
@@ -269,15 +260,10 @@ func TestBlueGreenSubdomainPreview(t *testing.T) {
 	if !strings.Contains(got, `"value":"/v2"`) {
 		t.Errorf("candidate's new path not previewed: %s", got)
 	}
-	// The live route is untouched, and custom hosts get no preview subdomain.
+	// The live route is untouched.
 	live := mustJSON(t, objs["HTTPRoute/checkout-"+listenerID("checkout.apps.example.com")])
 	if strings.Contains(live, "checkout-preview") || strings.Contains(live, "/v2") {
 		t.Errorf("live route changed: %s", live)
-	}
-	for key := range objs {
-		if strings.Contains(key, listenerID(PreviewHost("shop.example.org", "next"))) {
-			t.Errorf("custom host got a preview subdomain: %s", key)
-		}
 	}
 	if hosts := a.Spec.PreviewHosts(); len(hosts) != 1 || hosts[0] != host {
 		t.Errorf("preview hosts = %v", hosts)

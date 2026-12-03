@@ -1,4 +1,3 @@
-import { createPortal } from "react-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Box, Braces, Check, ChevronDown, CircleAlert, CircleCheck, CircleX, KeyRound, MoreVertical, Network, Settings2, TriangleAlert, Undo2, X } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
@@ -147,7 +146,7 @@ export function useGateNotice(appId: string) {
   )
 }
 
-// ChangesBar floats over the canvas while there are changes that aren't live.
+// ChangesBar floats at the top of the canvas while there are changes that aren't live.
 export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval, requested, onDetails, onChanged, onAction, onGated, hidden, production }: {
   hidden?: boolean // While a dialog is open, so the bar doesn't float over it
   production?: boolean // Deploying here goes through the review first
@@ -190,19 +189,13 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
 
   // The bar outlives the last change for a moment, so the outcome shows where the action happened.
   const visible = !((total === 0 && !status) || hidden)
-  // Toasts also show at the top center; while the bar is there they move below it (index.css).
-  useEffect(() => {
-    if (!visible) return
-    document.documentElement.dataset.changesBar = ""
-    return () => { delete document.documentElement.dataset.changesBar }
-  }, [visible])
   if (!visible) return null
   const hasNew = changes?.apps.some((a) => a.new)
-  // Rendered into the body and above the app panel (z-50), so it stays reachable while an app is open.
-  return createPortal(
+  // Positioned inside the canvas, at its top center.
+  return (
     <div role="region" aria-label="Changes to apply"
       className={cn(
-        "bg-card/95 animate-in fade-in slide-in-from-top-2 fixed top-3 left-1/2 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-xl border py-1.5 pr-1.5 pl-4 shadow-lg backdrop-blur transition-colors",
+        "bg-card/95 animate-in fade-in slide-in-from-top-2 absolute top-3 left-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-xl border py-1.5 pr-1.5 pl-4 shadow-lg backdrop-blur transition-colors",
         status?.tone === "ok" ? "border-success/40" : status?.tone === "error" ? "border-destructive/40" : "border-primary/40",
         total === 0 && "py-2.5 pr-4",
       )}>
@@ -228,7 +221,7 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" className="size-8" aria-label="More change actions"><MoreVertical /></Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="z-[70]">
+          <DropdownMenuContent align="end">
             <DropdownMenuGroup>
               <DropdownMenuItem variant="destructive" disabled={discardAll.isPending} onSelect={() => discardAll.mutate()}>
                 <Undo2 /> Discard all changes
@@ -239,8 +232,7 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
         </DropdownMenu>
       )}
       </>}
-    </div>,
-    document.body,
+    </div>
   )
 }
 

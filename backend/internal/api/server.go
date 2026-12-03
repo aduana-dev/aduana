@@ -47,7 +47,6 @@ type Server struct {
 	done  chan struct{}
 
 	secrets     secretstore.Store
-	lookupCNAME func(context.Context, string) (string, error)
 	listTags    func(context.Context, string, imagewatch.Auth) ([]string, error)
 	imageDigest func(context.Context, string, imagewatch.Auth) (string, error)
 	imageSize   func(context.Context, string, imagewatch.Auth) (imagewatch.Size, error)
@@ -71,7 +70,6 @@ type Server struct {
 func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit.Jobs, keys *secure.Keys) *Server {
 	s := &Server{cfg: cfg, pool: pool, q: store.New(pool), audit: rec, jobs: jobs, keys: keys, hub: newHub(), done: make(chan struct{})}
 	s.secrets = secretstore.Builtin{Keys: keys}
-	s.lookupCNAME = net.DefaultResolver.LookupCNAME
 	s.listTags = imagewatch.ListTags
 	s.imageDigest = imagewatch.Digest
 	s.imageSize = imagewatch.MeasureSize
@@ -277,6 +275,7 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: envPath + "/alert-rules/custom/{ruleID}", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.updateCustomAlertRule},
 		{Method: "DELETE", Path: envPath + "/alert-rules/custom/{ruleID}", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.deleteCustomAlertRule},
 		{Method: "POST", Path: envPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.deployEnvironment},
+		{Method: "GET", Path: appPath + "/manifests", Access: accessPerm, Perm: authz.ManifestRead, Project: "projectID", Handler: s.appManifests},
 		{Method: "GET", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listApps},
 		{Method: "POST", Path: envPath + "/templates/{templateID}/deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", MCP: mcpWrite, Handler: s.deployTemplate}, // And the template's use grant
 		{Method: "GET", Path: envPath + "/template-instances/{instanceID}/upgrade", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.templateUpgrade},
@@ -315,10 +314,6 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: appPath + "/restart", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.restartApp},
 		{Method: "POST", Path: appPath + "/stop", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.stopApp},
 		{Method: "POST", Path: appPath + "/start", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.startApp},
-		{Method: "GET", Path: appPath + "/domains", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listDomains},
-		{Method: "POST", Path: appPath + "/domains", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", MCP: mcpWrite, Handler: s.addDomain},
-		{Method: "POST", Path: appPath + "/domains/{domainID}/verify", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", MCP: mcpWrite, Handler: s.verifyDomain},
-		{Method: "DELETE", Path: appPath + "/domains/{domainID}", Access: accessPerm, Perm: authz.DomainCustom, Project: "projectID", Handler: s.deleteDomain},
 		{Method: "GET", Path: envPath + "/requests", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listDeployRequests},
 		{Method: "POST", Path: envPath + "/requests/{requestID}/approve", Access: accessPerm, Perm: authz.AppApprove, Project: "projectID", Handler: s.approveDeploy},
 		{Method: "POST", Path: envPath + "/requests/{requestID}/reject", Access: accessPerm, Perm: authz.AppApprove, Project: "projectID", Handler: s.rejectDeploy},

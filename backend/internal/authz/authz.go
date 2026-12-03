@@ -37,6 +37,7 @@ const (
 	RoleManage          Permission = "role:manage"
 	TemplateCreate      Permission = "template:create"
 	DomainManage        Permission = "domain:manage"
+	ManifestRead        Permission = "manifest:read"
 
 	// Project permissions, granted to team members.
 	ProjectDelete       Permission = "project:delete"
@@ -51,9 +52,7 @@ const (
 	AppApprove          Permission = "app:approve"
 	AppObservability    Permission = "app:observability"
 	AppAlertsWrite      Permission = "app:alerts-write"
-	AppManifests        Permission = "app:manifests"
 	SecretWrite         Permission = "secret:write"
-	DomainCustom        Permission = "domain:custom"
 )
 
 type Scope string
@@ -86,6 +85,7 @@ var Catalog = []Definition{
 	{RoleManage, ScopeGlobal, false, "Define roles and change who holds them (admin only)"},
 	{TemplateCreate, ScopeGlobal, false, "Create templates in the marketplace"},
 	{DomainManage, ScopeGlobal, false, "Manage domains and approve endpoints on them"},
+	{ManifestRead, ScopeGlobal, false, "See the Kubernetes objects aduana deploys for an app, in projects the role reaches"},
 
 	{ProjectDelete, ScopeProject, false, "Delete the project"},
 	{ProjectTeams, ScopeProject, false, "Choose which teams work on the project, and who has access to each environment"},
@@ -99,9 +99,7 @@ var Catalog = []Definition{
 	{AppApprove, ScopeProject, true, "Approve deploy requests"},
 	{AppObservability, ScopeProject, true, "Read apps' live logs, and see the Observability view: metrics, stored logs and traces"},
 	{AppAlertsWrite, ScopeProject, true, "Acknowledge alerts and change alert rules (app:write includes this)"},
-	{AppManifests, ScopeProject, true, "View rendered manifests"},
 	{SecretWrite, ScopeProject, true, "Set app secrets"},
-	{DomainCustom, ScopeProject, true, "Add custom domains"},
 }
 
 type Role string

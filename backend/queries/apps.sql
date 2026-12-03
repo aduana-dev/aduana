@@ -248,3 +248,9 @@ SELECT d.app_revision, COALESCE((
   ORDER BY p.created_at DESC LIMIT 1
 ), 0)::integer AS base_revision
 FROM deployments d WHERE d.id = @id AND d.app_id = @app_id;
+
+-- name: LatestAppBundle :one
+-- The bundle of an app's latest deploy: what aduana last sent its cluster for it.
+SELECT d.app_revision, d.created_at, b.payload
+FROM deployments d JOIN bundles b ON b.id = d.bundle_id
+WHERE d.app_id = $1 ORDER BY d.created_at DESC LIMIT 1;

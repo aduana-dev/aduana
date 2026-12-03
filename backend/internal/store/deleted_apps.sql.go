@@ -147,20 +147,6 @@ func (q *Queries) RestoreDeployments(ctx context.Context, rows []byte) error {
 	return err
 }
 
-const restoreDomains = `-- name: RestoreDomains :execrows
-INSERT INTO custom_domains SELECT (r.v).* FROM (SELECT jsonb_populate_recordset(NULL::custom_domains, $1::jsonb) AS v) r
-WHERE NOT EXISTS (SELECT 1 FROM custom_domains o WHERE o.cluster_id = (r.v).cluster_id AND o.host = (r.v).host)
-`
-
-// A host another app claimed since stays with that app.
-func (q *Queries) RestoreDomains(ctx context.Context, rows []byte) (int64, error) {
-	result, err := q.db.Exec(ctx, restoreDomains, rows)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const restoreRepoLinks = `-- name: RestoreRepoLinks :exec
 INSERT INTO repo_links SELECT (r.v).* FROM (SELECT jsonb_populate_recordset(NULL::repo_links, $1::jsonb) AS v) r
 WHERE EXISTS (SELECT 1 FROM git_connections c WHERE c.id = (r.v).git_connection_id)
@@ -238,7 +224,6 @@ SELECT jsonb_build_object(
   'secrets', COALESCE((SELECT jsonb_agg(to_jsonb(s)) FROM secrets s WHERE s.app_id = $1), '[]'::jsonb),
   'secretVersions', COALESCE((SELECT jsonb_agg(to_jsonb(v)) FROM secret_versions v JOIN secrets s ON s.id = v.secret_id WHERE s.app_id = $1), '[]'::jsonb),
   'repoLinks', COALESCE((SELECT jsonb_agg(to_jsonb(l)) FROM repo_links l WHERE l.app_id = $1), '[]'::jsonb),
-  'domains', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM custom_domains d WHERE d.app_id = $1), '[]'::jsonb),
   'deployments', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM deployments d WHERE d.app_id = $1), '[]'::jsonb),
   'rollouts', COALESCE((SELECT jsonb_agg(to_jsonb(o)) FROM app_rollouts o WHERE o.app_id = $1), '[]'::jsonb),
   'autoDeploy', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM app_auto_deploy d WHERE d.app_id = $1), '[]'::jsonb)
