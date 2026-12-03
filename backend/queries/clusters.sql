@@ -95,3 +95,6 @@ UPDATE clusters SET telemetry = $2, updated_at = now() WHERE id = $1;
 -- name: SetClusterTelemetrySecrets :exec
 UPDATE clusters SET telemetry_secrets_cipher = $2, telemetry_secrets_dek = $3,
   telemetry_secrets_version = telemetry_secrets_version + 1, updated_at = now() WHERE id = $1;
+
+-- name: SetClusterGatewayStatus :exec
+UPDATE clusters SET gateway_status = $2, gateway_status_at = now() WHERE id = $1;

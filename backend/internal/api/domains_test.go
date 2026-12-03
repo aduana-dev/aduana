@@ -478,3 +478,46 @@ func TestClusterDomainsMigrateToPlatformDomains(t *testing.T) {
 		t.Fatalf("after down: %s", got)
 	}
 }
+
+// The Gateway status an agent reports shows on each domain the cluster serves, so people
+// know where to point DNS. Nothing shows until the agent reports.
+func TestDomainsShowWhereToPointDNS(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	if g := admin.domain("apps.test").Clusters[0].Gateway; g != nil {
+		t.Fatalf("gateway before any report: %+v", g)
+	}
+
+	agent := e.newAgentKeys()
+	agent.enroll(e.client(), c.Token)
+	if err := agent.connect(); err != nil {
+		t.Fatal(err)
+	}
+	agent.send(&agentv1.AgentMessage{Message: &agentv1.AgentMessage_GatewayStatus{GatewayStatus: &agentv1.GatewayStatus{
+		Found: true, Reason: "AddressNotAssigned", Message: "No addresses have been assigned",
+	}}})
+	e.eventually("pending gateway stored", func() bool {
+		return admin.domain("apps.test").Clusters[0].Gateway != nil
+	})
+	if g := admin.domain("apps.test").Clusters[0].Gateway; !g.Found || g.Programmed || g.Reason != "AddressNotAssigned" || g.Addresses == nil || len(g.Addresses) != 0 || g.Stale {
+		t.Fatalf("pending gateway: %+v", g)
+	}
+
+	agent.send(&agentv1.AgentMessage{Message: &agentv1.AgentMessage_GatewayStatus{GatewayStatus: &agentv1.GatewayStatus{
+		Found: true, Programmed: true, Addresses: []*agentv1.GatewayAddress{{Type: "IPAddress", Value: "203.0.113.10"}},
+	}}})
+	e.eventually("programmed gateway stored", func() bool {
+		g := admin.domain("apps.test").Clusters[0].Gateway
+		return g != nil && g.Programmed
+	})
+	if g := admin.domain("apps.test").Clusters[0].Gateway; len(g.Addresses) != 1 || g.Addresses[0] != (gatewayAddress{"IPAddress", "203.0.113.10"}) {
+		t.Fatalf("programmed gateway: %+v", g)
+	}
+
+	// The cluster page has it too, without the raw column.
+	r := admin.must(200, "GET", "/clusters", nil)
+	if !strings.Contains(string(r.Body), `"value":"203.0.113.10"`) || !strings.Contains(string(r.Body), `"gatewayStatus":null`) {
+		t.Fatalf("cluster: %s", r.Body)
+	}
+}

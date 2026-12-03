@@ -326,6 +326,19 @@ export interface Cluster {
   storage: { usedBytes: number; capacityBytes: number } | null // App volumes; null when the cluster has none
   telemetry: ClusterTelemetry
   telemetryPasswords: boolean // Whether the store's passwords are saved. They are never sent back.
+  gateway: GatewayStatus | null // Null until agent 0.15.0 or later reports
+}
+
+// GatewayStatus is the cluster's shared Gateway as its agent last reported it. Its
+// addresses are where DNS for the cluster's domains has to point.
+export interface GatewayStatus {
+  found: boolean // The Gateway exists
+  programmed: boolean
+  reason?: string // From the Programmed condition
+  message?: string
+  addresses: { type: "IPAddress" | "Hostname" | string; value: string }[]
+  reportedAt: string
+  stale: boolean // The last report is too old to be sure it still holds
 }
 
 // ClusterTelemetry is a cluster's observability switch, where it stores what it observes,
@@ -457,7 +470,7 @@ export interface Domain {
   requiresApproval: boolean
   createdAt: string
   projects: { id: string; name: string }[]
-  clusters: { id: string; name: string; isDefault: boolean }[]
+  clusters: { id: string; name: string; isDefault: boolean; gateway: GatewayStatus | null }[]
   endpoints: number
   hostnames: number
   pending: number

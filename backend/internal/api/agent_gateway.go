@@ -184,6 +184,8 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 			err = s.recordScanResult(ctx, cluster, m.ScanResult)
 		case *agentv1.AgentMessage_ClusterUsage:
 			err = s.recordClusterUsage(ctx, cluster, m.ClusterUsage)
+		case *agentv1.AgentMessage_GatewayStatus:
+			err = s.recordGatewayStatus(ctx, cluster, m.GatewayStatus)
 		}
 		if err != nil {
 			slog.Error("agent: handling message", "cluster", cluster.ID, "error", err)

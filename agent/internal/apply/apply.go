@@ -57,6 +57,9 @@ var Kinds = []Kind{
 	{gvk("", "v1", "Namespace"), "namespaces", false},
 }
 
+// Gateway is the Gateway API's Gateway, which the agent also reads for its status.
+var Gateway, _ = kindOf(gvk("gateway.networking.k8s.io", "v1", "Gateway"))
+
 func kindOf(v schema.GroupVersionKind) (Kind, bool) {
 	for _, k := range Kinds {
 		if k.GVK == v {

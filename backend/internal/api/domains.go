@@ -26,6 +26,9 @@ type domainCluster struct {
 	ID        uuid.UUID `json:"id"`
 	Name      string    `json:"name"`
 	IsDefault bool      `json:"isDefault"`
+	// Gateway is where DNS for the domain has to point on this cluster. Nil until the
+	// cluster's agent reports it.
+	Gateway *gatewayView `json:"gateway"`
 }
 
 type baseDomainView struct {
@@ -63,6 +66,15 @@ func (s *Server) listBaseDomains(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	clusterRows, err := s.q.ListClusters(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	gateways := map[uuid.UUID]*gatewayView{}
+	for _, c := range clusterRows {
+		gateways[c.ID] = toGatewayView(c.GatewayStatus, c.GatewayStatusAt)
+	}
 	out := make([]baseDomainView, len(rows))
 	at := map[uuid.UUID]*baseDomainView{}
 	for i, d := range rows {
@@ -76,7 +88,7 @@ func (s *Server) listBaseDomains(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, c := range served {
 		if v := at[c.DomainID]; v != nil {
-			v.Clusters = append(v.Clusters, domainCluster{c.ClusterID, c.ClusterName, c.IsDefault})
+			v.Clusters = append(v.Clusters, domainCluster{c.ClusterID, c.ClusterName, c.IsDefault, gateways[c.ClusterID]})
 		}
 	}
 	for _, c := range counts {

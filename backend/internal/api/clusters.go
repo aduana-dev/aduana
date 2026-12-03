@@ -35,6 +35,9 @@ type clusterView struct {
 	// later reports, and when the last report is too old to trust.
 	Usage   *clusterUsage `json:"usage"`
 	UsageAt *time.Time    `json:"usageAt,omitempty"`
+	// Gateway shadows the stored JSON: where DNS for the cluster's domains has to point.
+	// Nil until an agent 0.15.0 or later reports.
+	Gateway *gatewayView `json:"gateway"`
 	// Storage is the space the cluster's app volumes use. Nil when it has none.
 	Storage *clusterStorage `json:"storage"`
 	// Telemetry shadows the stored JSON: the observability switch and sampling, with defaults.
@@ -61,6 +64,42 @@ type clusterUsage struct {
 	MemUsed        *int64 `json:"memoryUsed"`
 }
 
+// gatewayStatus is what agents report in GatewayStatus.
+type gatewayStatus struct {
+	Found      bool             `json:"found"`
+	Programmed bool             `json:"programmed"`
+	Reason     string           `json:"reason,omitempty"`
+	Message    string           `json:"message,omitempty"`
+	Addresses  []gatewayAddress `json:"addresses"`
+}
+
+type gatewayAddress struct {
+	Type  string `json:"type"` // IPAddress or Hostname
+	Value string `json:"value"`
+}
+
+type gatewayView struct {
+	gatewayStatus
+	ReportedAt time.Time `json:"reportedAt"`
+	// Stale says the last report is too old to be sure it still holds.
+	Stale bool `json:"stale"`
+}
+
+// toGatewayView reads a cluster's last reported Gateway status. Nil when none was reported.
+func toGatewayView(raw []byte, at *time.Time) *gatewayView {
+	if len(raw) == 0 || at == nil {
+		return nil
+	}
+	v := gatewayView{ReportedAt: *at, Stale: time.Since(*at) >= usageStaleAfter}
+	if json.Unmarshal(raw, &v.gatewayStatus) != nil {
+		return nil
+	}
+	if v.Addresses == nil {
+		v.Addresses = []gatewayAddress{}
+	}
+	return &v
+}
+
 // usageStaleAfter is how long a usage report stays on show. Agents send one a minute.
 const usageStaleAfter = 5 * time.Minute
 
@@ -76,6 +115,8 @@ func toClusterView(c store.Cluster, domains []store.ListAllClusterDomainsRow) cl
 		}
 	}
 	v.Cluster.Usage = nil
+	v.Gateway = toGatewayView(c.GatewayStatus, c.GatewayStatusAt)
+	v.Cluster.GatewayStatus, v.Cluster.GatewayStatusAt = nil, nil
 	v.Telemetry = render.ParseTelemetry(c.Telemetry)
 	v.Cluster.Telemetry, v.Cluster.TelemetrySecretsCipher, v.Cluster.TelemetrySecretsDek = nil, nil, nil
 	v.TelemetryPasswords = len(c.TelemetrySecretsCipher) > 0
@@ -513,6 +554,18 @@ func (s *Server) recordClusterUsage(ctx context.Context, cluster store.Cluster, 
 		return err
 	}
 	return s.q.SetClusterUsage(ctx, store.SetClusterUsageParams{ID: cluster.ID, Usage: raw})
+}
+
+func (s *Server) recordGatewayStatus(ctx context.Context, cluster store.Cluster, m *agentv1.GatewayStatus) error {
+	g := gatewayStatus{Found: m.Found, Programmed: m.Programmed, Reason: m.Reason, Message: m.Message, Addresses: []gatewayAddress{}}
+	for _, a := range m.Addresses {
+		g.Addresses = append(g.Addresses, gatewayAddress{Type: a.Type, Value: a.Value})
+	}
+	raw, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	return s.q.SetClusterGatewayStatus(ctx, store.SetClusterGatewayStatusParams{ID: cluster.ID, GatewayStatus: raw})
 }
 
 var installTemplate = template.Must(template.New("install").Parse(`# Installs or upgrades aduana-agent. A token, when present, is single-use and expires in one hour.

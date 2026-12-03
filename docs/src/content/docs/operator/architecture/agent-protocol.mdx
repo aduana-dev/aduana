@@ -79,6 +79,7 @@ sequenceDiagram
 | Agent → server | `ScanResult` | A package list (CycloneDX SBOM) and secret findings |
 | Agent → server | `NetworkPolicyReport` | NetworkPolicies observed in the cluster, for the canvas |
 | Agent → server | `ClusterUsage` | Nodes, pods, allocatable, requested and used CPU and memory, every minute (agent 0.9.0 and later) |
+| Agent → server | `GatewayStatus` | The shared Gateway's addresses and `Programmed` condition, every minute, shown on **Domains** as the DNS records to create (agent 0.15.0 and later) |
 | Agent → server | `LogChunk` | Log lines for an open stream |
 
 ## Scopes and revisions

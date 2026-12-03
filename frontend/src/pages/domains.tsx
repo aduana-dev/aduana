@@ -6,6 +6,7 @@ import { toast } from "@yusufceng1z/ding-react"
 
 import { count, Figure, Ranked, tally } from "@/components/ranked"
 import { ConfirmDialog } from "@/components/name-dialog"
+import { CopyButton } from "@/components/copy-button"
 import { EmptyState, ErrorNotice, Page } from "@/components/page"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -22,7 +23,7 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
-import { api, type Domain, type DomainAnalytics, type DomainsPage as DomainsData, type EndpointRequest, type EndpointUse } from "@/lib/api"
+import { api, type Domain, type DomainAnalytics, type DomainsPage as DomainsData, type EndpointRequest, type EndpointUse, type GatewayStatus } from "@/lib/api"
 import { timeAgo } from "@/lib/utils"
 
 const ALL = "all"
@@ -106,7 +107,7 @@ function DomainDialog({ existing, data, trigger }: { existing?: Domain; data: Do
           <DialogHeader>
             <DialogTitle>{existing ? existing.name : "Add a domain"}</DialogTitle>
             <DialogDescription>
-              Apps get addresses one name under a domain, such as <code>my-app.{form.name || "example.com"}</code>. Each cluster it's on serves it with a wildcard certificate.
+              Apps get addresses one name under a domain, such as <code>my-app.{form.name || "example.com"}</code>. Each cluster it's on serves it with a wildcard certificate. Point its DNS at the cluster's gateway; each domain's card shows the record to create.
             </DialogDescription>
           </DialogHeader>
           {save.error && <Alert variant="destructive"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
@@ -204,14 +205,24 @@ function DomainsTab({ data, onOpenRequests }: { data: DomainsData; onOpenRequest
             </CardAction>
           </CardHeader>
           <CardContent className="grid gap-3 text-sm sm:grid-cols-2">
-            <div className="grid content-start gap-1.5">
-              <span className="text-muted-foreground text-xs">Clusters</span>
-              <div className="flex flex-wrap gap-1.5">
-                {d.clusters.length === 0 && <span className="text-muted-foreground">On no cluster, so nothing can use it yet</span>}
-                {d.clusters.map((c) => (
-                  <Badge key={c.id} variant="secondary" className="gap-1">{c.name}{c.isDefault && <span className="text-muted-foreground">default</span>}</Badge>
-                ))}
-              </div>
+            <div className="grid content-start gap-1.5 sm:col-span-2">
+              <span className="text-muted-foreground text-xs">Clusters, and where to point DNS</span>
+              {d.clusters.length === 0 && <span className="text-muted-foreground">On no cluster, so nothing can use it yet</span>}
+              {d.clusters.length > 0 && (
+                <ul className="grid gap-2">
+                  {d.clusters.map((c) => (
+                    <li key={c.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <Badge variant="secondary" className="gap-1">{c.name}{c.isDefault && <span className="text-muted-foreground">default</span>}</Badge>
+                      <DNSRecords domain={d.name} gateway={c.gateway} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {d.clusters.length > 1 && (
+                <p className="text-muted-foreground text-xs">
+                  A wildcard record points at one cluster only. For hostnames another cluster serves, add a record for each hostname. Analytics shows which cluster serves each one.
+                </p>
+              )}
             </div>
             <div className="grid content-start gap-1.5">
               <span className="text-muted-foreground text-xs">Who can use it</span>
@@ -224,6 +235,43 @@ function DomainsTab({ data, onOpenRequests }: { data: DomainsData; onOpenRequest
           </CardContent>
         </Card>
       ))}
+    </div>
+  )
+}
+
+// recordType is the DNS record that points a name at a gateway address.
+const recordType = (a: { type: string; value: string }) => a.type === "Hostname" ? "CNAME" : a.value.includes(":") ? "AAAA" : "A"
+
+// DNSRecords shows the records to create so the domain's names reach a cluster's
+// gateway, or why there's nothing to point at yet.
+function DNSRecords({ domain, gateway }: { domain: string; gateway: GatewayStatus | null }) {
+  if (!gateway) {
+    return <span className="text-muted-foreground">No address reported yet. Connect the cluster&apos;s agent, or update it.</span>
+  }
+  const seen = gateway.stale && <span className="text-muted-foreground text-xs">last reported {timeAgo(gateway.reportedAt)}</span>
+  if (!gateway.found) {
+    return <span className="text-muted-foreground">The cluster has no gateway yet. It&apos;s created once the agent applies the cluster&apos;s settings. {seen}</span>
+  }
+  if (gateway.addresses.length === 0) {
+    const why = gateway.message || gateway.reason
+    return (
+      <span className="text-muted-foreground">
+        The gateway has no address yet{why ? `: ${why}` : "."} Its load balancer may still be starting, or the cluster has none to give it an external address. {seen}
+      </span>
+    )
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      {gateway.addresses.map((a) => (
+        <span key={a.value} className="inline-flex items-center gap-2 font-mono text-xs">
+          <span>*.{domain}</span>
+          <span className="text-muted-foreground">{recordType(a)}</span>
+          <span className="break-all">{a.value}</span>
+          <CopyButton text={a.value} label="address" />
+        </span>
+      ))}
+      {!gateway.programmed && <span className="text-muted-foreground text-xs">The gateway isn&apos;t ready yet</span>}
+      {seen}
     </div>
   )
 }

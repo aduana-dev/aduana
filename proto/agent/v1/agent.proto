@@ -36,6 +36,7 @@ message AgentMessage {
     ScanResult scan_result = 8;
     ClusterUsage cluster_usage = 9;
     TelemetryResult telemetry_result = 10;
+    GatewayStatus gateway_status = 11;
   }
 }
 
@@ -156,6 +157,21 @@ message ClusterUsage {
   // From metrics-server's node metrics. Unset when it isn't available.
   optional int64 cpu_used_millicores = 8;
   optional int64 memory_used_bytes = 9;
+}
+
+// GatewayStatus is the shared Gateway's status, sent every minute. Its addresses are
+// where DNS for the cluster's domains has to point.
+message GatewayStatus {
+  bool found = 1;       // The Gateway exists
+  bool programmed = 2;  // Its Programmed condition is True
+  string reason = 3;    // The Programmed condition's reason and message
+  string message = 4;
+  repeated GatewayAddress addresses = 5;
+}
+
+message GatewayAddress {
+  string type = 1;  // IPAddress or Hostname
+  string value = 2;
 }
 
 // StatusUpdate carries only workloads that changed.

@@ -19,14 +19,16 @@ import (
 	"github.com/google/go-containerregistry/pkg/crane"
 	"github.com/google/go-containerregistry/pkg/name"
 	"google.golang.org/protobuf/proto"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"aduana/agent/internal/apply"
 	"aduana/agent/internal/build"
 	"aduana/agent/internal/bundle"
+	"aduana/agent/internal/capacity"
+	"aduana/agent/internal/gateway"
 	"aduana/agent/internal/identity"
 	"aduana/agent/internal/kube"
 	"aduana/agent/internal/logs"
-	"aduana/agent/internal/capacity"
 	"aduana/agent/internal/netpol"
 	"aduana/agent/internal/status"
 	"aduana/agent/internal/telemetry"
@@ -34,7 +36,7 @@ import (
 )
 
 const (
-	version    = "0.14.0"
+	version    = "0.15.0"
 	maxMessage = 32 << 20
 	maxBackoff = 60 * time.Second
 	// An unreachable registry must not hold up the rest of a bundle for long.
@@ -86,6 +88,9 @@ func serve(ctx context.Context, platform string, k *kube.Client) error {
 	go status.Run(ctx, k.Typed, a.watcher, a.sendStatus)
 	go netpol.Run(ctx, k.Typed, a.policies, a.sendPolicies)
 	go capacity.Run(ctx, k.Typed, a.sendUsage)
+	go gateway.Run(ctx, func(ctx context.Context) (*unstructured.Unstructured, error) {
+		return k.Get(ctx, apply.Gateway, gateway.Namespace, gateway.Name)
+	}, a.sendGatewayStatus)
 	retry(ctx, func() error { return a.session(ctx) })
 	return ctx.Err()
 }
@@ -162,6 +167,10 @@ func (a *agent) sendPolicies(report *agentv1.NetworkPolicyReport) error {
 
 func (a *agent) sendUsage(u *agentv1.ClusterUsage) error {
 	return a.send(context.Background(), &agentv1.AgentMessage{Message: &agentv1.AgentMessage_ClusterUsage{ClusterUsage: u}})
+}
+
+func (a *agent) sendGatewayStatus(g *agentv1.GatewayStatus) error {
+	return a.send(context.Background(), &agentv1.AgentMessage{Message: &agentv1.AgentMessage_GatewayStatus{GatewayStatus: g}})
 }
 
 func connectURL(platform string) (string, error) {
