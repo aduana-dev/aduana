@@ -6,8 +6,8 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { AutoDeployFields } from "@/components/auto-deploy-settings"
 import { AdvancedBuildSettings, defaultBuildOptions, type BuildOptions } from "@/components/build-options"
@@ -120,73 +120,79 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
             </div>
           </>
         ) : (
-          <form onSubmit={submit} className="grid gap-4">
-            <DialogHeader>
-              <DialogTitle>{step === "repo" ? "From a repo" : "From an image"}</DialogTitle>
-              <DialogDescription>You can change everything here later.</DialogDescription>
-            </DialogHeader>
-            {create.error && <Alert variant="destructive"><AlertDescription>{create.error.message}</AlertDescription></Alert>}
-            <div className="grid gap-2">
-              <Label htmlFor="app-name">Name</Label>
-              <Input id="app-name" autoFocus required maxLength={40} placeholder="checkout" value={name} onChange={(e) => setName(e.target.value)} />
-            </div>
-            {step === "image" ? (
-              <>
-                <div className="grid gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <Label htmlFor="app-image">Image</Label>
-                    <InfoTip>Must run as a normal user, not root, and come from a registry your Platform team allows.</InfoTip>
-                  </div>
-                  <Input id="app-image" required placeholder="ghcr.io/acme/checkout:1.4.2" value={image} onChange={(e) => setImage(e.target.value)} />
-                  <RegistryMatch image={image} />
-                </div>
-                <div className="grid gap-4 rounded-lg border p-3">
-                  <div className="flex items-center gap-3">
-                    <Switch id="app-auto-deploy" checked={autoDeploy} onCheckedChange={setAutoDeploy} />
-                    <Label htmlFor="app-auto-deploy">Follow new image versions</Label>
-                    <InfoTip>When a newer tag is published, update the app to it.</InfoTip>
-                  </div>
-                  {autoDeploy && <AutoDeployFields value={policy} onChange={setPolicy} canDeploy={canDeploy} />}
-                </div>
-              </>
-            ) : (
-              <>
-                <FormSection icon={GitBranch} title="Repository">
-                  <div className="grid grid-cols-[1fr_9rem] gap-3">
-                    <div className="grid gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <Label htmlFor="app-repo">Clone URL</Label>
-                        <InfoTip>HTTP or SSH, from the repo&apos;s Clone button. The Git server is matched for you.</InfoTip>
-                      </div>
-                      <Input id="app-repo" required placeholder="https://bitbucket.example.com/scm/PROJECT/checkout.git" value={repo} onChange={(e) => setRepo(e.target.value)} />
-                    </div>
-                    <div className="grid gap-2">
-                      <Label htmlFor="app-branch">Branch</Label>
-                      <Input id="app-branch" placeholder="Default branch" value={branch} onChange={(e) => setBranch(e.target.value)} />
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <Switch id="app-wait-for-ci" checked={waitForCi} onCheckedChange={setWaitForCi} />
-                    <Label htmlFor="app-wait-for-ci">Wait for CI</Label>
-                    <InfoTip>Build a commit only after its CI checks pass. Commits that fail are skipped.</InfoTip>
-                  </div>
-                </FormSection>
-                <FormSection icon={Container} title="Docker build">
-                  <div className="grid gap-2">
+          <form onSubmit={submit}>
+            <FieldGroup>
+              <DialogHeader>
+                <DialogTitle>{step === "repo" ? "From a repo" : "From an image"}</DialogTitle>
+                <DialogDescription>You can change everything here later.</DialogDescription>
+              </DialogHeader>
+              {create.error && <Alert variant="destructive"><AlertDescription>{create.error.message}</AlertDescription></Alert>}
+              <Field>
+                <FieldLabel htmlFor="app-name">Name</FieldLabel>
+                <Input id="app-name" autoFocus required maxLength={40} placeholder="checkout" value={name} onChange={(e) => setName(e.target.value)} />
+              </Field>
+              {step === "image" ? (
+                <>
+                  <Field>
                     <div className="flex items-center gap-1.5">
-                      <Label htmlFor="app-dockerfile">Dockerfile path</Label>
-                      <InfoTip>Relative to the repo root. The built image must run as a normal user, not root.</InfoTip>
+                      <FieldLabel htmlFor="app-image" className="w-auto">Image</FieldLabel>
+                      <InfoTip>Must run as a normal user, not root, and come from a registry your Platform team allows.</InfoTip>
                     </div>
-                    <Input id="app-dockerfile" required value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />
+                    <Input id="app-image" required placeholder="ghcr.io/acme/checkout:1.4.2" value={image} onChange={(e) => setImage(e.target.value)} />
+                    <RegistryMatch image={image} />
+                  </Field>
+                  <div className="grid gap-4 rounded-lg border p-3">
+                    <Field orientation="horizontal">
+                      <Switch id="app-auto-deploy" checked={autoDeploy} onCheckedChange={setAutoDeploy} />
+                    <div className="flex flex-auto items-center gap-1.5">
+                      <FieldLabel htmlFor="app-auto-deploy" className="w-auto flex-none">Follow new image versions</FieldLabel>
+                      <InfoTip>When a newer tag is published, update the app to it.</InfoTip>
+                    </div>
+                    </Field>
+                    {autoDeploy && <AutoDeployFields value={policy} onChange={setPolicy} canDeploy={canDeploy} />}
                   </div>
-                  <AdvancedBuildSettings value={build} onChange={setBuild} />
-                </FormSection>
-              </>
-            )}
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setStep("source")}>Back</Button>
-              <Button type="submit" disabled={create.isPending}>Add to canvas</Button>
-            </DialogFooter>
+                </>
+              ) : (
+                <>
+                  <FormSection icon={GitBranch} title="Repository">
+                    <div className="grid grid-cols-[1fr_9rem] gap-3">
+                      <Field>
+                        <div className="flex items-center gap-1.5">
+                          <FieldLabel htmlFor="app-repo" className="w-auto">Clone URL</FieldLabel>
+                          <InfoTip>HTTP or SSH, from the repo&apos;s Clone button. The Git server is matched for you.</InfoTip>
+                        </div>
+                        <Input id="app-repo" required placeholder="https://bitbucket.example.com/scm/PROJECT/checkout.git" value={repo} onChange={(e) => setRepo(e.target.value)} />
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="app-branch">Branch</FieldLabel>
+                        <Input id="app-branch" placeholder="Default branch" value={branch} onChange={(e) => setBranch(e.target.value)} />
+                      </Field>
+                    </div>
+                    <Field orientation="horizontal">
+                      <Switch id="app-wait-for-ci" checked={waitForCi} onCheckedChange={setWaitForCi} />
+                    <div className="flex flex-auto items-center gap-1.5">
+                      <FieldLabel htmlFor="app-wait-for-ci" className="w-auto flex-none">Wait for CI</FieldLabel>
+                      <InfoTip>Build a commit only after its CI checks pass. Commits that fail are skipped.</InfoTip>
+                    </div>
+                    </Field>
+                  </FormSection>
+                  <FormSection icon={Container} title="Docker build">
+                    <Field>
+                      <div className="flex items-center gap-1.5">
+                        <FieldLabel htmlFor="app-dockerfile" className="w-auto">Dockerfile path</FieldLabel>
+                        <InfoTip>Relative to the repo root. The built image must run as a normal user, not root.</InfoTip>
+                      </div>
+                      <Input id="app-dockerfile" required value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />
+                    </Field>
+                    <AdvancedBuildSettings value={build} onChange={setBuild} />
+                  </FormSection>
+                </>
+              )}
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => setStep("source")}>Back</Button>
+                <Button type="submit" disabled={create.isPending}>Add to canvas</Button>
+              </DialogFooter>
+            </FieldGroup>
           </form>
         )}
       </DialogContent>

@@ -6,8 +6,8 @@ import { Button } from "@/components/ui/button"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 
 // A one-field create dialog, shared by projects and groups.
 export function NameDialog({
@@ -47,10 +47,12 @@ export function NameDialog({
               <AlertDescription>{save.error.message}</AlertDescription>
             </Alert>
           )}
-          <div className="grid gap-2">
-            <Label htmlFor="name">{label}</Label>
-            <Input id="name" autoFocus required maxLength={64} value={name} onChange={(e) => setName(e.target.value)} />
-          </div>
+          <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="name">{label}</FieldLabel>
+              <Input id="name" autoFocus required maxLength={64} value={name} onChange={(e) => setName(e.target.value)} />
+            </Field>
+          </FieldGroup>
           <DialogFooter>
             <Button type="submit" disabled={save.isPending}>{submitLabel}</Button>
           </DialogFooter>

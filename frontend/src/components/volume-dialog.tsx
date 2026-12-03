@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
@@ -69,9 +69,9 @@ export function VolumeDialog({ app, base, canWrite, onClose, onSaved }: {
 // deployed volume's current size, since claims never shrink.
 export function SizeSlider({ value, onChange, floor = minVolumeSize, disabled }: { value: number; onChange: (n: number) => void; floor?: number; disabled?: boolean }) {
   return (
-    <div className="grid gap-2">
+    <Field>
       <div className="flex items-baseline justify-between">
-        <Label id="volume-size">Size</Label>
+        <FieldLabel id="volume-size">Size</FieldLabel>
         <span className="text-sm font-medium tabular-nums">{value} Gi</span>
       </div>
       <Slider aria-labelledby="volume-size" min={minVolumeSize} max={maxVolumeSize} step={1} value={[value]} disabled={disabled}
@@ -80,7 +80,7 @@ export function SizeSlider({ value, onChange, floor = minVolumeSize, disabled }:
         <span>{minVolumeSize} Gi</span>
         <span>{maxVolumeSize} Gi</span>
       </div>
-    </div>
+    </Field>
   )
 }
 
@@ -111,15 +111,18 @@ function AttachVolume({ app, base, onClose, onSaved }: { app: App; base: string;
         <DialogTitle>Attach a volume to {app.name}</DialogTitle>
         <DialogDescription>Storage that keeps its data when the app restarts or is redeployed.</DialogDescription>
       </DialogHeader>
-      <div className="grid gap-2">
-        <Label htmlFor="volume-path">Mount path</Label>
-        <Input id="volume-path" autoFocus placeholder="/data" value={mountPath} onChange={(e) => setMountPath(e.target.value)} />
-        {mountPath && problem && <p className="text-destructive text-xs">{problem}</p>}
-      </div>
-      <div className="grid gap-2">
-        <SizeSlider value={sizeGi} onChange={setSizeGi} />
-        <p className="text-muted-foreground text-xs">Per instance. It can grow later, but not shrink.</p>
-      </div>
+      <FieldGroup>
+        <Field data-invalid={!!mountPath && !!problem}>
+          <FieldLabel htmlFor="volume-path">Mount path</FieldLabel>
+          <Input id="volume-path" autoFocus placeholder="/data" value={mountPath} aria-invalid={!!mountPath && !!problem}
+            onChange={(e) => setMountPath(e.target.value)} />
+          {mountPath && problem && <FieldError>{problem}</FieldError>}
+        </Field>
+        <Field>
+          <SizeSlider value={sizeGi} onChange={setSizeGi} />
+          <FieldDescription>Per instance. It can grow later, but not shrink.</FieldDescription>
+        </Field>
+      </FieldGroup>
       {stateless && (
         <p className="bg-muted text-muted-foreground rounded-md p-3 text-xs">
           {app.name} will run as stateful: each instance gets its own volume, and instances start and update one at a time.
@@ -333,17 +336,20 @@ function VolumeSettings({ app, volume, base, canWrite, onClose, onSaved }: {
   }
   return (
     <form onSubmit={save} className="grid max-w-xl gap-6">
-      <div className="grid gap-2">
-        <Label htmlFor="volume-path">Mount path</Label>
-        <Input id="volume-path" value={mountPath} disabled={!canWrite} onChange={(e) => setMountPath(e.target.value)} />
-        {problem && <p className="text-destructive text-xs">{problem}</p>}
-      </div>
-      <div className="grid gap-2">
-        <SizeSlider value={sizeGi} onChange={setSizeGi} floor={deployed ? volume.sizeGi : minVolumeSize} disabled={!canWrite} />
-        <p className="text-muted-foreground text-xs">
-          Per instance. {deployed ? "A volume can grow but not shrink. Growing it needs storage that allows it, and doesn't restart the app." : "It can grow later, but not shrink."}
-        </p>
-      </div>
+      <FieldGroup>
+        <Field data-invalid={!!problem} data-disabled={!canWrite}>
+          <FieldLabel htmlFor="volume-path">Mount path</FieldLabel>
+          <Input id="volume-path" value={mountPath} disabled={!canWrite} aria-invalid={!!problem}
+            onChange={(e) => setMountPath(e.target.value)} />
+          {problem && <FieldError>{problem}</FieldError>}
+        </Field>
+        <Field data-disabled={!canWrite}>
+          <SizeSlider value={sizeGi} onChange={setSizeGi} floor={deployed ? volume.sizeGi : minVolumeSize} disabled={!canWrite} />
+          <FieldDescription>
+            Per instance. {deployed ? "A volume can grow but not shrink. Growing it needs storage that allows it, and doesn't restart the app." : "It can grow later, but not shrink."}
+          </FieldDescription>
+        </Field>
+      </FieldGroup>
       {canWrite && (
         <div className="flex justify-end">
           <Button type="submit" disabled={busy || !dirty || !!problem}>Save</Button>
