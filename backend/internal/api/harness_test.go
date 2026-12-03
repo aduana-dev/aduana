@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,8 +49,58 @@ type env struct {
 	dbName string
 }
 
-// newEnv creates a private database, migrates it as the owner role, and connects as the
-// app role, exactly as production does.
+// templateDatabase is the migrated database that every test's database is cloned from.
+// Running the migrations takes much longer than cloning their result, so they run once
+// per test binary, not once per test.
+var templateDatabase struct {
+	once sync.Once
+	name string
+	err  error
+}
+
+// templateDB returns the name of the template database, creating and migrating it as the
+// owner role on first use. Nothing stays connected to it afterwards: Postgres only clones
+// a database that has no sessions.
+func templateDB(ctx context.Context, admin *pgx.Conn, ownerURL func(db string) string) (string, error) {
+	templateDatabase.once.Do(func() {
+		suffix := make([]byte, 6)
+		_, _ = rand.Read(suffix)
+		name := "aduana_test_tmpl_" + hex.EncodeToString(suffix)
+		if _, templateDatabase.err = admin.Exec(ctx, "CREATE DATABASE "+name+" OWNER aduana_owner"); templateDatabase.err != nil {
+			return
+		}
+		templateDatabase.name = name
+		db, err := sql.Open("pgx", ownerURL(name))
+		if err != nil {
+			templateDatabase.err = err
+			return
+		}
+		defer db.Close()
+		provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
+		if err != nil {
+			templateDatabase.err = err
+			return
+		}
+		_, templateDatabase.err = provider.Up(ctx)
+	})
+	return templateDatabase.name, templateDatabase.err
+}
+
+// TestMain drops the template database once the tests have run.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if templateDatabase.name != "" {
+		ctx := context.Background()
+		if admin, err := pgx.Connect(ctx, os.Getenv("ADUANA_TEST_ADMIN_URL")); err == nil {
+			_, _ = admin.Exec(ctx, "DROP DATABASE IF EXISTS "+templateDatabase.name+" WITH (FORCE)")
+			admin.Close(ctx)
+		}
+	}
+	os.Exit(code)
+}
+
+// newEnv clones the template into a private database, which the owner role migrated, and
+// connects as the app role, exactly as production does.
 func newEnv(t *testing.T, mutate ...func(*config.Config)) *env {
 	t.Helper()
 	adminURL := os.Getenv("ADUANA_TEST_ADMIN_URL")
@@ -61,38 +112,29 @@ func newEnv(t *testing.T, mutate ...func(*config.Config)) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	suffix := make([]byte, 6)
-	_, _ = rand.Read(suffix)
-	name := "aduana_test_" + hex.EncodeToString(suffix)
-	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name+" OWNER aduana_owner"); err != nil {
-		t.Fatal(err)
-	}
 	// Test databases live on the same server as the admin URL, so the host, port and
 	// TLS settings follow it. Hardcoding a port here would point tests at a dev server.
 	adminParsed, err := url.Parse(adminURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dsn := func(user, pass string) string {
+	dsn := func(user, pass, db string) string {
 		u := *adminParsed
 		u.User = url.UserPassword(user, pass)
-		u.Path = "/" + name
+		u.Path = "/" + db
 		return u.String()
 	}
-	ownerURL, appURL := dsn("aduana_owner", "aduana_owner_dev"), dsn("aduana_app", "aduana_app_dev")
-
-	db, err := sql.Open("pgx", ownerURL)
+	templateName, err := templateDB(ctx, admin, func(db string) string { return dsn("aduana_owner", "aduana_owner_dev", db) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
-	if err != nil {
+	suffix := make([]byte, 6)
+	_, _ = rand.Read(suffix)
+	name := "aduana_test_" + hex.EncodeToString(suffix)
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name+" TEMPLATE "+templateName+" OWNER aduana_owner"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.Up(ctx); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
+	ownerURL, appURL := dsn("aduana_owner", "aduana_owner_dev", name), dsn("aduana_app", "aduana_app_dev", name)
 
 	app, err := pgxpool.New(ctx, appURL)
 	if err != nil {
