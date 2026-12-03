@@ -643,14 +643,24 @@ function ClusterCard({ c, manage, onUpgrade }: { c: Cluster; manage: boolean; on
           <Link to={`/clusters/${c.id}`} className="truncate hover:underline">{c.name}</Link>
           {c.production && <Badge variant="destructive">Production</Badge>}
         </CardTitle>
-        <CardDescription className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-          {agentState(c)}
-          {c.kubernetesVersion && <span>Kubernetes {c.kubernetesVersion}</span>}
-          {c.agentVersion && <span>agent {c.agentVersion}</span>}
-          {c.telemetry.enabled && <Badge variant="secondary">Observed</Badge>}
-          {c.outdated && (manage
-            ? <button type="button" onClick={onUpgrade} aria-label={`Update agent on ${c.name}`} className="focus-visible:ring-ring/50 rounded-full outline-none focus-visible:ring-3"><Badge className="bg-warning text-warning-foreground hover:bg-warning/80">Update available</Badge></button>
-            : <Badge className="bg-warning text-warning-foreground">Update available</Badge>)}
+        <CardDescription className="flex flex-col gap-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            {agentState(c)}
+            {c.telemetry.enabled && <Badge variant="secondary">Observed</Badge>}
+          </div>
+          {(c.kubernetesVersion || c.agentVersion) && (
+            <div className="flex flex-wrap items-center gap-x-2">
+              {c.kubernetesVersion && <span>Kubernetes {c.kubernetesVersion}</span>}
+              {c.agentVersion && <span>agent {c.agentVersion}</span>}
+            </div>
+          )}
+          {c.outdated && (
+            <div>
+              {manage
+                ? <button type="button" onClick={onUpgrade} aria-label={`Update agent on ${c.name}`} className="focus-visible:ring-ring/50 rounded-full outline-none focus-visible:ring-3"><Badge className="bg-warning text-warning-foreground hover:bg-warning/80">Update available</Badge></button>
+                : <Badge className="bg-warning text-warning-foreground">Update available</Badge>}
+            </div>
+          )}
         </CardDescription>
         <CardAction>
           <Button variant="ghost" size="icon" aria-label={`${manage ? "Settings of" : "View"} ${c.name}`} asChild>
