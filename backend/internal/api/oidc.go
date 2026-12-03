@@ -50,9 +50,8 @@ func (c *oidcClient) ready(ctx context.Context) (*oauth2.Config, *oidc.IDTokenVe
 	}
 	c.oauth = &oauth2.Config{
 		ClientID: c.cfg.OIDC.ClientID, ClientSecret: c.cfg.OIDC.ClientSecret,
-		Endpoint:    provider.Endpoint(),
-		RedirectURL: c.cfg.PublicURL + "/api/v1/auth/oidc/callback",
-		Scopes:      []string{oidc.ScopeOpenID, "profile", "email", c.cfg.OIDC.GroupsClaim},
+		Endpoint: provider.Endpoint(),
+		Scopes:   []string{oidc.ScopeOpenID, "profile", "email", c.cfg.OIDC.GroupsClaim},
 	}
 	c.verifier = provider.Verifier(&oidc.Config{ClientID: c.cfg.OIDC.ClientID})
 	return c.oauth, c.verifier, nil
@@ -67,12 +66,24 @@ type oidcState struct {
 
 var oidcCookieAAD = []byte("oidc-state")
 
+// oidcConfig is the OAuth client for this request. The IdP returns people to the address
+// they signed in from, so each address in use must be one of the client's redirect URIs.
+func (s *Server) oidcConfig(ctx context.Context, r *http.Request) (*oauth2.Config, *oidc.IDTokenVerifier, error) {
+	oauth, verifier, err := s.oidc.ready(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	c := *oauth
+	c.RedirectURL = s.requestURL(r) + "/api/v1/auth/oidc/callback"
+	return &c, verifier, nil
+}
+
 func (s *Server) oidcFail(w http.ResponseWriter, r *http.Request, code string) {
-	http.Redirect(w, r, s.cfg.PublicURL+"/login?error="+url.QueryEscape(code), http.StatusFound)
+	http.Redirect(w, r, s.requestURL(r)+"/login?error="+url.QueryEscape(code), http.StatusFound)
 }
 
 func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
-	oauth, _, err := s.oidc.ready(r.Context())
+	oauth, _, err := s.oidcConfig(r.Context(), r)
 	if err != nil {
 		slog.Error("oidc: discovery failed", "error", err)
 		s.oidcFail(w, r, "provider_unavailable")
@@ -94,7 +105,7 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: oidcCookie, Value: base64.RawURLEncoding.EncodeToString(sealed), Path: "/api/v1/auth/oidc",
-		MaxAge: int(oidcStateTTL.Seconds()), HttpOnly: true, Secure: s.cfg.SecureCookies(), SameSite: http.SameSiteLaxMode,
+		MaxAge: int(oidcStateTTL.Seconds()), HttpOnly: true, Secure: s.secureCookies(r), SameSite: http.SameSiteLaxMode,
 	})
 	http.Redirect(w, r, oauth.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
 }
@@ -123,7 +134,7 @@ func (s *Server) readOIDCState(r *http.Request) (*oidcState, error) {
 }
 
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Path: "/api/v1/auth/oidc", MaxAge: -1, HttpOnly: true, Secure: s.cfg.SecureCookies(), SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Path: "/api/v1/auth/oidc", MaxAge: -1, HttpOnly: true, Secure: s.secureCookies(r), SameSite: http.SameSiteLaxMode})
 	ctx := r.Context()
 	ev := audit.Event{Action: "auth.login", TargetType: "user", TargetID: "unknown", Changes: map[string]any{"method": "oidc"}}
 	reject := func(code string, cause error) {
@@ -144,7 +155,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		reject("provider_denied", errors.New(truncate(e, 100)))
 		return
 	}
-	oauth, verifier, err := s.oidc.ready(ctx)
+	oauth, verifier, err := s.oidcConfig(ctx, r)
 	if err != nil {
 		reject("provider_unavailable", err)
 		return
@@ -268,8 +279,8 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.oidcFail(w, r, "internal")
 		return
 	}
-	s.setSessionCookie(w, token, expires)
-	http.Redirect(w, r, s.cfg.PublicURL+"/", http.StatusFound)
+	s.setSessionCookie(w, r, token, expires)
+	http.Redirect(w, r, s.requestURL(r)+"/", http.StatusFound)
 }
 
 // syncOIDCTeams applies the IdP's groups to the user's teams. It only changes memberships

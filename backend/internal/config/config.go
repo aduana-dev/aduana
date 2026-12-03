@@ -103,11 +103,15 @@ type Telemetry struct {
 }
 
 type Config struct {
-	HTTPAddr             string
-	DatabaseURL          string // aduana_app: serves requests
-	MigrateDatabaseURL   string // aduana_owner: migrations and partition upkeep
-	MasterKey            []byte
-	PublicURL            string
+	HTTPAddr           string
+	DatabaseURL        string // aduana_app: serves requests
+	MigrateDatabaseURL string // aduana_owner: migrations and partition upkeep
+	MasterKey          []byte
+	PublicURL          string
+	// AlternateURLs are other addresses the UI is opened at, such as http://localhost:5173
+	// next to a tunnel's public address. Sign-in returns to the one in use. Everything
+	// sent outside aduana, such as webhook URLs and MCP, uses PublicURL.
+	AlternateURLs        []string
 	AgentURL             string // Where agents dial; defaults to PublicURL
 	AgentImage           string
 	AgentPullSecret      string // A .dockerconfigjson for pulling AgentImage, or empty
@@ -148,8 +152,17 @@ func (c Config) MCPUnavailable() string {
 	return ""
 }
 
-// SecureCookies is true unless the platform is served over plain HTTP in development.
-func (c Config) SecureCookies() bool { return strings.HasPrefix(c.PublicURL, "https://") }
+// URLFor is the address a request for host came in on: the public URL, or the alternate
+// URL with that host. Any other host gets the public URL, so a forged Host header can
+// only send people to addresses that were configured.
+func (c Config) URLFor(host string) string {
+	for _, a := range c.AlternateURLs {
+		if u, err := url.Parse(a); err == nil && strings.EqualFold(u.Host, host) {
+			return a
+		}
+	}
+	return c.PublicURL
+}
 
 func Load() (Config, error) {
 	c := Config{
@@ -186,8 +199,19 @@ func Load() (Config, error) {
 	if c.AgentURL == "" {
 		c.AgentURL = c.PublicURL
 	}
-	c.PeerAddr, c.PeerURL = peer(os.Getenv("ADUANA_PEER_ADDR"), os.Getenv("ADUANA_PEER_URL"), os.Getenv("POD_IP"))
 	var errs []error
+	for _, a := range strings.Split(os.Getenv("ADUANA_ALTERNATE_URLS"), ",") {
+		a = strings.TrimRight(strings.TrimSpace(a), "/")
+		if a == "" {
+			continue
+		}
+		if u, err := url.Parse(a); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || (u.Path != "" && u.Path != "/") {
+			errs = append(errs, fmt.Errorf("ADUANA_ALTERNATE_URLS: %q must be an absolute http or https URL without a path", a))
+			continue
+		}
+		c.AlternateURLs = append(c.AlternateURLs, a)
+	}
+	c.PeerAddr, c.PeerURL = peer(os.Getenv("ADUANA_PEER_ADDR"), os.Getenv("ADUANA_PEER_URL"), os.Getenv("POD_IP"))
 	if c.AgentPullSecret != "" && !json.Valid([]byte(c.AgentPullSecret)) {
 		errs = append(errs, errors.New("ADUANA_AGENT_PULL_SECRET must be a .dockerconfigjson document"))
 	}

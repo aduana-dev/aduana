@@ -9,6 +9,7 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    allowedHosts: ["aduana.brunocasc.io"],
     // Same origin as the UI, so the session cookie stays first-party.
     proxy: {
       "/api": { target: process.env.ADUANA_API_URL ?? "http://127.0.0.1:8080", changeOrigin: false },

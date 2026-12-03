@@ -17,6 +17,7 @@ The backend checks its settings at startup and refuses to start, listing every p
 | `ADUANA_DATABASE_URL` | Required | PostgreSQL connection URL for the `aduana_app` role, which serves requests. |
 | `ADUANA_MIGRATE_DATABASE_URL` | Required | PostgreSQL connection URL for the `aduana_owner` role, which runs migrations at startup and keeps audit partitions. |
 | `ADUANA_PUBLIC_URL` | Required | The absolute URL people use, such as `https://aduana.example.com`. A trailing slash is removed. Cookies are `Secure` only when it starts with `https://`. Builds the OIDC redirect URL and Git webhook URLs. |
+| `ADUANA_ALTERNATE_URLS` | None | Other addresses people open the UI at, comma-separated, such as `http://localhost:5173` next to a tunnel's public URL. Sign-in returns to the address in use, so register each one's `/api/v1/auth/oidc/callback` with your IdP, and cookies are `Secure` only on `https://` ones. Webhook URLs, MCP and links aduana sends out keep using `ADUANA_PUBLIC_URL`. |
 | `ADUANA_MASTER_KEY` | Required | 32 random bytes, base64-encoded. Generate with `openssl rand -base64 32`. Every key aduana uses derives from it. Never change it on a running installation. |
 | `ADUANA_TRUST_PROXY_HEADERS` | `false` | When `true`, the client address recorded in the audit log comes from the rightmost `X-Forwarded-For` entry. Turn on only when clients can reach the backend through your proxy alone. |
 

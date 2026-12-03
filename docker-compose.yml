@@ -160,6 +160,12 @@ services:
         - action: rebuild
           path: ./docs/astro.config.mjs
 
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    restart: unless-stopped
+    env_file: .env
+
 volumes:
   pgdata:
   gobuild:

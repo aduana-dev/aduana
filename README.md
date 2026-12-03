@@ -18,6 +18,8 @@ make watch
 
 This creates `.env` on first run, starts Postgres, Dex, the backend, and the frontend, and reloads on save. Open http://localhost:5173 and choose **Continue with Dev SSO**. Sign in to Dex as `user` / `user` or `admin` / `admin`.
 
+For webhooks, GitHub App callbacks or MCP clients that must reach aduana from outside, run a tunnel: the `cloudflared` service connects with `TUNNEL_TOKEN` from `.env`, and the tunnel should point at `http://frontend:5173`. Set `ADUANA_PUBLIC_URL` to the tunnel's address and `ADUANA_ALTERNATE_URLS=http://localhost:5173`, so both addresses sign in, and add the tunnel's callback URL to `deploy/dev/dex.yaml` and its host to `allowedHosts` in `frontend/vite.config.ts`. Dex stays on `localhost:5556`, so sign-in through the tunnel works only from this machine.
+
 To run the apps on your machine instead, you need Go 1.27, Node 26, and pnpm. Run `make deps`, then `make backend` and `make frontend` in two terminals, after `pnpm install` in `frontend/`.
 
 To attach a local cluster, run `make cluster` and `make agent-image`, then register it on the Clusters page. See the docs for the full walkthrough.

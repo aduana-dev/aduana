@@ -90,3 +90,39 @@ func TestPeerDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestAlternateURLs(t *testing.T) {
+	t.Setenv("ADUANA_DATABASE_URL", "postgres://x")
+	t.Setenv("ADUANA_MIGRATE_DATABASE_URL", "postgres://x")
+	t.Setenv("ADUANA_PUBLIC_URL", "https://aduana.example.com/")
+	t.Setenv("ADUANA_MASTER_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	t.Setenv("ADUANA_OIDC_ISSUER", "https://idp.example")
+	t.Setenv("ADUANA_OIDC_CLIENT_ID", "aduana")
+	t.Setenv("ADUANA_ROLE_ADMIN_SG", "admins")
+	t.Setenv("ADUANA_SCANNING", "off")
+	t.Setenv("ADUANA_ALTERNATE_URLS", " http://localhost:5173/ ,, http://127.0.0.1:5173")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(c.AlternateURLs, []string{"http://localhost:5173", "http://127.0.0.1:5173"}) {
+		t.Fatalf("alternate URLs: %q", c.AlternateURLs)
+	}
+	for host, want := range map[string]string{
+		"localhost:5173":     "http://localhost:5173",
+		"LOCALHOST:5173":     "http://localhost:5173",
+		"localhost:9999":     "https://aduana.example.com", // Another port is another address
+		"aduana.example.com": "https://aduana.example.com",
+		"evil.example":       "https://aduana.example.com",
+	} {
+		if got := c.URLFor(host); got != want {
+			t.Errorf("URLFor(%q) = %q, want %q", host, got, want)
+		}
+	}
+	for _, bad := range []string{"localhost:5173", "ftp://x", "http://x/path"} {
+		t.Setenv("ADUANA_ALTERNATE_URLS", bad)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ADUANA_ALTERNATE_URLS") {
+			t.Errorf("%q accepted: %v", bad, err)
+		}
+	}
+}

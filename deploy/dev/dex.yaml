@@ -15,8 +15,10 @@ staticClients:
   - id: aduana
     name: aduana
     secret: aduana-dev-secret
+    # Every address the UI is opened at: ADUANA_PUBLIC_URL and ADUANA_ALTERNATE_URLS.
     redirectURIs:
       - http://localhost:5173/api/v1/auth/oidc/callback
+      - https://aduana.brunocasc.io/api/v1/auth/oidc/callback
 enablePasswordDB: true
 staticPasswords:
   - email: user

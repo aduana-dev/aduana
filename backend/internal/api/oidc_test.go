@@ -393,3 +393,53 @@ func TestDisabledOIDCUserCannotSignIn(t *testing.T) {
 		t.Fatalf("disabled user redirected to %s", loc)
 	}
 }
+
+// Opened at an alternate address, sign-in returns there, with cookies that suit its
+// scheme. Any other Host gets the public URL.
+func TestOIDCSignInReturnsToTheAddressInUse(t *testing.T) {
+	idp := newIdP(t)
+	e := newEnv(t, withIdP(idp), func(c *config.Config) {
+		c.PublicURL = "https://aduana.test"
+		c.AlternateURLs = []string{"http://localhost:5173"}
+	})
+	c := e.client()
+	get := func(path, host string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest("GET", e.http.URL+path, nil)
+		req.Host = host
+		res, err := c.http.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res
+	}
+	secure := func(res *http.Response, name string) bool {
+		for _, ck := range res.Cookies() {
+			if ck.Name == name {
+				return ck.Secure
+			}
+		}
+		t.Fatalf("no %s cookie", name)
+		return false
+	}
+
+	res := get("/api/v1/auth/oidc/start", "forged.example")
+	loc, _ := url.Parse(res.Header.Get("Location"))
+	if loc.Query().Get("redirect_uri") != "https://aduana.test/api/v1/auth/oidc/callback" || !secure(res, oidcCookie) {
+		t.Fatalf("public URL: %s", loc)
+	}
+
+	res = get("/api/v1/auth/oidc/start", "localhost:5173")
+	loc, _ = url.Parse(res.Header.Get("Location"))
+	q := loc.Query()
+	if q.Get("redirect_uri") != "http://localhost:5173/api/v1/auth/oidc/callback" || secure(res, oidcCookie) {
+		t.Fatalf("alternate URL: %s", loc)
+	}
+	idp.claims = map[string]any{"sub": "u9", "email": "ann@corp.test", "name": "Ann", "groups": []string{"sre"}}
+	idp.nonce, idp.chall = q.Get("nonce"), q.Get("code_challenge")
+	res = get("/api/v1/auth/oidc/callback?code=abc&state="+url.QueryEscape(q.Get("state")), "localhost:5173")
+	if res.Header.Get("Location") != "http://localhost:5173/" || secure(res, sessionCookie) {
+		t.Fatalf("callback: %d %s", res.StatusCode, res.Header.Get("Location"))
+	}
+}
