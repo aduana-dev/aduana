@@ -14,7 +14,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -ldflags="-s -w" -o /aduana-backend ./cmd/aduana-backend
 
 # The backend runs the Trivy client against the Trivy server. Keep this tag the same as ADUANA_TRIVY_IMAGE, or newer.
-FROM aquasec/trivy:0.76.2 AS trivy
+FROM aquasec/trivy:0.77.0 AS trivy
 
 # Both binaries are static, so distroless is enough: CA certificates, a writable /tmp and
 # the nonroot user (65532), with no shell or package manager.

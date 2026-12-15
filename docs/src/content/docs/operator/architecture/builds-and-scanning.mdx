@@ -46,7 +46,7 @@ Every image an app runs gets scanned, whether aduana built it or not. Scanning h
 
 | Step | Where | What |
 | --- | --- | --- |
-| List the packages | In a cluster, with the Trivy image (`ADUANA_TRIVY_IMAGE`, default `aquasec/trivy:0.76.2`) | Produces a CycloneDX SBOM. Also searches for secrets in the image's files. |
+| List the packages | In a cluster, with the Trivy image (`ADUANA_TRIVY_IMAGE`, default `aquasec/trivy:0.77.0`) | Produces a CycloneDX SBOM. Also searches for secrets in the image's files. |
 | Match vulnerabilities | On the platform, with the `trivy` client binary (`ADUANA_TRIVY_PATH`), as a client of a Trivy server (`ADUANA_TRIVY_SERVER`) | Matches the SBOM against Trivy's vulnerability database |
 
 Only the package list and secret findings leave the cluster. For secrets, that's the rule, the file and the line, never the matched value.

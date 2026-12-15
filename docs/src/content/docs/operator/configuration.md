@@ -57,7 +57,7 @@ See [Set up sign-in](/docs/operator/deployment/identity/).
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ADUANA_SCANNING` | on | Set to `off` to turn off scanning. No scans run and no security gate blocks deploys. |
-| `ADUANA_TRIVY_IMAGE` | `aquasec/trivy:0.76.2` | The scanner image clusters run to list an image's packages and search for secrets. |
+| `ADUANA_TRIVY_IMAGE` | `aquasec/trivy:0.77.0` | The scanner image clusters run to list an image's packages and search for secrets. |
 | `ADUANA_TRIVY_PATH` | `trivy` | The Trivy client binary the backend runs to match vulnerabilities on the Trivy server. Must be the same version as `ADUANA_TRIVY_IMAGE`, or newer. |
 | `ADUANA_TRIVY_SERVER` | Required while scanning is on | A Trivy server (`trivy server`), such as `http://trivy:4954`. It keeps the vulnerability database and matches the scans; the backend runs only the Trivy client and keeps no database or volume. The backend refuses to start without it unless `ADUANA_SCANNING=off`. Run the server at the same Trivy version as the backend. Give a database mirror to the server, not the backend. The Helm chart sets this up. |
 | `ADUANA_TRIVY_SERVER_TOKEN` | Not set | The token the Trivy server expects (its `TRIVY_TOKEN`). |

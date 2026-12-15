@@ -65,7 +65,7 @@ config:
   scanning:
     enabled: true
     # The scanner image clusters run. Keep it at or below the backend image's Trivy version.
-    trivyImage: aquasec/trivy:0.76.2
+    trivyImage: aquasec/trivy:0.77.0
     # A mirror of the vulnerability database, when ghcr.io isn't reachable.
     trivyDbRepository: ""
     storageRequest: 2Gi

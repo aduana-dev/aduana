@@ -69,7 +69,7 @@ jobs:
           cache-to: ${{ !inputs.publish && format('type=gha,mode=max,scope={0}', matrix.name) || '' }}
       - uses: aquasecurity/setup-trivy@v0.3.1
         with:
-          version: v0.76.2
+          version: v0.77.0
           cache: true
       - name: Fail on HIGH or CRITICAL vulnerabilities
         run: trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress scan/${{ matrix.name }}:ci

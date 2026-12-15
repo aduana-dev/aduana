@@ -27,7 +27,7 @@ services:
   # Keeps Trivy's vulnerability database; the backend matches scans against it. Same
   # version as the backend's Trivy. The first start downloads the database (about 2 GiB).
   trivy:
-    image: aquasec/trivy:0.76.2
+    image: aquasec/trivy:0.77.0
     command: ["server", "--listen", "0.0.0.0:4954", "--cache-dir", "/root/.cache/trivy"]
     environment:
       TRIVY_TOKEN: trivy_dev

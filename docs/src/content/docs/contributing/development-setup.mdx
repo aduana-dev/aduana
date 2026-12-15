@@ -32,7 +32,7 @@ If the backend doesn't compile, its logs show the error and `Build failed. Waiti
 
 The backend's watch ignores `*_test.go`, `backend/queries/` and `sqlc.yaml`. Changing a query does nothing until you run `make generate`, which rewrites `backend/internal/store`. That change then restarts the backend.
 
-The backend image (`backend/Dockerfile.dev`) copies a `trivy` binary from `aquasec/trivy:0.76.2`. `make watch` doesn't rebuild the image for changes to `Dockerfile.dev`. Rebuild it yourself:
+The backend image (`backend/Dockerfile.dev`) copies a `trivy` binary from `aquasec/trivy:0.77.0`. `make watch` doesn't rebuild the image for changes to `Dockerfile.dev`. Rebuild it yourself:
 
 ```bash
 docker compose up -d --build backend

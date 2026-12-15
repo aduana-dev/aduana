@@ -50,7 +50,7 @@ The backend is one Go binary. It needs PostgreSQL, a master key, a public URL, t
 
 4. **Install the Trivy client next to it, and run a Trivy server.**
 
-   The backend runs the `trivy` client to match scans on a Trivy server (`trivy server --listen 0.0.0.0:4954`), which keeps the vulnerability database. Install the client at the same version as the scanner image clusters use (`ADUANA_TRIVY_IMAGE`, default `aquasec/trivy:0.76.2`), or newer. Put it on the `PATH`, or set `ADUANA_TRIVY_PATH`. Point the backend at the server with `ADUANA_TRIVY_SERVER`, and set `ADUANA_TRIVY_SERVER_TOKEN` if the server has a token. The backend keeps no database, and refuses to start without a server.
+   The backend runs the `trivy` client to match scans on a Trivy server (`trivy server --listen 0.0.0.0:4954`), which keeps the vulnerability database. Install the client at the same version as the scanner image clusters use (`ADUANA_TRIVY_IMAGE`, default `aquasec/trivy:0.77.0`), or newer. Put it on the `PATH`, or set `ADUANA_TRIVY_PATH`. Point the backend at the server with `ADUANA_TRIVY_SERVER`, and set `ADUANA_TRIVY_SERVER_TOKEN` if the server has a token. The backend keeps no database, and refuses to start without a server.
 
    If you turn scanning off with `ADUANA_SCANNING=off`, you can skip both.
 

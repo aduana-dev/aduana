@@ -56,7 +56,7 @@ make scan
 
 It needs Docker and Trivy (`brew install trivy`), builds each image for `linux/amd64`, and stops at the first image that fails. Run it whenever you change a Dockerfile, a base image, `go.mod`/`go.sum`, or anything the images copy in. Also run it before a release tag, even without changes: new CVEs are published against unchanged images all the time.
 
-Keep Trivy current. CI uses v0.76.2; an older local Trivy, or a stale vulnerability database, can pass a scan that CI fails.
+Keep Trivy current. CI uses v0.77.0; an older local Trivy, or a stale vulnerability database, can pass a scan that CI fails.
 
 When the scan fails, fix the cause rather than hiding it:
 

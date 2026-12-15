@@ -2,7 +2,7 @@
 FROM golang:1.27
 RUN apt-get update && apt-get install -y --no-install-recommends socat && rm -rf /var/lib/apt/lists/*
 # The Trivy client the backend uses to match image SBOMs on the Trivy server.
-COPY --from=aquasec/trivy:0.76.2 /usr/local/bin/trivy /usr/local/bin/trivy
+COPY --from=aquasec/trivy:0.77.0 /usr/local/bin/trivy /usr/local/bin/trivy
 WORKDIR /app/backend
 COPY proto/ /app/proto/
 COPY backend/go.mod backend/go.sum ./

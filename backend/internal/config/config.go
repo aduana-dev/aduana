@@ -183,7 +183,7 @@ func Load() (Config, error) {
 		},
 		Scan: Scan{
 			Enabled:        os.Getenv("ADUANA_SCANNING") != "off",
-			TrivyImage:     env("ADUANA_TRIVY_IMAGE", "aquasec/trivy:0.76.2"),
+			TrivyImage:     env("ADUANA_TRIVY_IMAGE", "aquasec/trivy:0.77.0"),
 			TrivyPath:      env("ADUANA_TRIVY_PATH", "trivy"),
 			ServerURL:      strings.TrimSuffix(os.Getenv("ADUANA_TRIVY_SERVER"), "/"),
 			ServerToken:    os.Getenv("ADUANA_TRIVY_SERVER_TOKEN"),
