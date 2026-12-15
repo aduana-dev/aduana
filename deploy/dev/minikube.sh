@@ -19,6 +19,7 @@ esac
 # minikube status can exit 0 even when the host is missing, so check the host state itself.
 if [ "$(minikube status -p "$NAME" --format '{{.Host}}' 2>/dev/null)" != "Running" ]; then
   minikube start -p "$NAME" --driver=docker --container-runtime=containerd \
+    --cpus="${ADUANA_CLUSTER_CPUS:-max}" --memory="${ADUANA_CLUSTER_MEMORY:-max}" \
     --cni=calico --addons=metrics-server --kubernetes-version="$K8S_VERSION" --wait=all
 fi
 kubectl config use-context "$NAME"
