@@ -19,7 +19,7 @@ sequenceDiagram
   participant Agent as Agent (build cluster)
   participant Job as Job in aduana-builds
   Backend->>Backend: New commit on the app's branch<br/>image = registry/project/app:first 12 chars of commit
-  Backend->>Agent: StartBuild (signed; Git token and registry credentials sealed)
+  Backend->>Agent: StartBuild (signed, Git token and registry credentials sealed)
   Agent->>Job: Verify, create the Job
   Note over Job: 1. clone with alpine/git:v2.47.2<br/>2. build and push with moby/buildkit:v0.35.1-rootless<br/>3. scan with the Trivy image (package list, secret search)
   Job-->>Agent: Watched until done
