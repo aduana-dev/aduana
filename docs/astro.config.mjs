@@ -25,7 +25,10 @@ export default defineConfig({
       logo: { light: "./src/assets/brand/logo-light.svg", dark: "./src/assets/brand/logo-dark.svg" },
       customCss: ["./src/styles/brand.css"],
       // Click a diagram or screenshot to open it full screen and zoom. Served from public/ under the docs base.
-      head: [{ tag: "script", attrs: { src: "/docs/diagram-zoom.js", defer: true } }],
+      head: [
+        { tag: "script", attrs: { src: "/docs/diagram-zoom.js", defer: true } },
+        { tag: "script", attrs: { src: "/docs/page-actions.js", defer: true } },
+      ],
       // The repository the docs link to, if any; CI passes the one it builds from.
       ...(repo && {
         social: [{ icon: "github", label: "GitHub", href: repo }],
