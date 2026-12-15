@@ -874,9 +874,6 @@ export function ClusterPage({ me }: { me: Me }) {
           <Section title="Production" description="Whether this cluster runs each project's prod environment.">
             <ProductionSetting key={c.id} cluster={c} manage={manage} />
           </Section>
-          <Section title="Gateway" description="How public traffic reaches apps.">
-            <GatewaySetting key={c.id} cluster={c} manage={manage} />
-          </Section>
           {manage && (
             <Section title="Danger zone" description="Re-enrolling replaces the agent's credentials. Deleting removes the cluster from aduana." className="ring-destructive/30">
               <div className="flex flex-wrap gap-2">
@@ -913,8 +910,14 @@ export function ClusterPage({ me }: { me: Me }) {
           )}
         </TabsContent>
         <TabsContent value="domains" className="mt-4 max-w-2xl">
-          <Section title="Domains" description="The base domains apps on this cluster get addresses under.">
-            <Domains cluster={c} manage={manage} />
+          <Section title="Domains" description="The base domains apps on this cluster get addresses under, and the gateway that serves them.">
+            <div className="grid gap-6">
+              <Domains cluster={c} manage={manage} />
+              <div className="grid gap-3 border-t pt-4">
+                <h3 className="text-sm font-medium">Gateway</h3>
+                <GatewaySetting key={c.id} cluster={c} manage={manage} />
+              </div>
+            </div>
           </Section>
         </TabsContent>
         <TabsContent value="builds" className="mt-4 max-w-2xl">
