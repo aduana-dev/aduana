@@ -142,6 +142,10 @@ func (s *Server) setClusterTelemetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Store.Address = strings.TrimRight(strings.TrimSpace(req.Store.Address), "/")
+	req.Store.LegacyRetentionDays = 0
+	if req.Logs.Exclude == nil {
+		req.Logs.Exclude = []string{}
+	}
 	if err := req.Validate(); err != nil {
 		s.fail(w, r, badRequest(err.Error()))
 		return

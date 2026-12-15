@@ -49,11 +49,13 @@ type Telemetry struct {
 // TelemetryStore is the ClickHouse a cluster writes its telemetry to. The cluster must
 // reach it; the platform needn't. Passwords are kept apart, encrypted.
 type TelemetryStore struct {
-	Address       string `json:"address"`       // ClickHouse's HTTP interface, such as https://clickhouse.internal:8443
-	Database      string `json:"database"`      // This cluster's own database
-	WriteUser     string `json:"writeUser"`     // The collectors' login: creates tables and inserts
-	ReadUser      string `json:"readUser"`      // The agent's login, for the platform's queries: selects only
-	RetentionDays int    `json:"retentionDays"` // One value for logs, metrics and traces
+	Address   string `json:"address"`   // ClickHouse's HTTP interface, such as https://clickhouse.internal:8443
+	Database  string `json:"database"`  // This cluster's own database
+	WriteUser string `json:"writeUser"` // The collectors' login: creates tables and inserts
+	ReadUser  string `json:"readUser"`  // The agent's login, for the platform's queries: selects only
+	// LegacyRetentionDays is the single retention clusters had before each signal got its
+	// own. ParseTelemetry moves it onto the signals; it is never written back.
+	LegacyRetentionDays int `json:"retentionDays,omitempty"`
 }
 
 var storeName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}$`)
@@ -72,47 +74,68 @@ func (st TelemetryStore) validate() error {
 	if !storeName.MatchString(st.WriteUser) || !storeName.MatchString(st.ReadUser) {
 		return errors.New("enter the write and read logins; their names may hold letters, digits and underscores")
 	}
-	if st.RetentionDays < 1 || st.RetentionDays > 365 {
-		return errors.New("retention must be from 1 to 365 days")
-	}
 	return nil
 }
 
 type TelemetryTraces struct {
-	On      bool `json:"on"`
-	Percent int  `json:"percent"` // Share of requests traced, 1 to 100
+	On            bool `json:"on"`
+	Percent       int  `json:"percent"`       // Share of requests traced, 1 to 100
+	RetentionDays int  `json:"retentionDays"` // How long spans are kept, 1 to 365
 }
 
+// Every log line is kept, unless it is under the lowest level or matches an exclusion.
 type TelemetryLogs struct {
-	On       bool   `json:"on"`
-	Percent  int    `json:"percent"`  // Share of lines kept, 1 to 100
-	MinLevel string `json:"minLevel"` // Lowest level kept; empty keeps every line
+	On            bool     `json:"on"`
+	MinLevel      string   `json:"minLevel"`      // Lowest level kept; empty keeps every line
+	Exclude       []string `json:"exclude"`       // Lines matching any of these regular expressions are dropped
+	RetentionDays int      `json:"retentionDays"` // How long lines are kept, 1 to 365
 }
 
-// Metrics count every request, so they have no share to sample. Their cost is how often
-// counts are sent and whether each route gets its own series.
+// Metrics count every request, so they have no share to sample. They are sent every
+// metricsIntervalSeconds, with each route counted on its own.
 type TelemetryMetrics struct {
-	On              bool `json:"on"`
-	IntervalSeconds int  `json:"intervalSeconds"` // 15, 30 or 60
-	Routes          bool `json:"routes"`
+	On            bool `json:"on"`
+	RetentionDays int  `json:"retentionDays"` // How long metrics are kept, 1 to 365
 }
+
+const (
+	metricsIntervalSeconds = 60
+	defaultRetentionDays   = 7
+	maxRetentionDays       = 365
+	maxLogExclusions       = 20
+	maxLogExclusionLength  = 200
+)
 
 // DefaultTelemetry is what a cluster gets until someone changes it: off, and when turned
-// on, 10% of traces, every log line and metrics a minute with routes.
+// on, 10% of traces, every log line and metrics, each kept for a week.
 func DefaultTelemetry() Telemetry {
 	return Telemetry{
-		Store:   TelemetryStore{RetentionDays: 7},
-		Traces:  TelemetryTraces{On: true, Percent: 10},
-		Logs:    TelemetryLogs{On: true, Percent: 100},
-		Metrics: TelemetryMetrics{On: true, IntervalSeconds: 60, Routes: true},
+		Traces:  TelemetryTraces{On: true, Percent: 10, RetentionDays: defaultRetentionDays},
+		Logs:    TelemetryLogs{On: true, Exclude: []string{}, RetentionDays: defaultRetentionDays},
+		Metrics: TelemetryMetrics{On: true, RetentionDays: defaultRetentionDays},
 	}
 }
 
-// ParseTelemetry reads stored settings. An empty document is the default.
+// ParseTelemetry reads stored settings. An empty document is the default. Settings saved
+// with one retention for every signal get it on each of them.
 func ParseTelemetry(raw []byte) Telemetry {
 	t := DefaultTelemetry()
+	t.Traces.RetentionDays, t.Logs.RetentionDays, t.Metrics.RetentionDays = 0, 0, 0
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &t)
+	}
+	fallback := t.Store.LegacyRetentionDays
+	if fallback < 1 {
+		fallback = defaultRetentionDays
+	}
+	for _, d := range []*int{&t.Traces.RetentionDays, &t.Logs.RetentionDays, &t.Metrics.RetentionDays} {
+		if *d == 0 {
+			*d = fallback
+		}
+	}
+	t.Store.LegacyRetentionDays = 0
+	if t.Logs.Exclude == nil {
+		t.Logs.Exclude = []string{}
 	}
 	return t
 }
@@ -121,18 +144,29 @@ func (t Telemetry) Validate() error {
 	if t.Traces.Percent < 1 || t.Traces.Percent > 100 {
 		return errors.New("trace sampling must be from 1% to 100%")
 	}
-	if t.Logs.Percent < 1 || t.Logs.Percent > 100 {
-		return errors.New("log sampling must be from 1% to 100%")
+	for _, r := range []struct {
+		signal string
+		days   int
+	}{{"traces", t.Traces.RetentionDays}, {"logs", t.Logs.RetentionDays}, {"metrics", t.Metrics.RetentionDays}} {
+		if r.days < 1 || r.days > maxRetentionDays {
+			return fmt.Errorf("%s must be kept from 1 to %d days", r.signal, maxRetentionDays)
+		}
+	}
+	if len(t.Logs.Exclude) > maxLogExclusions {
+		return fmt.Errorf("at most %d log exclusions", maxLogExclusions)
+	}
+	for _, p := range t.Logs.Exclude {
+		if strings.TrimSpace(p) == "" || len(p) > maxLogExclusionLength || strings.ContainsAny(p, "\r\n") {
+			return fmt.Errorf("each log exclusion must be one line of at most %d characters", maxLogExclusionLength)
+		}
+		if _, err := regexp.Compile(p); err != nil {
+			return fmt.Errorf("the log exclusion %q is not a valid regular expression", p)
+		}
 	}
 	switch t.Logs.MinLevel {
 	case "", "debug", "info", "warn", "error":
 	default:
 		return errors.New("the lowest log level must be debug, info, warn or error")
-	}
-	switch t.Metrics.IntervalSeconds {
-	case 15, 30, 60:
-	default:
-		return errors.New("metrics are sent every 15, 30 or 60 seconds")
 	}
 	if t.Enabled && !t.Traces.On && !t.Logs.On && !t.Metrics.On {
 		return errors.New("turn on at least one of traces, logs and metrics")
@@ -140,9 +174,6 @@ func (t Telemetry) Validate() error {
 	// The store may be left empty while observability is off.
 	if t.Enabled || t.Store.Address != "" || t.Store.Database != "" {
 		return t.Store.validate()
-	}
-	if t.Store.RetentionDays < 1 || t.Store.RetentionDays > 365 {
-		return errors.New("retention must be from 1 to 365 days")
 	}
 	return nil
 }
@@ -175,12 +206,10 @@ func obiConfig(t Telemetry) obj {
 		c["metrics"] = obj{"features": []string{"application"}}
 		c["otel_metrics_export"] = obj{
 			"endpoint": collector, "protocol": "http/protobuf",
-			"interval": strconv.Itoa(t.Metrics.IntervalSeconds) + "s",
+			"interval": strconv.Itoa(metricsIntervalSeconds) + "s",
 		}
-		if t.Metrics.Routes {
-			// Paths are grouped into routes (/users/{id}), or every URL would be its own series.
-			c["routes"] = obj{"unmatched": "heuristic"}
-		}
+		// Paths are grouped into routes (/users/{id}), or every URL would be its own series.
+		c["routes"] = obj{"unmatched": "heuristic"}
 	}
 	if t.Traces.On {
 		c["otel_traces_export"] = obj{
@@ -256,7 +285,22 @@ const (
 // collectorConfig is the OpenTelemetry Collector's configuration: it receives from OBI,
 // tails the container log files, and writes everything to the cluster's ClickHouse.
 func collectorConfig(t Telemetry) obj {
-	exporters := []string{"clickhouse"}
+	// One exporter a signal, each making its own tables with that signal's lifetime.
+	exporter := func(days int) obj {
+		return obj{
+			"endpoint": t.Store.Address,
+			"database": t.Store.Database,
+			"username": t.Store.WriteUser,
+			"password": "${env:ADUANA_STORE_PASSWORD}",
+			// The exporter makes its tables on its first start, with this as their lifetime.
+			"create_schema":    true,
+			"ttl":              strconv.Itoa(days*24) + "h",
+			"timeout":          "15s",
+			"sending_queue":    obj{"queue_size": 200},
+			"retry_on_failure": obj{"max_elapsed_time": "300s"},
+		}
+	}
+	exporterConfigs := obj{}
 	pipelines := obj{}
 	receivers := obj{}
 	processors := obj{
@@ -279,7 +323,8 @@ func collectorConfig(t Telemetry) obj {
 		}
 	}
 	if t.Traces.On {
-		pipelines["traces"] = obj{"receivers": []string{"otlp"}, "processors": []string{"memory_limiter", "batch"}, "exporters": exporters}
+		exporterConfigs["clickhouse/traces"] = exporter(t.Traces.RetentionDays)
+		pipelines["traces"] = obj{"receivers": []string{"otlp"}, "processors": []string{"memory_limiter", "batch"}, "exporters": []string{"clickhouse/traces"}}
 	}
 	if t.Metrics.On {
 		// Only how long requests took is kept, as deltas: they can be summed over any
@@ -289,6 +334,8 @@ func collectorConfig(t Telemetry) obj {
 			"metrics":    obj{"metric": []string{`not IsMatch(metric.name, "^(http|rpc|db)\\..*\\.duration$")`}},
 		}
 		processors["cumulative_to_delta"] = obj{}
+		exporterConfigs["clickhouse/metrics"] = exporter(t.Metrics.RetentionDays)
+		exporters := []string{"clickhouse/metrics"}
 		pipelines["metrics"] = obj{"receivers": []string{"otlp"}, "processors": []string{"memory_limiter", "filter/requests", "cumulative_to_delta", "batch"}, "exporters": exporters}
 
 		// How much CPU and memory each app container uses, read from the node's kubelet,
@@ -339,27 +386,21 @@ func collectorConfig(t Telemetry) obj {
 			processors["filter/level"] = obj{"error_mode": "ignore", "logs": obj{"log_record": []string{under}}}
 			chain = append(chain, "filter/level")
 		}
-		if t.Logs.Percent < 100 {
-			processors["probabilistic_sampler"] = obj{"sampling_percentage": t.Logs.Percent}
-			chain = append(chain, "probabilistic_sampler")
+		if len(t.Logs.Exclude) > 0 {
+			var match []string
+			for _, p := range t.Logs.Exclude {
+				match = append(match, `IsMatch(log.body, `+ottlString(p)+`)`)
+			}
+			processors["filter/exclude"] = obj{"error_mode": "ignore", "logs": obj{"log_record": match}}
+			chain = append(chain, "filter/exclude")
 		}
-		pipelines["logs"] = obj{"receivers": []string{"file_log"}, "processors": append(chain, "batch"), "exporters": exporters}
+		exporterConfigs["clickhouse/logs"] = exporter(t.Logs.RetentionDays)
+		pipelines["logs"] = obj{"receivers": []string{"file_log"}, "processors": append(chain, "batch"), "exporters": []string{"clickhouse/logs"}}
 	}
 	return obj{
 		"receivers":  receivers,
 		"processors": processors,
-		"exporters": obj{"clickhouse": obj{
-			"endpoint": t.Store.Address,
-			"database": t.Store.Database,
-			"username": t.Store.WriteUser,
-			"password": "${env:ADUANA_STORE_PASSWORD}",
-			// The exporter makes its tables on its first start, with this as their lifetime.
-			"create_schema":    true,
-			"ttl":              strconv.Itoa(t.Store.RetentionDays*24) + "h",
-			"timeout":          "15s",
-			"sending_queue":    obj{"queue_size": 200},
-			"retry_on_failure": obj{"max_elapsed_time": "300s"},
-		}},
+		"exporters":  exporterConfigs,
 		"service": obj{
 			"pipelines": pipelines,
 			"telemetry": obj{"metrics": obj{"level": "none"}},
@@ -467,5 +508,7 @@ func (t Telemetry) Description() string {
 	if !t.Enabled {
 		return "off"
 	}
-	return fmt.Sprintf("store %s/%s kept %dd, traces %v %d%%, logs %v %d%% from %q, metrics %v every %ds", t.Store.Address, t.Store.Database, t.Store.RetentionDays, t.Traces.On, t.Traces.Percent, t.Logs.On, t.Logs.Percent, t.Logs.MinLevel, t.Metrics.On, t.Metrics.IntervalSeconds)
+	return fmt.Sprintf("store %s/%s, traces %v %d%% kept %dd, logs %v from %q excluding %d kept %dd, metrics %v kept %dd",
+		t.Store.Address, t.Store.Database, t.Traces.On, t.Traces.Percent, t.Traces.RetentionDays,
+		t.Logs.On, t.Logs.MinLevel, len(t.Logs.Exclude), t.Logs.RetentionDays, t.Metrics.On, t.Metrics.RetentionDays)
 }

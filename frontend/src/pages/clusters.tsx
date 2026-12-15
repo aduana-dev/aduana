@@ -20,6 +20,7 @@ import { Combobox } from "@/components/ui/combobox"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Textarea } from "@/components/ui/textarea"
 import { api, type Cluster, type ClusterList, type ClusterTelemetry, type Me, type Registry, type TelemetryCheck, type TelemetryPodStatus } from "@/lib/api"
 import { can } from "@/lib/auth"
 
@@ -258,6 +259,17 @@ function Share({ id, label, value, disabled, onChange }: { id: string; label: st
   )
 }
 
+function Keep({ id, value, disabled, onChange }: { id: string; value: number; disabled: boolean; onChange: (v: number) => void }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-muted-foreground text-xs">Keep for</span>
+      <Input id={id} aria-label="Days kept" type="number" min={1} max={365} required disabled={disabled} className="w-20" value={value}
+        onChange={(e) => onChange(Number(e.target.value))} />
+      <span className="text-muted-foreground text-xs">days</span>
+    </div>
+  )
+}
+
 // setupSQL is what an operator runs in ClickHouse before turning a cluster's observability
 // on: the cluster's own database, a login that can only write there and one that can only read.
 function setupSQL(st: ClusterTelemetry["store"]) {
@@ -306,6 +318,18 @@ function telemetryReadiness(c: Cluster): { ok: boolean | null; note: string; pod
   return { ok: p.ready === p.desired, note: `Running on ${nodes}.${updating}${stale}`, pods: p.pods.filter((x) => !x.ready) }
 }
 
+type ObsSection = "store" | "traces" | "logs" | "metrics"
+
+// sectionOf is the tab a refused save is about, so its field is in view.
+function sectionOf(message: string): ObsSection | null {
+  const m = message.toLowerCase()
+  if (/clickhouse|database|login|password|store/.test(m)) return "store"
+  if (/trace/.test(m)) return "traces"
+  if (/log/.test(m)) return "logs"
+  if (/metric/.test(m)) return "metrics"
+  return null
+}
+
 // ObservabilitySetting turns the telemetry pod on for a cluster, and sets where the cluster
 // stores what it observes and what each signal sends. Saving re-issues the cluster's
 // bundle, so nothing needs kubectl.
@@ -313,6 +337,9 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
   const queryClient = useQueryClient()
   const [form, setForm] = useState<TelemetryForm>({ ...cluster.telemetry, writePassword: "", readPassword: "" })
   const [showSQL, setShowSQL] = useState(false)
+  const [section, setSection] = useState<ObsSection>("store")
+  // The exclusions as typed, one a line, so blank lines survive while someone types.
+  const [excludeText, setExcludeText] = useState(cluster.telemetry.logs.exclude.join("\n"))
   const save = useMutation({
     mutationFn: () => api.put(`/clusters/${cluster.id}/telemetry`, form),
     onSuccess: () => {
@@ -321,7 +348,11 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
       test.reset()
       return queryClient.invalidateQueries({ queryKey: ["clusters"] })
     },
-    onError: (e) => toast.error(e.message),
+    onError: (e) => {
+      const at = sectionOf(e.message)
+      if (at) setSection(at)
+      toast.error(e.message)
+    },
   })
   const test = useMutation({
     mutationFn: () => api.post<TelemetryCheck>(`/clusters/${cluster.id}/telemetry/test`),
@@ -338,6 +369,13 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
   const saved = cluster.telemetryPasswords
   const row = "grid gap-2 rounded-md border p-3"
   const id = (name: string) => `obs-${name}-${cluster.id}`
+  // The store has no switch of its own; each signal shows whether it is on.
+  const sections: [ObsSection, string, boolean | null][] = [
+    ["store", "Store", null],
+    ["traces", "Traces", form.enabled && form.traces.on],
+    ["logs", "Logs", form.enabled && form.logs.on],
+    ["metrics", "Metrics", form.enabled && form.metrics.on],
+  ]
   return (
     <form onSubmit={submit} className="grid gap-3">
       <div className="flex items-center gap-2">
@@ -348,62 +386,64 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
         Runs a privileged pod on every node that watches apps' requests with eBPF and reads their logs. Apps need no changes.
         It needs agent {minAgent} or later, with the agent's install file applied again, and nodes on Linux 5.8 or later.
       </p>
-      <div className={row}>
-        <p className="text-sm font-medium">Store</p>
-        <p className="text-muted-foreground text-xs">
-          The ClickHouse this cluster writes to, in a database of its own. The cluster must be able to reach it; aduana reads it through the cluster's agent and never connects to it.
-        </p>
-        <Label htmlFor={id("addr")}>ClickHouse address</Label>
-        <Input id={id("addr")} placeholder="https://clickhouse.example.com:8443" disabled={!manage} required={form.enabled} value={form.store.address} onChange={(e) => store({ address: e.target.value })} />
-        <Label htmlFor={id("db")}>Database</Label>
-        <Input id={id("db")} placeholder={`aduana_${cluster.name.replace(/[^a-z0-9]+/gi, "_").toLowerCase()}`} disabled={!manage} required={form.enabled} value={form.store.database} onChange={(e) => store({ database: e.target.value })} />
-        <Label htmlFor={id("wu")}>Write login</Label>
-        <div className="grid grid-cols-2 gap-2">
-          <Input id={id("wu")} placeholder="Login" autoComplete="off" disabled={!manage} required={form.enabled} value={form.store.writeUser} onChange={(e) => store({ writeUser: e.target.value })} />
-          <Input aria-label="Write login's password" type="password" autoComplete="new-password" disabled={!manage} required={form.enabled && !saved}
-            placeholder={saved ? "Saved. Enter to replace" : "Password"} value={form.writePassword} onChange={(e) => setForm({ ...form, writePassword: e.target.value })} />
-        </div>
-        <p className="text-muted-foreground text-xs">The node pods use it to create their tables and insert.{saved && " A password is saved; leave it blank to keep it."}</p>
-        <Label htmlFor={id("ru")}>Read login</Label>
-        <div className="grid grid-cols-2 gap-2">
-          <Input id={id("ru")} placeholder="Login" autoComplete="off" disabled={!manage} required={form.enabled} value={form.store.readUser} onChange={(e) => store({ readUser: e.target.value })} />
-          <Input aria-label="Read login's password" type="password" autoComplete="new-password" disabled={!manage} required={form.enabled && !saved}
-            placeholder={saved ? "Saved. Enter to replace" : "Password"} value={form.readPassword} onChange={(e) => setForm({ ...form, readPassword: e.target.value })} />
-        </div>
-        <p className="text-muted-foreground text-xs">The agent uses it to answer aduana's queries. It should only be able to read.{saved && " A password is saved; leave it blank to keep it."}</p>
-        <Label htmlFor={id("keep")}>Keep data for</Label>
-        <div className="flex items-center gap-2">
-          <Input id={id("keep")} type="number" min={1} max={365} required disabled={!manage} className="w-20" value={form.store.retentionDays}
-            onChange={(e) => store({ retentionDays: Number(e.target.value) })} />
-          <span className="text-muted-foreground text-xs">days, for logs, metrics and traces alike. It is set when the tables are first created.</span>
-        </div>
-        <div>
-          <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => setShowSQL((v) => !v)}>
-            {showSQL ? "Hide" : "Show"} the SQL that creates the database and logins
-          </Button>
-        </div>
-        {showSQL && <pre tabIndex={0} aria-label="Setup SQL" className="bg-muted overflow-auto rounded-md p-2 text-xs leading-5">{setupSQL(form.store)}</pre>}
-      </div>
-      {form.enabled && (
-        <>
-          <div className={row}>
-            <div className="flex items-center gap-2">
-              <Switch id={id("tr")} checked={form.traces.on} disabled={off} onCheckedChange={(on) => setForm({ ...form, traces: { ...form.traces, on } })} />
-              <Label htmlFor={id("tr")} className="font-normal">Traces</Label>
-            </div>
-            <Share id={id("trp")} label="of requests traced" value={form.traces.percent} disabled={off || !form.traces.on}
-              onChange={(percent) => setForm({ ...form, traces: { ...form.traces, percent } })} />
+      <Tabs value={section} onValueChange={(v) => setSection(v as ObsSection)} className="gap-3">
+        <TabsList aria-label="Observability settings">
+          {sections.map(([value, label, on]) => (
+            <TabsTrigger key={value} value={value} className="gap-1.5 px-3">
+              {label}
+              {on !== null && <span aria-label={on ? "on" : "off"} className={cn("size-1.5 rounded-full", on ? "bg-success" : "bg-muted-foreground/40")} />}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value="store" className={row}>
+          <p className="text-muted-foreground text-xs">
+            The ClickHouse this cluster writes to, in a database of its own. The cluster must be able to reach it; aduana reads it through the cluster's agent and never connects to it.
+          </p>
+          <Label htmlFor={id("addr")}>ClickHouse address</Label>
+          <Input id={id("addr")} placeholder="https://clickhouse.example.com:8443" disabled={!manage} required={form.enabled} value={form.store.address} onChange={(e) => store({ address: e.target.value })} />
+          <Label htmlFor={id("db")}>Database</Label>
+          <Input id={id("db")} placeholder={`aduana_${cluster.name.replace(/[^a-z0-9]+/gi, "_").toLowerCase()}`} disabled={!manage} required={form.enabled} value={form.store.database} onChange={(e) => store({ database: e.target.value })} />
+          <Label htmlFor={id("wu")}>Write login</Label>
+          <div className="grid grid-cols-2 gap-2">
+            <Input id={id("wu")} placeholder="Login" autoComplete="off" disabled={!manage} required={form.enabled} value={form.store.writeUser} onChange={(e) => store({ writeUser: e.target.value })} />
+            <Input aria-label="Write login's password" type="password" autoComplete="new-password" disabled={!manage} required={form.enabled && !saved}
+              placeholder={saved ? "Saved. Enter to replace" : "Password"} value={form.writePassword} onChange={(e) => setForm({ ...form, writePassword: e.target.value })} />
           </div>
-          <div className={row}>
-            <div className="flex items-center gap-2">
-              <Switch id={id("lg")} checked={form.logs.on} disabled={off} onCheckedChange={(on) => setForm({ ...form, logs: { ...form.logs, on } })} />
-              <Label htmlFor={id("lg")} className="font-normal">Logs</Label>
-            </div>
-            <Share id={id("lgp")} label="of lines kept" value={form.logs.percent} disabled={off || !form.logs.on}
-              onChange={(percent) => setForm({ ...form, logs: { ...form.logs, percent } })} />
+          <p className="text-muted-foreground text-xs">The node pods use it to create their tables and insert.{saved && " A password is saved; leave it blank to keep it."}</p>
+          <Label htmlFor={id("ru")}>Read login</Label>
+          <div className="grid grid-cols-2 gap-2">
+            <Input id={id("ru")} placeholder="Login" autoComplete="off" disabled={!manage} required={form.enabled} value={form.store.readUser} onChange={(e) => store({ readUser: e.target.value })} />
+            <Input aria-label="Read login's password" type="password" autoComplete="new-password" disabled={!manage} required={form.enabled && !saved}
+              placeholder={saved ? "Saved. Enter to replace" : "Password"} value={form.readPassword} onChange={(e) => setForm({ ...form, readPassword: e.target.value })} />
+          </div>
+          <p className="text-muted-foreground text-xs">The agent uses it to answer aduana's queries. It should only be able to read.{saved && " A password is saved; leave it blank to keep it."}</p>
+          <p className="text-muted-foreground text-xs">How long each signal is kept is set in its own tab. It is fixed when that signal's tables are first created.</p>
+          <div>
+            <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => setShowSQL((v) => !v)}>
+              {showSQL ? "Hide" : "Show"} the SQL that creates the database and logins
+            </Button>
+          </div>
+          {showSQL && <pre tabIndex={0} aria-label="Setup SQL" className="bg-muted overflow-auto rounded-md p-2 text-xs leading-5">{setupSQL(form.store)}</pre>}
+        </TabsContent>
+        <TabsContent value="traces" className={row}>
+          <div className="flex items-center gap-2">
+            <Switch id={id("tr")} checked={form.traces.on} disabled={off} onCheckedChange={(on) => setForm({ ...form, traces: { ...form.traces, on } })} />
+            <Label htmlFor={id("tr")} className="font-normal">Traces</Label>
+          </div>
+          <Share id={id("trp")} label="of requests traced" value={form.traces.percent} disabled={off || !form.traces.on}
+            onChange={(percent) => setForm({ ...form, traces: { ...form.traces, percent } })} />
+          <Keep id={id("trk")} value={form.traces.retentionDays} disabled={off || !form.traces.on}
+            onChange={(retentionDays) => setForm({ ...form, traces: { ...form.traces, retentionDays } })} />
+        </TabsContent>
+        <TabsContent value="logs" className={row}>
+          <div className="flex items-center gap-2">
+            <Switch id={id("lg")} checked={form.logs.on} disabled={off} onCheckedChange={(on) => setForm({ ...form, logs: { ...form.logs, on } })} />
+            <Label htmlFor={id("lg")} className="font-normal">Logs</Label>
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
             <Select value={form.logs.minLevel || "all"} disabled={off || !form.logs.on}
               onValueChange={(v) => setForm({ ...form, logs: { ...form.logs, minLevel: (v === "all" ? "" : v) as ClusterTelemetry["logs"]["minLevel"] } })}>
-              <SelectTrigger aria-label="Lowest log level kept"><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label="Lowest log level kept" className="w-48"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
                   <SelectItem value="all">Keep every level</SelectItem>
@@ -414,33 +454,31 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
                 </SelectGroup>
               </SelectContent>
             </Select>
-            <p className="text-muted-foreground text-xs">Applied on the node, before anything is sent. Lines whose level can't be told are always kept.</p>
+            <Keep id={id("lgk")} value={form.logs.retentionDays} disabled={off || !form.logs.on}
+              onChange={(retentionDays) => setForm({ ...form, logs: { ...form.logs, retentionDays } })} />
           </div>
-          <div className={row}>
-            <div className="flex items-center gap-2">
-              <Switch id={id("mt")} checked={form.metrics.on} disabled={off} onCheckedChange={(on) => setForm({ ...form, metrics: { ...form.metrics, on } })} />
-              <Label htmlFor={id("mt")} className="font-normal">Metrics</Label>
-            </div>
-            <Select value={String(form.metrics.intervalSeconds)} disabled={off || !form.metrics.on}
-              onValueChange={(v) => setForm({ ...form, metrics: { ...form.metrics, intervalSeconds: Number(v) as 15 | 30 | 60 } })}>
-              <SelectTrigger aria-label="How often metrics are sent"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem value="15">Sent every 15 seconds</SelectItem>
-                  <SelectItem value="30">Sent every 30 seconds</SelectItem>
-                  <SelectItem value="60">Sent every 60 seconds</SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            <div className="flex items-center gap-2">
-              <Switch id={id("rt")} checked={form.metrics.routes} disabled={off || !form.metrics.on}
-                onCheckedChange={(routes) => setForm({ ...form, metrics: { ...form.metrics, routes } })} />
-              <Label htmlFor={id("rt")} className="font-normal">Count each route separately</Label>
-            </div>
-            <p className="text-muted-foreground text-xs">Metrics count every request, so they aren't sampled. Alerts are worked out from them.</p>
+          <Label htmlFor={id("lgx")} className="font-normal">Drop lines matching</Label>
+          <Textarea id={id("lgx")} rows={3} spellCheck={false} className="font-mono text-xs" disabled={off || !form.logs.on}
+            placeholder={"GET /healthz\n^\\s*$"} value={excludeText}
+            onChange={(e) => {
+              setExcludeText(e.target.value)
+              setForm({ ...form, logs: { ...form.logs, exclude: e.target.value.split("\n").map((l) => l.trim()).filter(Boolean) } })
+            }} />
+          <p className="text-muted-foreground text-xs">
+            Every line is kept unless it's under the lowest level or matches one of the regular expressions above, one a line, such as noisy health checks.
+            Applied on the node, before anything is sent. Lines whose level can't be told are always kept.
+          </p>
+        </TabsContent>
+        <TabsContent value="metrics" className={row}>
+          <div className="flex items-center gap-2">
+            <Switch id={id("mt")} checked={form.metrics.on} disabled={off} onCheckedChange={(on) => setForm({ ...form, metrics: { ...form.metrics, on } })} />
+            <Label htmlFor={id("mt")} className="font-normal">Metrics</Label>
           </div>
-        </>
-      )}
+          <Keep id={id("mtk")} value={form.metrics.retentionDays} disabled={off || !form.metrics.on}
+            onChange={(retentionDays) => setForm({ ...form, metrics: { ...form.metrics, retentionDays } })} />
+          <p className="text-muted-foreground text-xs">Metrics count every request, so they aren't sampled. They're sent every minute, with each route counted separately. Alerts are worked out from them.</p>
+        </TabsContent>
+      </Tabs>
       {manage && (
         <div className="flex flex-wrap items-center gap-2">
           <Button type="submit" variant="outline" disabled={save.isPending || unchanged}>Save</Button>

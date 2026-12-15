@@ -122,7 +122,7 @@ func (st *testStore) insert(table string, rows ...map[string]any) {
 func (st *testStore) settings() telemetryRequest {
 	t := render.DefaultTelemetry()
 	t.Enabled = true
-	t.Store = render.TelemetryStore{Address: st.base, Database: st.database, WriteUser: "obs_writer", ReadUser: "obs_reader", RetentionDays: 7}
+	t.Store = render.TelemetryStore{Address: st.base, Database: st.database, WriteUser: "obs_writer", ReadUser: "obs_reader"}
 	return telemetryRequest{Telemetry: t, WritePassword: "w-secret", ReadPassword: "r-secret"}
 }
 
@@ -478,7 +478,8 @@ func TestClusterStoreSettingsReachTheClusterSealed(t *testing.T) {
 	if r := admin.do("PUT", path, settings); r.Status != 400 {
 		t.Fatalf("turned on without a store: %d", r.Status)
 	}
-	settings.Store = render.TelemetryStore{Address: "https://ch.example.test:8443/", Database: "obs_dev", WriteUser: "obs_writer", ReadUser: "obs_reader", RetentionDays: 3}
+	settings.Store = render.TelemetryStore{Address: "https://ch.example.test:8443/", Database: "obs_dev", WriteUser: "obs_writer", ReadUser: "obs_reader"}
+	settings.Logs.RetentionDays = 3
 	if r := admin.do("PUT", path, settings); r.Status != 400 || !strings.Contains(string(r.Body), "passwords") {
 		t.Fatalf("turned on without passwords: %d %s", r.Status, r.Body)
 	}

@@ -25,32 +25,34 @@ func telemetryBundle(t *testing.T, s Telemetry) (kinds map[string]int, text stri
 
 func TestTelemetryPodFollowsTheClustersSettings(t *testing.T) {
 	s := DefaultTelemetry()
-	s.Store = TelemetryStore{Address: "https://ch.test:8443", Database: "obs_dev", WriteUser: "obs_writer", ReadUser: "obs_reader", RetentionDays: 7}
+	s.Store = TelemetryStore{Address: "https://ch.test:8443", Database: "obs_dev", WriteUser: "obs_writer", ReadUser: "obs_reader"}
 	if kinds, _ := telemetryBundle(t, s); kinds["DaemonSet"] != 0 || kinds["Namespace"] != 1 {
 		t.Fatalf("off by default, but: %v", kinds)
 	}
 	s.Enabled = true
+	s.Metrics.RetentionDays = 30
 	kinds, all := telemetryBundle(t, s)
 	if kinds["DaemonSet"] != 1 || kinds["ServiceAccount"] != 1 || kinds["Namespace"] != 2 {
 		t.Fatalf("kinds: %v", kinds)
 	}
 	for _, want := range []string{`"hostPID":true`, `"privileged":true`, "obi:1", "col:1", "file_log", "log_enricher", "cumulative_to_delta", `\"interval\": \"60s\"`,
-		`\"endpoint\": \"https://ch.test:8443\"`, `\"database\": \"obs_dev\"`, `\"username\": \"obs_writer\"`, `\"ttl\": \"168h\"`, "ADUANA_STORE_PASSWORD",
+		`\"endpoint\": \"https://ch.test:8443\"`, `\"database\": \"obs_dev\"`, `\"username\": \"obs_writer\"`, `\"ttl\": \"168h\"`, `\"ttl\": \"720h\"`, "clickhouse/traces", "clickhouse/logs", "clickhouse/metrics", "ADUANA_STORE_PASSWORD",
 		"kubeletstats", "metrics/containers", ContainerCPU, ContainerMemory, "K8S_NODE_IP", "status.hostIP"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("lacks %s", want)
 		}
 	}
-	if strings.Contains(all, "probabilistic_sampler") {
-		t.Error("log sampling at 100% needs no sampler")
+	if strings.Contains(all, "probabilistic_sampler") || strings.Contains(all, "filter/exclude") {
+		t.Error("every log line is kept unless excluded")
 	}
 
 	// Logs only: no eBPF, so no privileged container.
 	logsOnly := s
 	logsOnly.Traces.On, logsOnly.Metrics.On = false, false
-	logsOnly.Logs.Percent = 20
+	logsOnly.Logs.Exclude = []string{`GET /healthz`, `"quoted"`}
 	_, text := telemetryBundle(t, logsOnly)
-	if strings.Contains(text, `"privileged":true`) || strings.Contains(text, "obi:1") || !strings.Contains(text, `\"sampling_percentage\": 20`) {
+	if strings.Contains(text, `"privileged":true`) || strings.Contains(text, "obi:1") || !strings.Contains(text, "filter/exclude") ||
+		!strings.Contains(text, `IsMatch(log.body, \\\"GET /healthz\\\")`) || strings.Contains(text, "clickhouse/traces") {
 		t.Errorf("logs only: %s", text)
 	}
 	// Container usage is read with the metrics, and app logs still need the pods' labels.
@@ -79,7 +81,7 @@ func TestTelemetrySettingsAreValidated(t *testing.T) {
 	if ok.Validate() == nil {
 		t.Fatal("turned on without a store")
 	}
-	store := TelemetryStore{Address: "https://ch.test:8443", Database: "obs_dev", WriteUser: "w", ReadUser: "r", RetentionDays: 7}
+	store := TelemetryStore{Address: "https://ch.test:8443", Database: "obs_dev", WriteUser: "w", ReadUser: "r"}
 	ok.Store = store
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
@@ -90,7 +92,6 @@ func TestTelemetrySettingsAreValidated(t *testing.T) {
 		"shared database":      func(s *TelemetryStore) { s.Database = "default" },
 		"odd database":         func(s *TelemetryStore) { s.Database = "obs; DROP" },
 		"no read login":        func(s *TelemetryStore) { s.ReadUser = "" },
-		"no retention":         func(s *TelemetryStore) { s.RetentionDays = 0 },
 	} {
 		bad := ok
 		bad.Store = store
@@ -100,16 +101,34 @@ func TestTelemetrySettingsAreValidated(t *testing.T) {
 		}
 	}
 	for name, change := range map[string]func(*Telemetry){
-		"trace share": func(t *Telemetry) { t.Traces.Percent = 101 },
-		"log share":   func(t *Telemetry) { t.Logs.Percent = 0 },
-		"level":       func(t *Telemetry) { t.Logs.MinLevel = "loud" },
-		"interval":    func(t *Telemetry) { t.Metrics.IntervalSeconds = 5 },
-		"nothing on":  func(t *Telemetry) { t.Enabled, t.Traces.On, t.Logs.On, t.Metrics.On = true, false, false, false },
+		"trace share":          func(t *Telemetry) { t.Traces.Percent = 101 },
+		"level":                func(t *Telemetry) { t.Logs.MinLevel = "loud" },
+		"no traces retention":  func(t *Telemetry) { t.Traces.RetentionDays = 0 },
+		"long logs retention":  func(t *Telemetry) { t.Logs.RetentionDays = 366 },
+		"no metrics retention": func(t *Telemetry) { t.Metrics.RetentionDays = 0 },
+		"bad exclusion":        func(t *Telemetry) { t.Logs.Exclude = []string{"(unclosed"} },
+		"blank exclusion":      func(t *Telemetry) { t.Logs.Exclude = []string{"  "} },
+		"two-line exclusion":   func(t *Telemetry) { t.Logs.Exclude = []string{"a\nb"} },
+		"nothing on":           func(t *Telemetry) { t.Enabled, t.Traces.On, t.Logs.On, t.Metrics.On = true, false, false, false },
 	} {
 		s := DefaultTelemetry()
 		change(&s)
 		if s.Validate() == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestTelemetryKeepsTheRetentionSavedBeforeItWasPerSignal(t *testing.T) {
+	old := ParseTelemetry([]byte(`{"enabled":true,"store":{"retentionDays":14},"logs":{"on":true,"percent":50},"metrics":{"on":true,"intervalSeconds":15,"routes":false}}`))
+	if old.Traces.RetentionDays != 14 || old.Logs.RetentionDays != 14 || old.Metrics.RetentionDays != 14 || old.Store.LegacyRetentionDays != 0 {
+		t.Fatalf("legacy retention: %+v", old)
+	}
+	if empty := ParseTelemetry(nil); empty.Logs.RetentionDays != 7 || empty.Logs.Exclude == nil {
+		t.Fatalf("default: %+v", empty)
+	}
+	mixed := ParseTelemetry([]byte(`{"traces":{"on":true,"percent":5,"retentionDays":3},"logs":{"on":true,"retentionDays":30},"metrics":{"on":true,"retentionDays":90}}`))
+	if mixed.Traces.RetentionDays != 3 || mixed.Logs.RetentionDays != 30 || mixed.Metrics.RetentionDays != 90 {
+		t.Fatalf("per signal: %+v", mixed)
 	}
 }

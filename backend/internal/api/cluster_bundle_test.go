@@ -19,7 +19,7 @@ func TestClusterBundlesFollowUpgrades(t *testing.T) {
 	c := e.setupCluster(admin)
 	settings := render.DefaultTelemetry()
 	settings.Enabled = true
-	settings.Store = render.TelemetryStore{Address: "http://ch.test:8123", Database: "obs", WriteUser: "w", ReadUser: "r", RetentionDays: 7}
+	settings.Store = render.TelemetryStore{Address: "http://ch.test:8123", Database: "obs", WriteUser: "w", ReadUser: "r"}
 	admin.must(204, "PUT", "/clusters/"+c.ID.String()+"/telemetry", telemetryRequest{Telemetry: settings, WritePassword: "w-secret", ReadPassword: "r-secret"})
 
 	ctx := context.Background()
@@ -67,7 +67,7 @@ func TestClustersShowTheTelemetryPod(t *testing.T) {
 	c := e.setupCluster(admin)
 	settings := render.DefaultTelemetry()
 	settings.Enabled = true
-	settings.Store = render.TelemetryStore{Address: "http://ch.test:8123", Database: "obs", WriteUser: "w", ReadUser: "r", RetentionDays: 7}
+	settings.Store = render.TelemetryStore{Address: "http://ch.test:8123", Database: "obs", WriteUser: "w", ReadUser: "r"}
 	admin.must(204, "PUT", "/clusters/"+c.ID.String()+"/telemetry", telemetryRequest{Telemetry: settings, WritePassword: "w-secret", ReadPassword: "r-secret"})
 
 	type listed struct {

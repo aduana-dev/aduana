@@ -167,8 +167,8 @@ The backend never connects to ClickHouse and receives no telemetry, so only the 
 3. **Fill in the settings.** Open the cluster's settings, switch on **Observe apps on this cluster** and enter:
    - **ClickHouse address**, with scheme and port and nothing else, such as `https://clickhouse.example.com:8443`.
    - **Database**, and the **write** and **read** logins with their passwords. The passwords are stored encrypted, never shown again, and left empty they keep the saved ones.
-   - **Keep data for**, from 1 to 365 days. It applies to logs, metrics and traces alike and is set when the tables are first created, so it can't be changed from aduana afterwards.
-   - **Traces** (share of requests traced), **Logs** (share of lines kept and the lowest level) and **Metrics** (how often they're sent, and whether each route is counted). Metrics count every request, and alerts are worked out from them. At least one signal must be on.
+   - **Traces** (share of requests traced), **Logs** (the lowest level kept, and regular expressions for lines to drop, one a line) and **Metrics**. Every log line is kept unless it's under the lowest level or matches an exclusion. Metrics count every request, are sent every minute with each route counted separately, and alerts are worked out from them. At least one signal must be on.
+   - **Keep for**, from 1 to 365 days, set for traces, logs and metrics separately. Each is fixed when that signal's tables are first created, so it can't be changed from aduana afterwards.
 
 4. **Save, then Test the store.** Saving re-issues the cluster's bundle, so the pod starts on every node without `kubectl`. **Test the store** asks the agent to connect with each login and says when data last arrived. The first data shows up a minute or two after the pods start.
 

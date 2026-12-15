@@ -359,7 +359,7 @@ export interface GatewayStatus {
 }
 
 // ClusterTelemetry is a cluster's observability switch, where it stores what it observes,
-// and each signal's sampling.
+// and what each signal keeps and for how long.
 export interface ClusterTelemetry {
   enabled: boolean
   // The ClickHouse the cluster writes to. The cluster must reach it; the platform needn't.
@@ -368,12 +368,13 @@ export interface ClusterTelemetry {
     database: string // The cluster's own database
     writeUser: string // The collectors' login
     readUser: string // The agent's login, for the platform's queries
-    retentionDays: number // One value for logs, metrics and traces
   }
-  traces: { on: boolean; percent: number } // Share of requests traced
-  logs: { on: boolean; percent: number; minLevel: "" | "debug" | "info" | "warn" | "error" } // "" keeps every line
-  // Metrics count every request, so they have an interval and no share.
-  metrics: { on: boolean; intervalSeconds: 15 | 30 | 60; routes: boolean }
+  // retentionDays: how long each signal is kept, 1 to 365, set when its tables are first created.
+  traces: { on: boolean; percent: number; retentionDays: number } // percent: share of requests traced
+  // Every line is kept, unless it is under minLevel ("" keeps every level) or matches an exclude pattern.
+  logs: { on: boolean; minLevel: "" | "debug" | "info" | "warn" | "error"; exclude: string[]; retentionDays: number }
+  // Metrics count every request, so they have no share. They're sent every minute, per route.
+  metrics: { on: boolean; retentionDays: number }
 }
 
 // TelemetryCheck is what the cluster's agent found when it tried each login.
