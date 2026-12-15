@@ -27,7 +27,7 @@ export default defineConfig({
       // Click a diagram or screenshot to open it full screen and zoom. Served from public/ under the docs base.
       head: [
         { tag: "script", attrs: { src: "/docs/diagram-zoom.js", defer: true } },
-        { tag: "script", attrs: { src: "/docs/page-actions.js", defer: true } },
+        { tag: "script", attrs: { src: "/docs/ask-claude.js", defer: true } },
       ],
       // The repository the docs link to, if any; CI passes the one it builds from.
       ...(repo && {
