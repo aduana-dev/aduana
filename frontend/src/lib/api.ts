@@ -1183,10 +1183,14 @@ export interface RegistryAnalytics {
   images: ImageUse[]
 }
 
+// Registry is where a cluster's builds push. sourceId names the image registry it uses;
+// null for one set up with its own login before image registries existed.
 export interface Registry {
   clusterId: string
-  host: string
-  username: string
+  sourceId: string | null
+  sourceName: string | null
+  host: string // The image registry's address, under which images are pushed
+  username: string // Only for the older kind
   insecure: boolean
 }
 

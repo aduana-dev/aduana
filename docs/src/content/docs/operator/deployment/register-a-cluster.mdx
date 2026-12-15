@@ -117,7 +117,7 @@ Saving rebuilds every environment on the cluster, because their NetworkPolicies 
 
 Repo apps need a registry to push to and pull from.
 
-- **Image registry**: host (such as `registry.example.com`), username and password. aduana pushes built images to `<host>/<project slug>/<app name>:<commit>` and adds a pull Secret to each environment's namespace. Turn on **Plain HTTP (development only)** only for a registry without TLS. The cluster's nodes must trust the registry themselves, as aduana can't configure the container runtime.
+- **Push images to**: one of the registries on **Image registries**, which must have a login that is allowed to push. aduana pushes built images to `<address>/<project slug>/<app name>:<commit>`, using the registry's address (such as `ghcr.io/acme`), and adds a pull Secret to each environment's namespace. Plain HTTP is the registry's own setting. The cluster's nodes must trust the registry themselves, as aduana can't configure the container runtime. A registry that builds push to can't be deleted, or lose its login, until no cluster uses it.
 - **Run builds on**: **This cluster**, or another cluster that runs the builds for this one. Images still go to this cluster's registry, so the build cluster must be able to push there.
 
 Without a registry, a repo app on this cluster can't build, and the error says "this cluster has no registry yet".

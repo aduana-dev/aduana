@@ -22,6 +22,7 @@ import (
 
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/render"
+	"aduana/backend/internal/store"
 	agentv1 "aduana/proto/agent/v1"
 )
 
@@ -187,7 +188,7 @@ func (e *env) setupBuilds(admin *client) *buildSetup {
 		WebhookSecret string    `json:"webhookSecret"`
 	}
 	admin.must(201, "POST", "/git-connections", gitConnectionRequest{Name: "bb", Provider: "bitbucket_dc", BaseURL: git.URL, Token: "git-token"}).json(e.t, &conn)
-	admin.must(204, "PUT", "/clusters/"+c.ID.String()+"/registry", registryRequest{Host: "reg.test:5000", Username: "u", Password: "registry-password", Insecure: true})
+	admin.setBuildRegistry(c.ID, "reg.test:5000", "registry-password", true)
 	var app struct {
 		ID uuid.UUID `json:"id"`
 	}
@@ -418,7 +419,7 @@ func TestRepoAppNeedsARegistryAndADockerfile(t *testing.T) {
 	if r := admin.do("POST", c.envPath()+"/apps", createAppRequest{Name: "web", Repo: repo}); r.Status != 400 {
 		t.Fatalf("no registry: %d", r.Status)
 	}
-	admin.must(204, "PUT", "/clusters/"+c.ID.String()+"/registry", registryRequest{Host: "r:5000", Username: "u", Password: "p"})
+	admin.setBuildRegistry(c.ID, "r:5000", "p", false)
 	repo.Dockerfile = "nope/Dockerfile"
 	r := admin.do("POST", c.envPath()+"/apps", createAppRequest{Name: "web", Repo: repo})
 	if r.Status != 400 || !strings.Contains(string(r.Body), "no nope/Dockerfile") {
@@ -562,7 +563,7 @@ func TestGitTokensAreNeverReturned(t *testing.T) {
 		}
 	}
 	dev, _ := e.addUser("dev@test.local", "Developer")
-	if r := dev.do("PUT", "/clusters/"+s.ID.String()+"/registry", registryRequest{Host: "evil:1", Username: "u", Password: "p"}); r.Status != 403 {
+	if r := dev.do("PUT", "/clusters/"+s.ID.String()+"/registry", registryRequest{SourceID: uuid.New()}); r.Status != 403 {
 		t.Fatalf("developer changed the registry: %d", r.Status)
 	}
 	_ = render.AppSpec{}
@@ -588,7 +589,7 @@ func TestSkipTLSVerifyIsPerConnectionAndReachesTheBuild(t *testing.T) {
 	if err := agent.connect(); err != nil {
 		t.Fatal(err)
 	}
-	admin.must(204, "PUT", "/clusters/"+c.ID.String()+"/registry", registryRequest{Host: "r:5000", Username: "u", Password: "p"})
+	admin.setBuildRegistry(c.ID, "r:5000", "p", false)
 	repo := func(conn uuid.UUID) createAppRequest {
 		return createAppRequest{Name: "web", Repo: &repoRequest{ConnectionID: conn, Repo: git.URL + "/scm/shop/web.git"}}
 	}
@@ -1039,4 +1040,46 @@ func TestGitConnectionCountsItsAppsAndRefusesToGoWhileTheyRemain(t *testing.T) {
 		t.Fatalf("app count after delete = %d, want 0", n)
 	}
 	admin.must(204, "DELETE", path, nil)
+}
+
+// setBuildRegistry adds an image registry and has the cluster's builds push to it.
+func (c *client) setBuildRegistry(clusterID uuid.UUID, address, password string, insecure bool) uuid.UUID {
+	var src struct {
+		ID uuid.UUID `json:"id"`
+	}
+	c.must(201, "POST", "/registry-sources", registrySourceRequest{Name: "Builds " + address, Provider: "generic", Address: address, Username: "u", Secret: password, Insecure: insecure}).json(c.e.t, &src)
+	c.must(204, "PUT", "/clusters/"+clusterID.String()+"/registry", registryRequest{SourceID: src.ID})
+	return src.ID
+}
+
+func TestBuildRegistryIsAnImageRegistry(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	path := "/clusters/" + c.ID.String() + "/registry"
+	admin.must(400, "PUT", path, registryRequest{})
+	admin.must(400, "PUT", path, registryRequest{SourceID: uuid.New()})
+	var public struct {
+		ID uuid.UUID `json:"id"`
+	}
+	admin.must(201, "POST", "/registry-sources", registrySourceRequest{Name: "Public", Provider: "generic", Address: "public.test", Anonymous: true}).json(t, &public)
+	if r := admin.do("PUT", path, registryRequest{SourceID: public.ID}); r.Status != 400 || !strings.Contains(string(r.Body), "no login") {
+		t.Fatalf("anonymous source: %d %s", r.Status, r.Body)
+	}
+
+	src := admin.setBuildRegistry(c.ID, "ghcr.io/acme", "push-token", false)
+	var list struct {
+		Registries []store.ListRegistriesRow `json:"registries"`
+	}
+	admin.must(200, "GET", "/registries", nil).json(t, &list)
+	if len(list.Registries) != 1 || list.Registries[0].Host != "ghcr.io/acme" || list.Registries[0].SourceID == nil || *list.Registries[0].SourceID != src {
+		t.Fatalf("registries: %+v", list.Registries)
+	}
+	// In use for builds: it can't go, nor lose its login.
+	if r := admin.do("DELETE", "/registry-sources/"+src.String(), nil); r.Status != 409 {
+		t.Fatalf("deleted while builds push to it: %d", r.Status)
+	}
+	if r := admin.do("PUT", "/registry-sources/"+src.String(), registrySourceRequest{Name: "Builds", Provider: "generic", Address: "ghcr.io/acme", Anonymous: true}); r.Status != 409 {
+		t.Fatalf("lost its login while builds push with it: %d", r.Status)
+	}
 }

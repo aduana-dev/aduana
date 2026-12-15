@@ -21,7 +21,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
-import { api, type Cluster, type ClusterList, type ClusterTelemetry, type Me, type Registry, type TelemetryCheck, type TelemetryPodStatus } from "@/lib/api"
+import { api, type Cluster, type ClusterList, type ClusterTelemetry, type Me, type Registry, type RegistrySource, type TelemetryCheck, type TelemetryPodStatus } from "@/lib/api"
 import { can } from "@/lib/auth"
 
 // Technical values: no autofill, auto-capitalising or spell-checking.
@@ -510,12 +510,15 @@ function BuildSettings({ cluster, all, registry, manage, canRegistry }: {
   cluster: Cluster; all: Cluster[]; registry?: Registry; manage: boolean; canRegistry: boolean
 }) {
   const queryClient = useQueryClient()
-  const [form, setForm] = useState({ host: registry?.host ?? "", username: registry?.username ?? "", password: "", insecure: registry?.insecure ?? false })
+  const sources = useQuery({
+    queryKey: ["registry-sources"],
+    queryFn: () => api.get<{ sources: RegistrySource[] }>("/registry-sources").then((r) => r.sources),
+    enabled: canRegistry,
+  })
   const saveRegistry = useMutation({
-    mutationFn: () => api.put(`/clusters/${cluster.id}/registry`, form),
+    mutationFn: (sourceId: string) => api.put(`/clusters/${cluster.id}/registry`, { sourceId }),
     onSuccess: () => {
-      toast.success("Registry saved")
-      setForm({ ...form, password: "" })
+      toast.success("Build registry saved")
       return queryClient.invalidateQueries({ queryKey: ["registries"] })
     },
     onError: (e) => toast.error(e.message),
@@ -528,10 +531,9 @@ function BuildSettings({ cluster, all, registry, manage, canRegistry }: {
     },
     onError: (e) => toast.error(e.message),
   })
-  function submit(e: FormEvent) {
-    e.preventDefault()
-    saveRegistry.mutate()
-  }
+  // Builds push with the registry's login, so one listed without a login can't be used.
+  const pushable = (sources.data ?? []).filter((s) => !s.anonymous)
+  const regId = `reg-${cluster.id}`
   return (
     <div className="grid max-w-sm gap-3">
       <div className="grid gap-2">
@@ -540,22 +542,33 @@ function BuildSettings({ cluster, all, registry, manage, canRegistry }: {
           className="w-full" searchPlaceholder="Search clusters" emptyText="No cluster matches."
           options={[{ value: noCluster, label: "This cluster" }, ...all.filter((c) => c.id !== cluster.id).map((c) => ({ value: c.id, label: c.name }))]} />
       </div>
-      {canRegistry && (
-        <form onSubmit={submit} className="grid gap-2">
-          <Label htmlFor={`reg-${cluster.id}`}>Image registry</Label>
-          <Input id={`reg-${cluster.id}`} required {...tech} placeholder="registry.example.com" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} />
-          <Input aria-label="Registry username" required {...tech} placeholder="Username" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
-          <Input aria-label="Registry password" required type="password" autoComplete="off" placeholder={registry ? "Enter to replace the saved password" : "Password"}
-            aria-describedby={registry ? `regpw-${cluster.id}` : undefined}
-            value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
-          {registry && <p id={`regpw-${cluster.id}`} className="text-muted-foreground text-xs">A password is saved. Enter a new one only to replace it.</p>}
-          <div className="flex items-center gap-2">
-            <Switch id={`ins-${cluster.id}`} checked={form.insecure} onCheckedChange={(insecure) => setForm({ ...form, insecure })} />
-            <Label htmlFor={`ins-${cluster.id}`} className="font-normal">Plain HTTP (development only)</Label>
-          </div>
-          <div><Button type="submit" variant="outline" disabled={saveRegistry.isPending}>Save registry</Button></div>
-        </form>
-      )}
+      <div className="grid gap-2">
+        <Label htmlFor={regId}>Push images to</Label>
+        {!canRegistry ? (
+          <p id={regId} className="text-sm">{registry ? (registry.sourceName ?? registry.host) : <span className="text-muted-foreground">No registry yet</span>}</p>
+        ) : sources.isPending ? (
+          <Skeleton className="h-8 w-full" />
+        ) : sources.isError ? (
+          <ErrorNotice error={sources.error} />
+        ) : pushable.length === 0 ? (
+          <p id={regId} className="text-muted-foreground text-sm">
+            No image registry with a login yet. <Link to="/registries" className="text-foreground underline underline-offset-4">Add one in Image registries</Link>, then choose it here.
+          </p>
+        ) : (
+          <Combobox id={regId} value={registry?.sourceId ?? ""} disabled={saveRegistry.isPending} onValueChange={(v) => v && v !== registry?.sourceId && saveRegistry.mutate(v)}
+            className="w-full" placeholder="Choose an image registry" searchPlaceholder="Search registries" emptyText="No registry matches."
+            options={pushable.map((s) => ({ value: s.id, label: `${s.name} (${s.address})` }))} />
+        )}
+        {registry && !registry.sourceId && (
+          <p className="text-warning text-xs">
+            Builds push to {registry.host} with a login saved here before image registries existed. Choose an image registry to replace it.
+          </p>
+        )}
+        <p className="text-muted-foreground text-xs">
+          {registry ? <>Images are pushed as <span className="font-mono">{registry.host}/project/app</span>. </> : null}
+          Its login must be allowed to push, not only pull. Logins are managed in <Link to="/registries" className="underline underline-offset-4">Image registries</Link>.
+        </p>
+      </div>
     </div>
   )
 }

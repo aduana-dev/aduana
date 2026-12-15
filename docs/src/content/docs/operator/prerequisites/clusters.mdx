@@ -105,9 +105,9 @@ Without metrics-server, aduana still deploys apps. You lose the CPU and memory m
 
 ## A registry for builds
 
-Apps built from a repo need a registry for each cluster that runs them. Builds push to `<registry>/<project slug>/<app name>:<commit>`, and the cluster pulls from there.
+Apps built from a repo need a registry for each cluster that runs them. Builds push to `<registry address>/<project slug>/<app name>:<commit>`, and the cluster pulls from there.
 
-- You give aduana the registry's host, a username and a password on the Clusters page. See [Register a cluster](/docs/operator/deployment/register-a-cluster/#builds).
+- Add the registry on the Image registries page, with a login that can push, then choose it for the cluster on the Clusters page. See [Register a cluster](/docs/operator/deployment/register-a-cluster/#builds).
 - The cluster's nodes must trust the registry's TLS certificate themselves. aduana can't configure the container runtime. For a registry on plain HTTP, the nodes need their own configuration too, as `deploy/dev/registry.sh` shows for containerd.
 
 ## Firewall and ports

@@ -17,16 +17,26 @@ SELECT * FROM git_connections WHERE id = $1;
 -- name: DeleteGitConnection :exec
 DELETE FROM git_connections WHERE id = $1;
 
--- name: UpsertRegistry :exec
-INSERT INTO registries (cluster_id, host, username, password_cipher, password_dek, insecure) VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (cluster_id) DO UPDATE SET host = EXCLUDED.host, username = EXCLUDED.username,
-  password_cipher = EXCLUDED.password_cipher, password_dek = EXCLUDED.password_dek, insecure = EXCLUDED.insecure, updated_at = now();
+-- name: SetRegistrySource :exec
+-- Points a cluster's builds at a registry source, dropping any login of its own.
+INSERT INTO registries (cluster_id, source_id) VALUES ($1, $2)
+ON CONFLICT (cluster_id) DO UPDATE SET source_id = EXCLUDED.source_id, host = '', username = '',
+  password_cipher = NULL, password_dek = NULL, insecure = false, updated_at = now();
 
 -- name: GetRegistry :one
-SELECT * FROM registries WHERE cluster_id = $1;
+-- A cluster's build registry. With a source, host is the source's address.
+SELECT r.cluster_id, r.source_id, COALESCE(s.address, r.host)::text AS host, r.username, r.password_cipher, r.password_dek,
+  COALESCE(s.insecure, r.insecure)::boolean AS insecure
+FROM registries r LEFT JOIN registry_sources s ON s.id = r.source_id
+WHERE r.cluster_id = $1;
 
 -- name: ListRegistries :many
-SELECT cluster_id, host, username, insecure FROM registries;
+SELECT r.cluster_id, r.source_id, s.name AS source_name, COALESCE(s.address, r.host)::text AS host,
+  CASE WHEN r.source_id IS NULL THEN r.username ELSE '' END::text AS username, COALESCE(s.insecure, r.insecure)::boolean AS insecure
+FROM registries r LEFT JOIN registry_sources s ON s.id = r.source_id;
+
+-- name: ClustersBuildingWithSource :many
+SELECT c.name FROM registries r JOIN clusters c ON c.id = r.cluster_id WHERE r.source_id = $1 ORDER BY c.name;
 
 -- name: CreateRepoLink :exec
 INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path, wait_for_ci, build_context, build_target, build_args)

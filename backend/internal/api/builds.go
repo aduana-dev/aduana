@@ -588,11 +588,10 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// registryRequest picks the image registry a cluster's builds push to. Its login must be
+// able to push there.
 type registryRequest struct {
-	Host     string `json:"host"`
-	Username string `json:"username"`
-	Password string `json:"password"`
-	Insecure bool   `json:"insecure"`
+	SourceID uuid.UUID `json:"sourceId"`
 }
 
 func (s *Server) setRegistry(w http.ResponseWriter, r *http.Request) {
@@ -606,25 +605,29 @@ func (s *Server) setRegistry(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if !hostPattern.MatchString(req.Host) || req.Username == "" || req.Password == "" {
-		s.fail(w, r, badRequest("enter the registry host, username, and password"))
-		return
-	}
-	cipher, dek, err := s.keys.EncryptSecret([]byte(req.Password), aad("registry", id))
-	if err != nil {
-		s.internal(w, r, err)
+	if req.SourceID == uuid.Nil {
+		s.fail(w, r, badRequest("choose the image registry builds push to"))
 		return
 	}
 	ctx := r.Context()
-	ev := audit.Event{Action: "registry.set", TargetType: "cluster", TargetID: id.String(),
-		Changes: map[string]any{"host": req.Host, "username": req.Username, "insecure": req.Insecure}}
-	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
-		if _, err := q.GetClusterForUpdate(ctx, id); err != nil {
+	ev := audit.Event{Action: "registry.set", TargetType: "cluster", TargetID: id.String()}
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		c, err := q.GetClusterForUpdate(ctx, id)
+		if err != nil {
 			return err
 		}
-		return q.UpsertRegistry(ctx, store.UpsertRegistryParams{
-			ClusterID: id, Host: req.Host, Username: req.Username, PasswordCipher: cipher, PasswordDek: dek, Insecure: req.Insecure,
-		})
+		src, err := q.GetRegistrySource(ctx, req.SourceID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return badRequest("that image registry doesn't exist anymore")
+		}
+		if err != nil {
+			return err
+		}
+		if anonymousSource(src) {
+			return badRequest(src.Name + " has no login, so builds can't push to it. Give it one in Image registries first")
+		}
+		ev.Changes = map[string]any{"cluster": c.Name, "source": src.Name, "address": src.Address}
+		return q.SetRegistrySource(ctx, store.SetRegistrySourceParams{ClusterID: id, SourceID: &req.SourceID})
 	})
 	if err != nil {
 		s.fail(w, r, err)
@@ -642,8 +645,18 @@ func (s *Server) listRegistries(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"registries": rows}) // Never the password
 }
 
-// registryConfig builds a Docker config for one registry, in memory only.
-func (s *Server) registryConfig(reg store.Registry) ([]byte, error) {
+// registryConfig builds a Docker config for a cluster's build registry, in memory only.
+func (s *Server) registryConfig(ctx context.Context, reg store.GetRegistryRow) ([]byte, error) {
+	if reg.SourceID != nil {
+		config, ok, err := s.sourceDockerConfig(ctx, *reg.SourceID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("registry source %s can't sign in", reg.SourceID)
+		}
+		return config, nil
+	}
 	password, err := s.keys.DecryptSecret(reg.PasswordCipher, reg.PasswordDek, aad("registry", reg.ClusterID))
 	if err != nil {
 		return nil, err
@@ -1136,7 +1149,7 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 	if err != nil {
 		return err
 	}
-	config, err := s.registryConfig(reg)
+	config, err := s.registryConfig(ctx, reg)
 	if err != nil {
 		return err
 	}

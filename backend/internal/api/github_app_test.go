@@ -116,7 +116,7 @@ func TestGitHubAppConnectionBuildsWithAOneRepoToken(t *testing.T) {
 	if err := agent.connect(); err != nil {
 		t.Fatal(err)
 	}
-	admin.must(204, "PUT", "/clusters/"+c.ID.String()+"/registry", registryRequest{Host: "reg.test:5000", Username: "u", Password: "p", Insecure: true})
+	admin.setBuildRegistry(c.ID, "reg.test:5000", "p", true)
 	admin.must(201, "POST", c.envPath()+"/apps", createAppRequest{Name: "web", Repo: &repoRequest{Repo: gh.URL + "/acme/web.git"}})
 	admin.must(202, "POST", c.envPath()+"/deploy", map[string]any{})
 	e.tick()

@@ -58,6 +58,7 @@ function refreshRegistries(queryClient: ReturnType<typeof useQueryClient>) {
     queryClient.invalidateQueries({ queryKey: ["registry-sources"] }),
     queryClient.invalidateQueries({ queryKey: ["registry-analytics"] }),
     queryClient.invalidateQueries({ queryKey: ["registry-match"] }),
+    queryClient.invalidateQueries({ queryKey: ["registries"] }), // Clusters' build registries show their address
   ])
 }
 

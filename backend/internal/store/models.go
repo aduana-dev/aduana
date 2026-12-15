@@ -587,13 +587,14 @@ type ProjectWebhook struct {
 }
 
 type Registry struct {
-	ClusterID      uuid.UUID `json:"clusterId"`
-	Host           string    `json:"host"`
-	Username       string    `json:"username"`
-	PasswordCipher []byte    `json:"passwordCipher"`
-	PasswordDek    []byte    `json:"passwordDek"`
-	Insecure       bool      `json:"insecure"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	ClusterID      uuid.UUID  `json:"clusterId"`
+	Host           string     `json:"host"`
+	Username       string     `json:"username"`
+	PasswordCipher []byte     `json:"passwordCipher"`
+	PasswordDek    []byte     `json:"passwordDek"`
+	Insecure       bool       `json:"insecure"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
+	SourceID       *uuid.UUID `json:"sourceId"`
 }
 
 type RegistrySource struct {

@@ -78,7 +78,7 @@ Running apps keep running while the agent is away. Deploys wait and go out when 
 
 **Symptom:** Adding a repo app fails with `this cluster needs a registry before it can build apps. Ask your Platform team`.
 
-**Fix:** On **Clusters**, set the cluster's **Image registry**. See [Register a cluster](/docs/operator/deployment/register-a-cluster/).
+**Fix:** On **Clusters**, choose where the cluster's builds **Push images to**, from the registries on **Image registries**. See [Register a cluster](/docs/operator/deployment/register-a-cluster/).
 
 ### Builds fail on an old cluster
 

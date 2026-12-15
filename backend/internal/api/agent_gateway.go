@@ -320,7 +320,7 @@ func (s *Server) sealSecrets(ctx context.Context, cluster store.Cluster, digest 
 				if err != nil {
 					return nil, err
 				}
-				config, err := s.registryConfig(reg)
+				config, err := s.registryConfig(ctx, reg)
 				if err != nil {
 					return nil, err
 				}

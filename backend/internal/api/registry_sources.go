@@ -230,6 +230,13 @@ func (s *Server) updateRegistrySource(w http.ResponseWriter, r *http.Request) {
 		cipher, dek := src.SecretCipher, src.SecretDek
 		switch {
 		case req.Anonymous:
+			building, err := q.ClustersBuildingWithSource(ctx, &id)
+			if err != nil {
+				return err
+			}
+			if len(building) > 0 {
+				return conflict(fmt.Sprintf("builds on %s push with this registry's login, so it needs one", strings.Join(building, ", ")))
+			}
 			cipher, dek = []byte{}, []byte{}
 		case req.Secret == "" && anonymousSource(src):
 			return badRequest("enter the password or token")
@@ -275,6 +282,13 @@ func (s *Server) deleteRegistrySource(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		ev.Changes = map[string]any{"name": src.Name, "address": src.Address}
+		building, err := q.ClustersBuildingWithSource(ctx, &id)
+		if err != nil {
+			return err
+		}
+		if len(building) > 0 {
+			return conflict(fmt.Sprintf("builds on %s push to %s. Choose another registry for %s first", strings.Join(building, ", "), src.Name, plural(len(building), "that cluster", "those clusters")))
+		}
 		if err := q.DeleteRegistrySource(ctx, id); err != nil {
 			return err
 		}
@@ -505,7 +519,8 @@ func (s *Server) pullAuth(ctx context.Context, q *store.Queries, clusterID uuid.
 	if err != nil {
 		return imagewatch.Auth{}, err
 	}
-	if !strings.EqualFold(reg.Host, imagewatch.AddressHost(canonical)) {
+	// A source chosen for builds already signed in above, if the image is under it.
+	if reg.SourceID != nil || !strings.EqualFold(reg.Host, imagewatch.AddressHost(canonical)) {
 		return imagewatch.Auth{}, nil
 	}
 	password, err := s.keys.DecryptSecret(reg.PasswordCipher, reg.PasswordDek, aad("registry", reg.ClusterID))

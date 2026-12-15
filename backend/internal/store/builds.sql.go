@@ -67,6 +67,30 @@ func (q *Queries) ClaimQueuedBuild(ctx context.Context, clusterID uuid.UUID) (Bu
 	return i, err
 }
 
+const clustersBuildingWithSource = `-- name: ClustersBuildingWithSource :many
+SELECT c.name FROM registries r JOIN clusters c ON c.id = r.cluster_id WHERE r.source_id = $1 ORDER BY c.name
+`
+
+func (q *Queries) ClustersBuildingWithSource(ctx context.Context, sourceID *uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, clustersBuildingWithSource, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const commitMessageOf = `-- name: CommitMessageOf :one
 SELECT commit_message FROM builds WHERE app_id = $1 AND commit_sha = $2 AND commit_message <> ''
 ORDER BY created_at DESC LIMIT 1
@@ -626,20 +650,34 @@ func (q *Queries) GetGitConnectionForUpdate(ctx context.Context, id uuid.UUID) (
 }
 
 const getRegistry = `-- name: GetRegistry :one
-SELECT cluster_id, host, username, password_cipher, password_dek, insecure, updated_at FROM registries WHERE cluster_id = $1
+SELECT r.cluster_id, r.source_id, COALESCE(s.address, r.host)::text AS host, r.username, r.password_cipher, r.password_dek,
+  COALESCE(s.insecure, r.insecure)::boolean AS insecure
+FROM registries r LEFT JOIN registry_sources s ON s.id = r.source_id
+WHERE r.cluster_id = $1
 `
 
-func (q *Queries) GetRegistry(ctx context.Context, clusterID uuid.UUID) (Registry, error) {
+type GetRegistryRow struct {
+	ClusterID      uuid.UUID  `json:"clusterId"`
+	SourceID       *uuid.UUID `json:"sourceId"`
+	Host           string     `json:"host"`
+	Username       string     `json:"username"`
+	PasswordCipher []byte     `json:"passwordCipher"`
+	PasswordDek    []byte     `json:"passwordDek"`
+	Insecure       bool       `json:"insecure"`
+}
+
+// A cluster's build registry. With a source, host is the source's address.
+func (q *Queries) GetRegistry(ctx context.Context, clusterID uuid.UUID) (GetRegistryRow, error) {
 	row := q.db.QueryRow(ctx, getRegistry, clusterID)
-	var i Registry
+	var i GetRegistryRow
 	err := row.Scan(
 		&i.ClusterID,
+		&i.SourceID,
 		&i.Host,
 		&i.Username,
 		&i.PasswordCipher,
 		&i.PasswordDek,
 		&i.Insecure,
-		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -774,14 +812,18 @@ func (q *Queries) ListGitConnections(ctx context.Context) ([]ListGitConnectionsR
 }
 
 const listRegistries = `-- name: ListRegistries :many
-SELECT cluster_id, host, username, insecure FROM registries
+SELECT r.cluster_id, r.source_id, s.name AS source_name, COALESCE(s.address, r.host)::text AS host,
+  CASE WHEN r.source_id IS NULL THEN r.username ELSE '' END::text AS username, COALESCE(s.insecure, r.insecure)::boolean AS insecure
+FROM registries r LEFT JOIN registry_sources s ON s.id = r.source_id
 `
 
 type ListRegistriesRow struct {
-	ClusterID uuid.UUID `json:"clusterId"`
-	Host      string    `json:"host"`
-	Username  string    `json:"username"`
-	Insecure  bool      `json:"insecure"`
+	ClusterID  uuid.UUID  `json:"clusterId"`
+	SourceID   *uuid.UUID `json:"sourceId"`
+	SourceName *string    `json:"sourceName"`
+	Host       string     `json:"host"`
+	Username   string     `json:"username"`
+	Insecure   bool       `json:"insecure"`
 }
 
 func (q *Queries) ListRegistries(ctx context.Context) ([]ListRegistriesRow, error) {
@@ -795,6 +837,8 @@ func (q *Queries) ListRegistries(ctx context.Context) ([]ListRegistriesRow, erro
 		var i ListRegistriesRow
 		if err := rows.Scan(
 			&i.ClusterID,
+			&i.SourceID,
+			&i.SourceName,
 			&i.Host,
 			&i.Username,
 			&i.Insecure,
@@ -966,6 +1010,23 @@ func (q *Queries) SetLastSeenCommit(ctx context.Context, arg SetLastSeenCommitPa
 	return err
 }
 
+const setRegistrySource = `-- name: SetRegistrySource :exec
+INSERT INTO registries (cluster_id, source_id) VALUES ($1, $2)
+ON CONFLICT (cluster_id) DO UPDATE SET source_id = EXCLUDED.source_id, host = '', username = '',
+  password_cipher = NULL, password_dek = NULL, insecure = false, updated_at = now()
+`
+
+type SetRegistrySourceParams struct {
+	ClusterID uuid.UUID  `json:"clusterId"`
+	SourceID  *uuid.UUID `json:"sourceId"`
+}
+
+// Points a cluster's builds at a registry source, dropping any login of its own.
+func (q *Queries) SetRegistrySource(ctx context.Context, arg SetRegistrySourceParams) error {
+	_, err := q.db.Exec(ctx, setRegistrySource, arg.ClusterID, arg.SourceID)
+	return err
+}
+
 const setWaitForCI = `-- name: SetWaitForCI :exec
 UPDATE repo_links SET wait_for_ci = $2 WHERE app_id = $1
 `
@@ -1119,33 +1180,6 @@ func (q *Queries) UpdateRepoLink(ctx context.Context, arg UpdateRepoLinkParams) 
 		arg.BuildContext,
 		arg.BuildTarget,
 		arg.BuildArgs,
-	)
-	return err
-}
-
-const upsertRegistry = `-- name: UpsertRegistry :exec
-INSERT INTO registries (cluster_id, host, username, password_cipher, password_dek, insecure) VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (cluster_id) DO UPDATE SET host = EXCLUDED.host, username = EXCLUDED.username,
-  password_cipher = EXCLUDED.password_cipher, password_dek = EXCLUDED.password_dek, insecure = EXCLUDED.insecure, updated_at = now()
-`
-
-type UpsertRegistryParams struct {
-	ClusterID      uuid.UUID `json:"clusterId"`
-	Host           string    `json:"host"`
-	Username       string    `json:"username"`
-	PasswordCipher []byte    `json:"passwordCipher"`
-	PasswordDek    []byte    `json:"passwordDek"`
-	Insecure       bool      `json:"insecure"`
-}
-
-func (q *Queries) UpsertRegistry(ctx context.Context, arg UpsertRegistryParams) error {
-	_, err := q.db.Exec(ctx, upsertRegistry,
-		arg.ClusterID,
-		arg.Host,
-		arg.Username,
-		arg.PasswordCipher,
-		arg.PasswordDek,
-		arg.Insecure,
 	)
 	return err
 }
