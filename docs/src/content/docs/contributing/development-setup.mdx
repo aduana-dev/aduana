@@ -146,7 +146,7 @@ make cluster-min
 make agent-image
 ```
 
-It works like `aduana-prod`: register it, then apply its install file with `--context aduana-min`. Because Envoy Gateway v1.10 and cert-manager v1.21 don't support 1.30, `deploy/dev/minikube.sh` installs Envoy Gateway v1.6.7 and cert-manager v1.18.6 on it. `make registry-min` and `make tunnel-min` mirror the prod targets.
+It works like `aduana-prod`: register it, then apply its install file with `--context aduana-min`. Because Envoy Gateway v1.10 and cert-manager v1.21 don't support 1.30, `deploy/dev/minikube.sh` installs Envoy Gateway v1.6.7 and cert-manager v1.18.6 on it. `make tunnel-min` mirrors the prod target, and `make registry` covers it too.
 
 ### Update the agent
 
@@ -176,14 +176,15 @@ If the request hangs and then returns a 503, check that the cluster's **Gateway 
 
 ## Build from a repo
 
-Repo apps need a build registry on the cluster.
+Repo apps need a build registry. One registry serves every local cluster.
 
 ```bash
-make registry        # for aduana-dev
-make registry-prod   # also for aduana-prod
+make registry
 ```
 
-This runs `registry:2.8.3` as the container `aduana-registry` on the minikube network and tells containerd to pull from it over plain HTTP. On **Clusters**, set the cluster's image registry to host `aduana-registry:5000`, username `aduana`, password `aduana-dev`, with **Plain HTTP (development only)** on.
+This runs `registry:2.8.3` as the container `aduana-registry`, outside the clusters, published on host port 5001 (macOS keeps 5000 for AirPlay). Its images are kept in the `aduana-registry` volume. Clusters reach it as `host.docker.internal:5001`, and `make registry` tells the nodes of every running local cluster to pull from it over plain HTTP. Run it again after creating a cluster. From your machine it's `localhost:5001`.
+
+On **Image registries**, add an **Other registry** at `host.docker.internal:5001`, username `aduana`, password `aduana-dev`, with plain HTTP on. Then on **Clusters**, choose it under **Push images to** in each cluster's Builds tab.
 
 ### Fake Bitbucket
 
@@ -214,7 +215,8 @@ These only matter in development:
 | Variable | Used by |
 | --- | --- |
 | `ADUANA_TEST_ADMIN_URL` | Backend tests. See [Testing](/docs/contributing/testing/) |
-| `ADUANA_CLUSTER_NAME`, `ADUANA_K8S_VERSION` | `deploy/dev/minikube.sh` and `registry.sh` |
+| `ADUANA_CLUSTER_NAME`, `ADUANA_K8S_VERSION` | `deploy/dev/minikube.sh` |
+| `ADUANA_CLUSTER_NAMES`, `ADUANA_REGISTRY_PORT` | `deploy/dev/registry.sh`: the clusters to set up, and the host port (5001) |
 | `ADUANA_API_URL`, `ADUANA_DOCS_URL` | The Vite dev proxy |
 | `ADUANA_DOCS_SITE` | The docs build |
 

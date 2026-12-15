@@ -99,7 +99,9 @@ These are for development and tests. Don't set them on a real installation.
 | Variable | Read by | Default | Description |
 | --- | --- | --- | --- |
 | `ADUANA_TEST_ADMIN_URL` | Backend tests | None | A PostgreSQL superuser URL. Database tests create a private database each through it, and skip silently without it. `make test` sets it for the Compose Postgres. |
-| `ADUANA_CLUSTER_NAME` | `deploy/dev/minikube.sh`, `deploy/dev/registry.sh` | `aduana-dev` | The minikube profile to create or use. |
+| `ADUANA_CLUSTER_NAME` | `deploy/dev/minikube.sh` | `aduana-dev` | The minikube profile to create or use. |
+| `ADUANA_CLUSTER_NAMES` | `deploy/dev/registry.sh` | `aduana-dev` | The minikube profiles whose nodes pull from the local registry. `make registry` passes all three. |
+| `ADUANA_REGISTRY_PORT` | `deploy/dev/registry.sh` | `5001` | The host port the local registry is published on. |
 | `ADUANA_K8S_VERSION` | `deploy/dev/minikube.sh` | `v1.33.1` | Kubernetes version of the local cluster. |
 | `ADUANA_API_URL` | Vite dev server | `http://127.0.0.1:8080` | Where `pnpm dev` proxies `/api`. |
 | `ADUANA_DOCS_URL` | Vite dev server | `http://127.0.0.1:4321` | Where `pnpm dev` proxies `/docs`. |

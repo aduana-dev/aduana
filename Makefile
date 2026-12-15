@@ -1,4 +1,4 @@
-.PHONY: watch deps backend frontend docs test generate cluster cluster-prod cluster-min registry registry-prod registry-min tunnel tunnel-prod tunnel-min agent-image scan clean
+.PHONY: watch deps backend frontend docs test generate cluster cluster-prod cluster-min registry tunnel tunnel-prod tunnel-min agent-image scan clean
 
 # The local clusters. On the Clusters page, mark PROD_CLUSTER as a production cluster; it
 # then runs each project's prod environment.
@@ -38,14 +38,8 @@ cluster-min: ## Create a third local cluster on the minimum supported Kubernetes
 	ADUANA_CLUSTER_NAME=$(MIN_CLUSTER) ADUANA_K8S_VERSION=$(MIN_K8S_VERSION) sh deploy/dev/minikube.sh
 	-kubectl config use-context $(DEV_CLUSTER)
 
-registry: ## Run a local registry and let the cluster pull from it
-	ADUANA_CLUSTER_NAME=$(DEV_CLUSTER) sh deploy/dev/registry.sh
-
-registry-prod: ## Let the production cluster pull from the same local registry
-	ADUANA_CLUSTER_NAME=$(PROD_CLUSTER) sh deploy/dev/registry.sh
-
-registry-min: ## Let the minimum-version cluster pull from the same local registry
-	ADUANA_CLUSTER_NAME=$(MIN_CLUSTER) sh deploy/dev/registry.sh
+registry: ## Run one local registry on host port 5001 and let every running local cluster pull from it
+	ADUANA_CLUSTER_NAMES="$(DEV_CLUSTER) $(PROD_CLUSTER) $(MIN_CLUSTER)" sh deploy/dev/registry.sh
 
 tunnel: ## Give the Gateway a LoadBalancer address on 127.0.0.1 (asks for sudo), for Public URLs in a browser
 	minikube tunnel -p $(DEV_CLUSTER) -c
@@ -58,6 +52,7 @@ tunnel-min: ## Same for the minimum-version cluster. Run one tunnel at a time
 
 clean: ## Delete the local minikube clusters and their registry
 	-docker rm -f aduana-registry
+	-docker volume rm aduana-registry
 	-minikube delete -p $(DEV_CLUSTER)
 	-minikube delete -p $(PROD_CLUSTER)
 	-minikube delete -p $(MIN_CLUSTER)
