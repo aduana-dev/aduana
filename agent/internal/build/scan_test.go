@@ -374,9 +374,9 @@ func TestSecretsTemplateRunsOnTrivysResultsList(t *testing.T) {
 	}
 }
 
-// What aquasec/trivy:0.76.2 printed with secretsTemplate for an image holding a GitHub token.
+// What aquasec/trivy:0.77.0 printed with secretsTemplate for an image holding a GitHub token.
 func TestParseSecretReadsRealTrivyOutput(t *testing.T) {
-	raw, err := os.ReadFile("testdata/trivy-secrets-0.76.2.txt")
+	raw, err := os.ReadFile("testdata/trivy-secrets-0.77.0.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

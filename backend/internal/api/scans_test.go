@@ -367,7 +367,7 @@ func TestImageAppsAreScannedOnTheirCluster(t *testing.T) {
 
 	e.srv.runTrivy = func(_ context.Context, args ...string) ([]byte, error) {
 		if args[0] == "version" {
-			return []byte(`{"Version":"0.76.2"}`), nil
+			return []byte(`{"Version":"0.77.0"}`), nil
 		}
 		return []byte(testReport), nil
 	}
@@ -413,7 +413,7 @@ func TestImageAppsAreScannedOnTheirCluster(t *testing.T) {
 	}
 	e.srv.runTrivy = func(_ context.Context, args ...string) ([]byte, error) {
 		if args[0] == "version" {
-			return []byte(`{"Version":"0.76.2"}`), nil
+			return []byte(`{"Version":"0.77.0"}`), nil
 		}
 		return []byte(`{"Results":[]}`), nil
 	}
@@ -500,7 +500,7 @@ func TestScanNowChecksTheDeployedImageAgain(t *testing.T) {
 	_, agent, appPath := imageAppSetup(t, e, admin, "nginx@sha256:"+strings.Repeat("b", 64))
 	e.srv.runTrivy = func(_ context.Context, args ...string) ([]byte, error) {
 		if args[0] == "version" {
-			return []byte(`{"Version":"0.76.2"}`), nil
+			return []byte(`{"Version":"0.77.0"}`), nil
 		}
 		return []byte(testReport), nil
 	}

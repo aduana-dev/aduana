@@ -29,7 +29,7 @@ func gateSetup(t *testing.T, e *env, admin *client, image string) (*cluster, *fa
 func (e *env) trivyReports(report string) {
 	e.srv.runTrivy = func(_ context.Context, args ...string) ([]byte, error) {
 		if args[0] == "version" {
-			return []byte(`{"Version":"0.76.2"}`), nil
+			return []byte(`{"Version":"0.77.0"}`), nil
 		}
 		return []byte(report), nil
 	}
