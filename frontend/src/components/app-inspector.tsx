@@ -1179,10 +1179,22 @@ function Row({ status, who, title, meta, actions, highlight, children }: {
 function deployTone(d: Deployment, active: boolean, incoming = false): [Tone, string] {
   if (active) return ["success", "Active"]
   if (incoming && d.status === "applied") return ["progress", "Incoming"]
-  if (d.status === "pending") return ["progress", d.inPlace ? "Applying" : "Deploying"]
+  if (d.status === "pending" || rollingOut(d)) return ["progress", d.inPlace ? "Applying" : "Deploying"]
   if (d.status === "failed" || d.runStatus === "failed" || d.runStatus === "timed_out") return ["danger", "Failed"]
   if (d.runStatus === "superseded") return ["muted", "Replaced"]
   return ["muted", "Removed"]
+}
+
+// rollingOut is a deploy the cluster applied whose new instances aren't ready yet: until its
+// run settles, it isn't what serves. An in-place deploy starts nothing new, so it serves at once.
+const rollingOut = (d: Deployment) => d.status === "applied" && d.runStatus === "deploying" && !d.inPlace
+
+// servedBefore is the deploy that serves while d rolls out: the newest earlier one that
+// became ready. Deploys from before runs were tracked count as ready.
+function servedBefore(all: Deployment[], d: Deployment) {
+  return all
+    .filter((x) => x.status === "applied" && x.createdAt < d.createdAt && (x.runStatus === "succeeded" || x.runStatus === ""))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
 }
 
 function runTone(status: RunStatus): [Tone, string] {
@@ -1396,10 +1408,15 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
   // is the rollout's live revision, and the newer one is incoming.
   const r = app.rollout
   const serving = r && r.phase !== "leaving" ? r.liveRevision : app.deployedRevision
-  const active = all.find((d) => d.status === "applied" && d.appRevision === serving)
+  const deployed = all.find((d) => d.status === "applied" && d.appRevision === serving)
+  // A deploy is active once it's ready, not when the cluster applies it: while its new
+  // instances start, the deploy before it still serves.
+  const rolling = deployed && rollingOut(deployed) ? deployed : undefined
+  const active = rolling ? servedBefore(all, rolling) : deployed
   const incoming = r?.candidateRevision != null ? all.find((d) => d.appRevision === r.candidateRevision && d.status === "applied") : undefined
   const inFlight = [
     ...all.filter((d) => d.status === "pending" && (!active || d.createdAt > active.createdAt)),
+    ...(rolling ? [rolling] : []),
     ...(incoming ? [incoming] : []),
   ]
   // Past deploys and deploys that never got as far as deploying, newest first.
@@ -1435,14 +1452,14 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
           {d.message && subject && <span title={d.commitMessage}> · {subject}</span>}
         </>}
         actions={<>
-          {(isActive || isIncoming) && canLogs && (
+          {(isActive || isIncoming || d === rolling) && canLogs && (
             <Button variant="outline" size="sm" onClick={() => isIncoming ? onViewLogs(`slot:${r!.activeSlot === "blue" ? "green" : "blue"}`) : onViewLogs()}>View logs</Button>
           )}
           <DeployMenu items={menu} />
         </>}>
         {d.error && <p className="text-destructive border-t px-4 py-3 text-xs break-words">{d.error}</p>}
         {isActive && d.commitSha && <CommitMessage sha={d.commitSha} message={d.commitMessage} />}
-        <DeploySteps base={base} target={{ deployment: d.id }} defaultOpen={isActive || isIncoming || d.status === "pending"}
+        <DeploySteps base={base} target={{ deployment: d.id }} defaultOpen={isActive || isIncoming || d === rolling || d.status === "pending"}
           header={header} live={isActive} fallbackStatus={d.runStatus} />
       </Row>
     )
@@ -1568,7 +1585,8 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
           {pendingBuilds.map(buildCard)}
           {openRuns.map(runCard)}
           {inFlight.map((d) => card(d, false))}
-          {active && card(active, true, phase === "degraded" ? ["danger", "Deployed, but not healthy"]
+          {active && card(active, true, rolling ? ["success", "Serving until the new deploy is ready"]
+            : phase === "degraded" ? ["danger", "Deployed, but not healthy"]
             : phase === "progressing" ? ["progress", "Rolling out"]
             : active.runStatus === "deploying" && !active.inPlace ? ["progress", "Rolling out"]
             : ["success", active.inPlace ? "Applied, no restart needed" : "Deployment successful"])}
