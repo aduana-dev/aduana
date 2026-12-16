@@ -9,7 +9,9 @@ import { AppShell } from "@/components/app-shell"
 import { ErrorNotice } from "@/components/page"
 import { Skeleton } from "@/components/ui/skeleton"
 import { can, useMe } from "@/lib/auth"
-import { AnalyticsPage } from "@/pages/analytics"
+import {
+  AnalyticsActivityPage, AnalyticsAdvisoryPage, AnalyticsDomainsPage, AnalyticsImagesPage, AnalyticsIndexPage, AnalyticsSecurityPage,
+} from "@/pages/analytics"
 import { AuditPage } from "@/pages/audit"
 import { CanvasPage } from "@/pages/canvas"
 import { ClusterPage, ClustersPage, NewClusterPage } from "@/pages/clusters"
@@ -56,7 +58,12 @@ export default function App() {
         <Route path="/projects" element={<ProjectsPage me={user} />} />
         <Route path="/projects/:projectId" element={<CanvasPage me={user} />} />
         <Route path="/profile" element={<ProfilePage />} />
-        <Route path="/analytics" element={<AnalyticsPage />} />
+        <Route path="/analytics" element={<AnalyticsIndexPage />} />
+        <Route path="/analytics/security" element={<AnalyticsSecurityPage />} />
+        <Route path="/analytics/advisory" element={<AnalyticsAdvisoryPage />} />
+        <Route path="/analytics/activity" element={<AnalyticsActivityPage />} />
+        {can(user, "registry:manage") && <Route path="/analytics/images" element={<AnalyticsImagesPage />} />}
+        {can(user, "domain:manage") && <Route path="/analytics/domains" element={<AnalyticsDomainsPage />} />}
         <Route path="/templates" element={<TemplatesPage me={user} />} />
         <Route path="/templates/:id" element={<TemplatePage me={user} />} />
         <Route path="/templates/:id/edit" element={<TemplateEditorPage />} />

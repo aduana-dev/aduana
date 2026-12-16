@@ -2,10 +2,12 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { Activity, CircleCheck, CircleHelp, ExternalLink, EyeOff, FolderKanban, Hammer, HeartPulse, Bug, KeyRound, Lightbulb, ScanSearch, ShieldAlert, Timer, TriangleAlert, Wrench } from "lucide-react"
 import { cn } from "cn"
 import type { ReactNode } from "react"
-import { Link, useSearchParams } from "react-router-dom"
+import { Link, Navigate, useSearchParams } from "react-router-dom"
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
 
 import { describe, timeAgo, type ActivityEvent } from "@/components/activity-panel"
+import { DomainAnalytics } from "@/components/domain-analytics"
+import { ImageAnalytics } from "@/components/image-analytics"
 import { SeverityPill } from "@/components/security"
 import { ErrorNotice, h2, Page } from "@/components/page"
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty"
@@ -15,7 +17,6 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { api, severities, type Advice, type AnalyticsAdvisory, type AnalyticsDay, type AnalyticsIgnore, type AnalyticsSecurity, type AnalyticsStats, type DirectoryUser, type Project, type Severity } from "@/lib/api"
 
@@ -27,7 +28,7 @@ type AnalyticsEvent = ActivityEvent & { projectId: string; projectName: string }
 
 // Filters live in the URL so a filtered view can be shared. Each has a default that
 // leaves it out of the URL.
-const defaults = { tab: "overview", chartProject: ALL, chartDays: "7", securityProject: ALL, ignoreStatus: "active", advisoryProject: ALL, project: ALL, service: ALL, user: ALL, range: "7" }
+const defaults = { chartProject: ALL, chartDays: "7", securityProject: ALL, ignoreStatus: "active", advisoryProject: ALL, project: ALL, service: ALL, user: ALL, range: "7" }
 type Filter = keyof typeof defaults
 
 function useFilters() {
@@ -691,32 +692,73 @@ function ActivityTable({ projects }: { projects: Project[] }) {
   )
 }
 
-export function AnalyticsPage() {
+// Each section of Analytics is a page of its own, listed under Analytics in the sidebar.
+// Every page covers the projects you can see, except Images and Domains, which cover
+// every project's apps and are only for those who manage registries or domains.
+function ProjectsPage({ title, description, children: body }: { title: string; description: string; children: (projects: Project[]) => ReactNode }) {
   const projects = useProjects()
-  const f = useFilters()
-  const tabs = ["overview", "security", "advisory", "activity"]
-  const tab = tabs.includes(f.get("tab")) ? f.get("tab") : "overview"
   return (
-    <Page title="Analytics" description="How your projects are doing, across every project you can see.">
+    <Page title={title} description={description}>
       {projects.isError && <ErrorNotice error={projects.error} onRetry={() => projects.refetch()} />}
-      <Tabs value={tab} onValueChange={(v) => f.set({ tab: v })} className="gap-6">
-        <TabsList>
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="security">Security</TabsTrigger>
-          <TabsTrigger value="advisory">Advisory</TabsTrigger>
-          <TabsTrigger value="activity">Activity</TabsTrigger>
-        </TabsList>
-        <TabsContent value="overview" className="grid gap-6">
-          <Stats />
-          <DeploymentsChart projects={projects.data ?? []} />
-        </TabsContent>
-        <TabsContent value="security" className="grid gap-6">
-          <SecuritySection projects={projects.data ?? []} />
-          <IgnoresSection projects={projects.data ?? []} />
-        </TabsContent>
-        <TabsContent value="advisory"><AdvisorySection projects={projects.data ?? []} /></TabsContent>
-        <TabsContent value="activity"><ActivityTable projects={projects.data ?? []} /></TabsContent>
-      </Tabs>
+      <div className="grid gap-6">{body(projects.data ?? [])}</div>
     </Page>
   )
+}
+
+export function AnalyticsOverviewPage() {
+  return <ProjectsPage title="Analytics" description="How your projects are doing, across every project you can see.">{(projects) => (
+    <>
+      <Stats />
+      <DeploymentsChart projects={projects} />
+    </>
+  )}</ProjectsPage>
+}
+
+export function AnalyticsSecurityPage() {
+  return <ProjectsPage title="Security" description="Vulnerabilities and secrets across every project you can see, and the findings people ignored.">{(projects) => (
+    <>
+      <SecuritySection projects={projects} />
+      <IgnoresSection projects={projects} />
+    </>
+  )}</ProjectsPage>
+}
+
+export function AnalyticsAdvisoryPage() {
+  return <ProjectsPage title="Advisory" description="Suggestions for apps across every project you can see.">{(projects) => <AdvisorySection projects={projects} />}</ProjectsPage>
+}
+
+export function AnalyticsActivityPage() {
+  return <ProjectsPage title="Activity" description="What changed, and who changed it, across every project you can see.">{(projects) => <ActivityTable projects={projects} />}</ProjectsPage>
+}
+
+export function AnalyticsImagesPage() {
+  return (
+    <Page title="Images" description="Which images apps run, from which registries, and what they weigh, across every project.">
+      <ImageAnalytics />
+    </Page>
+  )
+}
+
+export function AnalyticsDomainsPage() {
+  return (
+    <Page title="Domains" description="Every endpoint under each domain, which projects use them, and who added them, across every project.">
+      <DomainAnalytics />
+    </Page>
+  )
+}
+
+// Links from before Analytics had pages carry ?tab=. They open the page that tab became,
+// keeping their other filters.
+const tabPages: Record<string, string> = { overview: "", security: "/security", advisory: "/advisory", activity: "/activity", images: "/images", domains: "/domains" }
+
+export function AnalyticsIndexPage() {
+  const [params] = useSearchParams()
+  const tab = params.get("tab")
+  if (tab && tab in tabPages) {
+    const rest = new URLSearchParams(params)
+    rest.delete("tab")
+    const query = rest.toString()
+    return <Navigate to={`/analytics${tabPages[tab]}${query ? `?${query}` : ""}`} replace />
+  }
+  return <AnalyticsOverviewPage />
 }

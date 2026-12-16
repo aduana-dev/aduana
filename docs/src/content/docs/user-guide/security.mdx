@@ -41,7 +41,7 @@ Remove leaked secrets from the image and rotate them: anyone who can pull the im
 
 The app's network policies are in its **Settings** tab, under **Network Policies**. See [Networking](/docs/user-guide/networking/#edit-network-policies).
 
-The **Analytics** page has Overview, Security, Advisory and Activity tabs. The Security tab shows vulnerabilities and secrets across every project you can see: services at risk, open and fixable vulnerabilities, secrets found in image files, scan coverage, the most exposed services and the most widespread vulnerabilities. Its **Ignored findings** list shows every ignore, with the service, who ignored it, why and until when. Filter it to **Active**, **Expired** or **Removed** ones.
+**Analytics** in the sidebar opens into its pages: Overview, Security, Advisory and Activity, plus Images for those who manage image registries (which images apps run, from which registries, and what they weigh) and Domains for those who manage domains (every endpoint under each domain, which projects use them and who added them). The Security page shows vulnerabilities and secrets across every project you can see: services at risk, open and fixable vulnerabilities, secrets found in image files, scan coverage, the most exposed services and the most widespread vulnerabilities. Its **Ignored findings** list shows every ignore, with the service, who ignored it, why and until when. Filter it to **Active**, **Expired** or **Removed** ones.
 
 ## The security gate
 
@@ -92,7 +92,7 @@ When a vulnerability or a secret doesn't affect the app, for example the vulnera
 
 While it's ignored, the gate skips the finding and the app's counts leave it out. The row stays listed, marked **Ignored until** the date; hover over it for the reason. An ignore covers the finding in every image of the app: a vulnerability by its ID and package, a secret by its rule and file. It doesn't cover other apps.
 
-After the date the ignore ends by itself and the gate counts the finding again. To end it sooner, choose **Remove ignore**. To extend it, ignore it again: the new ignore replaces the old one. Every ignore, removal and gate change is recorded in the audit log, and old ignores stay in the app's **Ignore history** and on the Analytics page.
+After the date the ignore ends by itself and the gate counts the finding again. To end it sooner, choose **Remove ignore**. To extend it, ignore it again: the new ignore replaces the old one. Every ignore, removal and gate change is recorded in the audit log, and old ignores stay in the app's **Ignore history** and on **Analytics › Security**.
 
 ## Fix a blocked image
 

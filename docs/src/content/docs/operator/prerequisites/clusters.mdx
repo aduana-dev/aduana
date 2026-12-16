@@ -82,7 +82,7 @@ Point a wildcard DNS record for each base domain, such as `*.apps.example.com`, 
 - An IP address needs an `A` record, or `AAAA` for IPv6: `*.apps.example.com  A  203.0.113.10`.
 - A host name, as cloud load balancers such as AWS's give, needs a `CNAME`: `*.apps.example.com  CNAME  abc123.elb.amazonaws.com`.
 - **The gateway has no address yet** means your implementation hasn't been given one. It usually asks for a `LoadBalancer` Service. On a cluster without a load balancer controller, such as bare metal without MetalLB, that stays pending. The message from the Gateway's `Programmed` condition is shown with it.
-- When a domain is on more than one cluster, a wildcard points at only one of them. Add a record for each hostname that another cluster serves. The **Analytics** tab shows which cluster serves each hostname.
+- When a domain is on more than one cluster, a wildcard points at only one of them. Add a record for each hostname that another cluster serves. **Analytics › Domains** shows which cluster serves each hostname.
 
 If the Gateway sits behind a CDN or an external load balancer, point DNS at that instead. The address shown is the Gateway's own.
 
