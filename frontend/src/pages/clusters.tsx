@@ -6,6 +6,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 import { toast } from "@yusufceng1z/ding-react"
 
 import { ConfirmDialog } from "@/components/name-dialog"
+import { DestinationsEditor } from "@/components/telemetry-destinations"
 import { EmptyState, ErrorNotice, h2, Page } from "@/components/page"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -23,6 +24,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { api, type Cluster, type ClusterList, type ClusterTelemetry, type Me, type Registry, type RegistrySource, type TelemetryCheck, type TelemetryPodStatus } from "@/lib/api"
 import { can } from "@/lib/auth"
+import { destinationForms, destinationRequests, destinationSettings, headerValuesTyped, type DestinationForm } from "@/lib/telemetry-destinations"
 
 // Technical values: no autofill, auto-capitalising or spell-checking.
 const tech = { autoComplete: "off", autoCapitalize: "none", spellCheck: false } as const
@@ -318,11 +320,12 @@ function telemetryReadiness(c: Cluster): { ok: boolean | null; note: string; pod
   return { ok: p.ready === p.desired, note: `Running on ${nodes}.${updating}${stale}`, pods: p.pods.filter((x) => !x.ready) }
 }
 
-type ObsSection = "store" | "traces" | "logs" | "metrics"
+type ObsSection = "store" | "traces" | "logs" | "metrics" | "destinations"
 
 // sectionOf is the tab a refused save is about, so its field is in view.
 function sectionOf(message: string): ObsSection | null {
   const m = message.toLowerCase()
+  if (/destination|endpoint|header|drop rule|protocol|sending them to|choose what| of "/.test(m)) return "destinations"
   if (/clickhouse|database|login|password|store/.test(m)) return "store"
   if (/trace/.test(m)) return "traces"
   if (/log/.test(m)) return "logs"
@@ -340,11 +343,21 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
   const [section, setSection] = useState<ObsSection>("store")
   // The exclusions as typed, one a line, so blank lines survive while someone types.
   const [excludeText, setExcludeText] = useState(cluster.telemetry.logs.exclude.join("\n"))
+  const [dests, setDests] = useState<DestinationForm[]>(() => destinationForms(cluster.telemetry.destinations))
+  // Saved destinations come back with their IDs and without the values typed, so the
+  // editor starts again from them whenever they change.
+  const savedDests = JSON.stringify(cluster.telemetry.destinations)
+  const [destsFrom, setDestsFrom] = useState(savedDests)
+  if (destsFrom !== savedDests) {
+    setDestsFrom(savedDests)
+    setDests(destinationForms(cluster.telemetry.destinations))
+  }
   const save = useMutation({
-    mutationFn: () => api.put(`/clusters/${cluster.id}/telemetry`, form),
+    mutationFn: () => api.put(`/clusters/${cluster.id}/telemetry`, { ...form, destinations: destinationRequests(dests, form) }),
     onSuccess: () => {
       toast.success(form.enabled ? `Observability is on for ${cluster.name}. Its nodes are being updated.` : `Saved. Observability is off for ${cluster.name}.`)
       setForm((f) => ({ ...f, writePassword: "", readPassword: "" }))
+      setDests((ds) => ds.map((d) => ({ ...d, headers: d.headers.map((h) => ({ ...h, value: "" })) })))
       test.reset()
       return queryClient.invalidateQueries({ queryKey: ["clusters"] })
     },
@@ -364,7 +377,8 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
   }
   const off = !manage || !form.enabled
   const { writePassword, readPassword, ...settings } = form
-  const unchanged = JSON.stringify(settings) === JSON.stringify(cluster.telemetry) && !writePassword && !readPassword
+  const unchanged = JSON.stringify({ ...settings, destinations: destinationSettings(dests, form) }) === JSON.stringify(cluster.telemetry) &&
+    !writePassword && !readPassword && !headerValuesTyped(dests)
   const store = (changes: Partial<ClusterTelemetry["store"]>) => setForm({ ...form, store: { ...form.store, ...changes } })
   const saved = cluster.telemetryPasswords
   const row = "grid gap-2 rounded-md border p-3"
@@ -375,6 +389,7 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
     ["traces", "Traces", form.enabled && form.traces.on],
     ["logs", "Logs", form.enabled && form.logs.on],
     ["metrics", "Metrics", form.enabled && form.metrics.on],
+    ["destinations", dests.length ? `Destinations (${dests.length})` : "Destinations", null],
   ]
   return (
     <form onSubmit={submit} className="grid gap-3">
@@ -467,6 +482,7 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
           <p className="text-muted-foreground text-xs">
             Every line is kept unless it's under the lowest level or matches one of the regular expressions above, one a line, such as noisy health checks.
             Applied on the node, before anything is sent. Lines whose level can't be told are always kept.
+            Matching lines are dropped for every destination too; the lowest level applies to ClickHouse only, as each destination sets its own.
           </p>
         </TabsContent>
         <TabsContent value="metrics" className={row}>
@@ -477,6 +493,9 @@ function ObservabilitySetting({ cluster, manage, minAgent }: { cluster: Cluster;
           <Keep id={id("mtk")} value={form.metrics.retentionDays} disabled={off || !form.metrics.on}
             onChange={(retentionDays) => setForm({ ...form, metrics: { ...form.metrics, retentionDays } })} />
           <p className="text-muted-foreground text-xs">Metrics count every request, so they aren't sampled. They're sent every minute, with each route counted separately. Alerts are worked out from them.</p>
+        </TabsContent>
+        <TabsContent value="destinations" className={row}>
+          <DestinationsEditor idPrefix={id("dest")} telemetry={form} destinations={dests} disabled={!manage} onChange={setDests} />
         </TabsContent>
       </Tabs>
       {manage && (

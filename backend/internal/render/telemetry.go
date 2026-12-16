@@ -44,6 +44,9 @@ type Telemetry struct {
 	Traces  TelemetryTraces  `json:"traces"`
 	Logs    TelemetryLogs    `json:"logs"`
 	Metrics TelemetryMetrics `json:"metrics"`
+	// Destinations get the cluster's telemetry as well as its ClickHouse, which aduana
+	// reads and always keeps.
+	Destinations []TelemetryDestination `json:"destinations"`
 }
 
 // TelemetryStore is the ClickHouse a cluster writes its telemetry to. The cluster must
@@ -98,6 +101,132 @@ type TelemetryMetrics struct {
 	RetentionDays int  `json:"retentionDays"` // How long metrics are kept, 1 to 365
 }
 
+// TelemetryDestination is a backend outside aduana that also gets some of a cluster's
+// telemetry, over OTLP. Header values, which usually hold an API key, are kept apart,
+// encrypted, like the store's passwords.
+type TelemetryDestination struct {
+	ID       string `json:"id"`       // Assigned by the platform, never changed; keys the header values
+	Name     string `json:"name"`     // Shown on the Clusters page and in the audit log
+	Endpoint string `json:"endpoint"` // For HTTP, the base the signal's path (/v1/traces) is added to
+	Protocol string `json:"protocol"` // DestinationHTTP or DestinationGRPC
+	// Headers are the names of the headers sent with every request. Their values are secret.
+	Headers []string            `json:"headers"`
+	Traces  bool                `json:"traces"`  // The same traces ClickHouse gets
+	Logs    *DestinationLogs    `json:"logs"`    // Nil when it gets no logs
+	Metrics *DestinationMetrics `json:"metrics"` // Nil when it gets no metrics
+}
+
+// DestinationLogs is what a destination keeps of the log lines. The cluster's exclusions
+// apply to it as they do to ClickHouse; only the lowest level is its own.
+type DestinationLogs struct {
+	MinLevel string `json:"minLevel"` // Lowest level sent; empty sends every line
+}
+
+// DestinationMetrics: a destination gets every metric the pod gathers, not only the ones
+// aduana keeps, less those its drop rules match.
+type DestinationMetrics struct {
+	Drop  []string `json:"drop"`  // Regular expressions matched against the metric's name
+	Delta bool     `json:"delta"` // Send as deltas rather than running totals
+}
+
+const (
+	DestinationHTTP = "http"
+	DestinationGRPC = "grpc"
+
+	maxDestinations     = 5
+	maxDestinationName  = 60
+	maxDestinationHeads = 10
+	maxDropRules        = 20
+)
+
+var (
+	destinationID = regexp.MustCompile(`^[0-9a-f]{8}$`)
+	// headerName is an HTTP token, which gRPC metadata keys also are.
+	headerName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$")
+)
+
+func (d TelemetryDestination) validate(t Telemetry) error {
+	name := strings.TrimSpace(d.Name)
+	if name == "" || len(name) > maxDestinationName || name != d.Name {
+		return fmt.Errorf("give each destination a name of at most %d characters", maxDestinationName)
+	}
+	if !destinationID.MatchString(d.ID) {
+		return fmt.Errorf("the destination %q isn't one of this cluster's", d.Name)
+	}
+	u, err := url.Parse(d.Endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("the endpoint of %q must look like https://otlp.example.com", d.Name)
+	}
+	if d.Protocol != DestinationHTTP && d.Protocol != DestinationGRPC {
+		return fmt.Errorf("the protocol of %q must be HTTP or gRPC", d.Name)
+	}
+	if d.Protocol == DestinationGRPC && strings.Trim(u.Path, "/") != "" {
+		return fmt.Errorf("a gRPC endpoint has no path: give %q only its address and port", d.Name)
+	}
+	if len(d.Headers) > maxDestinationHeads {
+		return fmt.Errorf("%q may send at most %d headers", d.Name, maxDestinationHeads)
+	}
+	seen := map[string]bool{}
+	for _, h := range d.Headers {
+		lower := strings.ToLower(h)
+		if !headerName.MatchString(h) {
+			return fmt.Errorf("the header %q of %q isn't a valid header name", h, d.Name)
+		}
+		if lower == "content-type" || lower == "content-encoding" || lower == "content-length" || lower == "host" {
+			return fmt.Errorf("%q can't set the header %s", d.Name, h)
+		}
+		if seen[lower] {
+			return fmt.Errorf("%q sends the header %s twice", d.Name, h)
+		}
+		seen[lower] = true
+	}
+	if !d.Traces && d.Logs == nil && d.Metrics == nil {
+		return fmt.Errorf("choose what %q gets: traces, logs or metrics", d.Name)
+	}
+	for _, s := range []struct {
+		signal     string
+		wanted, on bool
+	}{{"traces", d.Traces, t.Traces.On}, {"logs", d.Logs != nil, t.Logs.On}, {"metrics", d.Metrics != nil, t.Metrics.On}} {
+		if s.wanted && !s.on {
+			return fmt.Errorf("turn on %s for this cluster before sending them to %q", s.signal, d.Name)
+		}
+	}
+	if d.Logs != nil && !validLevel(d.Logs.MinLevel) {
+		return fmt.Errorf("the lowest log level of %q must be debug, info, warn or error", d.Name)
+	}
+	if d.Metrics != nil {
+		if len(d.Metrics.Drop) > maxDropRules {
+			return fmt.Errorf("%q may have at most %d drop rules", d.Name, maxDropRules)
+		}
+		for _, p := range d.Metrics.Drop {
+			if err := validPattern(p); err != nil {
+				return fmt.Errorf("the drop rule %q of %q %s", p, d.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func validLevel(l string) bool {
+	switch l {
+	case "", "debug", "info", "warn", "error":
+		return true
+	}
+	return false
+}
+
+// validPattern checks a regular expression an operator wrote, for an exclusion or a drop
+// rule. The error completes a sentence that names the pattern.
+func validPattern(p string) error {
+	if strings.TrimSpace(p) == "" || len(p) > maxLogExclusionLength || strings.ContainsAny(p, "\r\n") {
+		return fmt.Errorf("must be one line of at most %d characters", maxLogExclusionLength)
+	}
+	if _, err := regexp.Compile(p); err != nil {
+		return errors.New("is not a valid regular expression")
+	}
+	return nil
+}
+
 const (
 	metricsIntervalSeconds = 60
 	defaultRetentionDays   = 7
@@ -110,9 +239,10 @@ const (
 // on, 10% of traces, every log line and metrics, each kept for a week.
 func DefaultTelemetry() Telemetry {
 	return Telemetry{
-		Traces:  TelemetryTraces{On: true, Percent: 10, RetentionDays: defaultRetentionDays},
-		Logs:    TelemetryLogs{On: true, Exclude: []string{}, RetentionDays: defaultRetentionDays},
-		Metrics: TelemetryMetrics{On: true, RetentionDays: defaultRetentionDays},
+		Traces:       TelemetryTraces{On: true, Percent: 10, RetentionDays: defaultRetentionDays},
+		Logs:         TelemetryLogs{On: true, Exclude: []string{}, RetentionDays: defaultRetentionDays},
+		Metrics:      TelemetryMetrics{On: true, RetentionDays: defaultRetentionDays},
+		Destinations: []TelemetryDestination{},
 	}
 }
 
@@ -137,7 +267,24 @@ func ParseTelemetry(raw []byte) Telemetry {
 	if t.Logs.Exclude == nil {
 		t.Logs.Exclude = []string{}
 	}
+	t.Destinations = NormalizeDestinations(t.Destinations)
 	return t
+}
+
+// NormalizeDestinations gives empty lists rather than nil ones, as the UI expects.
+func NormalizeDestinations(ds []TelemetryDestination) []TelemetryDestination {
+	if ds == nil {
+		return []TelemetryDestination{}
+	}
+	for i := range ds {
+		if ds[i].Headers == nil {
+			ds[i].Headers = []string{}
+		}
+		if ds[i].Metrics != nil && ds[i].Metrics.Drop == nil {
+			ds[i].Metrics.Drop = []string{}
+		}
+	}
+	return ds
 }
 
 func (t Telemetry) Validate() error {
@@ -156,20 +303,31 @@ func (t Telemetry) Validate() error {
 		return fmt.Errorf("at most %d log exclusions", maxLogExclusions)
 	}
 	for _, p := range t.Logs.Exclude {
-		if strings.TrimSpace(p) == "" || len(p) > maxLogExclusionLength || strings.ContainsAny(p, "\r\n") {
-			return fmt.Errorf("each log exclusion must be one line of at most %d characters", maxLogExclusionLength)
-		}
-		if _, err := regexp.Compile(p); err != nil {
-			return fmt.Errorf("the log exclusion %q is not a valid regular expression", p)
+		if err := validPattern(p); err != nil {
+			return fmt.Errorf("the log exclusion %q %s", p, err)
 		}
 	}
-	switch t.Logs.MinLevel {
-	case "", "debug", "info", "warn", "error":
-	default:
+	if !validLevel(t.Logs.MinLevel) {
 		return errors.New("the lowest log level must be debug, info, warn or error")
 	}
 	if t.Enabled && !t.Traces.On && !t.Logs.On && !t.Metrics.On {
 		return errors.New("turn on at least one of traces, logs and metrics")
+	}
+	if len(t.Destinations) > maxDestinations {
+		return fmt.Errorf("a cluster can send to at most %d destinations", maxDestinations)
+	}
+	names, ids := map[string]bool{}, map[string]bool{}
+	for _, d := range t.Destinations {
+		if err := d.validate(t); err != nil {
+			return err
+		}
+		if names[strings.ToLower(d.Name)] {
+			return fmt.Errorf("two destinations are called %q", d.Name)
+		}
+		if ids[d.ID] {
+			return fmt.Errorf("the destination %q is listed twice", d.Name)
+		}
+		names[strings.ToLower(d.Name)], ids[d.ID] = true, true
 	}
 	// The store may be left empty while observability is off.
 	if t.Enabled || t.Store.Address != "" || t.Store.Database != "" {
@@ -397,6 +555,7 @@ func collectorConfig(t Telemetry) obj {
 		exporterConfigs["clickhouse/logs"] = exporter(t.Logs.RetentionDays)
 		pipelines["logs"] = obj{"receivers": []string{"file_log"}, "processors": append(chain, "batch"), "exporters": []string{"clickhouse/logs"}}
 	}
+	addDestinations(t, receivers, processors, exporterConfigs, pipelines)
 	return obj{
 		"receivers":  receivers,
 		"processors": processors,
@@ -405,6 +564,149 @@ func collectorConfig(t Telemetry) obj {
 			"pipelines": pipelines,
 			"telemetry": obj{"metrics": obj{"level": "none"}},
 		},
+	}
+}
+
+// DestinationHeaderEnv is the collector's environment variable holding the value of a
+// destination's header, the nth it lists.
+func DestinationHeaderEnv(id string, n int) string {
+	return "ADUANA_DEST_" + strings.ToUpper(id) + "_" + strconv.Itoa(n)
+}
+
+// destinationSecretKey is the entry of TelemetrySecret holding that value.
+func destinationSecretKey(id string, n int) string {
+	return "dest-" + id + "-" + strconv.Itoa(n)
+}
+
+// DestinationSealedName is the name, after TelemetryKeyPrefix, of the sealed value of a
+// destination's header. ParseDestinationSealedName reads it back.
+func DestinationSealedName(id, header string) string {
+	return "dest:" + id + ":" + header
+}
+
+func ParseDestinationSealedName(name string) (id, header string, ok bool) {
+	rest, ok := strings.CutPrefix(name, "dest:")
+	if !ok {
+		return "", "", false
+	}
+	return strings.Cut(rest, ":")
+}
+
+// destinationExporter sends to one destination over OTLP. Each exporter has its own
+// queue, so a destination that is down or slow loses its own data and never holds up
+// ClickHouse, which aduana reads.
+func destinationExporter(d TelemetryDestination) (string, obj) {
+	headers := obj{}
+	for i, h := range d.Headers {
+		headers[h] = "${env:" + DestinationHeaderEnv(d.ID, i) + "}"
+	}
+	c := obj{
+		"headers":          headers,
+		"compression":      "gzip",
+		"timeout":          "15s",
+		"sending_queue":    obj{"queue_size": 200},
+		"retry_on_failure": obj{"max_elapsed_time": "300s"},
+	}
+	if d.Protocol == DestinationGRPC {
+		// gRPC takes host:port, and says itself whether to use TLS.
+		u, _ := url.Parse(d.Endpoint)
+		host := u.Host
+		if u.Port() == "" {
+			if u.Scheme == "https" {
+				host += ":443"
+			} else {
+				host += ":80"
+			}
+		}
+		c["endpoint"] = host
+		c["tls"] = obj{"insecure": u.Scheme == "http"}
+		return "otlp_grpc/" + d.ID, c
+	}
+	c["endpoint"] = d.Endpoint
+	return "otlp_http/" + d.ID, c
+}
+
+// addDestinations adds, for each destination, an exporter and pipelines of its own that
+// read from the receivers ClickHouse's pipelines already use: the collector hands every
+// pipeline its own copy. ClickHouse's pipelines are left as they are.
+func addDestinations(t Telemetry, receivers, processors, exporters, pipelines obj) {
+	if len(t.Destinations) == 0 {
+		return
+	}
+	// Outside aduana an app's ID means nothing, so destinations get names: the app's, its
+	// project's and its environment's, from its pod's labels. The ID stays as aduana.app_id.
+	processors["k8s_attributes/names"] = obj{
+		"auth_type": "serviceAccount",
+		"filter":    obj{"node_from_env_var": "K8S_NODE_NAME"},
+		"extract": obj{
+			"metadata": []string{"k8s.pod.name", "k8s.namespace.name"},
+			"labels": []obj{
+				{"tag_name": "aduana.app_id", "key": labelAppID, "from": "pod"},
+				{"tag_name": "aduana.app", "key": labelApp, "from": "pod"},
+				{"tag_name": "aduana.project", "key": labelProject, "from": "pod"},
+				{"tag_name": "aduana.environment", "key": labelEnv, "from": "pod"},
+			},
+		},
+		"pod_association": []obj{
+			{"sources": []obj{{"from": "resource_attribute", "name": "k8s.pod.uid"}}},
+			{"sources": []obj{{"from": "resource_attribute", "name": "k8s.pod.name"}, {"from": "resource_attribute", "name": "k8s.namespace.name"}}},
+		},
+	}
+	names := []obj{{"context": "resource", "statements": []string{
+		`set(attributes["service.name"], attributes["aduana.app"]) where attributes["aduana.app"] != nil`,
+		`set(attributes["service.namespace"], attributes["aduana.project"]) where attributes["aduana.project"] != nil`,
+		`set(attributes["deployment.environment.name"], attributes["aduana.environment"]) where attributes["aduana.environment"] != nil`,
+		`delete_key(attributes, "aduana.app")`,
+		`delete_key(attributes, "aduana.project")`,
+		`delete_key(attributes, "aduana.environment")`,
+	}}}
+	processors["transform/names"] = obj{"error_mode": "ignore", "trace_statements": names, "log_statements": names, "metric_statements": names}
+
+	for _, d := range t.Destinations {
+		exporter, config := destinationExporter(d)
+		exporters[exporter] = config
+		to := []string{exporter}
+		if d.Traces && t.Traces.On {
+			pipelines["traces/"+d.ID] = obj{"receivers": []string{"otlp"}, "processors": []string{"memory_limiter", "k8s_attributes/names", "transform/names", "batch"}, "exporters": to}
+		}
+		if d.Logs != nil && t.Logs.On {
+			// The same lines ClickHouse reads, less the cluster's exclusions, from this
+			// destination's own lowest level.
+			chain := []string{"memory_limiter", "k8s_attributes/names", "filter/lines", "transform/lines"}
+			if _, ok := processors["filter/exclude"]; ok {
+				chain = append(chain, "filter/exclude")
+			}
+			if under := belowLevel(d.Logs.MinLevel); d.Logs.MinLevel != "" && under != "" {
+				processors["filter/level-"+d.ID] = obj{"error_mode": "ignore", "logs": obj{"log_record": []string{under}}}
+				chain = append(chain, "filter/level-"+d.ID)
+			}
+			pipelines["logs/"+d.ID] = obj{"receivers": []string{"file_log"}, "processors": append(chain, "transform/names", "batch"), "exporters": to}
+		}
+		if d.Metrics != nil && t.Metrics.On {
+			// Every metric, not only the ones aduana keeps, less what the drop rules match.
+			tail := []string{"transform/names"}
+			if len(d.Metrics.Drop) > 0 {
+				var match []string
+				for _, p := range d.Metrics.Drop {
+					match = append(match, `IsMatch(metric.name, `+ottlString(p)+`)`)
+				}
+				processors["filter/drop-"+d.ID] = obj{"error_mode": "ignore", "metrics": obj{"metric": match}}
+				tail = append(tail, "filter/drop-"+d.ID)
+			}
+			if d.Metrics.Delta {
+				tail = append(tail, "cumulative_to_delta")
+				processors["cumulative_to_delta"] = obj{}
+			}
+			tail = append(tail, "batch")
+			pipelines["metrics/"+d.ID] = obj{"receivers": []string{"otlp"}, "processors": append([]string{"memory_limiter", "k8s_attributes/names"}, tail...), "exporters": to}
+
+			// Every usage figure of app containers, and nothing of other containers.
+			processors["filter/app-containers"] = obj{
+				"error_mode": "ignore",
+				"metrics":    obj{"metric": []string{`resource.attributes["aduana.app_id"] == nil or resource.attributes["k8s.container.name"] != "app"`}},
+			}
+			pipelines["metrics/"+d.ID+"-containers"] = obj{"receivers": []string{"kubeletstats"}, "processors": append([]string{"memory_limiter", "k8s_attributes/names", "filter/app-containers"}, tail...), "exporters": to}
+		}
 	}
 }
 
@@ -419,6 +721,18 @@ func (b *builder) addTelemetry(t TelemetryTarget) {
 	entries := map[string]string{}
 	for _, name := range []string{TelemetryStoreAddress, TelemetryStoreDatabase, TelemetryStoreWriteUser, TelemetryStoreWritePassword, TelemetryStoreReadUser, TelemetryStoreReadPassword} {
 		entries[name] = TelemetryKeyPrefix + name
+	}
+	collectorEnv := []obj{
+		{"name": "K8S_NODE_NAME", "valueFrom": obj{"fieldRef": obj{"fieldPath": "spec.nodeName"}}},
+		{"name": "K8S_NODE_IP", "valueFrom": obj{"fieldRef": obj{"fieldPath": "status.hostIP"}}},
+		{"name": "ADUANA_STORE_PASSWORD", "valueFrom": obj{"secretKeyRef": obj{"name": TelemetrySecret, "key": TelemetryStoreWritePassword}}},
+	}
+	for _, d := range s.Destinations {
+		for i, h := range d.Headers {
+			key := destinationSecretKey(d.ID, i)
+			entries[key] = TelemetryKeyPrefix + DestinationSealedName(d.ID, h)
+			collectorEnv = append(collectorEnv, obj{"name": DestinationHeaderEnv(d.ID, i), "valueFrom": obj{"secretKeyRef": obj{"name": TelemetrySecret, "key": key}}})
+		}
 	}
 	b.payload.SecretRefs = append(b.payload.SecretRefs, &agentv1.SecretRef{Namespace: TelemetryNamespace, Name: TelemetrySecret, Labels: labels, Entries: entries})
 
@@ -466,11 +780,7 @@ func (b *builder) addTelemetry(t TelemetryTarget) {
 	containers = append(containers, obj{
 		"name": "collector", "image": t.CollectorImage, "imagePullPolicy": "IfNotPresent",
 		"args": []string{"--config=/config/collector.yaml"},
-		"env": []obj{
-			{"name": "K8S_NODE_NAME", "valueFrom": obj{"fieldRef": obj{"fieldPath": "spec.nodeName"}}},
-			{"name": "K8S_NODE_IP", "valueFrom": obj{"fieldRef": obj{"fieldPath": "status.hostIP"}}},
-			{"name": "ADUANA_STORE_PASSWORD", "valueFrom": obj{"secretKeyRef": obj{"name": TelemetrySecret, "key": TelemetryStoreWritePassword}}},
-		},
+		"env":  collectorEnv,
 		// Container log files belong to root. It needs nothing else of root's.
 		"securityContext": obj{
 			"runAsUser": 0, "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true,
@@ -505,10 +815,29 @@ func (b *builder) addTelemetry(t TelemetryTarget) {
 
 // Description is a short account of the settings, for the audit log.
 func (t Telemetry) Description() string {
-	if !t.Enabled {
-		return "off"
+	out := "off"
+	if t.Enabled {
+		out = fmt.Sprintf("store %s/%s, traces %v %d%% kept %dd, logs %v from %q excluding %d kept %dd, metrics %v kept %dd",
+			t.Store.Address, t.Store.Database, t.Traces.On, t.Traces.Percent, t.Traces.RetentionDays,
+			t.Logs.On, t.Logs.MinLevel, len(t.Logs.Exclude), t.Logs.RetentionDays, t.Metrics.On, t.Metrics.RetentionDays)
 	}
-	return fmt.Sprintf("store %s/%s, traces %v %d%% kept %dd, logs %v from %q excluding %d kept %dd, metrics %v kept %dd",
-		t.Store.Address, t.Store.Database, t.Traces.On, t.Traces.Percent, t.Traces.RetentionDays,
-		t.Logs.On, t.Logs.MinLevel, len(t.Logs.Exclude), t.Logs.RetentionDays, t.Metrics.On, t.Metrics.RetentionDays)
+	for i, d := range t.Destinations {
+		if i == 0 {
+			out += ", also to"
+		} else {
+			out += ";"
+		}
+		var signals []string
+		if d.Traces {
+			signals = append(signals, "traces")
+		}
+		if d.Logs != nil {
+			signals = append(signals, fmt.Sprintf("logs from %q", d.Logs.MinLevel))
+		}
+		if d.Metrics != nil {
+			signals = append(signals, fmt.Sprintf("metrics dropping %d", len(d.Metrics.Drop)))
+		}
+		out += fmt.Sprintf(" %s (%s %s: %s)", d.Name, d.Protocol, d.Endpoint, strings.Join(signals, ", "))
+	}
+	return out
 }

@@ -495,34 +495,7 @@ func TestClusterStoreSettingsReachTheClusterSealed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bundle := func() (kinds map[string]int, text string, secrets map[string][]byte) {
-		var revision int64
-		if err := e.app.QueryRow(ctx, "SELECT max(revision) FROM bundles WHERE cluster_id = $1 AND scope = 'cluster'", c.ID).Scan(&revision); err != nil {
-			t.Fatal(err)
-		}
-		var payload *agentv1.BundlePayload
-		var b *agentv1.Bundle
-		// Notices of new revisions arrive on the same connection; skip them.
-		agent.send(&agentv1.AgentMessage{Message: &agentv1.AgentMessage_FetchBundle{FetchBundle: &agentv1.FetchBundle{Scope: "cluster", Revision: revision}}})
-		for b == nil {
-			b = agent.mustRead().GetBundle()
-		}
-		payload = &agentv1.BundlePayload{}
-		if err := proto.Unmarshal(b.Payload, payload); err != nil {
-			t.Fatal(err)
-		}
-		kinds = map[string]int{}
-		for _, m := range payload.Manifests {
-			var o struct{ Kind string }
-			_ = json.Unmarshal(m, &o)
-			kinds[o.Kind]++
-			text += string(m)
-		}
-		if b.Secrets != nil {
-			secrets = agent.openSecrets(b)
-		}
-		return kinds, text, secrets
-	}
+	bundle := func() (map[string]int, string, map[string][]byte) { return e.clusterBundle(agent, c) }
 	if kinds, _, _ := bundle(); kinds["DaemonSet"] != 0 {
 		t.Fatal("a telemetry pod before observability was turned on")
 	}
@@ -584,5 +557,155 @@ func TestClusterStoreSettingsReachTheClusterSealed(t *testing.T) {
 	admin.must(204, "PUT", path, settings)
 	if kinds, _, _ := bundle(); kinds["DaemonSet"] != 0 || kinds["Gateway"] != 1 {
 		t.Fatalf("after turning it off: %v", kinds)
+	}
+}
+
+// clusterBundle fetches the cluster's latest cluster-wide bundle as its agent would, and
+// opens its sealed values.
+func (e *env) clusterBundle(agent *fakeAgent, c *cluster) (kinds map[string]int, text string, secrets map[string][]byte) {
+	t := e.t
+	t.Helper()
+	ctx := context.Background()
+	var revision int64
+	if err := e.app.QueryRow(ctx, "SELECT max(revision) FROM bundles WHERE cluster_id = $1 AND scope = 'cluster'", c.ID).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	var payload *agentv1.BundlePayload
+	var b *agentv1.Bundle
+	// Notices of new revisions arrive on the same connection; skip them.
+	agent.send(&agentv1.AgentMessage{Message: &agentv1.AgentMessage_FetchBundle{FetchBundle: &agentv1.FetchBundle{Scope: "cluster", Revision: revision}}})
+	for b == nil {
+		b = agent.mustRead().GetBundle()
+	}
+	payload = &agentv1.BundlePayload{}
+	if err := proto.Unmarshal(b.Payload, payload); err != nil {
+		t.Fatal(err)
+	}
+	kinds = map[string]int{}
+	for _, m := range payload.Manifests {
+		var o struct{ Kind string }
+		_ = json.Unmarshal(m, &o)
+		kinds[o.Kind]++
+		text += string(m)
+	}
+	if b.Secrets != nil {
+		secrets = agent.openSecrets(b)
+	}
+	return kinds, text, secrets
+}
+
+func TestTelemetryDestinationsKeepTheirHeadersSecret(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) {
+		c.Telemetry.OBIImage, c.Telemetry.CollectorImage = "obi:test", "otelcol:test"
+	})
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	agent := e.connectAgent(c)
+	path := "/clusters/" + c.ID.String() + "/telemetry"
+	if _, err := e.app.Exec(context.Background(), "UPDATE clusters SET agent_version = '0.14.0' WHERE id = $1", c.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	type header = headerRequest
+	type dest struct {
+		ID       string                     `json:"id"`
+		Name     string                     `json:"name"`
+		Endpoint string                     `json:"endpoint"`
+		Protocol string                     `json:"protocol"`
+		Headers  []header                   `json:"headers"`
+		Traces   bool                       `json:"traces"`
+		Logs     *render.DestinationLogs    `json:"logs"`
+		Metrics  *render.DestinationMetrics `json:"metrics"`
+	}
+	type request struct {
+		render.Telemetry
+		Destinations  []dest `json:"destinations"`
+		WritePassword string `json:"writePassword"`
+		ReadPassword  string `json:"readPassword"`
+	}
+	settings := request{Telemetry: render.DefaultTelemetry(), WritePassword: "w", ReadPassword: "r"}
+	settings.Enabled = true
+	settings.Store = render.TelemetryStore{Address: "https://ch.example.test:8443", Database: "obs_dev", WriteUser: "obs_writer", ReadUser: "obs_reader"}
+	settings.Destinations = []dest{{Name: "Vendor", Endpoint: "https://otlp.vendor.test/", Protocol: "http",
+		Headers: []header{{Name: "Authorization", Value: "Bearer key-1"}}, Traces: true, Logs: &render.DestinationLogs{MinLevel: "warn"}}}
+
+	saved := func() render.TelemetryDestination {
+		r := admin.must(200, "GET", "/clusters", nil)
+		if strings.Contains(string(r.Body), "key-") {
+			t.Fatalf("a header value was sent back: %s", r.Body)
+		}
+		var listed struct{ Clusters []clusterView }
+		r.json(t, &listed)
+		ds := listed.Clusters[0].Telemetry.Destinations
+		if len(ds) != 1 {
+			t.Fatalf("destinations: %+v", ds)
+		}
+		return ds[0]
+	}
+
+	admin.must(204, "PUT", path, settings)
+	d := saved()
+	if len(d.ID) != 8 || d.Endpoint != "https://otlp.vendor.test" || len(d.Headers) != 1 || d.Headers[0] != "Authorization" {
+		t.Fatalf("saved: %+v", d)
+	}
+	_, text, secrets := e.clusterBundle(agent, c)
+	sealed := render.TelemetryKeyPrefix + render.DestinationSealedName(d.ID, "Authorization")
+	if string(secrets[sealed]) != "Bearer key-1" || strings.Contains(text, "key-1") || !strings.Contains(text, "otlp_http/"+d.ID) {
+		t.Fatalf("sealed %q, in manifests: %v", secrets[sealed], strings.Contains(text, "key-1"))
+	}
+
+	// Saved again without the value, it is kept and the pod stays as it was.
+	settings.Destinations[0].ID = d.ID
+	settings.Destinations[0].Headers[0].Value = ""
+	settings.WritePassword, settings.ReadPassword = "", ""
+	admin.must(204, "PUT", path, settings)
+	_, same, secrets := e.clusterBundle(agent, c)
+	if string(secrets[sealed]) != "Bearer key-1" || same != text {
+		t.Fatal("saving without the value lost it, or restarted the pod")
+	}
+
+	// A new header needs a value; a new value restarts the pod.
+	settings.Destinations[0].Headers = append(settings.Destinations[0].Headers, header{Name: "X-Team"})
+	if r := admin.do("PUT", path, settings); r.Status != 400 || !strings.Contains(string(r.Body), "X-Team") {
+		t.Fatalf("a header without a value: %d %s", r.Status, r.Body)
+	}
+	settings.Destinations[0].Headers = []header{{Name: "Authorization", Value: "Bearer key-2"}}
+	admin.must(204, "PUT", path, settings)
+	_, rotated, secrets := e.clusterBundle(agent, c)
+	if string(secrets[sealed]) != "Bearer key-2" || rotated == text {
+		t.Fatal("a new value didn't reach the cluster or restart the pod")
+	}
+
+	// An ID the cluster never gave out is refused; a signal the cluster doesn't gather too.
+	settings.Destinations[0].ID = "deadbeef"
+	if r := admin.do("PUT", path, settings); r.Status != 400 {
+		t.Fatalf("unknown destination: %d", r.Status)
+	}
+	settings.Destinations[0].ID = d.ID
+	settings.Logs.On = false
+	if r := admin.do("PUT", path, settings); r.Status != 400 || !strings.Contains(string(r.Body), "logs") {
+		t.Fatalf("logs off: %d %s", r.Status, r.Body)
+	}
+	settings.Logs.On = true
+
+	for _, ev := range admin.audit("&action=cluster.telemetry") {
+		if strings.Contains(string(ev.Changes), "key-") {
+			t.Fatal("a header value is in the audit log")
+		}
+	}
+
+	// Removed, it takes its values with it.
+	settings.Destinations = []dest{}
+	admin.must(204, "PUT", path, settings)
+	_, text, secrets = e.clusterBundle(agent, c)
+	if strings.Contains(text, "otlp_http") || len(secrets[sealed]) != 0 {
+		t.Fatal("a removed destination is still sent to")
+	}
+	cl, err := e.srv.q.GetCluster(context.Background(), c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := e.srv.openStoreSecrets(cl); err != nil || len(s.Headers) != 0 || s.Write != "w" {
+		t.Fatalf("stored secrets after removal: %+v %v", s, err)
 	}
 }

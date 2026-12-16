@@ -380,9 +380,29 @@ export interface ClusterTelemetry {
   // retentionDays: how long each signal is kept, 1 to 365, set when its tables are first created.
   traces: { on: boolean; percent: number; retentionDays: number } // percent: share of requests traced
   // Every line is kept, unless it is under minLevel ("" keeps every level) or matches an exclude pattern.
-  logs: { on: boolean; minLevel: "" | "debug" | "info" | "warn" | "error"; exclude: string[]; retentionDays: number }
+  logs: { on: boolean; minLevel: LogLevel; exclude: string[]; retentionDays: number }
   // Metrics count every request, so they have no share. They're sent every minute, per route.
   metrics: { on: boolean; retentionDays: number }
+  // Backends outside aduana that get some of the telemetry too, over OTLP. ClickHouse always
+  // gets everything aduana shows.
+  destinations: TelemetryDestination[]
+}
+
+export type LogLevel = "" | "debug" | "info" | "warn" | "error"
+
+// TelemetryDestination is one such backend. Header values are write-only: every header
+// listed has a value saved, which is never sent back.
+export interface TelemetryDestination {
+  id: string // Empty for a new one; the platform assigns it
+  name: string
+  endpoint: string // For HTTP, the base /v1/traces and the like are added to
+  protocol: "http" | "grpc"
+  headers: string[]
+  traces: boolean // The same traces ClickHouse gets
+  // Null when it gets no logs. The cluster's exclusions apply; the lowest level is its own.
+  logs: { minLevel: LogLevel } | null
+  // Null when it gets no metrics. It gets every metric, less those matching a drop rule.
+  metrics: { drop: string[]; delta: boolean } | null
 }
 
 // TelemetryCheck is what the cluster's agent found when it tried each login.

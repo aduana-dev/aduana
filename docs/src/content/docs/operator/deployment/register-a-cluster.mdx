@@ -178,12 +178,47 @@ Apps need no changes. The pods watch only pods labelled `aduana.io/managed=true`
 
 Seeing the data needs the `app:observability` permission. Turning observability off removes the pods and leaves the data in ClickHouse.
 
+#### Send telemetry to other backends too
+
+ClickHouse always gets the data behind the Observability view and alerts. The **Destinations** tab adds up to five more backends that get a copy over OTLP, such as Grafana Cloud, Honeycomb, Datadog, Elastic or your own OpenTelemetry Collector. The collector on each node sends to them directly, so every node needs a network path to each destination. aduana never connects to them.
+
+For each destination, enter:
+
+- **Endpoint** and **protocol**. For HTTP, enter the base address: the collector adds `/v1/traces`, `/v1/logs` and `/v1/metrics` to it. For gRPC, enter only the scheme, host and port: `https://` uses TLS and `http://` sends in plain text.
+- **Headers**, usually an API key. Their values are stored encrypted with the store's passwords, travel to the cluster sealed, and are never shown again. Left empty, a value keeps the saved one.
+- **What it gets:**
+  - **Traces:** the same sampled traces ClickHouse gets.
+  - **Logs:** the same lines, from the destination's own lowest level. The **Logs** tab's exclusions apply to every destination. The Logs tab's lowest level applies only to ClickHouse.
+  - **Metrics:** every metric the nodes collect, not only the request-duration histograms aduana keeps. That covers all of OBI's request metrics and all of the kubelet's figures for app containers. **Drop metrics matching** takes regular expressions, one a line, matched against the metric name. **Send as deltas** suits backends that want deltas, such as Datadog. Leave it off for Prometheus-style backends (Mimir, Grafana Cloud), which want cumulative values.
+
+A signal turned off for the cluster can't be sent anywhere.
+
+Outside aduana an app's ID means nothing, so each destination gets readable names on every span, log line and metric:
+
+| Attribute | Value |
+| --- | --- |
+| `service.name` | The app's name |
+| `service.namespace` | The project |
+| `deployment.environment.name` | The environment |
+| `aduana.app_id` | The app's ID, as stored in ClickHouse |
+
+Examples:
+
+| Backend | Protocol | Endpoint | Header |
+| --- | --- | --- | --- |
+| Grafana Cloud | HTTP | `https://otlp-gateway-<zone>.grafana.net/otlp` | `Authorization: Basic <base64 of instance ID:token>` |
+| Honeycomb | HTTP | `https://api.honeycomb.io` | `x-honeycomb-team: <API key>` |
+| Your own collector | gRPC | `http://otel-collector.observability:4317` | none |
+
+Each destination has its own queue and retries. If a destination is down or slow, only its own copy fills up and is dropped. ClickHouse and the Observability view are unaffected.
+
 **If it doesn't work**
 
 - **Test fails for a login**: the message is ClickHouse's own. Check the address, the grants and the password.
 - **Observability shows "unreachable"**: the agent is offline. Queries wait for the agent's connection.
 - **No data after a few minutes**: look at the `collector` container's log in the `aduana-telemetry` namespace, and check the firewall from the nodes, not only from the agent.
 - **Saving says to update the agent**: the cluster's agent is older than 0.14.0.
+- **A destination gets nothing**: look in the `collector` container's log for its exporter, named `otlp_http/<id>` or `otlp_grpc/<id>`. Usually a node can't reach the destination, or the destination rejects the header.
 
 ## Re-enroll a cluster
 

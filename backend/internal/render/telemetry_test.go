@@ -2,6 +2,7 @@ package render
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -130,5 +131,160 @@ func TestTelemetryKeepsTheRetentionSavedBeforeItWasPerSignal(t *testing.T) {
 	mixed := ParseTelemetry([]byte(`{"traces":{"on":true,"percent":5,"retentionDays":3},"logs":{"on":true,"retentionDays":30},"metrics":{"on":true,"retentionDays":90}}`))
 	if mixed.Traces.RetentionDays != 3 || mixed.Logs.RetentionDays != 30 || mixed.Metrics.RetentionDays != 90 {
 		t.Fatalf("per signal: %+v", mixed)
+	}
+}
+
+func destinationsCluster() Telemetry {
+	s := DefaultTelemetry()
+	s.Enabled = true
+	s.Store = TelemetryStore{Address: "https://ch.test:8443", Database: "obs_dev", WriteUser: "obs_writer", ReadUser: "obs_reader"}
+	s.Logs.Exclude = []string{`GET /healthz`}
+	s.Logs.MinLevel = "info"
+	s.Destinations = []TelemetryDestination{
+		{ID: "0a1b2c3d", Name: "Vendor", Endpoint: "https://otlp.vendor.test/otlp", Protocol: DestinationHTTP, Headers: []string{"Authorization", "X-Team"},
+			Traces: true, Logs: &DestinationLogs{MinLevel: "error"}},
+		{ID: "ffee0011", Name: "Mimir", Endpoint: "http://mimir.test", Protocol: DestinationGRPC, Headers: []string{},
+			Metrics: &DestinationMetrics{Drop: []string{`^process\.`}, Delta: true}},
+	}
+	return s
+}
+
+func TestTelemetryDestinationsGetTheirOwnPipelines(t *testing.T) {
+	s := destinationsCluster()
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c := collectorConfig(s)
+	plain := s
+	plain.Destinations = nil
+	base := collectorConfig(plain)
+
+	pipelines := c["service"].(obj)["pipelines"].(obj)
+	basePipelines := base["service"].(obj)["pipelines"].(obj)
+	// ClickHouse's pipelines and exporters are what they are without destinations.
+	for name, p := range basePipelines {
+		a, _ := json.Marshal(p)
+		b, _ := json.Marshal(pipelines[name])
+		if string(a) != string(b) {
+			t.Errorf("pipeline %s changed: %s vs %s", name, a, b)
+		}
+	}
+	for name, e := range base["exporters"].(obj) {
+		a, _ := json.Marshal(e)
+		b, _ := json.Marshal(c["exporters"].(obj)[name])
+		if string(a) != string(b) {
+			t.Errorf("exporter %s changed", name)
+		}
+	}
+	for _, name := range []string{"k8s_attributes", "filter/exclude", "filter/level", "filter/requests"} {
+		a, _ := json.Marshal(base["processors"].(obj)[name])
+		b, _ := json.Marshal(c["processors"].(obj)[name])
+		if string(a) != string(b) {
+			t.Errorf("processor %s changed", name)
+		}
+	}
+
+	procs := func(name string) string {
+		p, ok := pipelines[name].(obj)
+		if !ok {
+			t.Fatalf("no pipeline %s in %v", name, pipelines)
+		}
+		return strings.Join(p["processors"].([]string), ",")
+	}
+	if got := procs("traces/0a1b2c3d"); got != "memory_limiter,k8s_attributes/names,transform/names,batch" {
+		t.Errorf("traces: %s", got)
+	}
+	// The cluster's exclusions apply; ClickHouse's level doesn't, the destination's does.
+	if got := procs("logs/0a1b2c3d"); got != "memory_limiter,k8s_attributes/names,filter/lines,transform/lines,filter/exclude,filter/level-0a1b2c3d,transform/names,batch" {
+		t.Errorf("logs: %s", got)
+	}
+	if got := procs("metrics/ffee0011"); got != "memory_limiter,k8s_attributes/names,transform/names,filter/drop-ffee0011,cumulative_to_delta,batch" {
+		t.Errorf("metrics: %s", got)
+	}
+	if got := procs("metrics/ffee0011-containers"); got != "memory_limiter,k8s_attributes/names,filter/app-containers,transform/names,filter/drop-ffee0011,cumulative_to_delta,batch" {
+		t.Errorf("containers: %s", got)
+	}
+	for _, missing := range []string{"logs/ffee0011", "metrics/0a1b2c3d", "traces/ffee0011"} {
+		if _, ok := pipelines[missing]; ok {
+			t.Errorf("%s wasn't asked for", missing)
+		}
+	}
+	if p := pipelines["traces/0a1b2c3d"].(obj); p["exporters"].([]string)[0] != "otlp_http/0a1b2c3d" {
+		t.Errorf("traces go to %v", p["exporters"])
+	}
+
+	ex := c["exporters"].(obj)
+	vendor := ex["otlp_http/0a1b2c3d"].(obj)
+	if vendor["endpoint"] != "https://otlp.vendor.test/otlp" || vendor["headers"].(obj)["Authorization"] != "${env:ADUANA_DEST_0A1B2C3D_0}" || vendor["headers"].(obj)["X-Team"] != "${env:ADUANA_DEST_0A1B2C3D_1}" {
+		t.Errorf("vendor exporter: %v", vendor)
+	}
+	mimir := ex["otlp_grpc/ffee0011"].(obj)
+	if mimir["endpoint"] != "mimir.test:80" || mimir["tls"].(obj)["insecure"] != true {
+		t.Errorf("grpc exporter: %v", mimir)
+	}
+	if !strings.Contains(fmt.Sprint(c["processors"].(obj)["filter/level-0a1b2c3d"]), `log.severity_text == "warn"`) ||
+		strings.Contains(fmt.Sprint(c["processors"].(obj)["filter/level-0a1b2c3d"]), `"error"`) {
+		t.Errorf("destination level: %v", c["processors"].(obj)["filter/level-0a1b2c3d"])
+	}
+
+	// The header values travel sealed and reach the collector as environment variables.
+	p, err := ClusterBundle("c1", "gc", "issuer", nil, &TelemetryTarget{Settings: s, OBIImage: "obi:1", CollectorImage: "col:1", SecretsVersion: "3"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ref map[string]string
+	for _, r := range p.SecretRefs {
+		if r.Name == TelemetrySecret {
+			ref = r.Entries
+		}
+	}
+	if ref["dest-0a1b2c3d-0"] != TelemetryKeyPrefix+"dest:0a1b2c3d:Authorization" || ref["dest-0a1b2c3d-1"] != TelemetryKeyPrefix+"dest:0a1b2c3d:X-Team" {
+		t.Errorf("secret entries: %v", ref)
+	}
+	if id, h, ok := ParseDestinationSealedName("dest:0a1b2c3d:Authorization"); !ok || id != "0a1b2c3d" || h != "Authorization" {
+		t.Errorf("parse: %s %s %v", id, h, ok)
+	}
+	var all string
+	for _, m := range p.Manifests {
+		all += string(m)
+	}
+	if !strings.Contains(all, `"name":"ADUANA_DEST_0A1B2C3D_1","valueFrom":{"secretKeyRef":{"key":"dest-0a1b2c3d-1"`) {
+		t.Error("the collector doesn't get the header values")
+	}
+}
+
+func TestTelemetryDestinationsAreValidated(t *testing.T) {
+	for name, change := range map[string]func(*Telemetry){
+		"too many": func(t *Telemetry) {
+			for i := 0; i < 5; i++ {
+				d := t.Destinations[1]
+				d.ID, d.Name = fmt.Sprintf("0000000%d", i), fmt.Sprint("n", i)
+				t.Destinations = append(t.Destinations, d)
+			}
+		},
+		"same name":         func(t *Telemetry) { t.Destinations[1].Name = "vendor" },
+		"same id":           func(t *Telemetry) { t.Destinations[1].ID = t.Destinations[0].ID },
+		"no name":           func(t *Telemetry) { t.Destinations[0].Name = "" },
+		"bad id":            func(t *Telemetry) { t.Destinations[0].ID = "x" },
+		"bad endpoint":      func(t *Telemetry) { t.Destinations[0].Endpoint = "otlp.vendor.test" },
+		"login in endpoint": func(t *Telemetry) { t.Destinations[0].Endpoint = "https://u:p@otlp.vendor.test" },
+		"grpc path":         func(t *Telemetry) { t.Destinations[1].Endpoint = "http://mimir.test/otlp" },
+		"protocol":          func(t *Telemetry) { t.Destinations[0].Protocol = "zipkin" },
+		"bad header":        func(t *Telemetry) { t.Destinations[0].Headers = []string{"Bad Header"} },
+		"twice header":      func(t *Telemetry) { t.Destinations[0].Headers = []string{"A", "a"} },
+		"content type":      func(t *Telemetry) { t.Destinations[0].Headers = []string{"Content-Type"} },
+		"nothing sent":      func(t *Telemetry) { t.Destinations[0].Traces, t.Destinations[0].Logs = false, nil },
+		"signal off":        func(t *Telemetry) { t.Logs.On = false },
+		"bad level":         func(t *Telemetry) { t.Destinations[0].Logs.MinLevel = "loud" },
+		"bad drop":          func(t *Telemetry) { t.Destinations[1].Metrics.Drop = []string{"(x"} },
+	} {
+		s := destinationsCluster()
+		change(&s)
+		if s.Validate() == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if d := ParseTelemetry([]byte(`{"destinations":[{"id":"0a1b2c3d","metrics":{}}]}`)).Destinations; d[0].Headers == nil || d[0].Metrics.Drop == nil {
+		t.Errorf("lists stay lists: %+v", d)
 	}
 }

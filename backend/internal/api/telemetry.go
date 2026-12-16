@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -60,10 +62,13 @@ func newTelemetryState() *telemetryState {
 	return &telemetryState{reads: map[string]time.Time{}}
 }
 
-// storeSecrets are a cluster's two ClickHouse passwords, encrypted together.
+// storeSecrets are a cluster's two ClickHouse passwords and its destinations' header
+// values, encrypted together.
 type storeSecrets struct {
 	Write string `json:"write"`
 	Read  string `json:"read"`
+	// Headers are destination ID → header name → value.
+	Headers map[string]map[string]string `json:"headers,omitempty"`
 }
 
 func (s *Server) openStoreSecrets(c store.Cluster) (storeSecrets, error) {
@@ -96,6 +101,13 @@ func (s *Server) telemetrySealed(c store.Cluster, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if id, header, ok := render.ParseDestinationSealedName(name); ok {
+		value, found := secrets.Headers[id][header]
+		if !found {
+			return nil, fmt.Errorf("no value saved for header %q of telemetry destination %s", header, id)
+		}
+		return []byte(value), nil
+	}
 	switch name {
 	case render.TelemetryStoreWritePassword:
 		return []byte(secrets.Write), nil
@@ -122,9 +134,84 @@ func (s *Server) telemetryTarget(c store.Cluster) *render.TelemetryTarget {
 
 type telemetryRequest struct {
 	render.Telemetry
+	Destinations []telemetryDestinationRequest `json:"destinations"`
 	// The passwords are write-only. Empty keeps the one already saved.
 	WritePassword string `json:"writePassword"`
 	ReadPassword  string `json:"readPassword"`
+}
+
+// telemetryDestinationRequest is a destination as the Clusters page sends it: with its headers'
+// values, which are write-only. An empty value keeps the one already saved. A destination
+// without an ID is new.
+type telemetryDestinationRequest struct {
+	render.TelemetryDestination
+	Headers []headerRequest `json:"headers"`
+}
+
+type headerRequest struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+const maxDestinationHeaderValue = 4096
+
+// newDestinationID names a destination for good: its header values are kept under it.
+func newDestinationID() string {
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// destinationSettings turns the destinations sent into the ones stored, giving new ones
+// an ID. It returns, per destination ID, the header values sent.
+func destinationSettings(in []telemetryDestinationRequest) ([]render.TelemetryDestination, map[string][]headerRequest, error) {
+	out := []render.TelemetryDestination{}
+	values := map[string][]headerRequest{}
+	for _, d := range in {
+		dest := d.TelemetryDestination
+		dest.Name = strings.TrimSpace(dest.Name)
+		dest.Endpoint = strings.TrimRight(strings.TrimSpace(dest.Endpoint), "/")
+		if dest.ID == "" {
+			dest.ID = newDestinationID()
+		}
+		dest.Headers = []string{}
+		for _, h := range d.Headers {
+			h.Name = strings.TrimSpace(h.Name)
+			if len(h.Value) > maxDestinationHeaderValue || strings.ContainsAny(h.Value, "\r\n") {
+				return nil, nil, badRequest(fmt.Sprintf("the value of the header %s of %q must be one line of at most %d characters", h.Name, dest.Name, maxDestinationHeaderValue))
+			}
+			dest.Headers = append(dest.Headers, h.Name)
+			values[dest.ID] = append(values[dest.ID], h)
+		}
+		if dest.Metrics != nil && dest.Metrics.Drop == nil {
+			dest.Metrics.Drop = []string{}
+		}
+		out = append(out, dest)
+	}
+	return out, values, nil
+}
+
+// destinationHeaders works out the header values to keep: those sent, and the saved ones
+// of headers sent without a value. Headers and destinations no longer listed are dropped.
+func destinationHeaders(dests []render.TelemetryDestination, sent map[string][]headerRequest, saved map[string]map[string]string) (map[string]map[string]string, error) {
+	out := map[string]map[string]string{}
+	for _, d := range dests {
+		for _, h := range sent[d.ID] {
+			value := h.Value
+			if value == "" {
+				old, ok := saved[d.ID][h.Name]
+				if !ok {
+					return nil, badRequest(fmt.Sprintf("enter the value of the header %s of %q", h.Name, d.Name))
+				}
+				value = old
+			}
+			if out[d.ID] == nil {
+				out[d.ID] = map[string]string{}
+			}
+			out[d.ID][h.Name] = value
+		}
+	}
+	return out, nil
 }
 
 // setClusterTelemetry turns a cluster's observability on or off, and sets where it stores
@@ -146,6 +233,12 @@ func (s *Server) setClusterTelemetry(w http.ResponseWriter, r *http.Request) {
 	if req.Logs.Exclude == nil {
 		req.Logs.Exclude = []string{}
 	}
+	dests, headerValues, err := destinationSettings(req.Destinations)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	req.Telemetry.Destinations = dests
 	if err := req.Validate(); err != nil {
 		s.fail(w, r, badRequest(err.Error()))
 		return
@@ -169,9 +262,27 @@ func (s *Server) setClusterTelemetry(w http.ResponseWriter, r *http.Request) {
 		if req.Enabled && !agentAtLeast(c.AgentVersion, minTelemetryAgent) {
 			return conflict("update this cluster's agent to " + minTelemetryAgent + " or later first, and apply its install file again")
 		}
+		before := render.ParseTelemetry(c.Telemetry)
+		known := map[string]bool{}
+		for _, d := range before.Destinations {
+			known[d.ID] = true
+		}
+		for _, d := range req.Destinations {
+			if d.ID != "" && !known[d.ID] {
+				return badRequest(fmt.Sprintf("the destination %q was removed meanwhile; reload the page", d.Name))
+			}
+		}
 		secrets, err := s.openStoreSecrets(c)
 		if err != nil {
 			return err
+		}
+		headers, err := destinationHeaders(req.Telemetry.Destinations, headerValues, secrets.Headers)
+		if err != nil {
+			return err
+		}
+		headersChanged := !maps.EqualFunc(headers, secrets.Headers, maps.Equal)
+		if headersChanged {
+			secrets.Headers = headers
 		}
 		changed := false
 		if req.WritePassword != "" && req.WritePassword != secrets.Write {
@@ -184,12 +295,12 @@ func (s *Server) setClusterTelemetry(w http.ResponseWriter, r *http.Request) {
 			return badRequest("enter the passwords of the write and read logins")
 		}
 		// Passwords are never written to the audit log, only that they changed.
-		ev.Changes = map[string]any{"cluster": c.Name, "before": render.ParseTelemetry(c.Telemetry).Description(), "after": req.Description(), "passwordsChanged": changed}
+		ev.Changes = map[string]any{"cluster": c.Name, "before": before.Description(), "after": req.Description(), "passwordsChanged": changed, "headersChanged": headersChanged}
 		if err := q.SetClusterTelemetry(ctx, store.SetClusterTelemetryParams{ID: id, Telemetry: raw}); err != nil {
 			return err
 		}
 		c.Telemetry = raw
-		if changed {
+		if changed || headersChanged {
 			plain, err := json.Marshal(secrets)
 			if err != nil {
 				return err
