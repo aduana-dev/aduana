@@ -30,6 +30,7 @@ type fakeGitHubApp struct {
 	minted   []string // Bodies of token requests, "" for an unscoped token
 	lookups  int      // Installation lookups
 	installs map[string]int64
+	searches []string // Search queries, as sent
 }
 
 func newFakeGitHubApp(t *testing.T) *fakeGitHubApp {
@@ -54,7 +55,7 @@ func newFakeGitHubApp(t *testing.T) *fakeGitHubApp {
 		case r.URL.Path == "/app":
 			fmt.Fprint(w, `{"name":"aduana-test"}`)
 		case r.URL.Path == "/app/installations":
-			fmt.Fprint(w, `[{"id":7,"account":{"login":"acme","type":"Organization"}},{"id":8,"account":{"login":"Solo","type":"User"}},
+			fmt.Fprint(w, `[{"id":7,"account":{"login":"acme","type":"Organization"},"repository_selection":"all"},{"id":8,"account":{"login":"Solo","type":"User"},"repository_selection":"selected"},
 				{"id":9,"account":{"login":"gone","type":"Organization"},"suspended_at":"2026-01-01T00:00:00Z"}]`)
 		case strings.HasSuffix(r.URL.Path, "/installation"):
 			f.lookups++
@@ -79,8 +80,19 @@ func newFakeGitHubApp(t *testing.T) *fakeGitHubApp {
 			fmt.Fprintf(w, `{"token":"inst-%s-%d","expires_at":%q}`, id, len(f.minted), now().Add(time.Hour).UTC().Format(time.RFC3339))
 		case r.URL.Path == "/installation/repositories":
 			repo := map[string]string{"7": `{"full_name":"acme/web","name":"web","private":true,"default_branch":"main","owner":{"login":"acme"}}`,
-				"8": `{"full_name":"Solo/dots","name":"dots","private":false,"default_branch":"trunk","owner":{"login":"Solo"}}`}[strings.Split(auth, "-")[1]]
+				"8": `{"full_name":"Solo/dots","name":"dots","private":false,"default_branch":"trunk","pushed_at":"2026-12-05T00:00:00Z","owner":{"login":"Solo"}}`}[strings.Split(auth, "-")[1]]
 			fmt.Fprintf(w, `{"total_count":1,"repositories":[%s]}`, repo)
+		case r.URL.Path == "/search/repositories":
+			q := r.URL.Query()
+			f.searches = append(f.searches, q.Get("q")+" sort="+q.Get("sort")+" per_page="+q.Get("per_page"))
+			items := []string{
+				`{"full_name":"acme/api","name":"api","private":true,"default_branch":"main","pushed_at":"2026-12-10T00:00:00Z","owner":{"login":"acme"}}`,
+				`{"full_name":"acme/web","name":"web","private":true,"default_branch":"main","pushed_at":"2026-12-01T00:00:00Z","owner":{"login":"acme"}}`,
+			}
+			if strings.Contains(q.Get("q"), "web in:name") {
+				items = items[1:]
+			}
+			fmt.Fprintf(w, `{"total_count":%d,"items":[%s]}`, len(items), strings.Join(items, ","))
 		case r.URL.Path == "/repos/acme/web":
 			fmt.Fprintf(w, `{"default_branch":"main","clone_url":"https://github.com/acme/web.git","auth":%q}`, auth)
 		default:
@@ -251,7 +263,7 @@ func TestGitHubAppListsTheReposOfEachInstallation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []RepoRef{{Path: "acme/web", Owner: "acme", Name: "web", Private: true, DefaultBranch: "main"}, {Path: "Solo/dots", Owner: "Solo", Name: "dots", DefaultBranch: "trunk"}}
+	want := []RepoRef{{Path: "acme/web", Owner: "acme", Name: "web", Private: true, DefaultBranch: "main"}, {Path: "Solo/dots", Owner: "Solo", Name: "dots", DefaultBranch: "trunk", PushedAt: time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)}}
 	if fmt.Sprint(repos) != fmt.Sprint(want) {
 		t.Fatalf("repos: %+v", repos)
 	}
@@ -259,5 +271,47 @@ func TestGitHubAppListsTheReposOfEachInstallation(t *testing.T) {
 	repos, err = p.Repos(ctx, "solo")
 	if err != nil || len(repos) != 1 || repos[0].Path != "Solo/dots" {
 		t.Fatalf("solo: %+v, %v", repos, err)
+	}
+}
+
+func TestGitHubAppSearchesReposWithoutListingThemAll(t *testing.T) {
+	f := newFakeGitHubApp(t)
+	ctx := context.Background()
+	p := f.provider(t).(RepoSearcher)
+	paths := func(repos []RepoRef) string {
+		out := []string{}
+		for _, r := range repos {
+			out = append(out, r.Path)
+		}
+		return strings.Join(out, " ")
+	}
+
+	// The most recently pushed, across installations: acme's through search, since it can
+	// read all of acme's repos, and Solo's from the few it was given.
+	repos, err := p.SearchRepos(ctx, RepoQuery{Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(repos); got != "acme/api Solo/dots" {
+		t.Fatalf("latest: %s", got)
+	}
+	if got := strings.Join(f.searches, "|"); got != "org:acme fork:true sort=updated per_page=2" {
+		t.Fatalf("searches: %s", got)
+	}
+
+	// Text narrows both: GitHub's search for acme, and Solo's list here.
+	repos, err = p.SearchRepos(ctx, RepoQuery{Text: "web", Limit: 5})
+	if err != nil || paths(repos) != "acme/web" {
+		t.Fatalf("web: %s, %v", paths(repos), err)
+	}
+	if got := f.searches[len(f.searches)-1]; got != "web in:name org:acme fork:true sort=updated per_page=5" {
+		t.Fatalf("search: %s", got)
+	}
+
+	// Owners the connection doesn't allow aren't asked at all.
+	before := len(f.searches)
+	repos, err = p.SearchRepos(ctx, RepoQuery{Limit: 5, Allow: func(path string) bool { return strings.HasPrefix(path, "Solo/") }})
+	if err != nil || paths(repos) != "Solo/dots" || len(f.searches) != before {
+		t.Fatalf("allowed: %s, %v, %d searches", paths(repos), err, len(f.searches)-before)
 	}
 }

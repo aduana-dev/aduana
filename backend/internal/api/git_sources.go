@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -105,34 +107,57 @@ func (s *Server) listGitSourceOwners(w http.ResponseWriter, r *http.Request) {
 }
 
 // listGitSourceRepos lists the repos the connection can read, under ?owner= when given,
-// within the owners it allows.
+// within the owners it allows. With ?limit=, it returns only that many, most recently
+// pushed first, whose name holds ?q=: a GitHub App then searches rather than listing
+// every repo it can read.
 func (s *Server) listGitSourceRepos(w http.ResponseWriter, r *http.Request) {
 	c, p, err := s.gitSourceProvider(r)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	owner := strings.TrimSpace(r.URL.Query().Get("owner"))
+	query := r.URL.Query()
+	owner := strings.TrimSpace(query.Get("owner"))
 	if owner != "" && !gitprovider.OwnerAllowed(c.AllowedOwners, owner+"/x") {
 		s.fail(w, r, badRequest(owner+" isn't allowed on "+c.Name))
 		return
 	}
+	limit := 0
+	if raw := query.Get("limit"); raw != "" {
+		if limit, err = strconv.Atoi(raw); err != nil || limit < 1 || limit > maxRepoSearch {
+			s.fail(w, r, badRequest(fmt.Sprintf("limit must be between 1 and %d", maxRepoSearch)))
+			return
+		}
+	}
+	allowed := func(path string) bool { return gitprovider.OwnerAllowed(c.AllowedOwners, path) }
 	ctx, cancel := context.WithTimeout(r.Context(), gitListTimeout)
 	defer cancel()
-	repos, err := p.Repos(ctx, owner)
+	var repos []gitprovider.RepoRef
+	if limit > 0 {
+		rq := gitprovider.RepoQuery{Owner: owner, Text: query.Get("q"), Limit: limit, Allow: allowed}
+		if searcher, ok := p.(gitprovider.RepoSearcher); ok {
+			repos, err = searcher.SearchRepos(ctx, rq)
+		} else if repos, err = p.Repos(ctx, owner); err == nil {
+			repos = gitprovider.FilterRepos(repos, rq)
+		}
+	} else if repos, err = p.Repos(ctx, owner); err == nil {
+		repos = slices.DeleteFunc(repos, func(rr gitprovider.RepoRef) bool { return !allowed(rr.Path) })
+		slices.SortFunc(repos, func(a, b gitprovider.RepoRef) int {
+			return strings.Compare(strings.ToLower(a.Path), strings.ToLower(b.Path))
+		})
+	}
 	if err != nil {
 		s.gitListFailed(w, "repos", err)
 		return
 	}
-	repos = slices.DeleteFunc(repos, func(rr gitprovider.RepoRef) bool { return !gitprovider.OwnerAllowed(c.AllowedOwners, rr.Path) })
 	for i := range repos {
 		repos[i].URL = gitprovider.WebURL(c.Provider, c.BaseUrl, repos[i].Path)
 	}
-	slices.SortFunc(repos, func(a, b gitprovider.RepoRef) int {
-		return strings.Compare(strings.ToLower(a.Path), strings.ToLower(b.Path))
-	})
 	writeJSON(w, http.StatusOK, map[string]any{"repos": repos})
 }
+
+// maxRepoSearch is the most repos one search returns.
+const maxRepoSearch = 50
 
 // A template's managers pick its repos from the same lists. A template isn't tied to a
 // project, so these check that the caller manages it instead.

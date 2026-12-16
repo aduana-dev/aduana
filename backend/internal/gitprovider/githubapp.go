@@ -265,6 +265,9 @@ func (g *github) appOwners(ctx context.Context) ([]Owner, error) {
 type appInstallation struct {
 	id    int64
 	owner Owner
+	// all is true when the installation can read every repo of its owner, rather than
+	// the ones picked for it.
+	all bool
 }
 
 // appInstallations lists where the App is installed, leaving out suspended installations.
@@ -281,7 +284,8 @@ func (g *github) appInstallations(ctx context.Context) ([]appInstallation, error
 				Login string `json:"login"`
 				Type  string `json:"type"`
 			} `json:"account"`
-			SuspendedAt *time.Time `json:"suspended_at"`
+			SuspendedAt         *time.Time `json:"suspended_at"`
+			RepositorySelection string     `json:"repository_selection"`
 		}
 		if err := app.get(ctx, fmt.Sprintf("%s/app/installations?per_page=100&page=%d", g.api, page), &installs); err != nil {
 			return nil, appErr(err)
@@ -294,7 +298,7 @@ func (g *github) appInstallations(ctx context.Context) ([]appInstallation, error
 			if in.Account.Type == "User" {
 				kind = "user"
 			}
-			out = append(out, appInstallation{id: in.ID, owner: Owner{Key: in.Account.Login, Name: in.Account.Login, Kind: kind}})
+			out = append(out, appInstallation{id: in.ID, owner: Owner{Key: in.Account.Login, Name: in.Account.Login, Kind: kind}, all: in.RepositorySelection == "all"})
 		}
 		if len(installs) < 100 {
 			break

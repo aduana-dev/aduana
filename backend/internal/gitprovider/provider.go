@@ -101,6 +101,8 @@ type RepoRef struct {
 	Private       bool   `json:"private"`
 	DefaultBranch string `json:"defaultBranch,omitempty"` // GitHub only: Bitbucket's listing doesn't say
 	URL           string `json:"url"`                     // A clone URL that finds this server again, as templates keep repos
+	// PushedAt is when the repo last got a push, to show the most active first. GitHub only.
+	PushedAt time.Time `json:"-"`
 }
 
 // maxRepos stops paging when credentials can read very many repos.
@@ -550,17 +552,18 @@ func (g *github) GitUsername() string { return "x-access-token" }
 
 // githubRepo is a repo as GitHub's listings describe it.
 type githubRepo struct {
-	FullName      string `json:"full_name"`
-	Name          string `json:"name"`
-	Private       bool   `json:"private"`
-	DefaultBranch string `json:"default_branch"`
+	FullName      string    `json:"full_name"`
+	Name          string    `json:"name"`
+	Private       bool      `json:"private"`
+	DefaultBranch string    `json:"default_branch"`
+	PushedAt      time.Time `json:"pushed_at"`
 	Owner         struct {
 		Login string `json:"login"`
 	} `json:"owner"`
 }
 
 func (r githubRepo) ref() RepoRef {
-	return RepoRef{Path: r.FullName, Owner: r.Owner.Login, Name: r.Name, Private: r.Private, DefaultBranch: r.DefaultBranch}
+	return RepoRef{Path: r.FullName, Owner: r.Owner.Login, Name: r.Name, Private: r.Private, DefaultBranch: r.DefaultBranch, PushedAt: r.PushedAt}
 }
 
 // Repos lists what a GitHub App's installations were given, or what a token's user can

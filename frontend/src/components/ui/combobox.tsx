@@ -19,10 +19,13 @@ export type ComboboxOption = {
 export type ComboboxGroup = { heading?: string; options: ComboboxOption[] }
 
 // Combobox is a Select for lists that can grow: typing narrows them and the list scrolls.
-// Give it options for a flat list, or groups for headed ones.
+// Give it options for a flat list, or groups for headed ones. For lists too long to load,
+// give onSearchChange: typing then asks the caller for matching options instead of
+// narrowing the ones it has.
 function Combobox({
   value, onValueChange, options, groups, placeholder = "Select…", searchPlaceholder = "Search", emptyText = "Nothing matches.",
   disabled, size = "default", className, contentClassName, align = "start", id, "aria-label": ariaLabel, title,
+  search, onSearchChange, searching, valueDisplay, footer,
 }: {
   value: string
   onValueChange: (value: string) => void
@@ -39,6 +42,15 @@ function Combobox({
   id?: string
   "aria-label"?: string
   title?: string
+  // What's typed, and where it goes, when the caller finds the options.
+  search?: string
+  onSearchChange?: (search: string) => void
+  // The caller is still finding options for what's typed.
+  searching?: boolean
+  // Shown in the trigger when the chosen value isn't among the options found.
+  valueDisplay?: React.ReactNode
+  // A note under the list, such as how much of it is shown.
+  footer?: React.ReactNode
 }) {
   const [open, setOpen] = React.useState(false)
   const all = groups ?? [{ options: options ?? [] }]
@@ -56,15 +68,15 @@ function Combobox({
             className,
           )}
         >
-          <span className="flex min-w-0 items-center gap-1.5 truncate">{selected ? (selected.display ?? selected.label) : placeholder}</span>
+          <span className="flex min-w-0 items-center gap-1.5 truncate">{selected ? (selected.display ?? selected.label) : value && valueDisplay ? valueDisplay : placeholder}</span>
           <ChevronDownIcon className="text-muted-foreground pointer-events-none size-4" />
         </button>
       </PopoverTrigger>
       <PopoverContent align={align} className={cn("w-(--radix-popover-trigger-width) min-w-56 p-0", contentClassName)}>
-        <Command>
-          <CommandInput placeholder={searchPlaceholder} />
+        <Command shouldFilter={!onSearchChange}>
+          <CommandInput placeholder={searchPlaceholder} value={search} onValueChange={onSearchChange} />
           <CommandList>
-            <CommandEmpty>{emptyText}</CommandEmpty>
+            <CommandEmpty>{searching ? "Searching…" : emptyText}</CommandEmpty>
             {all.map((g, i) => (
               <React.Fragment key={i}>
                 {i > 0 && <CommandSeparator />}
@@ -81,6 +93,7 @@ function Combobox({
               </React.Fragment>
             ))}
           </CommandList>
+          {footer && <div className="text-muted-foreground border-t px-3 py-2 text-xs">{footer}</div>}
         </Command>
       </PopoverContent>
     </Popover>

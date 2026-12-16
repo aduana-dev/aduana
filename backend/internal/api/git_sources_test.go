@@ -42,6 +42,11 @@ func TestGitSourcesListProjectsAndRepos(t *testing.T) {
 	if len(repos.Repos) != 2 || repos.Repos[0].Path != "SHOP/api" || repos.Repos[0].Private || !repos.Repos[1].Private {
 		t.Fatalf("repos: %+v", repos.Repos)
 	}
+	// A server that can only list them all is narrowed here.
+	admin.must(200, "GET", src+"/repos?owner=SHOP&limit=1&q=we", nil).json(t, &repos)
+	if len(repos.Repos) != 1 || repos.Repos[0].Path != "SHOP/web" {
+		t.Fatalf("narrowed repos: %+v", repos.Repos)
+	}
 
 	// A picked repo is named as PROJECT/name, with its connection.
 	admin.must(201, "POST", s.envPath()+"/apps", createAppRequest{Name: "web2", Repo: &repoRequest{ConnectionID: s.connID, Repo: "SHOP/web"}})
@@ -84,6 +89,22 @@ func TestGitSourcesListAGitHubAppsRepos(t *testing.T) {
 	admin.must(200, "GET", c.envPath()+"/git-sources/"+list.Sources[0].ID+"/repos", nil).json(t, &repos)
 	if len(repos.Repos) != 1 || repos.Repos[0].Path != "acme/web" || repos.Repos[0].DefaultBranch != "main" {
 		t.Fatalf("repos: %+v", repos.Repos)
+	}
+
+	// The picker asks for a few at a time, narrowed by what's typed.
+	src := c.envPath() + "/git-sources/" + list.Sources[0].ID + "/repos"
+	admin.must(200, "GET", src+"?limit=5&q=WE", nil).json(t, &repos)
+	if len(repos.Repos) != 1 || repos.Repos[0].Path != "acme/web" || repos.Repos[0].URL == "" {
+		t.Fatalf("search: %+v", repos.Repos)
+	}
+	admin.must(200, "GET", src+"?limit=5&q=nothing", nil).json(t, &repos)
+	if len(repos.Repos) != 0 {
+		t.Fatalf("search for nothing: %+v", repos.Repos)
+	}
+	for _, limit := range []string{"0", "51", "many"} {
+		if r := admin.do("GET", src+"?limit="+limit, nil); r.Status != 400 {
+			t.Fatalf("limit %s: %d", limit, r.Status)
+		}
 	}
 }
 

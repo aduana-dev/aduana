@@ -1,6 +1,6 @@
-import { useQuery } from "@tanstack/react-query"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { Lock } from "lucide-react"
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Combobox, type ComboboxGroup } from "@/components/ui/combobox"
@@ -12,6 +12,10 @@ import { emptyRepoPick, repoFromUrl, type RepoPick } from "@/lib/repo-pick"
 import { tech } from "@/lib/utils"
 
 const providerName: Record<string, string> = { bitbucket_dc: "Bitbucket", github: "GitHub" }
+
+// recentRepos is how many repos GitHub's list shows before anything is typed. It can hold
+// thousands, so the rest are found by searching rather than loaded up front.
+const recentRepos = 5
 
 // RepoPicker chooses a repo the way each server is browsed: on Bitbucket a project, then one
 // of its repos; on GitHub one of the repos the App or token can read, by owner. A server
@@ -50,11 +54,27 @@ export function RepoPicker({ base, value, onChange, cloneUrl = false, initialUrl
     enabled: listable && byProject,
     staleTime: 60_000,
   })
+  // A Bitbucket project's repos are listed whole and narrowed as you type. GitHub's are
+  // searched on the server as you type, a pause after the last key.
+  const [search, setSearch] = useState("")
+  const [term, setTerm] = useState("")
+  useEffect(() => {
+    const t = setTimeout(() => setTerm(search.trim()), 300)
+    return () => clearTimeout(t)
+  }, [search])
+  const searched = !byProject
   const repos = useQuery({
-    queryKey: ["git-source-repos", source?.id, byProject ? value.owner : ""],
-    queryFn: () => api.get<{ repos: GitRepoRef[] }>(`${base}/${source!.id}/repos${byProject ? `?owner=${encodeURIComponent(value.owner)}` : ""}`).then((r) => r.repos),
+    queryKey: ["git-source-repos", source?.id, byProject ? value.owner : "", searched ? term : ""],
+    queryFn: () => {
+      const q = byProject
+        ? new URLSearchParams({ owner: value.owner })
+        : new URLSearchParams({ limit: String(recentRepos), ...(term ? { q: term } : {}) })
+      return api.get<{ repos: GitRepoRef[] }>(`${base}/${source!.id}/repos?${q}`).then((r) => r.repos)
+    },
     enabled: listable && (!byProject || !!value.owner),
     staleTime: 60_000,
+    // Keep showing the last results while the next search loads.
+    placeholderData: searched ? keepPreviousData : undefined,
   })
   const failed = owners.error ?? repos.error
 
@@ -90,6 +110,9 @@ export function RepoPicker({ base, value, onChange, cloneUrl = false, initialUrl
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
   const ownerValue = owners.data?.find((o) => same(o.key, value.owner))?.key ?? value.owner
   const repoValue = repos.data?.find((r) => same(r.path, value.repo))?.path ?? value.repo
+  // A search may not list the repo already picked, so the trigger names it by itself.
+  const pickedDisplay = <span className="truncate font-mono text-xs">{value.repo}</span>
+  const typing = searched && search.trim() !== term
 
   return (
     <>
@@ -141,12 +164,16 @@ export function RepoPicker({ base, value, onChange, cloneUrl = false, initialUrl
           <Field>
             <FieldLabel htmlFor={`${idPrefix}-repo`}>Repository</FieldLabel>
             <Combobox id={`${idPrefix}-repo`} className="w-full" value={repoValue} groups={groups}
-              disabled={(byProject && !value.owner) || repos.isFetching}
-              placeholder={byProject && !value.owner ? "Choose a project first" : repos.isFetching ? "Loading…" : "Choose a repository"}
+              disabled={(byProject && !value.owner) || (byProject ? repos.isFetching : repos.isPending)}
+              placeholder={byProject && !value.owner ? "Choose a project first" : repos.isPending ? "Loading…" : "Choose a repository"}
               searchPlaceholder="Search repositories"
-              emptyText={repos.data?.length === 0
+              emptyText={repos.data?.length === 0 && !term
                 ? (source.authMethod === "app" ? "The App can't read any repo yet. Add repos to its installation." : "No repos here.")
                 : "No repo matches."}
+              {...(searched && {
+                search, onSearchChange: setSearch, searching: typing || repos.isFetching, valueDisplay: pickedDisplay,
+                footer: term ? `Up to ${recentRepos} matches, most recently pushed first.` : `The ${recentRepos} most recently pushed. Type to search the rest.`,
+              })}
               onValueChange={pickRepo} />
           </Field>
         </div>
