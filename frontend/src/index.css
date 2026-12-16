@@ -114,7 +114,7 @@
     --sidebar-foreground: hsl(234 16.02% 35.49%); /* text */
     --sidebar-primary: hsl(220 91.49% 53.92%); /* blue */
     --sidebar-primary-foreground: hsl(220 23.08% 94.90%); /* base */
-    --sidebar-accent: hsl(220 23.08% 94.90%); /* base */
+    --sidebar-accent: var(--ctp-surface0); /* surface0: base is too close to the sidebar's mantle to show */
     --sidebar-accent-foreground: hsl(234 16.02% 35.49%); /* text */
     --sidebar-border: hsl(225 13.56% 76.86%); /* surface1 */
     --sidebar-ring: hsl(225 13.56% 76.86%); /* surface1 */
@@ -187,7 +187,7 @@
     --sidebar-foreground: hsl(226 63.93% 88.04%); /* text */
     --sidebar-primary: hsl(217 91.87% 75.88%); /* blue */
     --sidebar-primary-foreground: hsl(240 21.05% 14.90%); /* base */
-    --sidebar-accent: hsl(240 21.05% 14.90%); /* base */
+    --sidebar-accent: var(--ctp-surface0); /* surface0: base is too close to the sidebar's mantle to show */
     --sidebar-accent-foreground: hsl(226 63.93% 88.04%); /* text */
     --sidebar-border: hsl(234 13.21% 31.18%); /* surface1 */
     --sidebar-ring: hsl(234 13.21% 31.18%); /* surface1 */
