@@ -40,8 +40,8 @@ Click a card to open its panel.
 | --- | --- |
 | **Deployments** | The live deploy and its history. Roll back, redeploy, view logs. See [Deployments and rollbacks](/docs/user-guide/deployments/). |
 | **Variables** | Variables and secrets. See [Variables and secrets](/docs/user-guide/variables-and-secrets/). |
-| **Security** | Vulnerabilities, leaked secrets and network policies. See [Security](/docs/user-guide/security/). |
-| **Settings** | Source, ports and endpoints, health check, size, scaling and more. |
+| **Vulnerabilities** | The app's security gate, its known vulnerabilities and leaked secrets, and findings it ignores. See [Security](/docs/user-guide/security/). |
+| **Settings** | Source, ports and endpoints, health check, size, scaling, container security, network policies and more. |
 
 ## Connect two apps
 
@@ -125,12 +125,11 @@ If the environment's cluster can't be reached, a badge reads **Unreachable, depl
 | Item | What it holds |
 | --- | --- |
 | **General** | **Require deploy approval** and **Let people approve their own deploys**. See [Approvals](/docs/user-guide/approvals/). **Delete environment**, once it has no apps. |
-| **Security gate** | What new images are checked for before they deploy. See [Security](/docs/user-guide/security/#the-security-gate). |
 | **PR environments** | A copy of the environment for each open pull request. See [PR environments](/docs/user-guide/pr-environments/). Not available in a production environment. |
 | **Access** | All permissions in one place: the teams that work on the whole project, and what a team or one person holds in this environment. See [Access and permissions](/docs/user-guide/access/). |
 | **Webhooks** | Calls to your own URLs when deploys start and finish. Shown with `environment:webhooks`. See [Webhooks](/docs/user-guide/webhooks/). |
 
-A PR environment shows **General**, **Security gate** and **Access**; it has the same access as its base environment.
+A PR environment shows **General** and **Access**; it has the same access as its base environment.
 
 Before the project has an environment, the menu only has **Access**, with the project's teams.
 

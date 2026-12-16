@@ -490,9 +490,6 @@ func (s *Server) createPREnvironment(ctx context.Context, base store.Environment
 			return err
 		}
 		ev.TargetID = env.ID.String()
-		if err := q.CopySecurityGate(ctx, store.CopySecurityGateParams{ToEnvironmentID: env.ID, FromEnvironmentID: base.ID}); err != nil {
-			return err
-		}
 		running, err := q.DeployedRevisions(ctx, base.ID)
 		if err != nil {
 			return err
@@ -551,6 +548,9 @@ func (s *Server) createPREnvironment(ctx context.Context, base store.Environment
 			}
 			// Secrets first: the revision pins the versions it finds.
 			if err := s.copySecrets(ctx, q, src.ID, created.ID); err != nil {
+				return err
+			}
+			if err := copyAppSecurity(ctx, q, src.ID, created.ID, nil); err != nil {
 				return err
 			}
 			if err := newRevisionBy(ctx, q, created.ID, 1, raw, nil); err != nil {

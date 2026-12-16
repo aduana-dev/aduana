@@ -1216,14 +1216,53 @@ export interface Build {
   gate?: { status: "waiting" | "passed" | "blocked" | "dropped"; message: string }
 }
 
-// SecurityGate is an environment's setting: with it on, a new image must be scanned before
-// it deploys, and is refused for vulnerabilities at or above minSeverity or for secrets left
-// in its files. available is false when scanning is off on the platform.
+// SecurityGate is an app's setting: with it on, a new image must be scanned before it
+// deploys, and is refused for vulnerabilities at or above minSeverity or for secrets left in
+// its files, leaving out findings the app ignores for now. available is false when scanning
+// is off on the platform.
 export interface SecurityGate {
   blockVulnerabilities: boolean
-  minSeverity: "critical" | "high" | "medium" | "low"
+  minSeverity: "high" | "medium" | "low"
   blockSecrets: boolean
   available: boolean
+}
+
+// FindingIgnore is an app's active ignore of a finding: the gate skips the finding until
+// expiresAt.
+export interface FindingIgnore {
+  id: string
+  reason: string
+  expiresAt: string
+  createdAt: string
+  by: string | null
+}
+
+// FindingIgnoreRecord is one ignore of an app's findings, as kept on record. removed: someone
+// removed it, or a newer ignore of the same finding replaced it, before it expired.
+export interface FindingIgnoreRecord {
+  id: string
+  kind: "vulnerability" | "secret"
+  ruleId: string
+  package: string
+  reason: string
+  expiresAt: string
+  createdAt: string
+  endedAt: string | null
+  createdByEmail: string | null
+  endedByEmail: string | null
+  status: "active" | "expired" | "removed"
+}
+
+// AnalyticsIgnore is an ignore with where it applies, for reviewing reasons across projects.
+// severity is the finding's in the app's deployed image, empty when it isn't there.
+export interface AnalyticsIgnore extends FindingIgnoreRecord {
+  appId: string
+  appName: string
+  environmentId: string
+  environmentName: string
+  projectId: string
+  projectName: string
+  severity: Severity | ""
 }
 
 export type Severity = "critical" | "high" | "medium" | "low" | "unknown"
@@ -1241,6 +1280,7 @@ export interface ScanSummary {
   counts: Record<Severity, number>
   fixable: number // Findings with a fixed version available
   secrets: number // Secrets found in the image's files; not counted in counts
+  ignored: number // Findings the app ignores for now; left out of counts, fixable and secrets
   digest?: string // The image scanned, for an app's deployed image
 }
 
@@ -1257,6 +1297,7 @@ export interface Finding {
   location: string
   url: string
   firstSeen: string
+  ignore?: FindingIgnore // Set while the app ignores it
 }
 
 // CICheck is one CI result on a commit, as the Git server reported it.

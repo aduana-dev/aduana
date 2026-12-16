@@ -164,17 +164,17 @@ These are problems you can fix yourself, or with someone in your team. For probl
 
 **Symptom:** A deploy is refused with `<app>'s image (<digest>) is being scanned before it can deploy. Deploy again once the scan finishes, usually within a few minutes.`
 
-**Cause:** The environment's security gate is on and the image is new to the app. aduana queued a scan.
+**Cause:** The app's security gate is on and the image is new to the app. aduana queued a scan.
 
 **Fix:** Wait for the scan, then deploy again.
 
 ### "the security gate blocks its image"
 
-**Symptom:** A deploy is refused with `<app> can't deploy: the security gate blocks its image, which has <findings>. Fix the image, or ask someone who manages this environment's security gate.`
+**Symptom:** A deploy is refused with `<app> can't deploy: the security gate blocks its image, which has <findings>. Fix the image, or ask your security team to ignore the findings that don't affect it.`
 
-**Cause:** The image has open vulnerabilities at or above the gate's severity, or secrets in its files.
+**Cause:** The image has open vulnerabilities at or above the app's gate severity, or secrets in its files, that the app doesn't ignore.
 
-**Fix:** Update the image's packages or remove the secrets, then deploy the new image. Someone with `environment:security` can change the gate under **Settings** > **Security gate**. Rollbacks aren't checked, so you can always roll back.
+**Fix:** Update the image's packages or remove the secrets, then deploy the new image. Someone with `environment:security` can [ignore a finding](/docs/user-guide/security/#ignore-a-finding) that doesn't affect the app, for up to 30 days, or change the app's gate on its **Vulnerabilities** tab. Rollbacks aren't checked, so you can always roll back.
 
 ### Scan now is refused
 

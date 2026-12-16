@@ -58,6 +58,6 @@ You can also set it on the environment: with `prod` chosen, in **Settings** > **
 ## Recommended setup for prod
 
 - **Deploy approval** on, without self-approval.
-- **Security gate** at **High or worse**, with secret blocking on. See [Security](/docs/user-guide/security/).
+- **Security gate** on every app at **High or worse** (the default), with secret blocking on, and ignores only with a clear reason. See [Security](/docs/user-guide/security/).
 - **Several instances** or automatic scaling, and a health check, so rolling updates don't drop traffic. See [Deployments](/docs/user-guide/deployments/).
 - **Webhooks** to tell your chat or incident tool about every production deploy. See [Webhooks](/docs/user-guide/webhooks/).

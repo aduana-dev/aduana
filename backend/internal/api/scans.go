@@ -470,6 +470,7 @@ type scanSummary struct {
 	Counts     map[string]int64 `json:"counts"`
 	Fixable    int64            `json:"fixable"`
 	Secrets    int64            `json:"secrets"`          // Secrets found in the image's files
+	Ignored    int64            `json:"ignored"`          // Findings the app ignores for now, left out of the counts above
 	Digest     string           `json:"digest,omitempty"` // Set for an app's deployed image
 }
 
@@ -489,7 +490,7 @@ func (s *Server) environmentSecurity(ctx context.Context, envID uuid.UUID) (map[
 			}
 			r.Status = "queued"
 		}
-		out[r.AppID.String()] = &scanSummary{Status: r.Status, Message: r.Message, FinishedAt: r.FinishedAt, Fixable: r.Fixable, Secrets: r.Secrets, Digest: r.Subject,
+		out[r.AppID.String()] = &scanSummary{Status: r.Status, Message: r.Message, FinishedAt: r.FinishedAt, Fixable: r.Fixable, Secrets: r.Secrets, Ignored: r.Ignored, Digest: r.Subject,
 			Counts: map[string]int64{"critical": r.Critical, "high": r.High, "medium": r.Medium, "low": r.Low, "unknown": r.Unknown}}
 	}
 	return out, nil
@@ -509,12 +510,14 @@ func (s *Server) appSecurity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sc := all[app.ID.String()]
-	findings := []store.SubjectFindingsRow{}
+	findings := []findingView{}
 	if sc != nil {
-		if findings, err = s.q.SubjectFindings(r.Context(), sc.Digest); err != nil {
+		rows, err := s.q.SubjectFindings(r.Context(), store.SubjectFindingsParams{Subject: sc.Digest, AppID: app.ID})
+		if err != nil {
 			s.internal(w, r, err)
 			return
 		}
+		findings = findingViews(rows)
 	}
 	out := map[string]any{"scan": sc, "findings": findings}
 	if next, err := s.nextImageSecurity(r.Context(), app); err != nil {
@@ -545,19 +548,19 @@ func (s *Server) nextImageSecurity(ctx context.Context, app store.App) (map[stri
 	if err != nil {
 		return nil, nil // The registry can't be reached: nothing to show
 	}
-	row, err := s.q.ImageScanSummary(ctx, digest)
+	row, err := s.q.ImageScanSummary(ctx, store.ImageScanSummaryParams{Subject: digest, AppID: app.ID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
-	findings, err := s.q.SubjectFindings(ctx, digest)
+	findings, err := s.q.SubjectFindings(ctx, store.SubjectFindingsParams{Subject: digest, AppID: app.ID})
 	if err != nil {
 		return nil, err
 	}
-	sc := &scanSummary{Status: row.Status, Message: row.Message, FinishedAt: row.FinishedAt, Fixable: row.Fixable, Secrets: row.Secrets, Digest: digest,
+	sc := &scanSummary{Status: row.Status, Message: row.Message, FinishedAt: row.FinishedAt, Fixable: row.Fixable, Secrets: row.Secrets, Ignored: row.Ignored, Digest: digest,
 		Counts: map[string]int64{"critical": row.Critical, "high": row.High, "medium": row.Medium, "low": row.Low, "unknown": row.Unknown}}
-	return map[string]any{"image": image, "scan": sc, "findings": findings}, nil
+	return map[string]any{"image": image, "scan": sc, "findings": findingViews(findings)}, nil
 }
 
 func (s *Server) buildScans(ctx context.Context, appID uuid.UUID) (map[uuid.UUID]*scanSummary, error) {
@@ -570,7 +573,7 @@ func (s *Server) buildScans(ctx context.Context, appID uuid.UUID) (map[uuid.UUID
 		if r.BuildID == nil {
 			continue
 		}
-		out[*r.BuildID] = &scanSummary{Status: r.Status, Message: r.Message, FinishedAt: r.FinishedAt, Fixable: r.Fixable, Secrets: r.Secrets,
+		out[*r.BuildID] = &scanSummary{Status: r.Status, Message: r.Message, FinishedAt: r.FinishedAt, Fixable: r.Fixable, Secrets: r.Secrets, Ignored: r.Ignored,
 			Counts: map[string]int64{"critical": r.Critical, "high": r.High, "medium": r.Medium, "low": r.Low, "unknown": r.Unknown}}
 	}
 	return out, nil
@@ -593,7 +596,7 @@ func (s *Server) listBuildFindings(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"findings": rows})
+	writeJSON(w, http.StatusOK, map[string]any{"findings": buildFindingViews(rows)})
 }
 
 // scanAppNow checks an app's deployed image again on request. An image whose packages are

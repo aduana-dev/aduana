@@ -16,9 +16,10 @@ import (
 	"aduana/backend/internal/store"
 )
 
-// The security gate is an environment setting. With it on, an image that is new to an app
-// must be scanned before it reaches the environment, and is refused when the scan found
-// open vulnerabilities at or above a severity, or secrets left in the image's files.
+// The security gate is an app setting. With it on, an image that is new to an app must be
+// scanned before it deploys, and is refused when the scan found open vulnerabilities at or
+// above a severity, or secrets left in the image's files. Findings the app ignores for now
+// (app_finding_ignores) don't count until their ignore ends or expires.
 //
 // A person's deploy is checked as it's asked for: an image not scanned yet is queued for a
 // scan and the deploy is refused until the scan is done. A repo build's deploy is held
@@ -38,22 +39,26 @@ const (
 
 var severityRank = map[string]int{"critical": 4, "high": 3, "medium": 2, "low": 1}
 
-// securityGate is an environment's gate. The zero value lets everything through; an
-// environment without settings gets defaultGate.
+// gateSeverities are the lowest severities a gate may block from. Critical alone isn't
+// one: high vulnerabilities matter too.
+var gateSeverities = map[string]bool{"high": true, "medium": true, "low": true}
+
+// securityGate is an app's gate. The zero value lets everything through; an app without
+// settings gets defaultGate.
 type securityGate struct {
 	BlockVulnerabilities bool   `json:"blockVulnerabilities"`
-	MinSeverity          string `json:"minSeverity"` // critical, high, medium or low
+	MinSeverity          string `json:"minSeverity"` // high, medium or low
 	BlockSecrets         bool   `json:"blockSecrets"`
 }
 
 func defaultGate() securityGate {
-	return securityGate{BlockVulnerabilities: true, MinSeverity: "critical", BlockSecrets: true}
+	return securityGate{BlockVulnerabilities: true, MinSeverity: "high", BlockSecrets: true}
 }
 
 func (g securityGate) on() bool { return g.BlockVulnerabilities || g.BlockSecrets }
 
-func gateOf(ctx context.Context, q *store.Queries, envID uuid.UUID) (securityGate, error) {
-	row, err := q.GetSecurityGate(ctx, envID)
+func gateOf(ctx context.Context, q *store.Queries, appID uuid.UUID) (securityGate, error) {
+	row, err := q.GetAppSecurityGate(ctx, appID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return defaultGate(), nil
 	}
@@ -63,13 +68,13 @@ func gateOf(ctx context.Context, q *store.Queries, envID uuid.UUID) (securityGat
 	return securityGate{BlockVulnerabilities: row.BlockVulnerabilities, MinSeverity: row.MinSeverity, BlockSecrets: row.BlockSecrets}, nil
 }
 
-// activeGate is the gate that applies to an environment. Without scanning on the platform
-// nothing can be checked, so no gate applies.
-func (s *Server) activeGate(ctx context.Context, q *store.Queries, envID uuid.UUID) (securityGate, error) {
+// activeGate is the gate that applies to an app. Without scanning on the platform nothing
+// can be checked, so no gate applies.
+func (s *Server) activeGate(ctx context.Context, q *store.Queries, appID uuid.UUID) (securityGate, error) {
 	if !s.cfg.Scan.Enabled {
 		return securityGate{}, nil
 	}
-	return gateOf(ctx, q, envID)
+	return gateOf(ctx, q, appID)
 }
 
 type gateState int
@@ -157,7 +162,7 @@ func (s *Server) resolveImage(ctx context.Context, q *store.Queries, clusterID u
 
 // checkImage decides whether an app may run an image under a gate. With queue, an image
 // that needs a scan gets one; without, the caller waits for a scan already on its way.
-func (s *Server) checkImage(ctx context.Context, q *store.Queries, env store.Environment, g securityGate, app, image string, queue bool) gateVerdict {
+func (s *Server) checkImage(ctx context.Context, q *store.Queries, env store.Environment, g securityGate, appID uuid.UUID, app, image string, queue bool) gateVerdict {
 	if !g.on() {
 		return allow()
 	}
@@ -201,7 +206,7 @@ func (s *Server) checkImage(ctx context.Context, q *store.Queries, env store.Env
 	case g.BlockSecrets && !secrets.Scanned:
 		redo = fmt.Sprintf("The search for secrets in %s's image failed: %s", app, secrets.Message)
 	default:
-		return s.judgeFindings(ctx, q, g, app, digest)
+		return s.judgeFindings(ctx, q, g, appID, app, digest)
 	}
 	if !queue {
 		if redo != "" {
@@ -235,9 +240,10 @@ func (s *Server) queueGateScan(ctx context.Context, clusterID uuid.UUID, image, 
 	return nil
 }
 
-// judgeFindings refuses an image whose open findings the gate blocks.
-func (s *Server) judgeFindings(ctx context.Context, q *store.Queries, g securityGate, app, digest string) gateVerdict {
-	rows, err := q.OpenFindings(ctx, digest)
+// judgeFindings refuses an image whose open findings the gate blocks. Findings the app
+// ignores for now don't count.
+func (s *Server) judgeFindings(ctx context.Context, q *store.Queries, g securityGate, appID uuid.UUID, app, digest string) gateVerdict {
+	rows, err := q.OpenFindings(ctx, store.OpenFindingsParams{Subject: digest, AppID: appID})
 	if err != nil {
 		return refuse(fmt.Sprintf("%s can't deploy: the security gate couldn't read the image's findings (%v).", app, err))
 	}
@@ -255,16 +261,13 @@ func (s *Server) judgeFindings(ctx context.Context, q *store.Queries, g security
 		reasons = append(reasons, fmt.Sprintf("%d %s in its files (%s)", len(secrets), plural(len(secrets), "secret", "secrets"), sample(secrets)))
 	}
 	if len(vulns) > 0 {
-		level := g.MinSeverity
-		if level != "critical" {
-			level += " or worse"
-		}
+		level := g.MinSeverity + " or worse"
 		reasons = append(reasons, fmt.Sprintf("%d %s %s (%s)", len(vulns), level, plural(len(vulns), "vulnerability", "vulnerabilities"), sample(vulns)))
 	}
 	if len(reasons) == 0 {
 		return allow()
 	}
-	return refuse(fmt.Sprintf("%s can't deploy: the security gate blocks its image, which has %s. Fix the image, or ask someone who manages this environment's security gate.",
+	return refuse(fmt.Sprintf("%s can't deploy: the security gate blocks its image, which has %s. Fix the image, or ask your security team to ignore the findings that don't affect it.",
 		app, strings.Join(reasons, " and ")))
 }
 
@@ -305,27 +308,25 @@ func shippedImage(ctx context.Context, q *store.Queries, app store.App) (string,
 
 // What gateDeploy did with each app's deploy, kept on its deployment (deployments.gate).
 const (
-	deployGateOff       = "off"       // The environment has no gate
+	deployGateOff       = "off"       // The app has no gate
 	deployGateUnchanged = "unchanged" // The image didn't change: nothing to check
 	deployGatePassed    = "passed"    // The new image was checked and let through
 )
 
-// gateDeploy refuses a deploy that would bring any app a new image the environment's gate
-// doesn't let through. Images that still need a scan are queued for one. When it lets the
-// deploy through it says, by app ID, what it checked.
+// gateDeploy refuses a deploy that would bring any app a new image its gate doesn't let
+// through. Images that still need a scan are queued for one. When it lets the deploy
+// through it says, by app ID, what it checked.
 func (s *Server) gateDeploy(ctx context.Context, q *store.Queries, env store.Environment, apps []store.App) (map[uuid.UUID]string, error) {
 	out := make(map[uuid.UUID]string, len(apps))
-	g, err := s.activeGate(ctx, q, env.ID)
-	if err != nil {
-		return nil, err
-	}
 	for _, a := range apps {
-		out[a.ID] = deployGateOff
-	}
-	if !g.on() {
-		return out, nil
-	}
-	for _, a := range apps {
+		g, err := s.activeGate(ctx, q, a.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !g.on() {
+			out[a.ID] = deployGateOff
+			continue
+		}
 		image, changed, err := shippedImage(ctx, q, a)
 		if err != nil {
 			return nil, err
@@ -334,7 +335,7 @@ func (s *Server) gateDeploy(ctx context.Context, q *store.Queries, env store.Env
 			out[a.ID] = deployGateUnchanged
 			continue
 		}
-		if v := s.checkImage(ctx, q, env, g, a.Name, image, true); !v.passed() {
+		if v := s.checkImage(ctx, q, env, g, a.ID, a.Name, image, true); !v.passed() {
 			return nil, v.err(a.ID)
 		}
 		out[a.ID] = deployGatePassed
@@ -345,14 +346,14 @@ func (s *Server) gateDeploy(ctx context.Context, q *store.Queries, env store.Env
 // gateBuild decides whether a build's image may deploy, and records the decision on the
 // build. A build waiting for its scan is picked up again by releaseHeldBuilds.
 func (s *Server) gateBuild(ctx context.Context, q *store.Queries, env store.Environment, app store.App, b store.Build, image string) (gateVerdict, error) {
-	g, err := s.activeGate(ctx, q, env.ID)
+	g, err := s.activeGate(ctx, q, app.ID)
 	if err != nil {
 		return gateVerdict{}, err
 	}
 	if !g.on() {
 		return allow(), nil
 	}
-	v := s.checkImage(ctx, q, env, g, app.Name, image, false)
+	v := s.checkImage(ctx, q, env, g, app.ID, app.Name, image, false)
 	status := map[gateState]string{gatePass: "passed", gateWait: "waiting", gateBlock: "blocked"}[v.state]
 	if err := q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: status, Message: truncate(v.message, 1000)}); err != nil {
 		return v, err
@@ -481,12 +482,12 @@ type securityGateView struct {
 }
 
 func (s *Server) getSecurityGate(w http.ResponseWriter, r *http.Request) {
-	env, err := s.environmentFrom(r)
+	app, err := s.appFrom(r)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	g, err := gateOf(r.Context(), s.q, env.ID)
+	g, err := gateOf(r.Context(), s.q, app.ID)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -509,7 +510,7 @@ func (s *Server) appGateCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"state": deployGateOff}
-	g, err := s.activeGate(ctx, s.q, env.ID)
+	g, err := s.activeGate(ctx, s.q, app.ID)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -528,7 +529,7 @@ func (s *Server) appGateCheck(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	v := s.checkImage(ctx, s.q, env, g, app.Name, image, false)
+	v := s.checkImage(ctx, s.q, env, g, app.ID, app.Name, image, false)
 	out["state"] = map[gateState]string{gatePass: "passed", gateWait: "waiting", gateBlock: "blocked"}[v.state]
 	out["message"] = v.message
 	if v.state == gateWait {
@@ -548,21 +549,26 @@ func (s *Server) setSecurityGate(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	app, err := s.appFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	var req securityGate
 	if err := decode(r, &req); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if _, ok := severityRank[req.MinSeverity]; !ok {
-		s.fail(w, r, badRequest("the severity must be critical, high, medium or low"))
+	if !gateSeverities[req.MinSeverity] {
+		s.fail(w, r, badRequest("the lowest severity to block must be high, medium or low"))
 		return
 	}
 	ctx := r.Context()
 	by := sessionFrom(ctx).UserID
-	ev := audit.Event{Action: "environment.security_gate.set", TargetType: "environment", TargetID: env.ID.String(), ProjectID: &env.ProjectID,
-		Changes: map[string]any{"blockVulnerabilities": req.BlockVulnerabilities, "minSeverity": req.MinSeverity, "blockSecrets": req.BlockSecrets}}
+	ev := audit.Event{Action: "app.security_gate.set", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID,
+		Changes: map[string]any{"app": app.Name, "environment": env.Name, "blockVulnerabilities": req.BlockVulnerabilities, "minSeverity": req.MinSeverity, "blockSecrets": req.BlockSecrets}}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
-		if err := q.SetSecurityGate(ctx, store.SetSecurityGateParams{EnvironmentID: env.ID, BlockVulnerabilities: req.BlockVulnerabilities,
+		if err := q.SetAppSecurityGate(ctx, store.SetAppSecurityGateParams{AppID: app.ID, BlockVulnerabilities: req.BlockVulnerabilities,
 			MinSeverity: req.MinSeverity, BlockSecrets: req.BlockSecrets, UpdatedBy: &by}); err != nil {
 			return err
 		}

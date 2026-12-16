@@ -24,10 +24,10 @@ func withScanning(c *config.Config) {
 		StorageRequest: "2Gi", StorageLimit: "10Gi"}
 }
 
-// gateOff turns the environment's security gate off, for tests about what happens after
+// gateOff turns an app's security gate off, for tests about what happens after
 // a deploy.
-func gateOff(admin *client, c *cluster) {
-	admin.must(200, "PUT", c.envPath()+"/security-gate", map[string]any{"blockVulnerabilities": false, "minSeverity": "critical", "blockSecrets": false})
+func gateOff(admin *client, appPath string) {
+	admin.must(200, "PUT", appPath+"/security-gate", map[string]any{"blockVulnerabilities": false, "minSeverity": "high", "blockSecrets": false})
 }
 
 func gzipped(t *testing.T, s string) []byte {
@@ -69,7 +69,7 @@ type buildsView struct {
 func builtAndScanned(t *testing.T, e *env, admin *client) (*buildSetup, string) {
 	t.Helper()
 	s := e.setupBuilds(admin)
-	gateOff(admin, s.cluster)
+	gateOff(admin, s.appPath)
 	s.deploy(admin)
 	e.tick()
 	p, _ := s.agent.readBuild()
@@ -353,7 +353,7 @@ func imageAppSetup(t *testing.T, e *env, admin *client, image string) (*cluster,
 	}
 	app := e.createApp(admin, c, "api", render.AppSpec{Image: image})
 	appPath := c.envPath() + "/apps/" + app.ID.String()
-	gateOff(admin, c) // These tests are about scanning what's already deployed.
+	gateOff(admin, appPath) // These tests are about scanning what's already deployed.
 	admin.must(202, "POST", appPath+"/deploy", map[string]any{})
 	return c, agent, appPath
 }

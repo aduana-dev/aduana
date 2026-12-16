@@ -1019,7 +1019,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
     setInspectorTab(openTab.current ?? linkTab.current.tab)
     openTab.current = undefined
   }, [selectedId])
-  // focusPolicy opens an app's Network policies tab at the rules behind a link or node.
+  // focusPolicy opens an app's network policies, in its Settings, at the rules behind a link or node.
   const focusPolicy = (appId: string, direction: "ingress" | "egress", target: FocusTarget) => {
     if (appId === selectedId) setInspectorTab("policies")
     else openTab.current = "policies"
@@ -1466,7 +1466,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
                 <DropdownMenuItem onSelect={() => { openApp(menuApp.id, "settings"); setNetworkingFocus({ id: "networking", nonce: Date.now() }) }}>
                   <Globe /> Endpoints
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => openApp(menuApp.id, "policies")}><Network /> Policies</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => { openApp(menuApp.id, "settings"); setNetworkingFocus({ id: "network-policies", nonce: Date.now() }) }}><Network /> Policies</DropdownMenuItem>
                 {canPolicies && (otherApps.length > 0 || callable.length > 0) && (
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger><ArrowRight /> Allow this app to call</DropdownMenuSubTrigger>

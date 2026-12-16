@@ -43,36 +43,46 @@ func (q *Queries) AppDeployedImage(ctx context.Context, id uuid.UUID) (AppDeploy
 }
 
 const buildFindings = `-- name: BuildFindings :many
-SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
+SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen,
+  ig.id AS ignore_id, ig.reason AS ignore_reason, ig.expires_at AS ignore_expires_at,
+  ig.created_at AS ignore_created_at, u.email AS ignored_by_email
 FROM findings f
+LEFT JOIN app_finding_ignores ig ON ig.app_id = $1 AND ig.kind = f.kind AND ig.rule_id = f.rule_id AND ig.package = f.package
+  AND ig.ended_at IS NULL AND ig.expires_at > now()
+LEFT JOIN users u ON u.id = ig.created_by
 WHERE f.resolved_at IS NULL AND f.subject = (
   SELECT s.subject FROM scans s JOIN builds b ON b.id = s.build_id
-  WHERE s.build_id = $1 AND b.app_id = $2 ORDER BY s.created_at DESC LIMIT 1)
+  WHERE s.build_id = $2 AND b.app_id = $1 ORDER BY s.created_at DESC LIMIT 1)
 ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
   (f.fixed = ''), f.package, f.rule_id
 `
 
 type BuildFindingsParams struct {
-	BuildID *uuid.UUID `json:"buildId"`
 	AppID   uuid.UUID  `json:"appId"`
+	BuildID *uuid.UUID `json:"buildId"`
 }
 
 type BuildFindingsRow struct {
-	Kind      string    `json:"kind"`
-	RuleID    string    `json:"ruleId"`
-	Package   string    `json:"package"`
-	Installed string    `json:"installed"`
-	Fixed     string    `json:"fixed"`
-	Severity  string    `json:"severity"`
-	Title     string    `json:"title"`
-	Location  string    `json:"location"`
-	Url       string    `json:"url"`
-	FirstSeen time.Time `json:"firstSeen"`
+	Kind            string     `json:"kind"`
+	RuleID          string     `json:"ruleId"`
+	Package         string     `json:"package"`
+	Installed       string     `json:"installed"`
+	Fixed           string     `json:"fixed"`
+	Severity        string     `json:"severity"`
+	Title           string     `json:"title"`
+	Location        string     `json:"location"`
+	Url             string     `json:"url"`
+	FirstSeen       time.Time  `json:"firstSeen"`
+	IgnoreID        *uuid.UUID `json:"ignoreId"`
+	IgnoreReason    *string    `json:"ignoreReason"`
+	IgnoreExpiresAt *time.Time `json:"ignoreExpiresAt"`
+	IgnoreCreatedAt *time.Time `json:"ignoreCreatedAt"`
+	IgnoredByEmail  *string    `json:"ignoredByEmail"`
 }
 
-// The open findings of a build's image, most severe first.
+// The open findings of a build's image, most severe first, each with the app's active ignore of it.
 func (q *Queries) BuildFindings(ctx context.Context, arg BuildFindingsParams) ([]BuildFindingsRow, error) {
-	rows, err := q.db.Query(ctx, buildFindings, arg.BuildID, arg.AppID)
+	rows, err := q.db.Query(ctx, buildFindings, arg.AppID, arg.BuildID)
 	if err != nil {
 		return nil, err
 	}
@@ -91,6 +101,11 @@ func (q *Queries) BuildFindings(ctx context.Context, arg BuildFindingsParams) ([
 			&i.Location,
 			&i.Url,
 			&i.FirstSeen,
+			&i.IgnoreID,
+			&i.IgnoreReason,
+			&i.IgnoreExpiresAt,
+			&i.IgnoreCreatedAt,
+			&i.IgnoredByEmail,
 		); err != nil {
 			return nil, err
 		}
@@ -114,18 +129,22 @@ func (q *Queries) BuildHasScan(ctx context.Context, buildID *uuid.UUID) (bool, e
 }
 
 const buildScans = `-- name: BuildScans :many
-SELECT DISTINCT ON (s.build_id) s.build_id, s.status, s.message, s.finished_at, c.critical, c.high, c.medium, c.low, c.unknown, c.fixable, c.secrets
+SELECT DISTINCT ON (s.build_id) s.build_id, s.status, s.message, s.finished_at, c.critical, c.high, c.medium, c.low, c.unknown, c.fixable, c.secrets, c.ignored
 FROM scans s
 JOIN builds b ON b.id = s.build_id
 CROSS JOIN LATERAL (
-  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical') AS critical,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high') AS high,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium') AS medium,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low') AS low,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown') AS unknown,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '') AS fixable,
-    count(*) FILTER (WHERE f.kind = 'secret') AS secrets
-  FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
+  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical' AND ig.id IS NULL) AS critical,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high' AND ig.id IS NULL) AS high,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium' AND ig.id IS NULL) AS medium,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low' AND ig.id IS NULL) AS low,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown' AND ig.id IS NULL) AS unknown,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '' AND ig.id IS NULL) AS fixable,
+    count(*) FILTER (WHERE f.kind = 'secret' AND ig.id IS NULL) AS secrets,
+    count(*) FILTER (WHERE ig.id IS NOT NULL) AS ignored
+  FROM findings f
+  LEFT JOIN app_finding_ignores ig ON ig.app_id = b.app_id AND ig.kind = f.kind AND ig.rule_id = f.rule_id AND ig.package = f.package
+    AND ig.ended_at IS NULL AND ig.expires_at > now()
+  WHERE f.subject = s.subject AND f.resolved_at IS NULL
 ) c
 WHERE b.app_id = $1
 ORDER BY s.build_id, s.created_at DESC
@@ -143,9 +162,11 @@ type BuildScansRow struct {
 	Unknown    int64      `json:"unknown"`
 	Fixable    int64      `json:"fixable"`
 	Secrets    int64      `json:"secrets"`
+	Ignored    int64      `json:"ignored"`
 }
 
-// The latest scan of each of an app's builds, with its open findings counted.
+// The latest scan of each of an app's builds, with its open findings counted. Findings the
+// app ignores for now are counted apart.
 func (q *Queries) BuildScans(ctx context.Context, appID uuid.UUID) ([]BuildScansRow, error) {
 	rows, err := q.db.Query(ctx, buildScans, appID)
 	if err != nil {
@@ -167,6 +188,7 @@ func (q *Queries) BuildScans(ctx context.Context, appID uuid.UUID) ([]BuildScans
 			&i.Unknown,
 			&i.Fixable,
 			&i.Secrets,
+			&i.Ignored,
 		); err != nil {
 			return nil, err
 		}
@@ -294,7 +316,7 @@ SELECT a.id AS app_id,
   coalesce(c.critical, 0)::bigint AS critical, coalesce(c.high, 0)::bigint AS high,
   coalesce(c.medium, 0)::bigint AS medium, coalesce(c.low, 0)::bigint AS low,
   coalesce(c.unknown, 0)::bigint AS unknown, coalesce(c.fixable, 0)::bigint AS fixable,
-  coalesce(c.secrets, 0)::bigint AS secrets, cl.agent_version
+  coalesce(c.secrets, 0)::bigint AS secrets, coalesce(c.ignored, 0)::bigint AS ignored, cl.agent_version
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
 JOIN environments e ON e.id = a.environment_id
@@ -305,14 +327,18 @@ LEFT JOIN LATERAL (
   ORDER BY n.created_at DESC LIMIT 1
 ) s ON true
 LEFT JOIN LATERAL (
-  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical') AS critical,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high') AS high,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium') AS medium,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low') AS low,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown') AS unknown,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '') AS fixable,
-    count(*) FILTER (WHERE f.kind = 'secret') AS secrets
-  FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
+  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical' AND ig.id IS NULL) AS critical,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high' AND ig.id IS NULL) AS high,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium' AND ig.id IS NULL) AS medium,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low' AND ig.id IS NULL) AS low,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown' AND ig.id IS NULL) AS unknown,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '' AND ig.id IS NULL) AS fixable,
+    count(*) FILTER (WHERE f.kind = 'secret' AND ig.id IS NULL) AS secrets,
+    count(*) FILTER (WHERE ig.id IS NOT NULL) AS ignored
+  FROM findings f
+  LEFT JOIN app_finding_ignores ig ON ig.app_id = a.id AND ig.kind = f.kind AND ig.rule_id = f.rule_id AND ig.package = f.package
+    AND ig.ended_at IS NULL AND ig.expires_at > now()
+  WHERE f.subject = s.subject AND f.resolved_at IS NULL
 ) c ON s.subject IS NOT NULL
 WHERE a.environment_id = $1
 `
@@ -330,13 +356,14 @@ type EnvironmentSecurityRow struct {
 	Unknown      int64      `json:"unknown"`
 	Fixable      int64      `json:"fixable"`
 	Secrets      int64      `json:"secrets"`
+	Ignored      int64      `json:"ignored"`
 	AgentVersion string     `json:"agentVersion"`
 }
 
 // The latest scan of the image each app has deployed, with its open findings counted. An
 // image counts once it's pinned by digest, as repo builds are. An app whose image has no
 // scan yet has an empty status, with its cluster's agent version so callers can tell
-// whether a scan will come.
+// whether a scan will come. Findings the app ignores for now are counted apart.
 func (q *Queries) EnvironmentSecurity(ctx context.Context, environmentID uuid.UUID) ([]EnvironmentSecurityRow, error) {
 	rows, err := q.db.Query(ctx, environmentSecurity, environmentID)
 	if err != nil {
@@ -359,6 +386,7 @@ func (q *Queries) EnvironmentSecurity(ctx context.Context, environmentID uuid.UU
 			&i.Unknown,
 			&i.Fixable,
 			&i.Secrets,
+			&i.Ignored,
 			&i.AgentVersion,
 		); err != nil {
 			return nil, err
@@ -483,17 +511,25 @@ func (q *Queries) HasSBOM(ctx context.Context, digest string) (bool, error) {
 
 const imageScanSummary = `-- name: ImageScanSummary :one
 SELECT s.status, s.message, s.finished_at,
-  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical')::bigint AS critical,
-  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high')::bigint AS high,
-  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium')::bigint AS medium,
-  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low')::bigint AS low,
-  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown')::bigint AS unknown,
-  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '')::bigint AS fixable,
-  count(f.*) FILTER (WHERE f.kind = 'secret')::bigint AS secrets
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical' AND ig.id IS NULL)::bigint AS critical,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high' AND ig.id IS NULL)::bigint AS high,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium' AND ig.id IS NULL)::bigint AS medium,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low' AND ig.id IS NULL)::bigint AS low,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown' AND ig.id IS NULL)::bigint AS unknown,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '' AND ig.id IS NULL)::bigint AS fixable,
+  count(f.*) FILTER (WHERE f.kind = 'secret' AND ig.id IS NULL)::bigint AS secrets,
+  count(f.*) FILTER (WHERE ig.id IS NOT NULL)::bigint AS ignored
 FROM (SELECT n.subject, n.status, n.message, n.finished_at FROM scans n WHERE n.subject = $1 ORDER BY n.created_at DESC LIMIT 1) s
 LEFT JOIN findings f ON f.subject = s.subject AND f.resolved_at IS NULL
+LEFT JOIN app_finding_ignores ig ON ig.app_id = $2 AND ig.kind = f.kind AND ig.rule_id = f.rule_id AND ig.package = f.package
+  AND ig.ended_at IS NULL AND ig.expires_at > now()
 GROUP BY s.status, s.message, s.finished_at
 `
+
+type ImageScanSummaryParams struct {
+	Subject string    `json:"subject"`
+	AppID   uuid.UUID `json:"appId"`
+}
 
 type ImageScanSummaryRow struct {
 	Status     string     `json:"status"`
@@ -506,11 +542,13 @@ type ImageScanSummaryRow struct {
 	Unknown    int64      `json:"unknown"`
 	Fixable    int64      `json:"fixable"`
 	Secrets    int64      `json:"secrets"`
+	Ignored    int64      `json:"ignored"`
 }
 
-// The latest scan of one image digest, with its open findings counted.
-func (q *Queries) ImageScanSummary(ctx context.Context, subject string) (ImageScanSummaryRow, error) {
-	row := q.db.QueryRow(ctx, imageScanSummary, subject)
+// The latest scan of one image digest, with its open findings counted. Findings the app
+// ignores for now are counted apart.
+func (q *Queries) ImageScanSummary(ctx context.Context, arg ImageScanSummaryParams) (ImageScanSummaryRow, error) {
+	row := q.db.QueryRow(ctx, imageScanSummary, arg.Subject, arg.AppID)
 	var i ImageScanSummaryRow
 	err := row.Scan(
 		&i.Status,
@@ -523,6 +561,7 @@ func (q *Queries) ImageScanSummary(ctx context.Context, subject string) (ImageSc
 		&i.Unknown,
 		&i.Fixable,
 		&i.Secrets,
+		&i.Ignored,
 	)
 	return i, err
 }
@@ -597,29 +636,44 @@ func (q *Queries) SubjectBusy(ctx context.Context, subject string) (bool, error)
 }
 
 const subjectFindings = `-- name: SubjectFindings :many
-SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
+SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen,
+  ig.id AS ignore_id, ig.reason AS ignore_reason, ig.expires_at AS ignore_expires_at,
+  ig.created_at AS ignore_created_at, u.email AS ignored_by_email
 FROM findings f
-WHERE f.subject = $1 AND f.resolved_at IS NULL
+LEFT JOIN app_finding_ignores ig ON ig.app_id = $1 AND ig.kind = f.kind AND ig.rule_id = f.rule_id AND ig.package = f.package
+  AND ig.ended_at IS NULL AND ig.expires_at > now()
+LEFT JOIN users u ON u.id = ig.created_by
+WHERE f.subject = $2 AND f.resolved_at IS NULL
 ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
   (f.fixed = ''), f.package, f.rule_id
 `
 
-type SubjectFindingsRow struct {
-	Kind      string    `json:"kind"`
-	RuleID    string    `json:"ruleId"`
-	Package   string    `json:"package"`
-	Installed string    `json:"installed"`
-	Fixed     string    `json:"fixed"`
-	Severity  string    `json:"severity"`
-	Title     string    `json:"title"`
-	Location  string    `json:"location"`
-	Url       string    `json:"url"`
-	FirstSeen time.Time `json:"firstSeen"`
+type SubjectFindingsParams struct {
+	AppID   uuid.UUID `json:"appId"`
+	Subject string    `json:"subject"`
 }
 
-// The open findings of one image, most severe first.
-func (q *Queries) SubjectFindings(ctx context.Context, subject string) ([]SubjectFindingsRow, error) {
-	rows, err := q.db.Query(ctx, subjectFindings, subject)
+type SubjectFindingsRow struct {
+	Kind            string     `json:"kind"`
+	RuleID          string     `json:"ruleId"`
+	Package         string     `json:"package"`
+	Installed       string     `json:"installed"`
+	Fixed           string     `json:"fixed"`
+	Severity        string     `json:"severity"`
+	Title           string     `json:"title"`
+	Location        string     `json:"location"`
+	Url             string     `json:"url"`
+	FirstSeen       time.Time  `json:"firstSeen"`
+	IgnoreID        *uuid.UUID `json:"ignoreId"`
+	IgnoreReason    *string    `json:"ignoreReason"`
+	IgnoreExpiresAt *time.Time `json:"ignoreExpiresAt"`
+	IgnoreCreatedAt *time.Time `json:"ignoreCreatedAt"`
+	IgnoredByEmail  *string    `json:"ignoredByEmail"`
+}
+
+// The open findings of one image, most severe first, each with the app's active ignore of it.
+func (q *Queries) SubjectFindings(ctx context.Context, arg SubjectFindingsParams) ([]SubjectFindingsRow, error) {
+	rows, err := q.db.Query(ctx, subjectFindings, arg.AppID, arg.Subject)
 	if err != nil {
 		return nil, err
 	}
@@ -638,6 +692,11 @@ func (q *Queries) SubjectFindings(ctx context.Context, subject string) ([]Subjec
 			&i.Location,
 			&i.Url,
 			&i.FirstSeen,
+			&i.IgnoreID,
+			&i.IgnoreReason,
+			&i.IgnoreExpiresAt,
+			&i.IgnoreCreatedAt,
+			&i.IgnoredByEmail,
 		); err != nil {
 			return nil, err
 		}

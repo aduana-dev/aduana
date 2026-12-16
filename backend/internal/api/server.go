@@ -196,6 +196,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: "/analytics/deployments", Access: accessSelf, Handler: s.analyticsDeployments}, // Visible projects only
 		{Method: "GET", Path: "/analytics/activity", Access: accessSelf, Handler: s.analyticsActivity},       // Visible projects only
 		{Method: "GET", Path: "/analytics/security", Access: accessSelf, Handler: s.analyticsSecurity},       // Visible projects only
+		{Method: "GET", Path: "/analytics/security/ignores", Access: accessSelf, Handler: s.analyticsIgnores}, // Visible projects only
 		{Method: "GET", Path: "/analytics/advisory", Access: accessSelf, Handler: s.analyticsAdvisory},       // Visible projects only
 
 		{Method: "POST", Path: "/agent/enroll", Access: accessPublic, Handler: s.enroll},
@@ -317,6 +318,11 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.startBuild},
 		{Method: "GET", Path: appPath + "/security", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.appSecurity},
 		{Method: "GET", Path: appPath + "/security/gate", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.appGateCheck},
+		{Method: "GET", Path: appPath + "/security-gate", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.getSecurityGate},
+		{Method: "PUT", Path: appPath + "/security-gate", Access: accessPerm, Perm: authz.EnvironmentSecurity, Project: "projectID", Handler: s.setSecurityGate},
+		{Method: "GET", Path: appPath + "/security/ignores", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listFindingIgnores},
+		{Method: "POST", Path: appPath + "/security/ignores", Access: accessPerm, Perm: authz.EnvironmentSecurity, Project: "projectID", Handler: s.ignoreFinding},
+		{Method: "DELETE", Path: appPath + "/security/ignores/{ignoreID}", Access: accessPerm, Perm: authz.EnvironmentSecurity, Project: "projectID", Handler: s.unignoreFinding},
 		{Method: "POST", Path: appPath + "/security/scan", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.scanAppNow},
 		{Method: "GET", Path: appPath + "/builds/{buildID}/findings", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listBuildFindings},
 		{Method: "POST", Path: appPath + "/builds/{buildID}/stop", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.stopBuild},
@@ -333,9 +339,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: envPath + "/requests/{requestID}/approve", Access: accessPerm, Perm: authz.AppApprove, Project: "projectID", Handler: s.approveDeploy},
 		{Method: "POST", Path: envPath + "/requests/{requestID}/reject", Access: accessPerm, Perm: authz.AppApprove, Project: "projectID", Handler: s.rejectDeploy},
 		{Method: "PUT", Path: envPath + "/approval", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.setApproval},
-		{Method: "GET", Path: envPath + "/security-gate", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.getSecurityGate},
 		{Method: "GET", Path: envPath + "/advisory", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.environmentAdvisory},
-		{Method: "PUT", Path: envPath + "/security-gate", Access: accessPerm, Perm: authz.EnvironmentSecurity, Project: "projectID", Handler: s.setSecurityGate},
 		{Method: "GET", Path: envPath + "/pr-environments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.getPRRule},
 		{Method: "PUT", Path: envPath + "/pr-environments", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.setPRRule},
 		{Method: "PATCH", Path: appPath + "/variables", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", MCP: mcpWrite, Handler: s.changeVariables},

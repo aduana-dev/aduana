@@ -38,27 +38,37 @@ ON CONFLICT (subject, kind, rule_id, package, installed) DO UPDATE SET fixed = E
   resolved_at = NULL;
 
 -- name: BuildScans :many
--- The latest scan of each of an app's builds, with its open findings counted.
-SELECT DISTINCT ON (s.build_id) s.build_id, s.status, s.message, s.finished_at, c.critical, c.high, c.medium, c.low, c.unknown, c.fixable, c.secrets
+-- The latest scan of each of an app's builds, with its open findings counted. Findings the
+-- app ignores for now are counted apart.
+SELECT DISTINCT ON (s.build_id) s.build_id, s.status, s.message, s.finished_at, c.critical, c.high, c.medium, c.low, c.unknown, c.fixable, c.secrets, c.ignored
 FROM scans s
 JOIN builds b ON b.id = s.build_id
 CROSS JOIN LATERAL (
-  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical') AS critical,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high') AS high,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium') AS medium,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low') AS low,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown') AS unknown,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '') AS fixable,
-    count(*) FILTER (WHERE f.kind = 'secret') AS secrets
-  FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
+  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical' AND ig.id IS NULL) AS critical,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high' AND ig.id IS NULL) AS high,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium' AND ig.id IS NULL) AS medium,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low' AND ig.id IS NULL) AS low,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown' AND ig.id IS NULL) AS unknown,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '' AND ig.id IS NULL) AS fixable,
+    count(*) FILTER (WHERE f.kind = 'secret' AND ig.id IS NULL) AS secrets,
+    count(*) FILTER (WHERE ig.id IS NOT NULL) AS ignored
+  FROM findings f
+  LEFT JOIN app_finding_ignores ig ON ig.app_id = b.app_id AND ig.kind = f.kind AND ig.rule_id = f.rule_id AND ig.package = f.package
+    AND ig.ended_at IS NULL AND ig.expires_at > now()
+  WHERE f.subject = s.subject AND f.resolved_at IS NULL
 ) c
 WHERE b.app_id = $1
 ORDER BY s.build_id, s.created_at DESC;
 
 -- name: BuildFindings :many
--- The open findings of a build's image, most severe first.
-SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
+-- The open findings of a build's image, most severe first, each with the app's active ignore of it.
+SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen,
+  ig.id AS ignore_id, ig.reason AS ignore_reason, ig.expires_at AS ignore_expires_at,
+  ig.created_at AS ignore_created_at, u.email AS ignored_by_email
 FROM findings f
+LEFT JOIN app_finding_ignores ig ON ig.app_id = @app_id AND ig.kind = f.kind AND ig.rule_id = f.rule_id AND ig.package = f.package
+  AND ig.ended_at IS NULL AND ig.expires_at > now()
+LEFT JOIN users u ON u.id = ig.created_by
 WHERE f.resolved_at IS NULL AND f.subject = (
   SELECT s.subject FROM scans s JOIN builds b ON b.id = s.build_id
   WHERE s.build_id = @build_id AND b.app_id = @app_id ORDER BY s.created_at DESC LIMIT 1)
@@ -69,14 +79,14 @@ ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium'
 -- The latest scan of the image each app has deployed, with its open findings counted. An
 -- image counts once it's pinned by digest, as repo builds are. An app whose image has no
 -- scan yet has an empty status, with its cluster's agent version so callers can tell
--- whether a scan will come.
+-- whether a scan will come. Findings the app ignores for now are counted apart.
 SELECT a.id AS app_id,
   split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2)::text AS subject,
   coalesce(s.status, '')::text AS status, coalesce(s.message, '')::text AS message, s.finished_at,
   coalesce(c.critical, 0)::bigint AS critical, coalesce(c.high, 0)::bigint AS high,
   coalesce(c.medium, 0)::bigint AS medium, coalesce(c.low, 0)::bigint AS low,
   coalesce(c.unknown, 0)::bigint AS unknown, coalesce(c.fixable, 0)::bigint AS fixable,
-  coalesce(c.secrets, 0)::bigint AS secrets, cl.agent_version
+  coalesce(c.secrets, 0)::bigint AS secrets, coalesce(c.ignored, 0)::bigint AS ignored, cl.agent_version
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
 JOIN environments e ON e.id = a.environment_id
@@ -87,36 +97,49 @@ LEFT JOIN LATERAL (
   ORDER BY n.created_at DESC LIMIT 1
 ) s ON true
 LEFT JOIN LATERAL (
-  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical') AS critical,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high') AS high,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium') AS medium,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low') AS low,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown') AS unknown,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '') AS fixable,
-    count(*) FILTER (WHERE f.kind = 'secret') AS secrets
-  FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
+  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical' AND ig.id IS NULL) AS critical,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high' AND ig.id IS NULL) AS high,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium' AND ig.id IS NULL) AS medium,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low' AND ig.id IS NULL) AS low,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown' AND ig.id IS NULL) AS unknown,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '' AND ig.id IS NULL) AS fixable,
+    count(*) FILTER (WHERE f.kind = 'secret' AND ig.id IS NULL) AS secrets,
+    count(*) FILTER (WHERE ig.id IS NOT NULL) AS ignored
+  FROM findings f
+  LEFT JOIN app_finding_ignores ig ON ig.app_id = a.id AND ig.kind = f.kind AND ig.rule_id = f.rule_id AND ig.package = f.package
+    AND ig.ended_at IS NULL AND ig.expires_at > now()
+  WHERE f.subject = s.subject AND f.resolved_at IS NULL
 ) c ON s.subject IS NOT NULL
 WHERE a.environment_id = $1;
 
 -- name: ImageScanSummary :one
--- The latest scan of one image digest, with its open findings counted.
+-- The latest scan of one image digest, with its open findings counted. Findings the app
+-- ignores for now are counted apart.
 SELECT s.status, s.message, s.finished_at,
-  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical')::bigint AS critical,
-  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high')::bigint AS high,
-  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium')::bigint AS medium,
-  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low')::bigint AS low,
-  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown')::bigint AS unknown,
-  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '')::bigint AS fixable,
-  count(f.*) FILTER (WHERE f.kind = 'secret')::bigint AS secrets
-FROM (SELECT n.subject, n.status, n.message, n.finished_at FROM scans n WHERE n.subject = $1 ORDER BY n.created_at DESC LIMIT 1) s
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical' AND ig.id IS NULL)::bigint AS critical,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high' AND ig.id IS NULL)::bigint AS high,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium' AND ig.id IS NULL)::bigint AS medium,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low' AND ig.id IS NULL)::bigint AS low,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown' AND ig.id IS NULL)::bigint AS unknown,
+  count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '' AND ig.id IS NULL)::bigint AS fixable,
+  count(f.*) FILTER (WHERE f.kind = 'secret' AND ig.id IS NULL)::bigint AS secrets,
+  count(f.*) FILTER (WHERE ig.id IS NOT NULL)::bigint AS ignored
+FROM (SELECT n.subject, n.status, n.message, n.finished_at FROM scans n WHERE n.subject = @subject ORDER BY n.created_at DESC LIMIT 1) s
 LEFT JOIN findings f ON f.subject = s.subject AND f.resolved_at IS NULL
+LEFT JOIN app_finding_ignores ig ON ig.app_id = @app_id AND ig.kind = f.kind AND ig.rule_id = f.rule_id AND ig.package = f.package
+  AND ig.ended_at IS NULL AND ig.expires_at > now()
 GROUP BY s.status, s.message, s.finished_at;
 
 -- name: SubjectFindings :many
--- The open findings of one image, most severe first.
-SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen
+-- The open findings of one image, most severe first, each with the app's active ignore of it.
+SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen,
+  ig.id AS ignore_id, ig.reason AS ignore_reason, ig.expires_at AS ignore_expires_at,
+  ig.created_at AS ignore_created_at, u.email AS ignored_by_email
 FROM findings f
-WHERE f.subject = $1 AND f.resolved_at IS NULL
+LEFT JOIN app_finding_ignores ig ON ig.app_id = @app_id AND ig.kind = f.kind AND ig.rule_id = f.rule_id AND ig.package = f.package
+  AND ig.ended_at IS NULL AND ig.expires_at > now()
+LEFT JOIN users u ON u.id = ig.created_by
+WHERE f.subject = @subject AND f.resolved_at IS NULL
 ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
   (f.fixed = ''), f.package, f.rule_id;
 

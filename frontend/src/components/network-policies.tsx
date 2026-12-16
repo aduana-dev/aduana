@@ -315,8 +315,9 @@ function incompleteRule(n: NetworkSpec, envId: string): string | null {
 
 // NetworkPolicies edits an app's ingress and egress rules. They decide which apps are
 // linked on the canvas.
-export function NetworkPolicies({ base, spec, appName, apps, canEdit, onChanged, focus }: {
-  base: string; spec: AppSpec; appName: string; apps: string[]; canEdit: boolean; onChanged: () => void; focus?: PolicyFocus
+// embedded leaves out the section's own heading, for a place that already has one.
+export function NetworkPolicies({ base, spec, appName, apps, canEdit, onChanged, focus, embedded }: {
+  base: string; spec: AppSpec; appName: string; apps: string[]; canEdit: boolean; onChanged: () => void; focus?: PolicyFocus; embedded?: boolean
 }) {
   // Scroll to what a canvas click pointed at, highlight it for a moment, and fall back to
   // the whole section when no rule matches, such as traffic only the other side allows.
@@ -359,7 +360,7 @@ export function NetworkPolicies({ base, spec, appName, apps, canEdit, onChanged,
 
   return (
     <div ref={box} className={cn("rounded-lg transition-shadow duration-700", flashSection && "ring-2 ring-primary ring-offset-4 ring-offset-background")}>
-    <Section title="Network policies" canEdit={canEdit} permission="Edit app network policies"
+    <Section title="Network policies" hideTitle={embedded} canEdit={canEdit} permission="Edit app network policies"
       description="Apps are linked on the canvas when these rules let traffic through. Rules only reach apps in this environment: apps in other environments or projects call this one through its external endpoints, which always reach it."
       status={status}>
       <div className="flex items-center gap-2 border-b px-4 py-3">

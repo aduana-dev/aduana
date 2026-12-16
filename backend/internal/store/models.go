@@ -101,6 +101,20 @@ type AppAutoDeploy struct {
 	UpdatedAt      time.Time  `json:"updatedAt"`
 }
 
+type AppFindingIgnore struct {
+	ID        uuid.UUID  `json:"id"`
+	AppID     uuid.UUID  `json:"appId"`
+	Kind      string     `json:"kind"`
+	RuleID    string     `json:"ruleId"`
+	Package   string     `json:"package"`
+	Reason    string     `json:"reason"`
+	ExpiresAt time.Time  `json:"expiresAt"`
+	CreatedBy *uuid.UUID `json:"createdBy"`
+	CreatedAt time.Time  `json:"createdAt"`
+	EndedAt   *time.Time `json:"endedAt"`
+	EndedBy   *uuid.UUID `json:"endedBy"`
+}
+
 type AppRevision struct {
 	AppID         uuid.UUID  `json:"appId"`
 	Number        int32      `json:"number"`
@@ -121,6 +135,15 @@ type AppRollout struct {
 	ScaleDownAt   *time.Time `json:"scaleDownAt"`
 	OtherStatus   []byte     `json:"otherStatus"`
 	Message       string     `json:"message"`
+}
+
+type AppSecurityGate struct {
+	AppID                uuid.UUID  `json:"appId"`
+	BlockVulnerabilities bool       `json:"blockVulnerabilities"`
+	MinSeverity          string     `json:"minSeverity"`
+	BlockSecrets         bool       `json:"blockSecrets"`
+	UpdatedBy            *uuid.UUID `json:"updatedBy"`
+	UpdatedAt            time.Time  `json:"updatedAt"`
 }
 
 type AuditEvent struct {
@@ -388,15 +411,6 @@ type EnvironmentAccess struct {
 	CreatedBy     *uuid.UUID `json:"createdBy"`
 	CreatedAt     time.Time  `json:"createdAt"`
 	UpdatedAt     time.Time  `json:"updatedAt"`
-}
-
-type EnvironmentSecurityGate struct {
-	EnvironmentID        uuid.UUID  `json:"environmentId"`
-	BlockVulnerabilities bool       `json:"blockVulnerabilities"`
-	MinSeverity          string     `json:"minSeverity"`
-	BlockSecrets         bool       `json:"blockSecrets"`
-	UpdatedBy            *uuid.UUID `json:"updatedBy"`
-	UpdatedAt            time.Time  `json:"updatedAt"`
 }
 
 type Finding struct {

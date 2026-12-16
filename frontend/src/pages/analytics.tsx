@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { Activity, CircleCheck, CircleHelp, ExternalLink, FolderKanban, Hammer, HeartPulse, Bug, KeyRound, Lightbulb, ScanSearch, ShieldAlert, Timer, TriangleAlert, Wrench } from "lucide-react"
+import { Activity, CircleCheck, CircleHelp, ExternalLink, EyeOff, FolderKanban, Hammer, HeartPulse, Bug, KeyRound, Lightbulb, ScanSearch, ShieldAlert, Timer, TriangleAlert, Wrench } from "lucide-react"
 import { cn } from "cn"
 import type { ReactNode } from "react"
 import { Link, useSearchParams } from "react-router-dom"
@@ -17,7 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGr
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { api, severities, type Advice, type AnalyticsAdvisory, type AnalyticsDay, type AnalyticsSecurity, type AnalyticsStats, type DirectoryUser, type Project, type Severity } from "@/lib/api"
+import { api, severities, type Advice, type AnalyticsAdvisory, type AnalyticsDay, type AnalyticsIgnore, type AnalyticsSecurity, type AnalyticsStats, type DirectoryUser, type Project, type Severity } from "@/lib/api"
 
 const ALL = "all"
 const PAGE = 20
@@ -27,7 +27,7 @@ type AnalyticsEvent = ActivityEvent & { projectId: string; projectName: string }
 
 // Filters live in the URL so a filtered view can be shared. Each has a default that
 // leaves it out of the URL.
-const defaults = { tab: "overview", chartProject: ALL, chartDays: "7", securityProject: ALL, advisoryProject: ALL, project: ALL, service: ALL, user: ALL, range: "7" }
+const defaults = { tab: "overview", chartProject: ALL, chartDays: "7", securityProject: ALL, ignoreStatus: "active", advisoryProject: ALL, project: ALL, service: ALL, user: ALL, range: "7" }
 type Filter = keyof typeof defaults
 
 function useFilters() {
@@ -285,7 +285,7 @@ function SecuritySection({ projects }: { projects: Project[] }) {
                       return (
                         <TableRow key={s.appId} className="focus-within:bg-muted/50 relative">
                           <TableCell className="max-w-72">
-                            <Link to={`/projects/${s.projectId}?env=${s.environmentId}&app=${s.appId}&tab=security`}
+                            <Link to={`/projects/${s.projectId}?env=${s.environmentId}&app=${s.appId}&tab=vulnerabilities`}
                               className="block truncate text-sm font-medium outline-none after:absolute after:inset-0 hover:underline focus-visible:underline">{s.appName}</Link>
                             <p className="text-muted-foreground truncate text-xs">{s.projectName} · {s.environmentName}</p>
                           </TableCell>
@@ -333,6 +333,97 @@ function SecuritySection({ projects }: { projects: Project[] }) {
                 </Table>
               </div>
             </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+const ignoreStatuses: [string, string][] = [["active", "Active"], ["expired", "Expired"], ["removed", "Removed"], [ALL, "Any status"]]
+const ignoreDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" })
+const soon = (iso: string) => new Date(iso).getTime() - Date.now() < 7 * 24 * 3600 * 1000
+
+// IgnoresSection lists the findings services ignore, with who ignored them, why and until
+// when, so the security team can review the reasons. Expired and removed ones stay listed.
+function IgnoresSection({ projects }: { projects: Project[] }) {
+  const f = useFilters()
+  const project = f.get("securityProject")
+  const status = f.get("ignoreStatus")
+  const ignores = useQuery({
+    queryKey: ["analytics", "ignores", project, status],
+    queryFn: () => {
+      const q = new URLSearchParams()
+      if (project !== ALL) q.set("project", project)
+      if (status !== ALL) q.set("status", status)
+      const qs = q.toString()
+      return api.get<{ ignores: AnalyticsIgnore[] }>(`/analytics/security/ignores${qs ? `?${qs}` : ""}`).then((r) => r.ignores)
+    },
+    refetchInterval: 60_000,
+  })
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle {...h2} className="flex items-center gap-2"><EyeOff className="size-4" />Ignored findings</CardTitle>
+        <CardDescription>Vulnerabilities and secrets the security gate skips for a service until a date, and why</CardDescription>
+        <CardAction>
+          <FilterSelect label="Ignore status" value={status} onChange={(v) => f.set({ ignoreStatus: v })} className="w-36" options={ignoreStatuses} />
+        </CardAction>
+      </CardHeader>
+      <CardContent>
+        {ignores.isError && <ErrorNotice error={ignores.error} onRetry={() => ignores.refetch()} />}
+        {ignores.isPending && <Skeleton className="h-28" role="status" aria-busy="true" aria-label="Loading ignored findings" />}
+        {ignores.data && (
+          <div className="overflow-x-auto rounded-lg border">
+            <Table>
+              <caption className="sr-only">Ignored findings</caption>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Service</TableHead>
+                  <TableHead>Finding</TableHead>
+                  <TableHead>Reason</TableHead>
+                  <TableHead>Ignored by</TableHead>
+                  <TableHead>Until</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {ignores.data.length === 0 && (
+                  <TableRow><TableCell colSpan={5} className="text-muted-foreground py-8 text-center text-sm">
+                    {status === "active" ? "No service ignores a finding right now." : "Nothing matches."}
+                  </TableCell></TableRow>
+                )}
+                {ignores.data.map((i) => (
+                  <TableRow key={i.id}>
+                    <TableCell className="max-w-56 align-top">
+                      <Link to={`/projects/${i.projectId}?env=${i.environmentId}&app=${i.appId}&tab=vulnerabilities`}
+                        className="block truncate text-sm font-medium hover:underline">{i.appName}</Link>
+                      <p className="text-muted-foreground truncate text-xs">{projects.find((p) => p.id === i.projectId)?.name ?? i.projectName} · {i.environmentName}</p>
+                    </TableCell>
+                    <TableCell className="max-w-64 align-top">
+                      <div className="flex items-center gap-2">
+                        {i.kind === "secret" && <KeyRound aria-label="Secret" className="text-muted-foreground size-3.5 shrink-0" />}
+                        <span className="text-sm font-medium">{i.ruleId}</span>
+                        {i.severity && <SeverityPill severity={i.severity}>{i.severity}</SeverityPill>}
+                      </div>
+                      <p className="text-muted-foreground truncate font-mono text-xs" title={i.package}>{i.package}</p>
+                    </TableCell>
+                    <TableCell className="max-w-md align-top text-sm whitespace-normal break-words">{i.reason}</TableCell>
+                    <TableCell className="text-muted-foreground align-top text-xs">
+                      {i.createdByEmail ?? "A deleted user"}
+                      <p>{timeAgo(i.createdAt)}</p>
+                    </TableCell>
+                    <TableCell className="align-top text-xs whitespace-nowrap">
+                      <span className={cn(i.status === "active" && soon(i.expiresAt) && "text-warning font-medium")}>{ignoreDate.format(new Date(i.expiresAt))}</span>
+                      {i.status !== "active" && (
+                        <p className="text-muted-foreground">
+                          {i.status === "expired" ? "Expired" : `Removed${i.endedByEmail ? ` by ${i.endedByEmail}` : ""}`}
+                        </p>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           </div>
         )}
       </CardContent>
@@ -619,7 +710,10 @@ export function AnalyticsPage() {
           <Stats />
           <DeploymentsChart projects={projects.data ?? []} />
         </TabsContent>
-        <TabsContent value="security"><SecuritySection projects={projects.data ?? []} /></TabsContent>
+        <TabsContent value="security" className="grid gap-6">
+          <SecuritySection projects={projects.data ?? []} />
+          <IgnoresSection projects={projects.data ?? []} />
+        </TabsContent>
         <TabsContent value="advisory"><AdvisorySection projects={projects.data ?? []} /></TabsContent>
         <TabsContent value="activity"><ActivityTable projects={projects.data ?? []} /></TabsContent>
       </Tabs>

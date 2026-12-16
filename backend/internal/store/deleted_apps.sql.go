@@ -147,6 +147,15 @@ func (q *Queries) RestoreDeployments(ctx context.Context, rows []byte) error {
 	return err
 }
 
+const restoreFindingIgnores = `-- name: RestoreFindingIgnores :exec
+INSERT INTO app_finding_ignores SELECT (r.v).* FROM (SELECT jsonb_populate_recordset(NULL::app_finding_ignores, $1::jsonb) AS v) r
+`
+
+func (q *Queries) RestoreFindingIgnores(ctx context.Context, rows []byte) error {
+	_, err := q.db.Exec(ctx, restoreFindingIgnores, rows)
+	return err
+}
+
 const restoreRepoLinks = `-- name: RestoreRepoLinks :exec
 INSERT INTO repo_links SELECT (r.v).* FROM (SELECT jsonb_populate_recordset(NULL::repo_links, $1::jsonb) AS v) r
 WHERE EXISTS (SELECT 1 FROM git_connections c WHERE c.id = (r.v).git_connection_id)
@@ -194,6 +203,15 @@ func (q *Queries) RestoreSecrets(ctx context.Context, rows []byte) error {
 	return err
 }
 
+const restoreSecurityGate = `-- name: RestoreSecurityGate :exec
+INSERT INTO app_security_gates SELECT (r.v).* FROM (SELECT jsonb_populate_recordset(NULL::app_security_gates, $1::jsonb) AS v) r
+`
+
+func (q *Queries) RestoreSecurityGate(ctx context.Context, rows []byte) error {
+	_, err := q.db.Exec(ctx, restoreSecurityGate, rows)
+	return err
+}
+
 const saveDeletedApp = `-- name: SaveDeletedApp :exec
 INSERT INTO deleted_apps (app_id, environment_id, name, snapshot, deleted_by) VALUES ($1, $2, $3, $4, $5)
 `
@@ -226,7 +244,9 @@ SELECT jsonb_build_object(
   'repoLinks', COALESCE((SELECT jsonb_agg(to_jsonb(l)) FROM repo_links l WHERE l.app_id = $1), '[]'::jsonb),
   'deployments', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM deployments d WHERE d.app_id = $1), '[]'::jsonb),
   'rollouts', COALESCE((SELECT jsonb_agg(to_jsonb(o)) FROM app_rollouts o WHERE o.app_id = $1), '[]'::jsonb),
-  'autoDeploy', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM app_auto_deploy d WHERE d.app_id = $1), '[]'::jsonb)
+  'autoDeploy', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM app_auto_deploy d WHERE d.app_id = $1), '[]'::jsonb),
+  'securityGate', COALESCE((SELECT jsonb_agg(to_jsonb(g)) FROM app_security_gates g WHERE g.app_id = $1), '[]'::jsonb),
+  'findingIgnores', COALESCE((SELECT jsonb_agg(to_jsonb(i)) FROM app_finding_ignores i WHERE i.app_id = $1), '[]'::jsonb)
 )::jsonb AS snapshot
 `
 

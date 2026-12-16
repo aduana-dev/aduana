@@ -29,7 +29,9 @@ type appSnapshot struct {
 	RepoLinks      json.RawMessage `json:"repoLinks"`
 	Deployments    json.RawMessage `json:"deployments"`
 	Rollouts       json.RawMessage `json:"rollouts"`
-	AutoDeploy     json.RawMessage `json:"autoDeploy"` // Missing from snapshots taken before auto-deploy
+	AutoDeploy     json.RawMessage `json:"autoDeploy"`     // Missing from snapshots taken before auto-deploy
+	SecurityGate   json.RawMessage `json:"securityGate"`   // Missing from snapshots taken before per-app gates
+	FindingIgnores json.RawMessage `json:"findingIgnores"` // Missing from snapshots taken before ignores
 }
 
 // snapshotApp keeps an app's rows before it is deleted, so the deletion can be undone.
@@ -117,6 +119,8 @@ func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request) {
 			{snap.Deployments, q.RestoreDeployments},
 			{snap.Rollouts, q.RestoreRollouts},
 			{orEmpty(snap.AutoDeploy), q.RestoreAutoDeploy},
+			{orEmpty(snap.SecurityGate), q.RestoreSecurityGate},
+			{orEmpty(snap.FindingIgnores), q.RestoreFindingIgnores},
 		} {
 			if err := step.put(ctx, step.rows); err != nil {
 				return err

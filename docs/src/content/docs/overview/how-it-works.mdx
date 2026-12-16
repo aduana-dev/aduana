@@ -60,7 +60,7 @@ sequenceDiagram
 
 2. **You apply the changes.** On the canvas you review every pending change in the environment and deploy them. If the environment needs approval, the deploy waits until someone approves it.
 
-3. **The security gate checks new images.** If the environment's gate is on, an image that hasn't been scanned yet, or that has findings the gate blocks, is held back. See [Security](/docs/user-guide/security/).
+3. **The security gate checks new images.** If the app's gate is on, an image that hasn't been scanned yet, or that has findings the gate blocks, is held back. See [Security](/docs/user-guide/security/).
 
 4. **aduana prepares the deploy.** It turns the environment's apps, endpoints, network rules and scaling settings into what the agent needs, and signs it. Secret values are sealed so only that agent can open them.
 

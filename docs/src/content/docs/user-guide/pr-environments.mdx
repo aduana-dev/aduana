@@ -48,7 +48,7 @@ Each open pull request into the branch gets an environment named `<base>-pr-<num
 - **Volumes start empty.**
 - **Routes** get a `-pr-<number>` suffix on their first part: `shop.example.com` becomes `shop-pr-42.example.com`. A route that would be too long, or that another app already serves, is left out. Routes under a domain that needs approval wait for it as usual.
 - **Approval isn't required**, so each new commit on the pull request builds and deploys on its own.
-- **The security gate** is copied from the base and still applies.
+- **Each app's security gate** and its active ignores are copied from the base and still apply.
 
 Drafts, pull requests from forks, and pull requests opened by bots get no environment.
 

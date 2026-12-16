@@ -384,7 +384,11 @@ func (s *Server) analyticsSecurity(w http.ResponseWriter, r *http.Request) {
 	}
 	out := analyticsSecurity{TopServices: []analyticsSecurityService{}, TopFindings: []store.AnalyticsTopFindingsRow{}}
 	out.Vulnerabilities.Counts = map[string]int64{"critical": 0, "high": 0, "medium": 0, "low": 0, "unknown": 0}
-	images := map[string]bool{}
+	type imageOpen struct {
+		counts           map[string]int64
+		fixable, secrets int64
+	}
+	images := map[string]*imageOpen{}
 	visible := []uuid.UUID{}
 	for _, row := range rows {
 		if (project != nil && row.ProjectID != *project) || !sc.sees(row.ProjectID, row.EnvironmentName) {
@@ -406,22 +410,32 @@ func (s *Server) analyticsSecurity(w http.ResponseWriter, r *http.Request) {
 		if row.Secrets > 0 {
 			out.Services.WithSecrets++
 		}
-		if !images[row.Digest] {
-			images[row.Digest] = true
-			for k, v := range counts {
-				out.Vulnerabilities.Counts[k] += v
-			}
-			out.Vulnerabilities.Fixable += row.Fixable
-			out.Secrets.Total += row.Secrets
-			if row.Secrets > 0 {
-				out.Secrets.Images++
-			}
+		// An image counts once however many services run it. Services can ignore different
+		// findings of it, so it counts with the most any of them leaves open.
+		img := images[row.Digest]
+		if img == nil {
+			img = &imageOpen{counts: map[string]int64{}}
+			images[row.Digest] = img
 		}
+		for k, v := range counts {
+			img.counts[k] = max(img.counts[k], v)
+		}
+		img.fixable, img.secrets = max(img.fixable, row.Fixable), max(img.secrets, row.Secrets)
 		if row.Critical+row.High+row.Medium+row.Low+row.Unknown+row.Secrets > 0 {
 			out.TopServices = append(out.TopServices, analyticsSecurityService{
 				ProjectID: row.ProjectID, ProjectName: sc.projects[row.ProjectID], EnvironmentID: row.EnvironmentID, EnvironmentName: row.EnvironmentName,
 				AppID: row.AppID, AppName: row.AppName, Counts: counts, Fixable: row.Fixable, Secrets: row.Secrets, CheckedAt: row.FinishedAt,
 			})
+		}
+	}
+	for _, img := range images {
+		for k, v := range img.counts {
+			out.Vulnerabilities.Counts[k] += v
+		}
+		out.Vulnerabilities.Fixable += img.fixable
+		out.Secrets.Total += img.secrets
+		if img.secrets > 0 {
+			out.Secrets.Images++
 		}
 	}
 	out.Vulnerabilities.Images = len(images)
@@ -531,4 +545,39 @@ func (s *Server) analyticsAdvisory(w http.ResponseWriter, r *http.Request) {
 		return cmp.Or(strings.Compare(a.ProjectName, b.ProjectName), strings.Compare(a.EnvironmentName, b.EnvironmentName), strings.Compare(a.AppName, b.AppName))
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "checkedAt": time.Now().UTC()})
+}
+
+// analyticsIgnores lists the findings apps ignore, or ignored before, across the projects
+// the caller sees, so the security team can review the reasons. ?project= keeps one
+// project; ?status= keeps active, expired or removed ones.
+func (s *Server) analyticsIgnores(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	sc, err := s.analyticsScope(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	project, err := sc.project(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	status := r.URL.Query().Get("status")
+	if status != "" && status != "active" && status != "expired" && status != "removed" {
+		s.fail(w, r, badRequest("status must be active, expired or removed"))
+		return
+	}
+	rows, err := s.q.AnalyticsFindingIgnores(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out := []store.AnalyticsFindingIgnoresRow{}
+	for _, row := range rows {
+		if (project != nil && row.ProjectID != *project) || !sc.sees(row.ProjectID, row.EnvironmentName) || (status != "" && row.Status != status) {
+			continue
+		}
+		out = append(out, row)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ignores": out})
 }

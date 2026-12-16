@@ -1,31 +1,35 @@
--- name: GetSecurityGate :one
-SELECT environment_id, block_vulnerabilities, min_severity, block_secrets, updated_by, updated_at
-FROM environment_security_gates WHERE environment_id = $1;
+-- name: GetAppSecurityGate :one
+SELECT app_id, block_vulnerabilities, min_severity, block_secrets, updated_by, updated_at
+FROM app_security_gates WHERE app_id = $1;
 
--- name: SetSecurityGate :exec
-INSERT INTO environment_security_gates (environment_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
+-- name: SetAppSecurityGate :exec
+INSERT INTO app_security_gates (app_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
 VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (environment_id) DO UPDATE SET block_vulnerabilities = EXCLUDED.block_vulnerabilities,
+ON CONFLICT (app_id) DO UPDATE SET block_vulnerabilities = EXCLUDED.block_vulnerabilities,
   min_severity = EXCLUDED.min_severity, block_secrets = EXCLUDED.block_secrets,
   updated_by = EXCLUDED.updated_by, updated_at = now();
 
--- name: CopySecurityGate :exec
--- An environment copied from another keeps its gate. Without a row the copy keeps the defaults.
-INSERT INTO environment_security_gates (environment_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
-SELECT @to_environment_id::uuid, src.block_vulnerabilities, src.min_severity, src.block_secrets, sqlc.narg(updated_by)::uuid
-FROM environment_security_gates src WHERE src.environment_id = @from_environment_id::uuid
-ON CONFLICT (environment_id) DO NOTHING;
+-- name: CopyAppSecurityGate :exec
+-- An app copied from another keeps its gate. Without a row the copy keeps the defaults.
+INSERT INTO app_security_gates (app_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
+SELECT @to_app_id::uuid, src.block_vulnerabilities, src.min_severity, src.block_secrets, sqlc.narg(updated_by)::uuid
+FROM app_security_gates src WHERE src.app_id = @from_app_id::uuid
+ON CONFLICT (app_id) DO NOTHING;
 
 -- name: LatestImageScan :one
 -- The newest scan of an image digest.
 SELECT id, status, message, created_at FROM scans WHERE subject = $1 ORDER BY created_at DESC LIMIT 1;
 
 -- name: OpenFindings :many
--- An image's open findings of both kinds, most severe first.
-SELECT kind, rule_id, package, installed, severity
-FROM findings WHERE subject = $1 AND resolved_at IS NULL
-ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
-  rule_id, package, installed;
+-- An image's open findings of both kinds, most severe first, leaving out the ones the app
+-- ignores for now.
+SELECT f.kind, f.rule_id, f.package, f.installed, f.severity
+FROM findings f
+WHERE f.subject = @subject AND f.resolved_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM app_finding_ignores ig WHERE ig.app_id = @app_id AND ig.kind = f.kind AND ig.rule_id = f.rule_id
+    AND ig.package = f.package AND ig.ended_at IS NULL AND ig.expires_at > now())
+ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
+  f.rule_id, f.package, f.installed;
 
 -- name: BuildScanExpected :one
 -- Whether a recent build's own scan of an image may still arrive.

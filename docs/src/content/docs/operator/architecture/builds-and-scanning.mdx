@@ -65,7 +65,7 @@ flowchart LR
 
 ### When images get scanned
 
-- **Images aduana builds** are scanned by the last step of the build Job, right after the push (agent 0.4.0 and later). The scan doesn't delay the deploy unless the environment's security gate is on.
+- **Images aduana builds** are scanned by the last step of the build Job, right after the push (agent 0.4.0 and later). The scan doesn't delay the deploy unless the app's security gate is on.
 - **Other images** are scanned once per digest, by a separate Job in `aduana-builds`, using the app's pull credentials (agent 0.5.0 and later). A scan may run for 45 minutes.
 - Secret search needs agent 0.6.1.
 - The backend matches every deployed image's SBOM again once its last match is 6 hours old, so new vulnerabilities show up without a new scan. A failed scan is tried again after 6 hours.
@@ -88,7 +88,7 @@ Each scan pod asks for `ADUANA_SCAN_STORAGE_REQUEST` (2Gi) of ephemeral storage,
 
 ### The security gate
 
-Each environment has a security gate, on by default. It refuses deploys of images with known vulnerabilities at or above a severity (critical by default), and optionally images with secrets in their files. Developers see it in the project's **Settings** view, under **Security gate**. See [Security](/docs/user-guide/security/).
+Each app has a security gate, on by default. It refuses deploys of images with known vulnerabilities at or above a severity (high by default), and images with secrets in their files. People with `environment:security` change it, and ignore findings that don't apply for up to 30 days, on the app's **Vulnerabilities** tab. An ignore ends by itself on its date. See [Security](/docs/user-guide/security/).
 
 What operators should know:
 
@@ -97,5 +97,5 @@ What operators should know:
 - Rollbacks, restarts and settings-only changes aren't checked.
 
 <Aside>
-`ADUANA_SCANNING=off` turns scanning off entirely. No scans run, no findings appear, and no environment's gate blocks anything.
+`ADUANA_SCANNING=off` turns scanning off entirely. No scans run, no findings appear, and no app's gate blocks anything.
 </Aside>

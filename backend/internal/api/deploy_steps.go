@@ -566,27 +566,32 @@ func (s *Server) scanStep(ctx context.Context, q *store.Queries, in stepsInput, 
 		if sc.Fixable > 0 {
 			st.line(sc.FinishedAt, "info", "%d %s a fix available.", sc.Fixable, plural(int(sc.Fixable), "vulnerability has", "vulnerabilities have"))
 		}
-		findings, err := q.SubjectFindings(ctx, digest)
+		findings, err := q.SubjectFindings(ctx, store.SubjectFindingsParams{Subject: digest, AppID: in.app.ID})
 		if err != nil {
 			return nil, err
 		}
 		for i, f := range findings {
 			if i == stepFindings {
-				st.line(nil, "info", "%d more on the Security tab.", len(findings)-stepFindings)
+				st.line(nil, "info", "%d more on the Vulnerabilities tab.", len(findings)-stepFindings)
 				break
 			}
 			level := "warn"
 			if f.Severity == "critical" || f.Kind == "secret" {
 				level = "error"
 			}
+			ignored := ""
+			if f.IgnoreExpiresAt != nil {
+				level, ignored = "info", fmt.Sprintf(" (ignored until %s)", f.IgnoreExpiresAt.UTC().Format("Jan 2"))
+			}
 			if f.Kind == "secret" {
-				st.line(nil, level, "Secret: %s in %s", f.Title, orDefault(f.Location, f.Package))
+				st.line(nil, level, "Secret: %s in %s%s", f.Title, orDefault(f.Location, f.Package), ignored)
 				continue
 			}
 			text := fmt.Sprintf("%s %s in %s %s", strings.ToUpper(f.Severity), f.RuleID, f.Package, f.Installed)
 			if f.Fixed != "" {
 				text += " (fixed in " + f.Fixed + ")"
 			}
+			text += ignored
 			st.Lines = append(st.Lines, stepLine{Level: level, Text: text, URL: safeURL(f.Url)})
 		}
 	}
@@ -634,7 +639,7 @@ func (s *Server) gateStep(ctx context.Context, q *store.Queries, in stepsInput, 
 				return st, nil
 			}
 			st.State, st.Summary = stepDone, "Passed"
-			st.line(&g.UpdatedAt, "success", "No findings the environment's gate blocks.")
+			st.line(&g.UpdatedAt, "success", "No findings the app's gate blocks.")
 			return st, nil
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
@@ -644,7 +649,7 @@ func (s *Server) gateStep(ctx context.Context, q *store.Queries, in stepsInput, 
 		switch in.dep.Gate {
 		case deployGatePassed:
 			st.State, st.Summary = stepDone, "Passed"
-			st.line(&in.dep.CreatedAt, "success", "The new image has no findings the environment's gate blocks.")
+			st.line(&in.dep.CreatedAt, "success", "The new image has no findings the app's gate blocks.")
 		case deployGateUnchanged:
 			st.State, st.Summary = stepDone, "Image unchanged"
 			st.line(&in.dep.CreatedAt, "info", "The image was already running, so there was nothing new to check.")
@@ -652,14 +657,14 @@ func (s *Server) gateStep(ctx context.Context, q *store.Queries, in stepsInput, 
 			if !s.cfg.Scan.Enabled {
 				return nil, nil // Scanning is off on the platform: there's no gate to speak of
 			}
-			st.State, st.Summary = stepSkipped, "Off in this environment"
+			st.State, st.Summary = stepSkipped, "Off for this app"
 		default:
 			return nil, nil // Not recorded: a deploy from before the gate was kept
 		}
 		return st, nil
 	}
-	// Not decided yet. Say what's coming when the environment has a gate.
-	g, err := s.activeGate(ctx, q, in.env.ID)
+	// Not decided yet. Say what's coming when the app has a gate.
+	g, err := s.activeGate(ctx, q, in.app.ID)
 	if err != nil {
 		return nil, err
 	}

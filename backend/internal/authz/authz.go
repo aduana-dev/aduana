@@ -90,7 +90,7 @@ var Catalog = []Definition{
 	{ProjectDelete, ScopeProject, false, "Delete the project"},
 	{ProjectTeams, ScopeProject, false, "Choose which teams work on the project, and who has access to each environment"},
 	{EnvironmentManage, ScopeProject, true, "Create and delete environments, and set approvals"},
-	{EnvironmentSecurity, ScopeProject, true, "Turn an environment's security gate on or off"},
+	{EnvironmentSecurity, ScopeProject, true, "Change apps' security gates and ignore their findings"},
 	{EnvironmentWebhooks, ScopeProject, true, "Manage an environment's deploy webhooks"},
 	{AppRead, ScopeProject, true, "See apps"},
 	{AppWrite, ScopeProject, true, "Create and change apps, including their network policies"},

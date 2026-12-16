@@ -75,10 +75,10 @@ func gateError(t *testing.T, r resp) string {
 func TestTheGateIsOnByDefault(t *testing.T) {
 	e := newEnv(t, withScanning)
 	admin, _ := e.signInAdmin()
-	c := e.setupCluster(admin)
+	_, _, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("0", 64))
 	var g securityGateView
-	admin.must(200, "GET", c.envPath()+"/security-gate", nil).json(t, &g)
-	if !g.BlockVulnerabilities || !g.BlockSecrets || g.MinSeverity != "critical" || !g.Available {
+	admin.must(200, "GET", appPath+"/security-gate", nil).json(t, &g)
+	if !g.BlockVulnerabilities || !g.BlockSecrets || g.MinSeverity != "high" || !g.Available {
 		t.Fatalf("defaults: %+v", g)
 	}
 }
@@ -115,24 +115,24 @@ func TestAnUnscannedImageIsScannedBeforeItDeploys(t *testing.T) {
 func TestTheGateRefusesBlockedVulnerabilities(t *testing.T) {
 	e := newEnv(t, withScanning)
 	admin, _ := e.signInAdmin()
-	c, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("2", 64))
+	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("2", 64))
 	e.trivyReports(testReport)
 	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	e.scanAs(agent, nil)
 
 	msg := gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
-	if !strings.Contains(msg, "1 critical vulnerability") || !strings.Contains(msg, "CVE-2021-23337 in lodash") {
+	if !strings.Contains(msg, "1 high or worse vulnerability") || !strings.Contains(msg, "CVE-2021-23337 in lodash") {
 		t.Fatalf("message: %s", msg)
 	}
-	// Lowering the bar to high still only finds the critical one; medium finds two.
-	admin.must(200, "PUT", c.envPath()+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "medium", "blockSecrets": true})
+	// The default bar, high, finds only the critical one; medium finds two.
+	admin.must(200, "PUT", appPath+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "medium", "blockSecrets": true})
 	msg = gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	if !strings.Contains(msg, "2 medium or worse vulnerabilities") {
 		t.Fatalf("message: %s", msg)
 	}
-	admin.must(200, "PUT", c.envPath()+"/security-gate", map[string]any{"blockVulnerabilities": false, "minSeverity": "critical", "blockSecrets": true})
+	admin.must(200, "PUT", appPath+"/security-gate", map[string]any{"blockVulnerabilities": false, "minSeverity": "high", "blockSecrets": true})
 	admin.must(202, "POST", appPath+"/deploy", map[string]any{})
-	if n := e.count("SELECT count(*) FROM audit_events WHERE action = 'environment.security_gate.set'"); n != 2 {
+	if n := e.count("SELECT count(*) FROM audit_events WHERE action = 'app.security_gate.set'"); n != 2 {
 		t.Fatalf("gate changes audited: %d", n)
 	}
 }
@@ -141,7 +141,7 @@ func TestTheGateRefusesImagesWithSecrets(t *testing.T) {
 	e := newEnv(t, withScanning)
 	admin, _ := e.signInAdmin()
 	digest := "sha256:" + strings.Repeat("3", 64)
-	c, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@"+digest)
+	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@"+digest)
 	e.trivyReports(cleanReport)
 	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	e.scanAs(agent, []*agentv1.SecretFinding{{RuleId: "aws-access-key-id", Category: "AWS", Severity: "critical", Title: "AWS Access Key ID", File: "/app/.env", Line: 3}})
@@ -161,7 +161,7 @@ func TestTheGateRefusesImagesWithSecrets(t *testing.T) {
 	e.srv.matchScans(context.Background())
 	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 
-	admin.must(200, "PUT", c.envPath()+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "critical", "blockSecrets": false})
+	admin.must(200, "PUT", appPath+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "high", "blockSecrets": false})
 	admin.must(202, "POST", appPath+"/deploy", map[string]any{})
 
 	// Once deployed, the Security tab counts the secret apart from vulnerabilities.
@@ -203,7 +203,7 @@ func TestTheGateNeedsAnAgentThatLooksForSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Without the secrets check, 0.5.0 can scan for vulnerabilities.
-	admin.must(200, "PUT", c.envPath()+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "critical", "blockSecrets": false})
+	admin.must(200, "PUT", appPath+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "high", "blockSecrets": false})
 	if msg := gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{})); !strings.Contains(msg, "being scanned") {
 		t.Fatalf("message: %s", msg)
 	}
@@ -231,29 +231,31 @@ func TestATaggedImageIsCheckedByItsDigest(t *testing.T) {
 func TestChangingTheGateNeedsItsPermission(t *testing.T) {
 	e := newEnv(t, withScanning)
 	admin, _ := e.signInAdmin()
-	c := e.setupCluster(admin)
+	c, _, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("8", 64))
 	user, userID := e.addUser("dev@test.local")
 	e.addTeam(admin, "Devs", []uuid.UUID{c.Project.ID}, userID, "app:read", "environment:manage", "app:deploy")
-	off := map[string]any{"blockVulnerabilities": false, "minSeverity": "critical", "blockSecrets": false}
-	user.must(200, "GET", c.envPath()+"/security-gate", nil)
-	if r := user.do("PUT", c.envPath()+"/security-gate", off); r.Status != 403 {
+	off := map[string]any{"blockVulnerabilities": false, "minSeverity": "high", "blockSecrets": false}
+	user.must(200, "GET", appPath+"/security-gate", nil)
+	if r := user.do("PUT", appPath+"/security-gate", off); r.Status != 403 {
 		t.Fatalf("changed the gate without environment:security: %d", r.Status)
 	}
-	if r := admin.do("PUT", c.envPath()+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "severe", "blockSecrets": true}); r.Status != 400 {
-		t.Fatalf("accepted an unknown severity: %d", r.Status)
+	for _, sev := range []string{"severe", "critical"} {
+		if r := admin.do("PUT", appPath+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": sev, "blockSecrets": true}); r.Status != 400 {
+			t.Fatalf("accepted %s as the lowest severity: %d", sev, r.Status)
+		}
 	}
 	ops, opsID := e.addUser("sec@test.local")
 	e.addTeam(admin, "Security", []uuid.UUID{c.Project.ID}, opsID, "app:read", "environment:security")
-	ops.must(200, "PUT", c.envPath()+"/security-gate", off)
+	ops.must(200, "PUT", appPath+"/security-gate", off)
 }
 
 func TestARollbackSkipsTheGate(t *testing.T) {
 	e := newEnv(t, withScanning)
 	admin, _ := e.signInAdmin()
-	c, _, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("6", 64))
-	gateOff(admin, c)
+	_, _, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("6", 64))
+	gateOff(admin, appPath)
 	admin.must(202, "POST", appPath+"/deploy", map[string]any{})
-	admin.must(200, "PUT", c.envPath()+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "critical", "blockSecrets": true})
+	admin.must(200, "PUT", appPath+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "high", "blockSecrets": true})
 	// A new image is refused...
 	admin.must(204, "PUT", appPath, map[string]any{"spec": render.AppSpec{Image: "ghcr.io/acme/api@sha256:" + strings.Repeat("7", 64)}})
 	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
@@ -340,23 +342,6 @@ func TestAHeldBuildGivesUpEventually(t *testing.T) {
 	e.srv.releaseHeldBuilds(context.Background())
 	if n := e.count("SELECT count(*) FROM build_gates WHERE status = 'blocked' AND message LIKE '%gave up%'"); n != 1 {
 		t.Fatal("the hold never ended")
-	}
-}
-
-func TestACopiedEnvironmentKeepsItsGate(t *testing.T) {
-	e := newEnv(t, withScanning)
-	admin, _ := e.signInAdmin()
-	c := e.setupCluster(admin)
-	admin.must(200, "PUT", c.envPath()+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "high", "blockSecrets": false})
-	var created struct {
-		ID uuid.UUID `json:"id"`
-	}
-	admin.must(201, "POST", "/projects/"+c.Project.ID.String()+"/environments",
-		map[string]any{"name": "qa", "clusterId": c.ID, "copyFrom": c.Env.ID}).json(t, &created)
-	var g securityGateView
-	admin.must(200, "GET", "/projects/"+c.Project.ID.String()+"/environments/"+created.ID.String()+"/security-gate", nil).json(t, &g)
-	if g.MinSeverity != "high" || g.BlockSecrets {
-		t.Fatalf("copied gate: %+v", g)
 	}
 }
 

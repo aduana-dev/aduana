@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Lock, Trash2 } from "lucide-react"
 import { toast } from "@yusufceng1z/ding-react"
 
@@ -6,10 +6,9 @@ import { ConfirmDialog } from "@/components/name-dialog"
 import { SettingsBlock, SettingsPane } from "@/components/settings-pane"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
-import { api, type Environment, type SecurityGate } from "@/lib/api"
+import { api, type Environment } from "@/lib/api"
 
 function Locked({ permission }: { permission: string }) {
   return (
@@ -74,58 +73,6 @@ export function EnvironmentGeneral({ base, env, approval, canManage, appCount, o
               onConfirm={onDelete}
             />
           </div>
-        </SettingsBlock>
-      )}
-    </SettingsPane>
-  )
-}
-
-// EnvironmentSecurityGate is the environment's security gate, which everyone can read and
-// only people with environment:security change.
-export function EnvironmentSecurityGate({ base, canSecure }: { base: string; canSecure: boolean }) {
-  const queryClient = useQueryClient()
-  const gate = useQuery({ queryKey: ["security-gate", base], queryFn: () => api.get<SecurityGate>(`${base}/security-gate`) })
-  const saveGate = useMutation({
-    mutationFn: (v: Omit<SecurityGate, "available">) => api.put<SecurityGate>(`${base}/security-gate`, v),
-    onSuccess: (g) => queryClient.setQueryData(["security-gate", base], g),
-    onError: (e) => toast.error(e.message),
-  })
-  const g = gate.data
-  const setGate = (patch: Partial<Omit<SecurityGate, "available">>) => g && saveGate.mutate({
-    blockVulnerabilities: g.blockVulnerabilities, minSeverity: g.minSeverity, blockSecrets: g.blockSecrets, ...patch,
-  })
-  const locked = !canSecure || !g?.available || saveGate.isPending
-  return (
-    <SettingsPane title="Security gate"
-      description="New images are scanned before they deploy here, and refused if the scan finds what you block. Rollbacks aren't checked.">
-      {gate.isPending && <Skeleton className="h-24" />}
-      {gate.isError && <p className="text-destructive text-sm">{gate.error.message}</p>}
-      {g && (
-        <SettingsBlock title="What to block">
-          {!g.available && <p className="text-muted-foreground rounded-md border border-dashed px-3 py-2 text-xs">Scanning is off on this platform, so the gate can&apos;t check anything.</p>}
-          <div className="flex flex-wrap items-center gap-3">
-            <Switch id="gate-vulns" checked={g.blockVulnerabilities} disabled={locked}
-              onCheckedChange={(v) => setGate({ blockVulnerabilities: v })} />
-            <Label htmlFor="gate-vulns">Block known vulnerabilities</Label>
-            <Select value={g.minSeverity} disabled={locked || !g.blockVulnerabilities}
-              onValueChange={(v) => setGate({ minSeverity: v as SecurityGate["minSeverity"] })}>
-              <SelectTrigger size="sm" className="ml-auto w-40" aria-label="Lowest severity to block"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem value="critical">Critical</SelectItem>
-                  <SelectItem value="high">High or worse</SelectItem>
-                  <SelectItem value="medium">Medium or worse</SelectItem>
-                  <SelectItem value="low">Low or worse</SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="flex items-center gap-3">
-            <Switch id="gate-secrets" checked={g.blockSecrets} disabled={locked}
-              onCheckedChange={(v) => setGate({ blockSecrets: v })} />
-            <Label htmlFor="gate-secrets">Block images with secrets in their files</Label>
-          </div>
-          {!canSecure && <Locked permission="environment:security" />}
         </SettingsBlock>
       )}
     </SettingsPane>

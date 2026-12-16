@@ -206,7 +206,7 @@ func TestDeployStepsShowTheGate(t *testing.T) {
 	e := newEnv(t, withScanning)
 	admin, _ := e.signInAdmin()
 	digest := "sha256:" + strings.Repeat("3", 64)
-	c, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@"+digest)
+	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@"+digest)
 	e.trivyReports(cleanReport)
 	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	e.scanAs(agent, nil)
@@ -237,11 +237,11 @@ func TestDeployStepsShowTheGate(t *testing.T) {
 	}
 
 	// With the gate off, the step says that.
-	gateOff(admin, c)
+	gateOff(admin, appPath)
 	admin.must(204, "PUT", appPath, map[string]any{"spec": render.AppSpec{Image: "ghcr.io/acme/api@sha256:" + strings.Repeat("4", 64)}})
 	admin.must(202, "POST", appPath+"/deploy", map[string]any{})
 	admin.must(200, "GET", appPath+"/deploy-steps?deployment="+firstDeployment(t, admin, appPath), nil).json(t, &steps)
-	if st, sum, _, _ := steps.step(t, "gate"); st != stepSkipped || sum != "Off in this environment" {
+	if st, sum, _, _ := steps.step(t, "gate"); st != stepSkipped || sum != "Off for this app" {
 		t.Fatalf("gate when off: %s %s", st, sum)
 	}
 }

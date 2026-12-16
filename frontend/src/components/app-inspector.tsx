@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { LayoutTemplate, ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
+import { LayoutTemplate, ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldBan, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
@@ -12,7 +12,7 @@ import { AvailabilitySettings } from "@/components/availability-settings"
 import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
 import { DeleteAppDialog } from "@/components/delete-app-dialog"
 import { VariablesTab } from "@/components/variables-tab"
-import { BuildScan, SecurityFlag, SecurityTab } from "@/components/security"
+import { BuildScan, SecurityFlag, VulnerabilitiesTab } from "@/components/security"
 import { AdvisoryFlag, AppAdvisory, useAdvisory } from "@/components/advisory"
 import { LineProperties, LogSearchBar, addFilter, pickKeys, lineFields, matchesFields, splitFilters, toggleLevel, type FieldFilter, type Suggestion } from "@/components/log-filters"
 import { useFollowScroll } from "@/hooks/use-follow-scroll"
@@ -402,12 +402,17 @@ function SettingItem({ title, description, htmlFor, children }: { title: string;
 
 // SettingsTab lays the settings out as a timeline of sections, with a filter and a
 // side navigation that follows the section being read.
-export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy, routes, internal, availability, deployment, danger, focus }: {
+export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy, routes, internal, availability, deployment, networkPolicies, danger, focus, revealPolicies }: {
   spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean; source?: App["source"]
-  repoSettings?: ReactNode; autoDeploy?: ReactNode; routes?: ReactNode; internal?: ReactNode; availability?: ReactNode; deployment?: ReactNode; danger?: ReactNode
+  repoSettings?: ReactNode; autoDeploy?: ReactNode; routes?: ReactNode; internal?: ReactNode; availability?: ReactNode; deployment?: ReactNode
+  networkPolicies?: ReactNode; danger?: ReactNode
   focus?: { id: string; nonce: number } // A section to scroll to, such as Networking from "View routes"
+  // Changes when the canvas points at a network rule. The rules scroll to it themselves;
+  // the filter is cleared so they're shown.
+  revealPolicies?: number
 }) {
   const [filter, setFilter] = useState("")
+  useEffect(() => { if (revealPolicies) setFilter("") }, [revealPolicies])
   const [active, setActive] = useState("source")
   const refs = useRef(new Map<string, HTMLElement>())
 
@@ -486,6 +491,13 @@ export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, aut
       content: <fieldset disabled={!canWrite}><AppSecurityFields spec={spec} setSpec={setSpec} /></fieldset>,
     },
   ]
+  if (networkPolicies) {
+    sections.push({
+      id: "network-policies", title: "Network Policies", icon: ShieldBan,
+      keywords: "network policy policies rules ingress egress inbound outbound traffic allow firewall connect destinations",
+      content: networkPolicies,
+    })
+  }
   if (danger) sections.push({ id: "danger", title: "Danger", icon: TriangleAlert, keywords: "delete remove", danger: true, content: danger })
 
   const q = filter.trim().toLowerCase()
@@ -1972,8 +1984,8 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
     if (canLogs) { setLogsFilter("all"); setLogsOpen(true) }
     onLogsOpened?.()
   }, [openLogs, canLogs, onLogsOpened])
-  // Healthcheck used to be its own tab; it is a section of Settings now.
-  // Healthcheck and Networking used to be tabs; network policies now sit in Security.
+  // Healthcheck and Networking used to be tabs, and network policies sat in Security: all
+  // are sections of Settings now. Security is called Vulnerabilities.
   const defaultTab = "deploys"
   // Builds open in their own drawer, like logs. Asking for the old Builds tab opens it.
   const [buildsOpen, setBuildsOpen] = useState(false)
@@ -1982,11 +1994,21 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
     if (app.fromRepo) setBuildsOpen(true)
     onTabChange?.("deploys")
   }, [tab, app.fromRepo, onTabChange])
-  const currentTab = tab === "health" || tab === "scalability" ? "settings" : tab === "urls" || tab === "policies" ? "security" : tab ?? defaultTab
+  const currentTab = tab === "health" || tab === "scalability" || tab === "urls" || tab === "policies" ? "settings"
+    : tab === "security" ? "vulnerabilities" : tab ?? defaultTab
   const setTab = (t: string) => onTabChange?.(t)
   const editsSpec = currentTab === "settings"
   const [settingsFocus, setSettingsFocus] = useState<{ id: string; nonce: number } | undefined>(focusSection)
   useEffect(() => { if (focusSection) setSettingsFocus(focusSection) }, [focusSection])
+  // A canvas click on a network rule scrolls to the rule; don't jump to another section too.
+  useEffect(() => { if (policyFocus) setSettingsFocus(undefined) }, [policyFocus])
+  // Links to the old Policies and URLs tabs land on their sections of Settings. A rule a
+  // canvas click just pointed at scrolls itself into view instead.
+  useEffect(() => {
+    if (tab === "urls") setSettingsFocus({ id: "networking", nonce: Date.now() })
+    else if (tab === "policies" && !(policyFocus && Date.now() - policyFocus.nonce < 2000)) setSettingsFocus({ id: "network-policies", nonce: Date.now() })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab])
 
   const state = app.deployedRevision === null ? { text: "Not deployed yet", dot: "bg-muted-foreground" }
     : app.stoppedAt ? { text: "Shut down", dot: "bg-muted-foreground" }
@@ -2036,7 +2058,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
               {([
                 ["deploys", "Deployments", true],
                 ["variables", "Variables", true],
-                ["security", <span key="security" className="flex items-center gap-1.5">Security{app.security && <SecurityFlag scan={app.security} />}</span>, true],
+                ["vulnerabilities", <span key="vulnerabilities" className="flex items-center gap-1.5">Vulnerabilities{app.security && <SecurityFlag scan={app.security} />}</span>, true],
                 ["advisory", <span key="advisory" className="flex items-center gap-1.5">Advisory{advisory.data?.apps[0] && <AdvisoryFlag advice={advisory.data.apps[0].advice} />}</span>, true],
                 // Only the app's request metrics; logs, traces and alerts are in the Observability view.
                 ["observability", "Metrics", !!observability && canLogs],
@@ -2050,7 +2072,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
             </TabsList>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto border-t px-6 py-6 sm:px-8">
-            <GateNotice base={base} app={app} onViewFindings={() => setTab("security")} />
+            <GateNotice base={base} app={app} onViewFindings={() => setTab("vulnerabilities")} />
             {app.deployError && (
               <Alert variant="destructive" className="mb-6"><AlertDescription className="break-words">{app.deployError}</AlertDescription></Alert>
             )}
@@ -2062,16 +2084,17 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
                 canLogs={canLogs} onViewLogs={(filter) => { setLogsFilter(filter ?? "all"); setLogsOpen(true) }} onViewRoutes={() => { setTab("settings"); setSettingsFocus({ id: "networking", nonce: Date.now() }) }}
                 onViewBuilds={app.fromRepo ? () => setBuildsOpen(true) : undefined} />
             </TabsContent>
-            <TabsContent value="security" className="grid min-w-0 grid-cols-1 gap-8">
-              <SecurityTab base={base} fromRepo={!!app.fromRepo} canScan={can(me, "app:deploy", projectId, env?.name)} />
-              <NetworkPolicies base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}
-                canEdit={can(me, "app:write", projectId, env?.name)} focus={policyFocus} />
+            <TabsContent value="vulnerabilities" className="grid min-w-0 grid-cols-1 gap-8">
+              <VulnerabilitiesTab base={base} fromRepo={!!app.fromRepo} canScan={can(me, "app:deploy", projectId, env?.name)}
+                canSecure={can(me, "environment:security", projectId, env?.name)} />
             </TabsContent>
             <TabsContent value="observability">{observability}</TabsContent>
             <TabsContent value="advisory"><AppAdvisory envBase={`/projects/${projectId}/environments/${env.id}`} appId={app.id} /></TabsContent>
             <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} systemVariables={app.systemVariables ?? []} appName={app.name} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
             <TabsContent value="settings">
-              <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} focus={settingsFocus}
+              <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} focus={settingsFocus} revealPolicies={policyFocus?.nonce}
+                networkPolicies={<NetworkPolicies embedded base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}
+                  canEdit={canWrite} focus={policyFocus} />}
                 routes={<RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} />}
                 internal={<InternalEndpoint app={app} />}
                 availability={<AvailabilitySettings spec={spec} setSpec={setSpec} canWrite={canWrite} status={app.status} deployed={app.deployedRevision !== null} />}

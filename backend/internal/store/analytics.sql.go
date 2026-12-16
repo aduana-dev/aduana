@@ -221,7 +221,7 @@ SELECT e.project_id, e.id AS environment_id, e.name AS environment_name, a.id AS
   coalesce(c.critical, 0)::bigint AS critical, coalesce(c.high, 0)::bigint AS high,
   coalesce(c.medium, 0)::bigint AS medium, coalesce(c.low, 0)::bigint AS low,
   coalesce(c.unknown, 0)::bigint AS unknown, coalesce(c.fixable, 0)::bigint AS fixable,
-  coalesce(c.secrets, 0)::bigint AS secrets
+  coalesce(c.secrets, 0)::bigint AS secrets, coalesce(c.ignored, 0)::bigint AS ignored
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
 JOIN environments e ON e.id = a.environment_id
@@ -231,14 +231,18 @@ LEFT JOIN LATERAL (
   ORDER BY n.created_at DESC LIMIT 1
 ) s ON true
 LEFT JOIN LATERAL (
-  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical') AS critical,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high') AS high,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium') AS medium,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low') AS low,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown') AS unknown,
-    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '') AS fixable,
-    count(*) FILTER (WHERE f.kind = 'secret') AS secrets
-  FROM findings f WHERE f.subject = s.subject AND f.resolved_at IS NULL
+  SELECT count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical' AND ig.id IS NULL) AS critical,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'high' AND ig.id IS NULL) AS high,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'medium' AND ig.id IS NULL) AS medium,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'low' AND ig.id IS NULL) AS low,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'unknown' AND ig.id IS NULL) AS unknown,
+    count(*) FILTER (WHERE f.kind = 'vulnerability' AND f.fixed <> '' AND ig.id IS NULL) AS fixable,
+    count(*) FILTER (WHERE f.kind = 'secret' AND ig.id IS NULL) AS secrets,
+    count(*) FILTER (WHERE ig.id IS NOT NULL) AS ignored
+  FROM findings f
+  LEFT JOIN app_finding_ignores ig ON ig.app_id = a.id AND ig.kind = f.kind AND ig.rule_id = f.rule_id AND ig.package = f.package
+    AND ig.ended_at IS NULL AND ig.expires_at > now()
+  WHERE f.subject = s.subject AND f.resolved_at IS NULL
 ) c ON s.subject IS NOT NULL
 `
 
@@ -258,6 +262,7 @@ type AnalyticsSecurityAppsRow struct {
 	Unknown         int64      `json:"unknown"`
 	Fixable         int64      `json:"fixable"`
 	Secrets         int64      `json:"secrets"`
+	Ignored         int64      `json:"ignored"`
 }
 
 // Every deployed app with the latest scan of its deployed image and that image's open
@@ -287,6 +292,7 @@ func (q *Queries) AnalyticsSecurityApps(ctx context.Context) ([]AnalyticsSecurit
 			&i.Unknown,
 			&i.Fixable,
 			&i.Secrets,
+			&i.Ignored,
 		); err != nil {
 			return nil, err
 		}
@@ -308,6 +314,8 @@ FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
 JOIN findings f ON f.subject = split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2) AND f.kind = 'vulnerability' AND f.resolved_at IS NULL
 WHERE a.id = ANY($1::uuid[])
+  AND NOT EXISTS (SELECT 1 FROM app_finding_ignores ig WHERE ig.app_id = a.id AND ig.kind = f.kind AND ig.rule_id = f.rule_id
+    AND ig.package = f.package AND ig.ended_at IS NULL AND ig.expires_at > now())
 GROUP BY f.rule_id, f.package
 ORDER BY min(CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END),
   count(DISTINCT a.id) DESC, f.rule_id, f.package
@@ -325,7 +333,7 @@ type AnalyticsTopFindingsRow struct {
 }
 
 // The open vulnerabilities shared by the most of the given apps' deployed images, most
-// severe first.
+// severe first. An app's ignored findings don't count.
 func (q *Queries) AnalyticsTopFindings(ctx context.Context, appIds []uuid.UUID) ([]AnalyticsTopFindingsRow, error) {
 	rows, err := q.db.Query(ctx, analyticsTopFindings, appIds)
 	if err != nil {

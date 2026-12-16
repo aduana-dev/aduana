@@ -235,9 +235,6 @@ func (s *Server) copyEnvironment(ctx context.Context, q *store.Queries, eff *aut
 		return err
 	}
 	env.RequireApproval, env.AllowSelfApproval = from.RequireApproval, from.AllowSelfApproval
-	if err := q.CopySecurityGate(ctx, store.CopySecurityGateParams{ToEnvironmentID: env.ID, UpdatedBy: &by, FromEnvironmentID: from.ID}); err != nil {
-		return err
-	}
 	apps, err := q.EnvironmentApps(ctx, from.ID)
 	if err != nil {
 		return err

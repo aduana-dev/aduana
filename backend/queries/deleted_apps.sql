@@ -8,7 +8,9 @@ SELECT jsonb_build_object(
   'repoLinks', COALESCE((SELECT jsonb_agg(to_jsonb(l)) FROM repo_links l WHERE l.app_id = @app_id), '[]'::jsonb),
   'deployments', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM deployments d WHERE d.app_id = @app_id), '[]'::jsonb),
   'rollouts', COALESCE((SELECT jsonb_agg(to_jsonb(o)) FROM app_rollouts o WHERE o.app_id = @app_id), '[]'::jsonb),
-  'autoDeploy', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM app_auto_deploy d WHERE d.app_id = @app_id), '[]'::jsonb)
+  'autoDeploy', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM app_auto_deploy d WHERE d.app_id = @app_id), '[]'::jsonb),
+  'securityGate', COALESCE((SELECT jsonb_agg(to_jsonb(g)) FROM app_security_gates g WHERE g.app_id = @app_id), '[]'::jsonb),
+  'findingIgnores', COALESCE((SELECT jsonb_agg(to_jsonb(i)) FROM app_finding_ignores i WHERE i.app_id = @app_id), '[]'::jsonb)
 )::jsonb AS snapshot;
 
 -- name: SaveDeletedApp :exec
@@ -62,3 +64,9 @@ DELETE FROM deleted_apps WHERE app_id = $1;
 SELECT app_id FROM deleted_apps
 WHERE environment_id = $1 AND deleted_at > now() - make_interval(days => @retention_days::int)
 ORDER BY app_id;
+
+-- name: RestoreSecurityGate :exec
+INSERT INTO app_security_gates SELECT (r.v).* FROM (SELECT jsonb_populate_recordset(NULL::app_security_gates, @rows::jsonb) AS v) r;
+
+-- name: RestoreFindingIgnores :exec
+INSERT INTO app_finding_ignores SELECT (r.v).* FROM (SELECT jsonb_populate_recordset(NULL::app_finding_ignores, @rows::jsonb) AS v) r;

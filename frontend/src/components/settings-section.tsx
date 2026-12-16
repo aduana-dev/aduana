@@ -43,14 +43,16 @@ export function useDraft<T>(saved: T) {
 }
 
 // Section saves on its own, so it shows a status line rather than a Save button.
-export function Section({ title, description, canEdit, permission, status, children }: {
-  title: string; description: string; canEdit: boolean; permission: string; status?: ReactNode; children: ReactNode
+// Section is a titled group of settings. hideTitle leaves the heading out, for a section
+// placed under a heading of its own, such as one in the app's Settings tab.
+export function Section({ title, description, canEdit, permission, status, hideTitle, children }: {
+  title: string; description: string; canEdit: boolean; permission: string; status?: ReactNode; hideTitle?: boolean; children: ReactNode
 }) {
   return (
-    <section className="grid gap-4">
+    <section className="grid gap-4" aria-label={hideTitle ? title : undefined}>
       <div className="flex items-start justify-between gap-4">
         <div className="grid gap-1">
-          <h3 className="text-sm font-semibold">{title}</h3>
+          {!hideTitle && <h3 className="text-sm font-semibold">{title}</h3>}
           <p className="text-muted-foreground text-xs">{description}</p>
         </div>
         {canEdit ? (

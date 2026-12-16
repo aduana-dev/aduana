@@ -1,13 +1,13 @@
 ---
 title: Security
-description: See vulnerabilities and leaked secrets in your images, and block risky images with an environment's security gate.
+description: See vulnerabilities and leaked secrets in your images, block risky images with each app's security gate, and ignore findings that don't apply.
 sidebar:
   order: 11
 ---
 
 import { Aside, Steps } from "@astrojs/starlight/components"
 
-aduana scans every image an app runs for known vulnerabilities and for secrets left in its files. An environment's **security gate** can refuse to deploy images with findings you choose to block.
+aduana scans every image an app runs for known vulnerabilities and for secrets left in its files. Each app's **security gate** can refuse to deploy images with findings you choose to block, and findings that don't affect the app can be ignored for a while.
 
 ## When images are scanned
 
@@ -19,31 +19,42 @@ The scan runs where the app runs. For secrets, only the rule that matched, the f
 
 ## See an app's findings
 
-On the canvas, a flag on the app's card shows its worst critical, high or medium vulnerabilities.
+On the canvas, a flag on the app's card shows its worst critical, high or medium vulnerabilities. Findings the app ignores don't count.
 
-Open the app and choose **Security**:
+Open the app and choose **Vulnerabilities**:
 
-- **Vulnerabilities** for the **Deployed image**: how many are known, by severity, and how many have a fix. Expand it to list each one, filtered by severity or to fixable ones only.
-- **Next deploy's image**, when a newer image is waiting to deploy. The security gate checks it before it ships.
-- **Secrets found in the image's files.** Remove them from the image and rotate them: anyone who can pull the image can read them.
+- **Security gate**: what this app blocks. See [The security gate](#the-security-gate).
+- **Findings** for the **Next deploy's image**, when a newer image is waiting to deploy. The security gate checks it before it ships.
+- **Findings** for the **Deployed image**: how many vulnerabilities are known, by severity, how many have a fix, the secrets found in the image's files, and how many findings are ignored.
 - **Scan now** checks the deployed image against today's vulnerability database. You need `app:deploy`.
+- **Ignore history**: every ignore of the app's findings, with its reason.
 
-The **Security** tab also holds the app's network policies. See [Networking](/docs/user-guide/networking/#edit-network-policies).
+Expand the findings to list them, and narrow the list with:
 
-The **Analytics** page has Overview, Security, Advisory and Activity tabs. The Security tab shows vulnerabilities and secrets across every project you can see: services at risk, open and fixable vulnerabilities, secrets found in image files, scan coverage, the most exposed services and the most widespread vulnerabilities.
+- a search for a CVE or rule ID, a package or a file;
+- **Vulnerabilities** or **Secrets**;
+- the severities to show;
+- **Has a fix** or **No fix yet**;
+- **Ignored** or **Not ignored**.
+
+Remove leaked secrets from the image and rotate them: anyone who can pull the image can read them.
+
+The app's network policies are in its **Settings** tab, under **Network Policies**. See [Networking](/docs/user-guide/networking/#edit-network-policies).
+
+The **Analytics** page has Overview, Security, Advisory and Activity tabs. The Security tab shows vulnerabilities and secrets across every project you can see: services at risk, open and fixable vulnerabilities, secrets found in image files, scan coverage, the most exposed services and the most widespread vulnerabilities. Its **Ignored findings** list shows every ignore, with the service, who ignored it, why and until when. Filter it to **Active**, **Expired** or **Removed** ones.
 
 ## The security gate
 
-Each environment has a gate, on by default. Pick the environment in the environment picker, choose **Settings** in the view switcher at the top, then **Security gate**:
+Each app has its own gate, on by default, so turning a check off for one app leaves the others in the environment gated. Open the app, choose **Vulnerabilities**, and set **Security gate**:
 
-- **Block known vulnerabilities**, with the **Lowest severity to block**: **Critical** (default), **High or worse**, **Medium or worse** or **Low or worse**.
-- **Block images with secrets in their files.**
+- **Block known vulnerabilities**, with the lowest severity to block: **High or worse** (default), **Medium or worse** or **Low or worse**. Critical alone isn't a choice: high vulnerabilities matter too.
+- **Block images with secrets in their files** (on by default).
 
-Anyone who can see the environment can read the gate. Changing it needs the `environment:security` permission.
+Anyone who can see the app can read its gate. Changing it needs the `environment:security` permission. A copied app or environment, and a PR environment, keeps each app's gate and its active ignores.
 
 ### What the gate checks
 
-The gate checks a new image before it deploys to the environment, when:
+The gate checks a new image before the app deploys it, when:
 
 - someone deploys changes;
 - someone requests a deploy, and again when it's approved;
@@ -60,14 +71,34 @@ It does **not** check rollbacks, restarts, or changes that only touch settings, 
 - **A new tag that an image app follows.** A held or refused tag is left as a pending change instead of deploying.
 
 <Aside type="caution">
-Blocking secrets needs a recent cluster agent. With an older one and **Block images with secrets in their files** on, deploys to that environment are refused until the agent is upgraded.
+Blocking secrets needs a recent cluster agent. With an older one and **Block images with secrets in their files** on, the app's deploys are refused until the agent is upgraded.
 </Aside>
+
+## Ignore a finding
+
+When a vulnerability or a secret doesn't affect the app, for example the vulnerable code is never called, or the "secret" is a test key, someone with `environment:security` can ignore it for a while:
+
+<Steps>
+
+1. Open the app's **Vulnerabilities** tab and find the finding.
+
+2. Choose **Ignore** on its row.
+
+3. Give a **Reason**. Your security team reviews it.
+
+4. Pick the date to **Ignore until**, at most 30 days from today, and choose **Ignore**.
+
+</Steps>
+
+While it's ignored, the gate skips the finding and the app's counts leave it out. The row stays listed, marked **Ignored until** the date; hover over it for the reason. An ignore covers the finding in every image of the app: a vulnerability by its ID and package, a secret by its rule and file. It doesn't cover other apps.
+
+After the date the ignore ends by itself and the gate counts the finding again. To end it sooner, choose **Remove ignore**. To extend it, ignore it again: the new ignore replaces the old one. Every ignore, removal and gate change is recorded in the audit log, and old ignores stay in the app's **Ignore history** and on the Analytics page.
 
 ## Fix a blocked image
 
 <Steps>
 
-1. Open the app's **Security** tab and expand the findings for the next deploy's image.
+1. Open the app's **Vulnerabilities** tab and expand the findings for the next deploy's image.
 
 2. Upgrade the packages or base image that have a fix, or remove the leaked secret from the image.
 
@@ -77,7 +108,7 @@ Blocking secrets needs a recent cluster agent. With an older one and **Block ima
 
 </Steps>
 
-If you need to ship anyway, someone with `environment:security` can lower the gate's severity or turn a check off for that environment. That change is recorded in the audit log.
+If a finding doesn't affect the app, [ignore it](#ignore-a-finding) instead. To ship anyway, someone with `environment:security` can lower the app's gate severity or turn a check off for that app. Both are recorded in the audit log.
 
 ## When scanning is off
 

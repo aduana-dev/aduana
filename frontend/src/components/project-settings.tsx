@@ -1,9 +1,9 @@
-import { GitPullRequest, ShieldCheck, SlidersHorizontal, Users, Webhook, type LucideIcon } from "lucide-react"
+import { GitPullRequest, SlidersHorizontal, Users, Webhook, type LucideIcon } from "lucide-react"
 import { useCallback, useEffect, useRef, type ReactNode } from "react"
 import { useSearchParams } from "react-router-dom"
 
 import { AccessSettings } from "@/components/access-settings"
-import { EnvironmentGeneral, EnvironmentSecurityGate } from "@/components/environment-settings"
+import { EnvironmentGeneral } from "@/components/environment-settings"
 import { EnvironmentWebhooks } from "@/components/environment-webhooks"
 import { PREnvironmentSettings } from "@/components/pr-environments"
 import { SettingsPane } from "@/components/settings-pane"
@@ -12,7 +12,7 @@ import type { Environment, Me } from "@/lib/api"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
-type SectionId = "general" | "security" | "pull-requests" | "webhooks" | "access"
+type SectionId = "general" | "pull-requests" | "webhooks" | "access"
 type Item = { id: SectionId; label: string; icon: LucideIcon }
 
 // ProjectSettings is the project page's Settings view: the chosen environment's settings,
@@ -26,7 +26,6 @@ export function ProjectSettings({ me, projectId, env, approval, appCount, onDele
   const setSection = useCallback((id: SectionId) => setParams((p) => { p.set("section", id); return p }, { replace: true }), [setParams])
   const envItems: Item[] = !env ? [] : [
     { id: "general", label: "General", icon: SlidersHorizontal },
-    { id: "security", label: "Security gate", icon: ShieldCheck },
     ...(env.pullRequest ? [] : [{ id: "pull-requests", label: "PR environments", icon: GitPullRequest }] satisfies Item[]),
     // Access lists the project's teams too, but reads as what people may do in this environment.
     { id: "access", label: "Access", icon: Users },
@@ -47,8 +46,6 @@ export function ProjectSettings({ me, projectId, env, approval, appCount, onDele
   if (env && section === "general") {
     pane = <EnvironmentGeneral key={env.id} base={base} env={env} approval={approval} appCount={appCount} onDelete={onDeleteEnvironment}
       canManage={can(me, "environment:manage", projectId, env.name)} />
-  } else if (env && section === "security") {
-    pane = <EnvironmentSecurityGate key={env.id} base={base} canSecure={can(me, "environment:security", projectId, env.name)} />
   } else if (env && section === "pull-requests") {
     pane = env.production ? (
       <SettingsPane title="PR environments">

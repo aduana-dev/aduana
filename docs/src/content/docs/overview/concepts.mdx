@@ -17,7 +17,7 @@ A **project** groups the apps that make up one product or service. A person crea
 
 A project has one or more **environments**, such as `staging` and `prod`. Each environment runs on exactly one cluster. Apps in one environment are separate from apps in another: they have their own settings, variables, secrets and deploy history.
 
-An environment holds its own rules: whether deploys need approval, and what the security gate blocks.
+An environment holds its own rules, such as whether deploys need approval. Each app has its own security gate.
 
 **PR environments** are short-lived copies of an environment, one per open pull request. See [PR environments](/docs/user-guide/pr-environments/).
 

@@ -56,23 +56,42 @@ func (q *Queries) BuildScanExpected(ctx context.Context, imageDigest string) (bo
 	return exists, err
 }
 
-const copySecurityGate = `-- name: CopySecurityGate :exec
-INSERT INTO environment_security_gates (environment_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
+const copyAppSecurityGate = `-- name: CopyAppSecurityGate :exec
+INSERT INTO app_security_gates (app_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
 SELECT $1::uuid, src.block_vulnerabilities, src.min_severity, src.block_secrets, $2::uuid
-FROM environment_security_gates src WHERE src.environment_id = $3::uuid
-ON CONFLICT (environment_id) DO NOTHING
+FROM app_security_gates src WHERE src.app_id = $3::uuid
+ON CONFLICT (app_id) DO NOTHING
 `
 
-type CopySecurityGateParams struct {
-	ToEnvironmentID   uuid.UUID  `json:"toEnvironmentId"`
-	UpdatedBy         *uuid.UUID `json:"updatedBy"`
-	FromEnvironmentID uuid.UUID  `json:"fromEnvironmentId"`
+type CopyAppSecurityGateParams struct {
+	ToAppID   uuid.UUID  `json:"toAppId"`
+	UpdatedBy *uuid.UUID `json:"updatedBy"`
+	FromAppID uuid.UUID  `json:"fromAppId"`
 }
 
-// An environment copied from another keeps its gate. Without a row the copy keeps the defaults.
-func (q *Queries) CopySecurityGate(ctx context.Context, arg CopySecurityGateParams) error {
-	_, err := q.db.Exec(ctx, copySecurityGate, arg.ToEnvironmentID, arg.UpdatedBy, arg.FromEnvironmentID)
+// An app copied from another keeps its gate. Without a row the copy keeps the defaults.
+func (q *Queries) CopyAppSecurityGate(ctx context.Context, arg CopyAppSecurityGateParams) error {
+	_, err := q.db.Exec(ctx, copyAppSecurityGate, arg.ToAppID, arg.UpdatedBy, arg.FromAppID)
 	return err
+}
+
+const getAppSecurityGate = `-- name: GetAppSecurityGate :one
+SELECT app_id, block_vulnerabilities, min_severity, block_secrets, updated_by, updated_at
+FROM app_security_gates WHERE app_id = $1
+`
+
+func (q *Queries) GetAppSecurityGate(ctx context.Context, appID uuid.UUID) (AppSecurityGate, error) {
+	row := q.db.QueryRow(ctx, getAppSecurityGate, appID)
+	var i AppSecurityGate
+	err := row.Scan(
+		&i.AppID,
+		&i.BlockVulnerabilities,
+		&i.MinSeverity,
+		&i.BlockSecrets,
+		&i.UpdatedBy,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const getBuildByID = `-- name: GetBuildByID :one
@@ -135,25 +154,6 @@ func (q *Queries) GetSecretScan(ctx context.Context, digest string) (ImageSecret
 	return i, err
 }
 
-const getSecurityGate = `-- name: GetSecurityGate :one
-SELECT environment_id, block_vulnerabilities, min_severity, block_secrets, updated_by, updated_at
-FROM environment_security_gates WHERE environment_id = $1
-`
-
-func (q *Queries) GetSecurityGate(ctx context.Context, environmentID uuid.UUID) (EnvironmentSecurityGate, error) {
-	row := q.db.QueryRow(ctx, getSecurityGate, environmentID)
-	var i EnvironmentSecurityGate
-	err := row.Scan(
-		&i.EnvironmentID,
-		&i.BlockVulnerabilities,
-		&i.MinSeverity,
-		&i.BlockSecrets,
-		&i.UpdatedBy,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const latestImageScan = `-- name: LatestImageScan :one
 SELECT id, status, message, created_at FROM scans WHERE subject = $1 ORDER BY created_at DESC LIMIT 1
 `
@@ -197,11 +197,19 @@ func (q *Queries) NewerSucceededBuild(ctx context.Context, arg NewerSucceededBui
 }
 
 const openFindings = `-- name: OpenFindings :many
-SELECT kind, rule_id, package, installed, severity
-FROM findings WHERE subject = $1 AND resolved_at IS NULL
-ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
-  rule_id, package, installed
+SELECT f.kind, f.rule_id, f.package, f.installed, f.severity
+FROM findings f
+WHERE f.subject = $1 AND f.resolved_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM app_finding_ignores ig WHERE ig.app_id = $2 AND ig.kind = f.kind AND ig.rule_id = f.rule_id
+    AND ig.package = f.package AND ig.ended_at IS NULL AND ig.expires_at > now())
+ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
+  f.rule_id, f.package, f.installed
 `
+
+type OpenFindingsParams struct {
+	Subject string    `json:"subject"`
+	AppID   uuid.UUID `json:"appId"`
+}
 
 type OpenFindingsRow struct {
 	Kind      string `json:"kind"`
@@ -211,9 +219,10 @@ type OpenFindingsRow struct {
 	Severity  string `json:"severity"`
 }
 
-// An image's open findings of both kinds, most severe first.
-func (q *Queries) OpenFindings(ctx context.Context, subject string) ([]OpenFindingsRow, error) {
-	rows, err := q.db.Query(ctx, openFindings, subject)
+// An image's open findings of both kinds, most severe first, leaving out the ones the app
+// ignores for now.
+func (q *Queries) OpenFindings(ctx context.Context, arg OpenFindingsParams) ([]OpenFindingsRow, error) {
+	rows, err := q.db.Query(ctx, openFindings, arg.Subject, arg.AppID)
 	if err != nil {
 		return nil, err
 	}
@@ -265,6 +274,33 @@ func (q *Queries) ResolveSecretFindings(ctx context.Context, subject string) err
 	return err
 }
 
+const setAppSecurityGate = `-- name: SetAppSecurityGate :exec
+INSERT INTO app_security_gates (app_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (app_id) DO UPDATE SET block_vulnerabilities = EXCLUDED.block_vulnerabilities,
+  min_severity = EXCLUDED.min_severity, block_secrets = EXCLUDED.block_secrets,
+  updated_by = EXCLUDED.updated_by, updated_at = now()
+`
+
+type SetAppSecurityGateParams struct {
+	AppID                uuid.UUID  `json:"appId"`
+	BlockVulnerabilities bool       `json:"blockVulnerabilities"`
+	MinSeverity          string     `json:"minSeverity"`
+	BlockSecrets         bool       `json:"blockSecrets"`
+	UpdatedBy            *uuid.UUID `json:"updatedBy"`
+}
+
+func (q *Queries) SetAppSecurityGate(ctx context.Context, arg SetAppSecurityGateParams) error {
+	_, err := q.db.Exec(ctx, setAppSecurityGate,
+		arg.AppID,
+		arg.BlockVulnerabilities,
+		arg.MinSeverity,
+		arg.BlockSecrets,
+		arg.UpdatedBy,
+	)
+	return err
+}
+
 const setBuildGate = `-- name: SetBuildGate :exec
 INSERT INTO build_gates (build_id, status, message) VALUES ($1, $2, $3)
 ON CONFLICT (build_id) DO UPDATE SET status = EXCLUDED.status, message = EXCLUDED.message,
@@ -280,33 +316,6 @@ type SetBuildGateParams struct {
 // updated_at is when the status last changed, so a hold's age survives repeated checks.
 func (q *Queries) SetBuildGate(ctx context.Context, arg SetBuildGateParams) error {
 	_, err := q.db.Exec(ctx, setBuildGate, arg.BuildID, arg.Status, arg.Message)
-	return err
-}
-
-const setSecurityGate = `-- name: SetSecurityGate :exec
-INSERT INTO environment_security_gates (environment_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
-VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (environment_id) DO UPDATE SET block_vulnerabilities = EXCLUDED.block_vulnerabilities,
-  min_severity = EXCLUDED.min_severity, block_secrets = EXCLUDED.block_secrets,
-  updated_by = EXCLUDED.updated_by, updated_at = now()
-`
-
-type SetSecurityGateParams struct {
-	EnvironmentID        uuid.UUID  `json:"environmentId"`
-	BlockVulnerabilities bool       `json:"blockVulnerabilities"`
-	MinSeverity          string     `json:"minSeverity"`
-	BlockSecrets         bool       `json:"blockSecrets"`
-	UpdatedBy            *uuid.UUID `json:"updatedBy"`
-}
-
-func (q *Queries) SetSecurityGate(ctx context.Context, arg SetSecurityGateParams) error {
-	_, err := q.db.Exec(ctx, setSecurityGate,
-		arg.EnvironmentID,
-		arg.BlockVulnerabilities,
-		arg.MinSeverity,
-		arg.BlockSecrets,
-		arg.UpdatedBy,
-	)
 	return err
 }
 
