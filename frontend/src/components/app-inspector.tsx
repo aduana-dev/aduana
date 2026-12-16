@@ -532,7 +532,9 @@ export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, aut
     refs.current.get(id)?.scrollIntoView({ behavior: "smooth", block: "start" })
   }
   useEffect(() => {
-    if (!focus) return
+    // A jump is asked for once (nonce = when). The tab mounts again each time it opens, so
+    // an older request is ignored rather than scrolled to again.
+    if (!focus || Date.now() - focus.nonce > 3000) return
     setFilter("")
     const frame = requestAnimationFrame(() => jump(focus.id))
     return () => cancelAnimationFrame(frame)

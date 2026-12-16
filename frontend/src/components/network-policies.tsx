@@ -93,7 +93,10 @@ export type FocusTarget =
   | { kind: "destination"; id: string }
   | { kind: "selector"; label: string }
   | { kind: "cidr"; cidr: string }
-export type PolicyFocus = { direction: "ingress" | "egress"; target: FocusTarget; nonce: number }
+export type PolicyFocus = { direction: "ingress" | "egress"; target: FocusTarget; nonce: number } // nonce: Date.now() when asked
+
+// focusFresh is how long a request to scroll somewhere holds, in ms.
+const focusFresh = 3000
 
 function selectorMatches(sel: LabelSelector, labels: Record<string, string>): boolean {
   for (const [k, v] of Object.entries(sel.matchLabels ?? {})) if (labels[k] !== v) return false
@@ -325,7 +328,9 @@ export function NetworkPolicies({ base, spec, appName, apps, canEdit, onChanged,
   const [shown, setShown] = useState<PolicyFocus | undefined>(undefined)
   const [flashSection, setFlashSection] = useState(false)
   useEffect(() => {
-    if (!focus) return
+    // A click asks for this once. The section mounts again each time Settings opens, so an
+    // older focus is ignored rather than scrolled to again.
+    if (!focus || Date.now() - focus.nonce > focusFresh) return
     setShown(focus)
     const t1 = requestAnimationFrame(() => {
       const hit = box.current?.querySelector(`[data-policy-focus="${focus.nonce}"]`)
