@@ -12,6 +12,150 @@ import (
 	"github.com/google/uuid"
 )
 
+const auditActions = `-- name: AuditActions :many
+WITH RECURSIVE a(action) AS (
+  (SELECT e.action FROM audit_events e ORDER BY e.action LIMIT 1)
+  UNION ALL
+  SELECT (SELECT e.action FROM audit_events e WHERE e.action > a.action ORDER BY e.action LIMIT 1)
+  FROM a WHERE a.action IS NOT NULL
+)
+SELECT a.action::text AS action FROM a WHERE a.action IS NOT NULL
+`
+
+// Each action the log holds, read by skipping through the action index rather than
+// scanning every record.
+func (q *Queries) AuditActions(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, auditActions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var action string
+		if err := rows.Scan(&action); err != nil {
+			return nil, err
+		}
+		items = append(items, action)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const auditActors = `-- name: AuditActors :many
+WITH RECURSIVE a(actor_id) AS (
+  (SELECT e.actor_id FROM audit_events e WHERE e.actor_id IS NOT NULL ORDER BY e.actor_id LIMIT 1)
+  UNION ALL
+  SELECT (SELECT e.actor_id FROM audit_events e WHERE e.actor_id > a.actor_id ORDER BY e.actor_id LIMIT 1)
+  FROM a WHERE a.actor_id IS NOT NULL
+)
+SELECT l.actor_id::uuid AS actor_id, l.actor_type::text AS actor_type, l.actor_label::text AS actor_label
+FROM a CROSS JOIN LATERAL (
+  SELECT e.actor_id, e.actor_type, e.actor_label FROM audit_events e
+  WHERE e.actor_id = a.actor_id ORDER BY e.occurred_at DESC LIMIT 1
+) l
+WHERE a.actor_id IS NOT NULL
+`
+
+type AuditActorsRow struct {
+	ActorID    uuid.UUID `json:"actorId"`
+	ActorType  string    `json:"actorType"`
+	ActorLabel string    `json:"actorLabel"`
+}
+
+// Each actor with an ID the log holds, as its latest record names it, found the same way.
+func (q *Queries) AuditActors(ctx context.Context) ([]AuditActorsRow, error) {
+	rows, err := q.db.Query(ctx, auditActors)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditActorsRow{}
+	for rows.Next() {
+		var i AuditActorsRow
+		if err := rows.Scan(&i.ActorID, &i.ActorType, &i.ActorLabel); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const auditApps = `-- name: AuditApps :many
+SELECT a.id, a.name, e.name AS environment_name, p.id AS project_id, p.name AS project_name
+FROM apps a JOIN environments e ON e.id = a.environment_id JOIN projects p ON p.id = e.project_id
+ORDER BY lower(p.name), lower(a.name), lower(e.name)
+`
+
+type AuditAppsRow struct {
+	ID              uuid.UUID `json:"id"`
+	Name            string    `json:"name"`
+	EnvironmentName string    `json:"environmentName"`
+	ProjectID       uuid.UUID `json:"projectId"`
+	ProjectName     string    `json:"projectName"`
+}
+
+func (q *Queries) AuditApps(ctx context.Context) ([]AuditAppsRow, error) {
+	rows, err := q.db.Query(ctx, auditApps)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditAppsRow{}
+	for rows.Next() {
+		var i AuditAppsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.EnvironmentName,
+			&i.ProjectID,
+			&i.ProjectName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const auditProjects = `-- name: AuditProjects :many
+SELECT id, name FROM projects ORDER BY lower(name)
+`
+
+type AuditProjectsRow struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+// Projects and apps to filter the log by.
+func (q *Queries) AuditProjects(ctx context.Context) ([]AuditProjectsRow, error) {
+	rows, err := q.db.Query(ctx, auditProjects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditProjectsRow{}
+	for rows.Next() {
+		var i AuditProjectsRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertAuditEvent = `-- name: InsertAuditEvent :one
 INSERT INTO audit_events (actor_type, actor_id, actor_label, action, target_type, target_id,
                           project_id, outcome, changes, request_id, ip, user_agent)
@@ -95,30 +239,51 @@ func (q *Queries) LastSeal(ctx context.Context) (LastSealRow, error) {
 const listAuditEvents = `-- name: ListAuditEvents :many
 SELECT id, seq, occurred_at, actor_type, actor_id, actor_label, action, target_type, target_id, project_id, outcome, changes, request_id, ip, user_agent FROM audit_events
 WHERE ($1::bigint IS NULL OR seq < $1)
-  AND ($2::text IS NULL OR action LIKE $2 || '%')
-  AND ($3::uuid IS NULL OR actor_id = $3)
-  AND ($4::uuid IS NULL OR project_id = $4)
-  AND ($5::text IS NULL OR outcome = $5)
+  AND ($2::timestamptz IS NULL OR occurred_at >= $2)
+  AND ($3::timestamptz IS NULL OR occurred_at < $3)
+  AND (coalesce(cardinality($4::text[]), 0) + coalesce(cardinality($5::text[]), 0) = 0
+       OR action = ANY($4::text[]) OR action LIKE ANY($5::text[]))
+  AND (coalesce(cardinality($6::uuid[]), 0) + coalesce(cardinality($7::text[]), 0) = 0
+       OR actor_id = ANY($6::uuid[]) OR (actor_id IS NULL AND actor_type = ANY($7::text[])))
+  AND (coalesce(cardinality($8::uuid[]), 0) = 0 OR project_id = ANY($8::uuid[]))
+  AND (coalesce(cardinality($9::uuid[]), 0) = 0
+       OR (target_type = 'app' AND target_id IN (SELECT x::text FROM unnest($9::uuid[]) x))
+       OR (target_type = 'build' AND target_id IN (SELECT b.id::text FROM builds b WHERE b.app_id = ANY($9::uuid[])))
+       OR (target_type = 'endpoint' AND target_id IN (SELECT n.id::text FROM endpoints n WHERE n.app_id = ANY($9::uuid[]))))
+  AND (coalesce(cardinality($10::text[]), 0) = 0 OR outcome = ANY($10::text[]))
 ORDER BY seq DESC
-LIMIT $6
+LIMIT $11
 `
 
 type ListAuditEventsParams struct {
-	BeforeSeq *int64     `json:"beforeSeq"`
-	Action    *string    `json:"action"`
-	ActorID   *uuid.UUID `json:"actorId"`
-	ProjectID *uuid.UUID `json:"projectId"`
-	Outcome   *string    `json:"outcome"`
-	PageSize  int32      `json:"pageSize"`
+	BeforeSeq      *int64      `json:"beforeSeq"`
+	Since          *time.Time  `json:"since"`
+	Until          *time.Time  `json:"until"`
+	Actions        []string    `json:"actions"`
+	ActionPrefixes []string    `json:"actionPrefixes"`
+	ActorIds       []uuid.UUID `json:"actorIds"`
+	ActorTypes     []string    `json:"actorTypes"`
+	ProjectIds     []uuid.UUID `json:"projectIds"`
+	AppIds         []uuid.UUID `json:"appIds"`
+	Outcomes       []string    `json:"outcomes"`
+	PageSize       int32       `json:"pageSize"`
 }
 
+// Every filter takes a list; an empty list doesn't filter. Who matches an actor's ID, or
+// its type for actors without one (aduana itself, or someone not signed in). An app
+// matches its own events and those of its builds and endpoints.
 func (q *Queries) ListAuditEvents(ctx context.Context, arg ListAuditEventsParams) ([]AuditEvent, error) {
 	rows, err := q.db.Query(ctx, listAuditEvents,
 		arg.BeforeSeq,
-		arg.Action,
-		arg.ActorID,
-		arg.ProjectID,
-		arg.Outcome,
+		arg.Since,
+		arg.Until,
+		arg.Actions,
+		arg.ActionPrefixes,
+		arg.ActorIds,
+		arg.ActorTypes,
+		arg.ProjectIds,
+		arg.AppIds,
+		arg.Outcomes,
 		arg.PageSize,
 	)
 	if err != nil {

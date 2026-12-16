@@ -349,6 +349,7 @@ func (s *Server) Routes() []Route {
 
 		{Method: "GET", Path: "/audit", Access: accessPerm, Perm: authz.AuditRead, Handler: s.listAudit},
 		{Method: "GET", Path: "/audit/integrity", Access: accessPerm, Perm: authz.AuditRead, Handler: s.auditIntegrity},
+		{Method: "GET", Path: "/audit/filters", Access: accessPerm, Perm: authz.AuditRead, Handler: s.auditFilters},
 	}
 }
 

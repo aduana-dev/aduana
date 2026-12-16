@@ -292,6 +292,14 @@ export interface AuditEvent {
   userAgent: string
 }
 
+export interface AuditFilterOptions {
+  // id is what the actor filter takes: an actor's ID, or "system" or "anonymous".
+  actors: { id: string; type: string; label: string }[]
+  actions: string[]
+  projects: { id: string; name: string }[]
+  apps: { id: string; name: string; environmentName: string; projectId: string; projectName: string }[]
+}
+
 export interface Integrity {
   ok: boolean
   checked: number
