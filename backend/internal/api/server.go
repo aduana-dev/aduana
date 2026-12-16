@@ -192,12 +192,12 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: "/projects/{projectID}/favorite", Access: accessProject, Project: "projectID", Handler: s.setFavorite},
 		{Method: "DELETE", Path: "/projects/{projectID}/favorite", Access: accessProject, Project: "projectID", Handler: s.setFavorite},
 
-		{Method: "GET", Path: "/analytics/stats", Access: accessSelf, Handler: s.analyticsStats},             // Visible projects only
-		{Method: "GET", Path: "/analytics/deployments", Access: accessSelf, Handler: s.analyticsDeployments}, // Visible projects only
-		{Method: "GET", Path: "/analytics/activity", Access: accessSelf, Handler: s.analyticsActivity},       // Visible projects only
-		{Method: "GET", Path: "/analytics/security", Access: accessSelf, Handler: s.analyticsSecurity},       // Visible projects only
-		{Method: "GET", Path: "/analytics/security/ignores", Access: accessSelf, Handler: s.analyticsIgnores}, // Visible projects only
-		{Method: "GET", Path: "/analytics/advisory", Access: accessSelf, Handler: s.analyticsAdvisory},       // Visible projects only
+		{Method: "GET", Path: "/analytics/stats", Access: accessPerm, Perm: authz.AnalyticsOverview, Handler: s.analyticsStats},             // Visible projects only
+		{Method: "GET", Path: "/analytics/deployments", Access: accessPerm, Perm: authz.AnalyticsOverview, Handler: s.analyticsDeployments}, // Visible projects only
+		{Method: "GET", Path: "/analytics/activity", Access: accessPerm, Perm: authz.AnalyticsActivity, Handler: s.analyticsActivity},       // Visible projects only
+		{Method: "GET", Path: "/analytics/security", Access: accessPerm, Perm: authz.AnalyticsSecurity, Handler: s.analyticsSecurity},       // Visible projects only
+		{Method: "GET", Path: "/analytics/security/ignores", Access: accessPerm, Perm: authz.AnalyticsSecurity, Handler: s.analyticsIgnores}, // Visible projects only
+		{Method: "GET", Path: "/analytics/advisory", Access: accessPerm, Perm: authz.AnalyticsAdvisory, Handler: s.analyticsAdvisory},       // Visible projects only
 
 		{Method: "POST", Path: "/agent/enroll", Access: accessPublic, Handler: s.enroll},
 		{Method: "GET", Path: "/agent/connect", Access: accessPublic, Handler: s.agentConnect},
@@ -216,7 +216,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/registry-sources", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.createRegistrySource},
 		{Method: "POST", Path: "/registry-sources/test", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.testRegistrySource},
 		{Method: "GET", Path: "/registry-sources/match", Access: accessSelf, Handler: s.registrySourceMatch}, // Names the source an image would use, never its credentials
-		{Method: "GET", Path: "/registry-sources/analytics", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.registryAnalytics},
+		{Method: "GET", Path: "/registry-sources/analytics", Access: accessPerm, Perm: authz.AnalyticsImages, Handler: s.registryAnalytics},
 		{Method: "PUT", Path: "/registry-sources/{sourceID}", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.updateRegistrySource},
 		{Method: "DELETE", Path: "/registry-sources/{sourceID}", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.deleteRegistrySource},
 		{Method: "GET", Path: "/registries", Access: accessPerm, Perm: authz.ClusterRead, Handler: s.listRegistries},
@@ -235,7 +235,7 @@ func (s *Server) Routes() []Route {
 
 		{Method: "GET", Path: "/domains", Access: accessPerm, Perm: authz.DomainManage, Handler: s.listBaseDomains},
 		{Method: "POST", Path: "/domains", Access: accessPerm, Perm: authz.DomainManage, Handler: s.createBaseDomain},
-		{Method: "GET", Path: "/domains/analytics", Access: accessPerm, Perm: authz.DomainManage, Handler: s.domainAnalytics},
+		{Method: "GET", Path: "/domains/analytics", Access: accessPerm, Perm: authz.AnalyticsDomains, Handler: s.domainAnalytics},
 		{Method: "GET", Path: "/domains/requests", Access: accessPerm, Perm: authz.DomainManage, Handler: s.listEndpointRequests},
 		{Method: "POST", Path: "/domains/requests/{endpointID}/approve", Access: accessPerm, Perm: authz.DomainManage, Handler: s.decideEndpoint},
 		{Method: "POST", Path: "/domains/requests/{endpointID}/reject", Access: accessPerm, Perm: authz.DomainManage, Handler: s.decideEndpoint},

@@ -127,7 +127,7 @@ Those marked "per environment" can be limited to some environments.
 
 Admins assign roles under **Users**. aduana comes with three:
 
-- **User** (the default): can create projects and teams.
+- **User** (the default): can create projects and teams, and open the Overview, Security, Advisory and Activity pages under **Analytics**.
 - **Platform**: every platform permission except managing roles, and every project permission in every project.
 - **Admin**: everything.
 
@@ -136,6 +136,21 @@ Platform and Admin can also see an app's manifests (`manifest:read`): right-clic
 Your role comes from your identity provider's groups and is set again at every sign-in. Admins can create other roles under **Roles**, which shows each role's groups. To change your role, ask to be added to a different group. If none of your groups gives a role, you can't sign in.
 
 To see your details, open the menu with your name at the bottom of the sidebar and choose **Profile**. It lists your name, email, role, teams, and the groups your identity provider sent at your last sign-in, with the role or teams each one gives. Nothing on it can be edited in aduana.
+
+### Analytics permissions
+
+Each page under **Analytics** needs a role permission of its own, so admins can choose under **Roles** which pages each role sees. The sidebar lists only the pages your role grants.
+
+| Permission | Page | What it shows |
+| --- | --- | --- |
+| `analytics:overview` | Overview | Project stats and deployments, for the projects you can see |
+| `analytics:security` | Security | Vulnerabilities, secrets and ignored findings, for the projects you can see |
+| `analytics:advisory` | Advisory | Advice for services, for the projects you can see |
+| `analytics:activity` | Activity | What changed and who changed it, for the projects you can see |
+| `analytics:images` | Images | Which images every project's apps run, and their sizes |
+| `analytics:domains` | Domains | Every project's endpoints under each domain |
+
+Images and Domains show every project, not only the ones you can see. When you upgrade, every existing role keeps the pages it had: the first four go to every role, Images to roles that manage image registries, and Domains to roles that manage domains. New roles start without any.
 
 ## When you're missing a permission
 

@@ -18,6 +18,8 @@ import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartToo
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { allowedAnalyticsPages } from "@/lib/analytics-pages"
+import { can, useMe } from "@/lib/auth"
 import { api, severities, type Advice, type AnalyticsAdvisory, type AnalyticsDay, type AnalyticsIgnore, type AnalyticsSecurity, type AnalyticsStats, type DirectoryUser, type Project, type Severity } from "@/lib/api"
 
 const ALL = "all"
@@ -692,9 +694,9 @@ function ActivityTable({ projects }: { projects: Project[] }) {
   )
 }
 
-// Each section of Analytics is a page of its own, listed under Analytics in the sidebar.
-// Every page covers the projects you can see, except Images and Domains, which cover
-// every project's apps and are only for those who manage registries or domains.
+// Each section of Analytics is a page of its own, listed under Analytics in the sidebar,
+// and each needs its own permission (see lib/analytics-pages). Every page covers the
+// projects you can see, except Images and Domains, which cover every project's apps.
 function ProjectsPage({ title, description, children: body }: { title: string; description: string; children: (projects: Project[]) => ReactNode }) {
   const projects = useProjects()
   return (
@@ -753,6 +755,7 @@ const tabPages: Record<string, string> = { overview: "", security: "/security", 
 
 export function AnalyticsIndexPage() {
   const [params] = useSearchParams()
+  const me = useMe().data
   const tab = params.get("tab")
   if (tab && tab in tabPages) {
     const rest = new URLSearchParams(params)
@@ -760,5 +763,7 @@ export function AnalyticsIndexPage() {
     const query = rest.toString()
     return <Navigate to={`/analytics${tabPages[tab]}${query ? `?${query}` : ""}`} replace />
   }
-  return <AnalyticsOverviewPage />
+  if (can(me, "analytics:overview")) return <AnalyticsOverviewPage />
+  // Without the overview, Analytics opens on the first page you may see.
+  return <Navigate to={allowedAnalyticsPages(me)[0]?.to ?? "/projects"} replace />
 }

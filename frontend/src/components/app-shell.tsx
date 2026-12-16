@@ -17,6 +17,7 @@ import {
   SidebarMenuSubButton, SidebarMenuSubItem, SidebarProvider, SidebarRail, useSidebar,
 } from "@/components/ui/sidebar"
 import { api, type Me } from "@/lib/api"
+import { allowedAnalyticsPages } from "@/lib/analytics-pages"
 import { can } from "@/lib/auth"
 
 function NavItem({ to, icon: Icon, label, count = 0 }: { to: string; icon: typeof Users; label: string; count?: number }) {
@@ -40,12 +41,12 @@ function NavItem({ to, icon: Icon, label, count = 0 }: { to: string; icon: typeo
 type SubItem = { to: string; label: string; show: boolean }
 
 // NavParent is a menu item with pages under it. It opens by itself while you're on one
-// of them, and its chevron opens or closes it. With the sidebar down to icons, its icon
-// goes to its first page.
+// of them, and its chevron opens or closes it. Its own link, and its icon when the
+// sidebar is down to icons, go to to, its first page.
 function NavParent({ to, icon: Icon, label, items }: { to: string; icon: typeof Users; label: string; items: SubItem[] }) {
   const { pathname } = useLocation()
   const { state, isMobile } = useSidebar()
-  const inside = pathname === to || pathname.startsWith(`${to}/`)
+  const inside = items.some((i) => i.show && pathname === i.to)
   const [toggled, setToggled] = useState<boolean | null>(null)
   const open = toggled ?? inside
   const iconsOnly = state === "collapsed" && !isMobile
@@ -112,6 +113,7 @@ export function AppShell({ me }: { me: Me }) {
     onSettled: () => window.location.assign("/login"),
   })
   const pendingEndpoints = usePendingEndpoints(can(me, "domain:manage"))
+  const analytics = allowedAnalyticsPages(me)
   // A group shows when the person can open at least one of its pages, so no
   // permission can grant a route without a menu entry.
   const groups: { label?: string; items: { to: string; icon: typeof Users; label: string; show: boolean; count?: number; children?: SubItem[] }[] }[] = [
@@ -119,16 +121,8 @@ export function AppShell({ me }: { me: Me }) {
       items: [
         { to: "/projects", icon: FolderKanban, label: "Projects", show: true },
         { to: "/templates", icon: LayoutTemplate, label: "Templates", show: true },
-        {
-          to: "/analytics", icon: ChartLine, label: "Analytics", show: true, children: [
-            { to: "/analytics", label: "Overview", show: true },
-            { to: "/analytics/security", label: "Security", show: true },
-            { to: "/analytics/advisory", label: "Advisory", show: true },
-            { to: "/analytics/activity", label: "Activity", show: true },
-            { to: "/analytics/images", label: "Images", show: can(me, "registry:manage") },
-            { to: "/analytics/domains", label: "Domains", show: can(me, "domain:manage") },
-          ],
-        },
+        // Analytics opens on the first of its pages you may see.
+        { to: analytics[0]?.to ?? "/analytics", icon: ChartLine, label: "Analytics", show: analytics.length > 0, children: analytics.map((p) => ({ to: p.to, label: p.label, show: true })) },
       ],
     },
     {

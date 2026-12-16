@@ -59,11 +59,11 @@ export default function App() {
         <Route path="/projects/:projectId" element={<CanvasPage me={user} />} />
         <Route path="/profile" element={<ProfilePage />} />
         <Route path="/analytics" element={<AnalyticsIndexPage />} />
-        <Route path="/analytics/security" element={<AnalyticsSecurityPage />} />
-        <Route path="/analytics/advisory" element={<AnalyticsAdvisoryPage />} />
-        <Route path="/analytics/activity" element={<AnalyticsActivityPage />} />
-        {can(user, "registry:manage") && <Route path="/analytics/images" element={<AnalyticsImagesPage />} />}
-        {can(user, "domain:manage") && <Route path="/analytics/domains" element={<AnalyticsDomainsPage />} />}
+        {can(user, "analytics:security") && <Route path="/analytics/security" element={<AnalyticsSecurityPage />} />}
+        {can(user, "analytics:advisory") && <Route path="/analytics/advisory" element={<AnalyticsAdvisoryPage />} />}
+        {can(user, "analytics:activity") && <Route path="/analytics/activity" element={<AnalyticsActivityPage />} />}
+        {can(user, "analytics:images") && <Route path="/analytics/images" element={<AnalyticsImagesPage />} />}
+        {can(user, "analytics:domains") && <Route path="/analytics/domains" element={<AnalyticsDomainsPage />} />}
         <Route path="/templates" element={<TemplatesPage me={user} />} />
         <Route path="/templates/:id" element={<TemplatePage me={user} />} />
         <Route path="/templates/:id/edit" element={<TemplateEditorPage />} />

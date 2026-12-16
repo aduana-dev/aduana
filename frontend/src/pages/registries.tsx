@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGr
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { api, type RegistrySource } from "@/lib/api"
+import { can, useMe } from "@/lib/auth"
 import { tech } from "@/lib/utils"
 
 // What each registry type expects. Only ECR behaves differently: it takes an AWS access
@@ -193,6 +194,7 @@ function SourceDialog({ existing, trigger }: { existing?: RegistrySource; trigge
 
 function RegistriesTab({ add }: { add: ReactNode }) {
   const queryClient = useQueryClient()
+  const seeImages = can(useMe().data, "analytics:images")
   const sources = useQuery({
     queryKey: ["registry-sources"],
     queryFn: () => api.get<{ sources: RegistrySource[] }>("/registry-sources").then((r) => r.sources),
@@ -228,7 +230,7 @@ function RegistriesTab({ add }: { add: ReactNode }) {
             <Facts items={[
               { label: "Address", value: <code className="font-mono text-xs">{s.address}</code> },
               { label: "Sign-in", value: s.anonymous ? "None, public images only" : `As ${s.username}` },
-              { label: "Images", value: <Link className="underline underline-offset-4" to={`/analytics/images?registry=${s.id}`}>See which images apps run from it</Link> },
+              ...(seeImages ? [{ label: "Images", value: <Link className="underline underline-offset-4" to={`/analytics/images?registry=${s.id}`}>See which images apps run from it</Link> }] : []),
             ]} />
           </CardContent>
         </Card>

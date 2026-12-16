@@ -38,6 +38,12 @@ const (
 	TemplateCreate      Permission = "template:create"
 	DomainManage        Permission = "domain:manage"
 	ManifestRead        Permission = "manifest:read"
+	AnalyticsOverview   Permission = "analytics:overview"
+	AnalyticsSecurity   Permission = "analytics:security"
+	AnalyticsAdvisory   Permission = "analytics:advisory"
+	AnalyticsActivity   Permission = "analytics:activity"
+	AnalyticsImages     Permission = "analytics:images"
+	AnalyticsDomains    Permission = "analytics:domains"
 
 	// Project permissions, granted to team members.
 	ProjectDelete       Permission = "project:delete"
@@ -86,6 +92,12 @@ var Catalog = []Definition{
 	{TemplateCreate, ScopeGlobal, false, "Create templates in the marketplace"},
 	{DomainManage, ScopeGlobal, false, "Manage domains and approve endpoints on them"},
 	{ManifestRead, ScopeGlobal, false, "See the Kubernetes objects aduana deploys for an app, in projects the role reaches"},
+	{AnalyticsOverview, ScopeGlobal, false, "See the Analytics overview: project stats and deployments, for projects you can see"},
+	{AnalyticsSecurity, ScopeGlobal, false, "See Analytics › Security: vulnerabilities, secrets and ignored findings, for projects you can see"},
+	{AnalyticsAdvisory, ScopeGlobal, false, "See Analytics › Advisory, for projects you can see"},
+	{AnalyticsActivity, ScopeGlobal, false, "See Analytics › Activity, for projects you can see"},
+	{AnalyticsImages, ScopeGlobal, false, "See Analytics › Images: which images every project's apps run, and their sizes"},
+	{AnalyticsDomains, ScopeGlobal, false, "See Analytics › Domains: every project's endpoints under each domain"},
 
 	{ProjectDelete, ScopeProject, false, "Delete the project"},
 	{ProjectTeams, ScopeProject, false, "Choose which teams work on the project, and who has access to each environment"},
