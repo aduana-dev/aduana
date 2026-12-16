@@ -181,10 +181,9 @@ function ProjectMenu({ project, onDeleted }: { project: Project; onDeleted: () =
 }
 
 // EnvPicker chooses which environment a card shows, when the project has more than one.
-// Without a choice it shows prod, and offers the others when there's no prod yet.
 function EnvPicker({ envs, env, onChange }: { envs: ProjectEnvironment[]; env: ProjectEnvironment | undefined; onChange: (id: string) => void }) {
-  const label = env?.name ?? (envs.length ? "No production" : "No environments")
-  if (envs.length < 2 && (env || !envs.length)) return <span>{label}</span>
+  const label = env?.name ?? "No environments"
+  if (envs.length < 2) return <span>{label}</span>
   return (
     <DropdownMenu>
       <DropdownMenuTrigger aria-label={`Environment: ${label}. Change environment`}
@@ -213,21 +212,25 @@ interface ItemProps {
   onDeleted: () => unknown
 }
 
-const NO_PRODUCTION = "There's no production environment just yet"
+// defaultEnv is the environment a card opens on: production, or the first environment created
+// (the API lists them oldest first) when there's no production yet. If that one has no apps, the
+// card shows the first that does, so it has apps to show whenever the project has any.
+function defaultEnv(envs: ProjectEnvironment[]) {
+  const ordered = [...envs.filter((e) => e.production), ...envs.filter((e) => !e.production)]
+  return ordered.find((e) => e.apps.length) ?? ordered[0]
+}
 
-// Cards show the production environment unless someone picks another (or the attention filter
-// is on, which shows where it's failing). While prod is missing or has no apps, they say so.
+// Cards show the default environment unless someone picks another (or the attention filter
+// is on, which shows where it's failing).
 function useEnvChoice(project: Project, attention: boolean) {
   const [envId, setEnvId] = useState<string>()
   const picked = project.environments.find((e) => e.id === envId)
-  const prod = project.environments.find((e) => e.production)
   const failingOne = attention ? project.environments.find(failing) : undefined
-  const env = picked ?? failingOne ?? prod
-  const noProduction = !picked && !failingOne && !prod?.apps.length
+  const env = picked ?? failingOne ?? defaultEnv(project.environments)
   // A failure in an environment the card isn't showing would otherwise go unseen.
   const hidden = project.environments.find((e) => e.id !== env?.id && failing(e))
   const href = `/projects/${project.id}${env ? `?env=${encodeURIComponent(env.name)}` : ""}`
-  return { env, noProduction, hidden, setEnvId, href }
+  return { env, hidden, setEnvId, href }
 }
 
 function HiddenFailure({ env }: { env: ProjectEnvironment }) {
@@ -238,12 +241,10 @@ function HiddenFailure({ env }: { env: ProjectEnvironment }) {
   )
 }
 
-const updated = (p: Project) => `Updated ${timeAgo(p.lastActivity)}`
-
 // The project's name is the link, stretched over the whole card. Its buttons sit above it so
 // they stay clickable.
 function ProjectCard({ project, canDelete, attention, onFavorite, onDeleted }: ItemProps) {
-  const { env, noProduction, hidden, setEnvId, href } = useEnvChoice(project, attention)
+  const { env, hidden, setEnvId, href } = useEnvChoice(project, attention)
   return (
     <article className="group bg-card hover:border-foreground/20 has-[h3_a:focus-visible]:ring-ring/50 relative flex flex-col rounded-xl border transition-colors has-[h3_a:focus-visible]:ring-3">
       <header className="flex items-center gap-1 py-2 pr-2 pl-4">
@@ -258,14 +259,13 @@ function ProjectCard({ project, canDelete, attention, onFavorite, onDeleted }: I
       <div className="bg-muted/30 pointer-events-none mx-2 mb-2 flex flex-col rounded-lg border"
         style={{ backgroundImage: "radial-gradient(circle, var(--border) 1px, transparent 1px)", backgroundSize: "14px 14px" }}>
         <div className="flex h-44 items-center justify-center p-4">
-          <AppTiles apps={noProduction ? [] : env?.apps ?? []} label={`Apps in ${env?.name ?? "this project"}`} empty={noProduction ? NO_PRODUCTION : undefined} />
+          <AppTiles apps={env?.apps ?? []} label={`Apps in ${env?.name ?? "this project"}`} empty={env ? undefined : "No environments yet"} />
         </div>
         <footer className="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-2.5 text-xs">
           <span aria-hidden className={cn("size-2 rounded-full", envDot(env))} />
           <EnvPicker envs={project.environments} env={env} onChange={setEnvId} />
           {env && <><span aria-hidden>·</span><span>{onlineText(env)}</span></>}
           {hidden && <HiddenFailure env={hidden} />}
-          <span className="ml-auto" title={new Date(project.lastActivity).toLocaleString()}>{updated(project)}</span>
         </footer>
       </div>
     </article>
@@ -275,8 +275,8 @@ function ProjectCard({ project, canDelete, attention, onFavorite, onDeleted }: I
 const rowColumns = "grid grid-cols-[minmax(0,1.4fr)_minmax(0,1.2fr)_minmax(0,1fr)_7rem_5.5rem]"
 
 function ProjectRow({ project, canDelete, attention, onFavorite, onDeleted }: ItemProps) {
-  const { env, noProduction, hidden, setEnvId, href } = useEnvChoice(project, attention)
-  const apps = noProduction ? [] : env?.apps ?? []
+  const { env, hidden, setEnvId, href } = useEnvChoice(project, attention)
+  const apps = env?.apps ?? []
   return (
     <div role="row" className={cn(rowColumns, "group hover:bg-muted/40 has-[a:focus-visible]:ring-ring/50 relative items-center gap-4 px-4 py-2.5 text-sm has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-inset")}>
       <span role="cell" className="truncate font-medium">
@@ -289,12 +289,12 @@ function ProjectRow({ project, canDelete, attention, onFavorite, onDeleted }: It
         {hidden && <HiddenFailure env={hidden} />}
       </span>
       <span role="cell">
-        {noProduction ? <span className="text-muted-foreground truncate text-xs">{NO_PRODUCTION}</span> : (
+        {apps.length ? (
           <ul aria-label={`Apps in ${env?.name ?? "this project"}`} className="flex items-center gap-1.5">
             {apps.slice(0, 5).map((a) => <li key={a.id}><AppTile app={a} small /></li>)}
             {apps.length > 5 && <li className="text-muted-foreground text-xs">+{apps.length - 5}<span className="sr-only"> more apps</span></li>}
           </ul>
-        )}
+        ) : <span className="text-muted-foreground truncate text-xs">{env ? "No apps yet" : "No environments yet"}</span>}
       </span>
       <span role="cell" className="text-muted-foreground text-xs" title={new Date(project.lastActivity).toLocaleString()}>{timeAgo(project.lastActivity)}</span>
       <span role="cell" className="relative z-10 flex justify-end">
