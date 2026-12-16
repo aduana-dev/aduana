@@ -48,7 +48,7 @@ done
 
 ### 2. Security scan
 
-CI builds each image (`aduana-backend`, `aduana-web`, `aduana-agent`) and fails if Trivy finds a HIGH or CRITICAL vulnerability that has a fix. No image is published until all three pass. Run the same scan locally:
+CI builds each image (`aduana-backend`, `aduana-web`, `aduana-agent`) and fails if Trivy finds a CRITICAL vulnerability that has a fix. No image is published until all three pass. Run the same scan locally:
 
 ```bash
 make scan

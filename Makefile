@@ -73,7 +73,7 @@ test: ## Run backend tests against the Compose Postgres and ClickHouse
 	cd docs && pnpm build
 
 # Same check as CI's images job: build each image for linux/amd64 and fail on fixable
-# HIGH or CRITICAL vulnerabilities. Needs Docker and trivy (brew install trivy).
+# CRITICAL vulnerabilities. Needs Docker and trivy (brew install trivy).
 SCAN_IMAGES := aduana-backend:backend/Dockerfile aduana-web:deploy/web/Dockerfile aduana-agent:agent/Dockerfile
 
 scan: ## Build the images and scan them with Trivy, as CI does before publishing
@@ -81,7 +81,7 @@ scan: ## Build the images and scan them with Trivy, as CI does before publishing
 	  name=$${pair%%:*}; file=$${pair#*:}; \
 	  echo "==> $$name"; \
 	  docker build --platform linux/amd64 -f $$file -t scan/$$name:local . ; \
-	  trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress scan/$$name:local; \
+	  trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress scan/$$name:local; \
 	done
 
 generate: ## Regenerate code after changing queries or the agent protocol

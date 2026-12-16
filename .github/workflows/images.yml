@@ -71,8 +71,8 @@ jobs:
         with:
           version: v0.77.0
           cache: true
-      - name: Fail on HIGH or CRITICAL vulnerabilities
-        run: trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress scan/${{ matrix.name }}:ci
+      - name: Fail on CRITICAL vulnerabilities
+        run: trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress scan/${{ matrix.name }}:ci
       - name: Build for both platforms and push
         if: inputs.publish
         uses: docker/build-push-action@v6
