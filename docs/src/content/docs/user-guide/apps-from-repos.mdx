@@ -65,7 +65,7 @@ With **Wait for CI** on, aduana builds a new commit only after the CI checks the
 
 aduana reads Bitbucket build statuses, and GitHub commit statuses and check runs (including GitHub Actions). It checks every 15 seconds, or at once when the Git server sends a webhook.
 
-**Build now** builds the latest commit straight away, without waiting for CI. **Stop** on a commit that is waiting for CI, in the **Deployments** tab or the builds list, drops it without building it.
+**Build now** asks the Git server for the branch's latest commit and builds it straight away, without waiting for CI, so it picks up a push that aduana hasn't checked for yet. If the Git server can't be reached, it builds the last commit aduana saw. **Stop** on a commit that is waiting for CI, in the **Deployments** tab or the builds list, drops it without building it.
 
 ## Builds
 

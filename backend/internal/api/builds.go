@@ -536,11 +536,18 @@ func (s *Server) deleteGitConnection(w http.ResponseWriter, r *http.Request) {
 func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 	id, err := pathUUID(r, "connectionID")
 	if err != nil {
+		slog.Warn("git webhook: invalid connection id in the URL", "path", r.URL.Path, "remote", r.RemoteAddr)
 		s.fail(w, r, err)
 		return
 	}
+	// The event and delivery headers name what the Git server sent, so it can be matched
+	// against its delivery log: GitHub, Gitea, GitLab and Bitbucket each use their own.
+	event := firstHeader(r, "X-GitHub-Event", "X-Gitea-Event", "X-Gitlab-Event", "X-Event-Key")
+	delivery := firstHeader(r, "X-GitHub-Delivery", "X-Gitea-Delivery", "X-Gitlab-Event-UUID", "X-Request-UUID")
+	log := slog.With("connection", id, "event", event, "delivery", delivery, "remote", r.RemoteAddr)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		log.Warn("git webhook: reading the body", "error", err)
 		s.fail(w, r, badRequest("the request body is too large"))
 		return
 	}
@@ -548,11 +555,18 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 	ev := audit.Event{Action: "git.webhook", TargetType: "git_connection", TargetID: id.String()}
 	c, err := s.q.GetGitConnection(ctx, id)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			log.Warn("git webhook: no git connection has this id")
+		} else {
+			log.Error("git webhook: reading the git connection", "error", err)
+		}
 		s.fail(w, r, errNotFound)
 		return
 	}
+	log = log.With("name", c.Name)
 	secret, err := s.keys.DecryptSecret(c.WebhookCipher, c.WebhookDek, aad("git-webhook", c.Name))
 	if err != nil {
+		log.Error("git webhook: opening the webhook secret", "error", err)
 		s.internal(w, r, err)
 		return
 	}
@@ -563,6 +577,11 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 	mac := hmac.New(sha256.New, secret)
 	mac.Write(body)
 	if !hmac.Equal([]byte(got), []byte("sha256="+hex.EncodeToString(mac.Sum(nil)))) {
+		if got == "" {
+			log.Warn("git webhook: unsigned, so it was refused. Set the webhook secret on the Git server")
+		} else {
+			log.Warn("git webhook: signature did not verify, so it was refused. The Git server's webhook secret doesn't match this connection's")
+		}
 		if err := s.audit.Deny(ctx, ev); err != nil {
 			s.internal(w, r, err)
 			return
@@ -582,10 +601,22 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 		return q.CheckWaitingNow(ctx, id)
 	})
 	if err != nil {
+		log.Error("git webhook: scheduling checks", "error", err)
 		s.fail(w, r, err)
 		return
 	}
+	log.Info("git webhook: received, checking this connection's repos now")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// firstHeader is the first of the named request headers that's set.
+func firstHeader(r *http.Request, names ...string) string {
+	for _, n := range names {
+		if v := r.Header.Get(n); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // registryRequest picks the image registry a cluster's builds push to. Its login must be
@@ -1365,8 +1396,11 @@ func (s *Server) listBuilds(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"builds": builds, "repo": repo})
 }
 
-// startBuild rebuilds the latest commit on request. It doesn't wait for CI: a person
-// chose to build, and a commit still waiting is built now instead.
+// startBuild builds the branch's latest commit on request. It asks the Git server first, so
+// a push the poller and webhooks haven't seen yet is built too; when the Git server can't be
+// reached, it builds the last commit seen. An app that doesn't follow its branch builds the
+// commit it was given. It doesn't wait for CI: a person chose to build, and a commit still
+// waiting is built now instead.
 func (s *Server) startBuild(w http.ResponseWriter, r *http.Request) {
 	app, err := s.appFrom(r)
 	if err != nil {
@@ -1375,6 +1409,8 @@ func (s *Server) startBuild(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	by := sessionFrom(ctx).UserID
+	// Ask the Git server before the transaction, so a slow one doesn't hold it open.
+	latest, fetched := s.latestCommit(ctx, app.ID)
 	ev := audit.Event{Action: "build.queue", TargetType: "app", TargetID: app.ID.String()}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		link, err := q.GetRepoLink(ctx, app.ID)
@@ -1388,19 +1424,26 @@ func (s *Server) startBuild(w http.ResponseWriter, r *http.Request) {
 		if !released {
 			return conflict("deploy this app to start its first build")
 		}
-		if link.LastSeenCommit == nil {
-			return conflict("the first commit hasn't been seen yet")
+		commit := latest
+		if !fetched || !link.Follow {
+			if link.LastSeenCommit == nil {
+				return conflict("the branch couldn't be read from the repo. Try again in a moment")
+			}
+			commit = gitprovider.Commit{ID: *link.LastSeenCommit}
+		} else if err := q.SetLastSeenCommit(ctx, store.SetLastSeenCommitParams{AppID: app.ID, LastSeenCommit: &commit.ID}); err != nil {
+			// Recorded as seen, so the poller doesn't queue the same commit again.
+			return err
 		}
 		skipped, err := q.SkipAppWaitingBuilds(ctx, store.SkipAppWaitingBuildsParams{AppID: app.ID, Message: "Built without waiting for CI."})
 		if err != nil {
 			return err
 		}
-		changes := map[string]any{"commit": *link.LastSeenCommit}
+		changes := map[string]any{"commit": commit.ID}
 		if len(skipped) > 0 {
 			changes["skippedCi"] = true
 		}
 		ev.Changes = changes
-		_, err = s.queueBuild(ctx, q, app.ID, gitprovider.Commit{ID: *link.LastSeenCommit}, buildQueued, &by)
+		_, err = s.queueBuild(ctx, q, app.ID, commit, buildQueued, &by)
 		return err
 	})
 	if err != nil {
@@ -1408,6 +1451,31 @@ func (s *Server) startBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// latestCommit asks the Git server for the newest commit on a repo app's branch. It reports
+// false, and logs why, when the app doesn't follow its branch or the server can't be reached.
+func (s *Server) latestCommit(ctx context.Context, appID uuid.UUID) (gitprovider.Commit, bool) {
+	link, err := s.q.GetRepoLink(ctx, appID)
+	if err != nil || !link.Follow {
+		return gitprovider.Commit{}, false
+	}
+	c, err := s.q.GetGitConnection(ctx, link.GitConnectionID)
+	if err != nil {
+		slog.Error("builds: reading git connection", "app", appID, "connection", link.GitConnectionID, "error", err)
+		return gitprovider.Commit{}, false
+	}
+	provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.GithubAppID, c.SkipTlsVerify)
+	if err != nil {
+		slog.Error("builds: opening token", "app", appID, "connection", c.ID, "error", err)
+		return gitprovider.Commit{}, false
+	}
+	commit, err := provider.LatestCommit(ctx, link.Repo, link.Branch)
+	if err != nil {
+		slog.Warn("builds: reading the latest commit for Build now", "app", appID, "repo", link.Repo, "branch", link.Branch, "error", err)
+		return gitprovider.Commit{}, false
+	}
+	return commit, true
 }
 
 // stopBuild ends a build that hasn't finished. The agent isn't told, so its pod may run on,

@@ -962,6 +962,42 @@ func TestDeploysSayWhichCommitRuns(t *testing.T) {
 	}
 }
 
+func TestBuildNowFetchesTheBranch(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	s.deploy(admin)
+	e.tick()
+	p, _ := s.agent.readBuild()
+	s.agent.finishBuild(p.BuildId, "sha256:"+strings.Repeat("b", 64))
+	e.eventually("deployed", func() bool { return e.deployedRevision(s.app) != nil })
+
+	// A push the poller hasn't checked for yet: Build now asks the Git server, and builds it.
+	pushed := strings.Repeat("c", 40)
+	s.git.push(pushed)
+	admin.must(202, "POST", s.appPath+"/builds", nil)
+	e.tick()
+	p, _ = s.agent.readBuild()
+	if p.Commit != pushed {
+		t.Fatalf("Build now built %s, want the pushed %s", p.Commit, pushed)
+	}
+	var message string
+	if err := e.app.QueryRow(context.Background(), "SELECT commit_message FROM builds WHERE app_id = $1 ORDER BY created_at DESC LIMIT 1", s.app).Scan(&message); err != nil {
+		t.Fatal(err)
+	}
+	if message != "Change cccc\n\nWith a body." {
+		t.Fatalf("message: %q", message)
+	}
+	// It's recorded as seen, so the poller doesn't build it a second time.
+	if _, err := e.app.Exec(context.Background(), "UPDATE repo_links SET last_polled_at = NULL"); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	if n := len(e.builds(s.app)); n != 2 {
+		t.Fatalf("builds after the next poll: %d", n)
+	}
+}
+
 func TestOlderDeploysGetTheirCommitMessage(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
