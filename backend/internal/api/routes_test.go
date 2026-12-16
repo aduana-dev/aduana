@@ -165,17 +165,25 @@ var mcpRoutes = map[string]mcpAccess{
 	"POST /templates":                      mcpWrite,
 	"PUT /templates/{templateID}/draft":    mcpWrite,
 	"POST /templates/{templateID}/publish": mcpWrite,
+	// Projects and environments, asked for on 2026-12-16. Deleting them stays in the web app.
+	"GET /teams":                              mcpRead,
+	"POST /projects":                          mcpWrite,
+	"GET /projects/{projectID}/clusters":      mcpRead,
+	"POST /projects/{projectID}/environments": mcpWrite,
 }
 
 // Role permissions (not per project) that MCP may use. Everything else a role grants is
 // platform administration and stays in the web app. template:create is here because making
-// templates is part of shipping apps, asked for on 2026-12-02.
-var mcpRolePermissions = map[authz.Permission]bool{authz.TemplateCreate: true}
+// templates is part of shipping apps, asked for on 2026-12-02; project:create because
+// setting up a project and its environments is too, asked for on 2026-12-16.
+var mcpRolePermissions = map[authz.Permission]bool{authz.TemplateCreate: true, authz.ProjectCreate: true}
 
 // Routes MCP must never reach, whatever else changes: they can't be undone.
 var neverMCP = []string{
 	"DELETE " + appPath,
 	"POST " + envPath + "/deleted-apps/{appID}/restore",
+	"DELETE /projects/{projectID}",
+	"DELETE " + envPath,
 }
 
 func TestMCPRoutes(t *testing.T) {

@@ -391,6 +391,19 @@ type EndpointNotice struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+func environmentOut(e apiEnvironment) EnvironmentOut {
+	eo := EnvironmentOut{Name: e.Name, Cluster: e.ClusterName, ClusterConnected: e.Connected, Namespace: e.Namespace,
+		Production: e.Production, RequiresApproval: e.RequireApproval, SelfApproval: e.AllowSelfApproval,
+		Domains: e.Domains, DefaultDomain: e.DefaultDomain, ApprovalDomains: e.ApprovalDomains}
+	if eo.Domains == nil {
+		eo.Domains = []string{}
+	}
+	if pr := e.PullRequest; pr != nil {
+		eo.PullRequest = fmt.Sprintf("#%d %s (%s, from %s) %s", pr.Number, pr.Title, pr.HeadBranch, pr.BaseName, pr.URL)
+	}
+	return eo
+}
+
 func init() {
 	define(&mcp.Tool{Name: "whoami", Title: "Who am I",
 		Description: "Who this connection acts as, whether it may make changes, when it ends, and the person's permissions."},
@@ -438,16 +451,7 @@ func init() {
 			}
 			out := EnvironmentsOut{Project: pname, Environments: []EnvironmentOut{}}
 			for _, e := range envs {
-				eo := EnvironmentOut{Name: e.Name, Cluster: e.ClusterName, ClusterConnected: e.Connected, Namespace: e.Namespace,
-					Production: e.Production, RequiresApproval: e.RequireApproval, SelfApproval: e.AllowSelfApproval,
-					Domains: e.Domains, DefaultDomain: e.DefaultDomain, ApprovalDomains: e.ApprovalDomains}
-				if eo.Domains == nil {
-					eo.Domains = []string{}
-				}
-				if pr := e.PullRequest; pr != nil {
-					eo.PullRequest = fmt.Sprintf("#%d %s (%s, from %s) %s", pr.Number, pr.Title, pr.HeadBranch, pr.BaseName, pr.URL)
-				}
-				out.Environments = append(out.Environments, eo)
+				out.Environments = append(out.Environments, environmentOut(e))
 			}
 			return out, nil
 		})

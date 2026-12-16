@@ -1028,3 +1028,70 @@ func TestMCPAdminRevokeAndRateLimits(t *testing.T) {
 		t.Fatalf("register limit: %v", codes)
 	}
 }
+
+// Projects and environments can be set up over MCP, by people their role and the project
+// let do it.
+func TestMCPCreatesProjectsAndEnvironments(t *testing.T) {
+	e := newMCPEnv(t)
+	admin, _ := e.signInAdmin()
+	e.setupCluster(admin) // A cluster called dev, not production
+	dev, _ := e.addUser("dev@test.local", "Developer")
+	s := e.mcpSession(dev.mcpConnect("write").access)
+
+	if msg := callTool(t, s, "create_project", map[string]any{"name": "Billing", "team": "Nobody"}, true, nil); !strings.Contains(msg, "These exist: Developers") {
+		t.Fatalf("unknown team: %s", msg)
+	}
+	var p mcpsrv.CreateProjectOut
+	callTool(t, s, "create_project", map[string]any{"name": "Billing", "team": "developers"}, false, &p)
+	if p.Project != "Billing" || p.Team != "Developers" {
+		t.Fatalf("project: %+v", p)
+	}
+
+	var cl mcpsrv.ClustersOut
+	callTool(t, s, "list_clusters", map[string]any{"project": "Billing"}, false, &cl)
+	if len(cl.Clusters) != 1 || cl.Clusters[0].Name != "dev" || cl.Clusters[0].Production {
+		t.Fatalf("clusters: %+v", cl)
+	}
+
+	// With one cluster that fits, the cluster can be left out.
+	var created mcpsrv.CreateEnvironmentOut
+	callTool(t, s, "create_environment", map[string]any{"project": "Billing", "name": "dev"}, false, &created)
+	if created.Environment.Name != "dev" || created.Environment.Cluster != "dev" || len(created.CopiedApps) != 0 {
+		t.Fatalf("environment: %+v", created)
+	}
+	if msg := callTool(t, s, "create_environment", map[string]any{"project": "Billing", "name": "prod"}, true, nil); !strings.Contains(msg, "no production cluster") {
+		t.Fatalf("prod without a production cluster: %s", msg)
+	}
+	if msg := callTool(t, s, "create_environment", map[string]any{"project": "Billing", "name": "qa", "cluster": "edge"}, true, nil); !strings.Contains(msg, "These exist: dev") {
+		t.Fatalf("unknown cluster: %s", msg)
+	}
+
+	// A copy brings the apps along, saved and not deployed.
+	callTool(t, s, "create_app", map[string]any{"project": "Billing", "environment": "dev", "name": "web", "image": "nginx:1.27"}, false, nil)
+	callTool(t, s, "create_environment", map[string]any{"project": "Billing", "name": "staging", "copyFrom": "dev"}, false, &created)
+	if created.Environment.Name != "staging" || !slices.Equal(created.CopiedApps, []string{"web"}) {
+		t.Fatalf("copy: %+v", created)
+	}
+	var apps mcpsrv.AppsOut
+	callTool(t, s, "list_apps", map[string]any{"project": "Billing", "environment": "staging"}, false, &apps)
+	if len(apps.Apps) != 1 || apps.Apps[0].State != "not deployed" {
+		t.Fatalf("copied apps: %+v", apps)
+	}
+
+	// Both are recorded as coming from the client.
+	var n int
+	if err := e.app.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE action IN ('project.create', 'environment.create')
+		AND user_agent LIKE 'mcp/Claude Code%'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Fatalf("audited via MCP: %d", n)
+	}
+
+	// A read-only connection can see clusters but can't create anything.
+	r := e.mcpSession(dev.mcpConnect("read").access)
+	callTool(t, r, "list_clusters", map[string]any{"project": "Billing"}, false, nil)
+	if _, err := r.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_project", Arguments: map[string]any{"name": "Nope"}}); err == nil {
+		t.Fatal("a read-only connection created a project")
+	}
+}

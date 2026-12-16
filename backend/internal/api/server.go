@@ -167,7 +167,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/templates/{templateID}/unarchive", Access: accessSelf, Handler: s.unarchiveTemplate},
 		{Method: "GET", Path: "/user-directory", Access: accessSelf, Handler: s.userDirectory}, // Names only, to add team members
 
-		{Method: "GET", Path: "/teams", Access: accessSelf, Handler: s.listTeams}, // Lists the caller's teams, or all with team:manage
+		{Method: "GET", Path: "/teams", Access: accessSelf, MCP: mcpRead, Handler: s.listTeams}, // Lists the caller's teams, or all with team:manage
 		{Method: "POST", Path: "/teams", Access: accessPerm, Perm: authz.TeamCreate, Handler: s.createTeam},
 		{Method: "GET", Path: "/teams/{teamID}", Access: accessSelf, Handler: s.getTeam}, // Members and team:manage only
 		{Method: "PATCH", Path: "/teams/{teamID}", Access: accessSelf, Handler: s.renameTeam},
@@ -187,7 +187,7 @@ func (s *Server) Routes() []Route {
 		{Method: "DELETE", Path: "/oidc-mappings/teams/{mappingID}", Access: accessPerm, Perm: authz.TeamManage, Handler: s.deleteOIDCTeamMapping},
 
 		{Method: "GET", Path: "/projects", Access: accessSelf, MCP: mcpRead, Handler: s.listProjects}, // Filters by project:read itself
-		{Method: "POST", Path: "/projects", Access: accessPerm, Perm: authz.ProjectCreate, Handler: s.createProject},
+		{Method: "POST", Path: "/projects", Access: accessPerm, Perm: authz.ProjectCreate, MCP: mcpWrite, Handler: s.createProject},
 		{Method: "DELETE", Path: "/projects/{projectID}", Access: accessPerm, Perm: authz.ProjectDelete, Project: "projectID", Handler: s.deleteProject},
 		{Method: "PUT", Path: "/projects/{projectID}/favorite", Access: accessProject, Project: "projectID", Handler: s.setFavorite},
 		{Method: "DELETE", Path: "/projects/{projectID}/favorite", Access: accessProject, Project: "projectID", Handler: s.setFavorite},
@@ -261,8 +261,8 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: envPath + "/access/users/{userID}", Access: accessPerm, Perm: authz.ProjectTeams, Project: "projectID", Handler: s.setEnvironmentUserAccess},
 		{Method: "DELETE", Path: envPath + "/access/users/{userID}", Access: accessPerm, Perm: authz.ProjectTeams, Project: "projectID", Handler: s.removeEnvironmentUserAccess},
 		{Method: "GET", Path: "/projects/{projectID}/environments", Access: accessProject, Project: "projectID", MCP: mcpRead, Handler: s.listEnvironments},
-		{Method: "GET", Path: "/projects/{projectID}/clusters", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.environmentClusters},
-		{Method: "POST", Path: "/projects/{projectID}/environments", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.createEnvironment},
+		{Method: "GET", Path: "/projects/{projectID}/clusters", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", MCP: mcpRead, Handler: s.environmentClusters},
+		{Method: "POST", Path: "/projects/{projectID}/environments", Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", MCP: mcpWrite, Handler: s.createEnvironment},
 		{Method: "DELETE", Path: envPath, Access: accessPerm, Perm: authz.EnvironmentManage, Project: "projectID", Handler: s.deleteEnvironment},
 		{Method: "PUT", Path: envPath + "/layout", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.saveLayout},
 		{Method: "GET", Path: envPath + "/events", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.environmentEvents},
