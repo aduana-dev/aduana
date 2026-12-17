@@ -41,6 +41,7 @@ import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
 import { Combobox } from "@/components/ui/combobox"
+import { Select, SelectContent, SelectGroup, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, type ScanSummary, type AlertFlag as AlertFlagData, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
@@ -1880,6 +1881,10 @@ const NO_COPY = "__start_empty__"
 
 const PROD = "prod" // The only environment a production cluster runs, and it runs nowhere else
 
+// The names offered first; any other valid name can still be typed.
+const SUGGESTED_NAMES = ["dev", "qa", "ppd", PROD]
+const OTHER_NAME = "__other__"
+
 function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenChange }: {
   projectId: string; onCreated: (env: Environment) => void; open?: boolean; onOpenChange?: (v: boolean) => void
 }) {
@@ -1887,7 +1892,10 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
   const [own, setOwn] = useState(false)
   const open = controlled ?? own
   const setOpen = onOpenChange ?? setOwn
-  const [name, setName] = useState("")
+  const [choice, setChoice] = useState("")
+  const [typed, setTyped] = useState("")
+  const typedInput = useRef<HTMLInputElement>(null)
+  const typeNext = useRef(false) // Other… was just chosen, so the typed name takes focus when the list closes
   const [clusterId, setClusterId] = useState("")
   const [copyFrom, setCopyFrom] = useState(NO_COPY)
   const clusters = useQuery({
@@ -1898,25 +1906,44 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
     queryKey: ["environments", projectId], enabled: open,
     queryFn: () => api.get<{ environments: Environment[] }>(`/projects/${projectId}/environments`).then((r) => r.environments),
   })
-  const production = !!clusters.data?.find((c) => c.id === clusterId)?.production
-  const misplaced = !production && name.trim() === PROD
-  function chooseCluster(id: string) {
-    setClusterId(id)
-    if (clusters.data?.find((c) => c.id === id)?.production) setName(PROD)
-    else if (name === PROD) setName("")
+  const nameOf = (c: string, t: string) => (c === OTHER_NAME ? t.trim() : c)
+  const name = nameOf(choice, typed)
+  const taken = new Set((envs.data ?? []).map((e) => e.name))
+  // prod runs only on a production destination, and a production destination runs only prod.
+  const fits = (c: { production: boolean }, n: string) => c.production === (n === PROD)
+  const productionClusters = (clusters.data ?? []).filter((c) => c.production)
+  const noProductionDestination = name === PROD && clusters.isSuccess && productionClusters.length === 0
+  function nameChanged(next: string) {
+    if (!next) return
+    // When only one destination suits the name, choose it; drop a choice that no longer suits it.
+    const suitable = (clusters.data ?? []).filter((c) => fits(c, next))
+    if (suitable.length === 1) setClusterId(suitable[0].id)
+    else if (!suitable.some((c) => c.id === clusterId)) setClusterId("")
+  }
+  function chooseName(c: string) {
+    setChoice(c)
+    typeNext.current = c === OTHER_NAME
+    nameChanged(nameOf(c, typed))
+  }
+  function typeName(t: string) {
+    setTyped(t)
+    nameChanged(nameOf(choice, t))
   }
   function chooseBase(id: string) {
     setCopyFrom(id)
-    // Start on the base environment's cluster; it can still be changed.
+    // Start on the base environment's destination when it suits the name; it can still be changed.
     const base = envs.data?.find((e) => e.id === id)
-    if (base && !clusterId) chooseCluster(base.clusterId)
+    const cluster = base && clusters.data?.find((c) => c.id === base.clusterId)
+    if (cluster && !clusterId && fits(cluster, name)) setClusterId(cluster.id)
   }
   const save = useMutation({
     mutationFn: () => api.post<Environment>(`/projects/${projectId}/environments`,
       { name, clusterId, ...(copyFrom !== NO_COPY && { copyFrom }) }),
     onSuccess: async (e) => {
       setOpen(false)
-      setName("")
+      setChoice("")
+      setTyped("")
+      setClusterId("")
       setCopyFrom(NO_COPY)
       await queryClient.invalidateQueries({ queryKey: ["environments", projectId] })
       onCreated(e)
@@ -1926,6 +1953,9 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
     e.preventDefault()
     save.mutate()
   }
+  const cluster = clusters.data?.find((c) => c.id === clusterId)
+  const ready = !!name && !!cluster && fits(cluster, name)
+  const destinations = (clusters.data ?? []).filter((c) => name !== PROD || c.production)
   return (
     <Dialog open={open} onOpenChange={(v) => { setOpen(v); save.reset() }}>
       {controlled === undefined && <DialogTrigger asChild><Button variant="outline" size="sm"><Plus /> New environment</Button></DialogTrigger>}
@@ -1933,24 +1963,52 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
         <form onSubmit={submit} className="grid gap-4">
           <DialogHeader>
             <DialogTitle>New environment</DialogTitle>
-            <DialogDescription>A place for this project's apps to run, such as staging.</DialogDescription>
+            <DialogDescription>A place for this project's apps to run, such as dev or qa.</DialogDescription>
           </DialogHeader>
           {save.error && <Alert variant="destructive"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
           <div className="grid gap-2">
-            <Label>Destination</Label>
-            <Combobox value={clusterId} onValueChange={chooseCluster} aria-label="Destination" placeholder="Choose a destination" className="w-full"
-              searchPlaceholder="Search destinations" emptyText="No destination matches."
-              options={(clusters.data ?? []).map((c) => ({
-                value: c.id, text: c.name,
-                label: <>{c.name}{c.production && <Badge variant="destructive" className="ml-1 px-1.5 py-0 text-xs">Production</Badge>}</>,
-              }))} />
+            <Label htmlFor="env-name-choice">Name</Label>
+            <Select value={choice} onValueChange={chooseName}>
+              <SelectTrigger id="env-name-choice" className="w-full"><SelectValue placeholder="Choose a name" /></SelectTrigger>
+              <SelectContent onCloseAutoFocus={(e) => {
+                if (!typeNext.current) return
+                typeNext.current = false
+                e.preventDefault()
+                typedInput.current?.focus()
+              }}>
+                <SelectGroup>
+                  {SUGGESTED_NAMES.map((n) => (
+                    <SelectItem key={n} value={n} disabled={taken.has(n)}>
+                      {n}{taken.has(n) && <span className="text-muted-foreground text-xs">already exists</span>}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+                <SelectSeparator />
+                <SelectGroup>
+                  <SelectItem value={OTHER_NAME}>Other…</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            {choice === OTHER_NAME && (
+              <Input ref={typedInput} id="env-name" aria-label="Environment name" required maxLength={22} value={typed} placeholder="e.g. staging"
+                onChange={(e) => typeName(e.target.value)} />
+            )}
+            {name === PROD && <p className="text-muted-foreground text-xs">{PROD} runs only on a production destination.</p>}
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="env-name">Name</Label>
-            <Input id="env-name" required maxLength={22} value={name} readOnly={production} aria-invalid={misplaced} placeholder="e.g. dev"
-              onChange={(e) => setName(e.target.value)} className={cn(production && "bg-muted")} />
-            {production && <p className="text-muted-foreground text-xs">A production destination only runs the {PROD} environment.</p>}
-            {misplaced && <p className="text-destructive text-xs">{PROD} is kept for production destinations. Choose one, or another name.</p>}
+            <Label>Destination</Label>
+            <Combobox value={clusterId} onValueChange={setClusterId} aria-label="Destination" placeholder={name ? "Choose a destination" : "Choose a name first"}
+              className="w-full" disabled={!name} searchPlaceholder="Search destinations" emptyText="No destination matches."
+              options={destinations.map((c) => ({
+                value: c.id, text: c.name, disabled: !fits(c, name),
+                label: <>
+                  {c.name}{c.production && <Badge variant="destructive" className="ml-1 px-1.5 py-0 text-xs">Production</Badge>}
+                  {!fits(c, name) && <span className="text-muted-foreground ml-auto text-xs">Only runs {PROD}</span>}
+                </>,
+              }))} />
+            {noProductionDestination && (
+              <p className="text-destructive text-xs">{PROD} needs a production destination. Ask an operator to mark one as Production.</p>
+            )}
           </div>
           {(envs.data?.length ?? 0) > 0 && (
             <div className="grid gap-2">
@@ -1966,7 +2024,7 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
               )}
             </div>
           )}
-          <DialogFooter><Button type="submit" disabled={save.isPending || !clusterId || misplaced}>Create environment</Button></DialogFooter>
+          <DialogFooter><Button type="submit" disabled={save.isPending || !ready}>Create environment</Button></DialogFooter>
         </form>
       </DialogContent>
     </Dialog>

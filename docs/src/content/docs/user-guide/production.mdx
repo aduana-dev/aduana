@@ -25,15 +25,17 @@ You need `environment:manage`.
 
 1. Open the environment picker and choose **+ New environment**.
 
-2. Pick a **Cluster** marked **Production**. The name fills in as `prod`. A production cluster only runs the `prod` environment.
+2. Choose `prod` as the **Name**.
 
-3. Optionally **Copy from** another environment, such as `staging`. This copies its apps with their settings, variables and network rules, plus approval settings and the canvas layout. Secrets and routes aren't copied, so add them before you deploy. Nothing deploys until you apply the changes.
+3. Pick a **Destination**. Only destinations marked **Production** are listed, and when there is just one it's picked for you. If none are listed, ask your platform team to mark one as production.
 
-4. Choose **Create environment**.
+4. Optionally **Copy from** another environment, such as `staging`. This copies its apps with their settings, variables and network rules, plus approval settings and the canvas layout. Secrets and routes aren't copied, so add them before you deploy. Nothing deploys until you apply the changes.
+
+5. Choose **Create environment**.
 
 </Steps>
 
-If you name an environment `prod` and pick a non-production cluster, aduana stops you: "prod is kept for production clusters".
+For any other name, production destinations are shown but can't be picked.
 
 ## What looks different
 
