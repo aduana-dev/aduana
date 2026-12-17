@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { BookOpen, Bot, Boxes, ChartLine, ChevronRight, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, ExternalLink, KeyRound, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
+import { Blocks, Building2, BookOpen, Boxes, ChartLine, ChevronRight, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, ExternalLink, KeyRound, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import { useState } from "react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
 
 import { Brand } from "@/components/brand"
+import { ClaudeLogo } from "@/components/claude-logo"
 import { ConnectClaudeDialog } from "@/components/connect-claude"
 import { useTheme } from "@/components/theme"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
@@ -80,6 +81,79 @@ function NavParent({ to, icon: Icon, label, items }: { to: string; icon: typeof 
   )
 }
 
+// NavGroup is a section of the menu. A collapsible one is a single row, like Analytics,
+// with its pages listed under it. It remembers whether you opened or closed it; until you
+// do, it's open only while you're on one of its pages. When the sidebar is down to icons,
+// it shows each page's icon instead.
+function NavGroup({ label, icon: Icon, collapsible = false, paths, subItems, children }: { label?: string; icon?: typeof Users; collapsible?: boolean; paths: string[]; subItems: { to: string; label: string; count?: number }[]; children: React.ReactNode }) {
+  const { pathname } = useLocation()
+  const { state, isMobile } = useSidebar()
+  const inside = paths.some((to) => pathname === to || pathname.startsWith(`${to}/`))
+  const key = `sidebar_group_${label}`
+  const [toggled, setToggledState] = useState<boolean | null>(() => {
+    try {
+      const v = localStorage.getItem(key)
+      return v === null ? null : v === "true"
+    } catch {
+      return null
+    }
+  })
+  const setToggled = (v: boolean) => {
+    setToggledState(v)
+    try { localStorage.setItem(key, String(v)) } catch { /* private mode */ }
+  }
+  const iconsOnly = state === "collapsed" && !isMobile
+  const open = !collapsible || iconsOnly || (toggled ?? inside)
+  const menu = <SidebarGroupContent><SidebarMenu className="gap-1">{children}</SidebarMenu></SidebarGroupContent>
+  if (!collapsible || !label || iconsOnly) {
+    return (
+      // Collapsible groups sit right under the main one, as if in the same list.
+      <SidebarGroup className={collapsible ? "pt-1 pb-0" : label ? "py-3" : "pt-3 pb-0"}>
+        {label && !collapsible && <SidebarGroupLabel className="px-2.5">{label}</SidebarGroupLabel>}
+        {menu}
+      </SidebarGroup>
+    )
+  }
+  // Styled like NavParent (Analytics): a menu row with a chevron, its pages listed under it.
+  return (
+    <SidebarGroup className="pt-1 pb-0">
+      <SidebarGroupContent>
+        <SidebarMenu className="gap-1">
+          <Collapsible asChild open={open} onOpenChange={setToggled}>
+            <SidebarMenuItem>
+              <CollapsibleTrigger asChild>
+                <SidebarMenuButton className="h-9 gap-3 px-2.5" tooltip={label} isActive={inside && !open}>
+                  {Icon && <Icon />}
+                  <span>{label}</span>
+                </SidebarMenuButton>
+              </CollapsibleTrigger>
+              <CollapsibleTrigger asChild>
+                <SidebarMenuAction className="top-2! data-[state=open]:rotate-90" aria-label={open ? `Hide ${label} pages` : `Show ${label} pages`}>
+                  <ChevronRight />
+                </SidebarMenuAction>
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <SidebarMenuSub className="mt-1">
+                  {subItems.map((i) => (
+                    <SidebarMenuSubItem key={i.to}>
+                      <SidebarMenuSubButton asChild isActive={pathname === i.to || pathname.startsWith(`${i.to}/`)}>
+                        <NavLink to={i.to}>
+                          <span>{i.label}</span>
+                          {!!i.count && <span className="bg-primary text-primary-foreground ml-auto rounded-full px-1.5 text-xs tabular-nums">{i.count}<span className="sr-only"> to approve</span></span>}
+                        </NavLink>
+                      </SidebarMenuSubButton>
+                    </SidebarMenuSubItem>
+                  ))}
+                </SidebarMenuSub>
+              </CollapsibleContent>
+            </SidebarMenuItem>
+          </Collapsible>
+        </SidebarMenu>
+      </SidebarGroupContent>
+    </SidebarGroup>
+  )
+}
+
 // How many endpoints wait for approval, for people who manage domains.
 function usePendingEndpoints(enabled: boolean) {
   return useQuery({
@@ -116,7 +190,7 @@ export function AppShell({ me }: { me: Me }) {
   const analytics = allowedAnalyticsPages(me)
   // A group shows when the person can open at least one of its pages, so no
   // permission can grant a route without a menu entry.
-  const groups: { label?: string; items: { to: string; icon: typeof Users; label: string; show: boolean; count?: number; children?: SubItem[] }[] }[] = [
+  const groups: { label?: string; icon?: typeof Users; collapsible?: boolean; items: { to: string; icon: typeof Users; label: string; show: boolean; count?: number; children?: SubItem[] }[] }[] = [
     {
       items: [
         { to: "/projects", icon: FolderKanban, label: "Projects", show: true },
@@ -127,21 +201,20 @@ export function AppShell({ me }: { me: Me }) {
     },
     {
       label: "Platform",
+      icon: Blocks,
+      collapsible: true,
       items: [
         { to: "/clusters", icon: Server, label: "Clusters", show: can(me, "cluster:read") },
         { to: "/domains", icon: Globe, label: "Domains", show: can(me, "domain:manage"), count: pendingEndpoints },
         { to: "/network", icon: Network, label: "Network destinations", show: can(me, "network:destinations") },
-      ],
-    },
-    {
-      label: "Connections",
-      items: [
         { to: "/git", icon: GitBranch, label: "Git sources", show: can(me, "git:connect") },
         { to: "/registries", icon: Boxes, label: "Image registries", show: can(me, "registry:manage") },
       ],
     },
     {
       label: "Organization",
+      icon: Building2,
+      collapsible: true,
       items: [
         { to: "/teams", icon: Users, label: "Teams", show: true },
         { to: "/users", icon: UserCog, label: "Users", show: can(me, "user:manage") },
@@ -166,25 +239,20 @@ export function AppShell({ me }: { me: Me }) {
             const items = group.items.filter((item) => item.show)
             if (items.length === 0) return null
             return (
-              <SidebarGroup key={group.label ?? "main"} className="py-3">
-                {group.label && <SidebarGroupLabel className="px-2.5">{group.label}</SidebarGroupLabel>}
-                <SidebarGroupContent>
-                  <SidebarMenu className="gap-1">
-                    {items.map((item) => item.children
-                      ? <NavParent key={item.to} to={item.to} icon={item.icon} label={item.label} items={item.children} />
-                      : <NavItem key={item.to} to={item.to} icon={item.icon} label={item.label} count={item.count} />)}
-                  </SidebarMenu>
-                </SidebarGroupContent>
-              </SidebarGroup>
+              <NavGroup key={group.label ?? "main"} label={group.label} icon={group.icon} collapsible={group.collapsible} paths={items.flatMap((i) => [i.to, ...(i.children ?? []).map((c) => c.to)])} subItems={items}>
+                {items.map((item) => item.children
+                  ? <NavParent key={item.to} to={item.to} icon={item.icon} label={item.label} items={item.children} />
+                  : <NavItem key={item.to} to={item.to} icon={item.icon} label={item.label} count={item.count} />)}
+              </NavGroup>
             )
           })}
           </nav>
         </SidebarContent>
         <SidebarFooter>
           <SidebarMenu>
-            <SidebarMenuItem>
+            <SidebarMenuItem className="mb-1.5">
               <SidebarMenuButton className="h-9 gap-3 px-2.5" tooltip="Connect Claude Code" onClick={() => setConnectOpen(true)}>
-                <Bot />
+                <ClaudeLogo className="text-[#D97757]" />
                 <span>Connect Claude Code</span>
               </SidebarMenuButton>
               <ConnectClaudeDialog open={connectOpen} onOpenChange={setConnectOpen} />
@@ -199,7 +267,7 @@ export function AppShell({ me }: { me: Me }) {
                 </a>
               </SidebarMenuButton>
             </SidebarMenuItem>
-            <SidebarMenuItem>
+            <SidebarMenuItem className="border-sidebar-border mt-1.5 border-t pt-2">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <SidebarMenuButton size="lg">
