@@ -12,6 +12,7 @@ import { can, useMe } from "@/lib/auth"
 import {
   AnalyticsActivityPage, AnalyticsAdvisoryPage, AnalyticsDomainsPage, AnalyticsImagesPage, AnalyticsIndexPage, AnalyticsSecurityPage,
 } from "@/pages/analytics"
+import { ObservabilityPage } from "@/pages/observability"
 import { AuditPage } from "@/pages/audit"
 import { CanvasPage } from "@/pages/canvas"
 import { ClusterPage, ClustersPage, NewClusterPage } from "@/pages/clusters"
@@ -58,6 +59,7 @@ export default function App() {
         <Route path="/projects" element={<ProjectsPage me={user} />} />
         <Route path="/projects/:projectId" element={<CanvasPage me={user} />} />
         <Route path="/profile" element={<ProfilePage />} />
+        {can(user, "app:observability") && <Route path="/observability" element={<ObservabilityPage />} />}
         <Route path="/analytics" element={<AnalyticsIndexPage />} />
         {can(user, "analytics:security") && <Route path="/analytics/security" element={<AnalyticsSecurityPage />} />}
         {can(user, "analytics:advisory") && <Route path="/analytics/advisory" element={<AnalyticsAdvisoryPage />} />}

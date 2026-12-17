@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Blocks, Building2, BookOpen, Boxes, ChartLine, ChevronRight, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, ExternalLink, KeyRound, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, UserCog, Users } from "lucide-react"
+import { Blocks, Building2, BookOpen, Boxes, ChartLine, ChevronRight, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, ExternalLink, KeyRound, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, Telescope, UserCog, Users } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import { useState } from "react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
@@ -195,6 +195,8 @@ export function AppShell({ me }: { me: Me }) {
       items: [
         { to: "/projects", icon: FolderKanban, label: "Projects", show: true },
         { to: "/templates", icon: LayoutTemplate, label: "Templates", show: true },
+        // Observability across projects shows only the environments where you hold it.
+        { to: "/observability", icon: Telescope, label: "Observability", show: can(me, "app:observability") },
         // Analytics opens on the first of its pages you may see.
         { to: analytics[0]?.to ?? "/analytics", icon: ChartLine, label: "Analytics", show: analytics.length > 0, children: analytics.map((p) => ({ to: p.to, label: p.label, show: true })) },
       ],

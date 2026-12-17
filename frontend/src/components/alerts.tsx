@@ -233,7 +233,7 @@ function OffSwitch({ rule, name, disabled, onChange }: { rule: Switchable; name:
 }
 
 // worst is the worst reading while an alert was open.
-function worst(a: Alert) {
+export function worst(a: Alert) {
   if (a.kind === "errors" || isResourceAlert(a.kind)) return pct(a.peak)
   if (a.kind === "custom") return a.measure ? measured(a.measure, a.peak) : "—"
   return ms(a.peak)

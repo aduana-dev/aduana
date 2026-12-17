@@ -1625,6 +1625,43 @@ export interface ObservabilityRed {
   total: (RedStats & { points: RedPoint[] }) | null // Null without requests
   groups: (RedStats & { key: string; points: RedPoint[] })[] // Busiest first
   moreGroups: number // Groups with requests that aren't listed
+  unavailable?: UnavailableEnvironment[] // Across projects only
+}
+
+// UnavailableEnvironment is an environment whose telemetry couldn't be read for a request
+// across projects. The rest of the answer is still there.
+export interface UnavailableEnvironment {
+  projectId: string
+  projectName: string
+  environmentId: string
+  environmentName: string
+}
+
+// ObservabilityScope is what the Observability page across projects can show: the
+// environments whose telemetry the caller may read, by project, with their apps.
+export interface ObservabilityScope {
+  projects: {
+    id: string
+    name: string
+    environments: {
+      id: string
+      name: string
+      production: boolean // It runs on a production cluster
+      pullRequest: boolean // A pull request's copy of another environment
+      observed: boolean // Its cluster collects telemetry
+      connected: boolean
+      apps: { id: string; name: string }[]
+    }[]
+  }[]
+}
+
+// GlobalAlert is an open alert on the Observability page across projects, with where it fired.
+export interface GlobalAlert extends Alert {
+  projectId: string
+  projectName: string
+  environmentId: string
+  environmentName: string
+  appName: string
 }
 
 // ObservabilityUsage is one app's CPU and memory over a time range, across its instances:
@@ -1643,6 +1680,7 @@ export interface ObservabilityUsage {
 export interface DeployMarker {
   id: string
   appId: string
+  environmentId: string
   time: string
   revision: number
   author: string | null // Who triggered it
@@ -1659,6 +1697,7 @@ export interface ObservabilityLogs {
   levels?: Record<string, number>
   instances?: string[]
   fields?: string[] // Top-level properties of matching JSON lines, most common first
+  unavailable?: UnavailableEnvironment[] // Across projects only
 }
 
 // TraceSummary is one request an app served: where its trace entered the environment.
@@ -1680,6 +1719,7 @@ export interface ObservabilityTraces {
   traces: TraceSummary[] // In the sort asked for, newest first by default
   more: boolean
   next?: string // Passed back as before to read the next page; absent on the last
+  unavailable?: UnavailableEnvironment[] // Across projects only
 }
 
 export interface TraceSpan {
@@ -1700,6 +1740,7 @@ export interface TraceSpan {
 
 export interface ObservabilityTrace {
   traceId: string
-  spans: TraceSpan[] // In start order, only this environment's apps'
+  spans: TraceSpan[] // In start order, only this environment's apps' (across projects, every app the caller may read)
   truncated: boolean
+  unavailable?: UnavailableEnvironment[] // Across projects only
 }
