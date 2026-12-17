@@ -668,6 +668,9 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
   const noticeOf = (r: Route) => app.endpointNotices?.find((n) => n.host === r.host && n.path === r.path)
   const saved = (r: Route) => app.spec.routes.some((x) => x.host === r.host && x.path === r.path)
   const waiting = (r: Route) => noticeOf(r)?.status === "pending" || (needsApproval(r.host) && !saved(r))
+  // A blue/green app previewed on a subdomain has a second address per route, for the new version.
+  const bgPreview = spec.deploy?.strategy === "blueGreen" && spec.deploy.blueGreen?.preview?.mode === "subdomain" ? spec.deploy.blueGreen.preview : null
+  const previewOf = (r: Route) => routeURL({ ...r, host: previewHost(r.host, bgPreview?.suffix || defaultPreviewSuffix) })
   return (
     <SettingItem title="External endpoints"
       description="Reach the app over HTTPS on these routes from outside its environment. Apps in other environments or projects connect to it here too. Other apps can use other paths on the same host; the longest matching path wins.">
@@ -690,6 +693,13 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
                       {rejected && <Badge variant="destructive">Rejected</Badge>}
                       {!rejected && held && <Badge variant="outline" className="border-warning/50 text-warning">Waiting for approval</Badge>}
                     </div>
+                    {bgPreview && !held && (
+                      <span className="text-muted-foreground flex min-w-0 items-center gap-1.5 text-xs">
+                        Preview:
+                        <a href={`https://${previewOf(r)}`} target="_blank" rel="noopener noreferrer" title={`Open ${previewOf(r)}`}
+                          className="text-foreground min-w-0 truncate font-mono underline-offset-4 hover:underline">{previewOf(r)}</a>
+                      </span>
+                    )}
                     {rejected && (
                       <span className="text-destructive text-xs">
                         This endpoint was refused, so it doesn't serve.{noticeOf(r)?.reason ? ` Reason: “${noticeOf(r)?.reason}”.` : ""} Remove it, or ask whoever manages domains.
@@ -727,6 +737,11 @@ function RoutesTab({ spec, setSpec, env, app, canWrite }: {
               )
             })}
           </div>
+        )}
+        {bgPreview && spec.routes.length > 0 && (
+          <p className="text-muted-foreground text-xs leading-relaxed">
+            Each route serves the live version. Its preview address reaches the new version of a blue/green deploy only while it waits to be promoted; the rest of the time it serves nothing.
+          </p>
         )}
         {spec.routes.length === 0 && <p className="text-muted-foreground rounded-md border border-dashed px-4 py-3 text-sm">No external endpoints. Only apps in this environment can reach this one.</p>}
         {canWrite && !adding && (
@@ -1248,6 +1263,71 @@ function StoppedPanel({ base, app, canDeploy, onChanged }: { base: string; app: 
 }
 
 // RolloutPanel shows where a blue/green rollout is and offers to promote or abort it.
+// EndpointLinks is where the app is reached from outside. A blue/green app has two
+// addresses: the live one, served by the slot that has the traffic, and the preview, which
+// reaches the new version only while it waits to be promoted. Both show, with a note.
+function EndpointLinks({ app, onViewRoutes }: { app: App; onViewRoutes?: () => void }) {
+  const routes = app.spec.routes
+  const route = routes[0]
+  const r = app.rollout
+  const blueGreen = app.spec.deploy?.strategy === "blueGreen"
+  const preview = app.spec.deploy?.blueGreen?.preview
+  // Slots are known once the app runs on them; before that the addresses show without colors.
+  const live = r && r.phase !== "entering" && r.phase !== "leaving" ? r.activeSlot : undefined
+  const next = live && (live === "blue" ? "green" : "blue")
+  const waiting = !!r && (r.phase === "deploying" || r.phase === "ready" || r.phase === "failed")
+  const previewURL = preview?.mode === "subdomain" ? routeURL({ ...route, host: previewHost(route.host, preview.suffix || defaultPreviewSuffix) }) : null
+  const header = preview?.mode === "header" ? `${preview.headerName || defaultPreviewHeader}: ${preview.headerValue ?? defaultPreviewValue}` : null
+  const tag = (slot: string | undefined, role: string) => (
+    <span className="text-muted-foreground flex shrink-0 items-center gap-1 text-xs">
+      {slot && <span aria-hidden className={cn("size-1.5 rounded-full", slotDot[slot])} />}
+      {slot ? `${slotName(slot)} · ${role}` : role}
+    </span>
+  )
+  const link = (url: string, title: string) => (
+    <a href={`https://${url}`} target="_blank" rel="noopener noreferrer" title={title}
+      className="text-foreground group flex min-w-0 items-center gap-1 font-mono text-xs underline-offset-4 hover:underline">
+      <span className="truncate">{url}</span>
+      <ExternalLink className="text-muted-foreground group-hover:text-foreground size-3 shrink-0" />
+    </a>
+  )
+  let note: string | null = null
+  if (blueGreen && (previewURL || header)) {
+    note = waiting
+      ? `The live address serves revision ${r!.liveRevision}. The preview reaches revision ${r!.candidateRevision}, which gets no other traffic until it's promoted.`
+      : "The preview only reaches a new version while it waits to be promoted. Nothing is waiting now, so it serves nothing until the next deploy."
+  } else if (blueGreen) {
+    note = "No preview is set, so a new version can't be reached before it's promoted. Set one under Deploy strategy in Settings."
+  }
+  return (
+    <div className="grid min-w-0 gap-1">
+      <div className="flex min-w-0 items-center gap-2">
+        <Globe className="size-4 shrink-0 text-success" />
+        {link(routeURL(route), `Open ${routeURL(route)}`)}
+        {blueGreen && tag(live, "live")}
+        {routes.length > 1 && (
+          <button type="button" className="hover:text-foreground shrink-0 text-xs" onClick={onViewRoutes}>+{routes.length - 1} more</button>
+        )}
+      </div>
+      {blueGreen && previewURL && (
+        <div className="flex min-w-0 items-center gap-2 pl-6">
+          {link(previewURL, waiting ? `Open the new version at ${previewURL}` : `${previewURL} serves nothing until the next deploy`)}
+          {tag(next, "preview")}
+        </div>
+      )}
+      {blueGreen && header && (
+        <div className="flex min-w-0 items-center gap-2 pl-6">
+          <span className="text-foreground truncate font-mono text-xs" title={`Send ${header} to ${routeURL(route)} to reach the new version`}>
+            {routeURL(route)} + {header}
+          </span>
+          {tag(next, "preview")}
+        </div>
+      )}
+      {note && <p className="text-muted-foreground pl-6 text-xs leading-relaxed">{note}</p>}
+    </div>
+  )
+}
+
 function RolloutPanel({ base, app, canDeploy, onChanged, onViewLogs }: {
   base: string; app: App; canDeploy: boolean; onChanged: () => void; onViewLogs?: (filter: string) => void
 }) {
@@ -1347,12 +1427,6 @@ function RolloutPanel({ base, app, canDeploy, onChanged, onViewLogs }: {
         <code className="bg-muted/50 ml-7 overflow-x-auto rounded px-2 py-1 font-mono text-xs">
           curl -H '{preview.headerName || defaultPreviewHeader}: {preview.headerValue ?? defaultPreviewValue}' https://{routeURL(route)}
         </code>
-      )}
-      {waiting && route && preview?.mode === "subdomain" && (
-        <a className="ml-7 font-mono text-xs underline-offset-4 hover:underline" target="_blank" rel="noopener noreferrer"
-          href={`https://${routeURL({ ...route, host: previewHost(route.host, preview.suffix || defaultPreviewSuffix) })}`}>
-          {routeURL({ ...route, host: previewHost(route.host, preview.suffix || defaultPreviewSuffix) })}
-        </a>
       )}
     </div>
   )
@@ -1540,17 +1614,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
       </Dialog>
       <div className="text-muted-foreground flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-sm">
         {routes.length ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <Globe className="size-4 shrink-0 text-success" />
-            <a href={`https://${routeURL(routes[0])}`} target="_blank" rel="noopener noreferrer"
-              className="text-foreground group flex min-w-0 items-center gap-1 font-mono text-xs underline-offset-4 hover:underline">
-              <span className="truncate">{routeURL(routes[0])}</span>
-              <ExternalLink className="text-muted-foreground group-hover:text-foreground size-3 shrink-0" />
-            </a>
-            {routes.length > 1 && (
-              <button type="button" className="hover:text-foreground shrink-0 text-xs" onClick={onViewRoutes}>+{routes.length - 1} more</button>
-            )}
-          </div>
+          <EndpointLinks app={app} onViewRoutes={onViewRoutes} />
         ) : (
           <button type="button" className="hover:text-foreground flex items-center gap-2" onClick={onViewRoutes}>
             <Globe className="size-4" /> <span className="text-xs">{app.spec.port ? "No external endpoint" : "Networking off"}</span>

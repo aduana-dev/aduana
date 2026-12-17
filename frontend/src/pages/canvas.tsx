@@ -624,9 +624,10 @@ const nodeTypes = { app: AppNode, world: WorldNode, external: ExternalNode, temp
 
 // LabelLine is one line of an edge's label: a domain, an address, or the traffic's state.
 // A line's mark says whether a public route serves: "ok" serves, "waiting" waits for a
-// domain approval, "rejected" was refused. Lines without one are plain text.
+// domain approval, "rejected" was refused. Lines without one are plain text. A line with
+// an href is a link: a domain that serves opens in a new tab.
 type RouteMark = "ok" | "waiting" | "rejected"
-type LabelLine = { text: string; color?: string; mono?: boolean; title?: string; mark?: RouteMark }
+type LabelLine = { text: string; color?: string; mono?: boolean; title?: string; mark?: RouteMark; href?: string }
 
 const markStyle: Record<RouteMark, { dot: string; text?: string }> = {
   ok: { dot: "bg-success" },
@@ -708,7 +709,14 @@ function LabeledEdge({ id, source, target, sourceX, sourceY, targetX, targetY, s
             {lines.map((l, i) => (
               <span key={i} className={cn("flex min-w-0 items-center gap-1", l.mark && markStyle[l.mark].text)} title={l.title ?? l.text}>
                 {l.mark && <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", markStyle[l.mark].dot)} />}
-                <span className={cn("truncate", l.mono && "font-mono")} style={l.color && l.mark !== "waiting" && l.mark !== "rejected" ? { color: l.color } : undefined}>{l.text}</span>
+                {l.href ? (
+                  // The label ignores the pointer so the edge underneath gets it; links take it back.
+                  <a href={l.href} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}
+                    className={cn("nodrag nopan pointer-events-auto truncate underline-offset-2 hover:underline", l.mono && "font-mono")}
+                    style={l.color ? { color: l.color } : undefined}>{l.text}</a>
+                ) : (
+                  <span className={cn("truncate", l.mono && "font-mono")} style={l.color && l.mark !== "waiting" && l.mark !== "rejected" ? { color: l.color } : undefined}>{l.text}</span>
+                )}
               </span>
             ))}
           </div>
@@ -784,13 +792,16 @@ function layoutFor(apps: App[], links: PolicyLink[], external: External, positio
     const marked = Object.values(groups).filter((g) => g.length).length > 1
     const label: LabelLine[] = (["ok", "waiting", "rejected"] as const).flatMap((mark) => groups[mark].map((route): LabelLine => ({
       text: routeURL(route), mono: true, color: liveColor, mark: marked || mark !== "ok" ? mark : undefined,
+      href: mark === "ok" ? `https://${routeURL(route)}` : undefined,
       title: mark === "waiting" ? `${routeURL(route)}: waiting for a domain approval, so it doesn't serve yet`
-        : mark === "rejected" ? `${routeURL(route)}: rejected by whoever manages domains, so it doesn't serve` : routeURL(route),
+        : mark === "rejected" ? `${routeURL(route)}: rejected by whoever manages domains, so it doesn't serve` : `Open ${routeURL(route)}`,
     })))
     if (traffic) label.push({ text: traffic.live.label, color: liveColor })
     traffic?.preview?.forEach((p) => label.push({
       text: p.header ? `${p.url} + ${p.header}` : p.url, mono: true, color: slotStroke[traffic.preview!.slot],
-      title: `${traffic.preview!.label}: ${p.url}${p.header ? ` with ${p.header}` : ""}`,
+      // A header preview can't be opened as a plain link: it needs the header sent.
+      href: p.header ? undefined : `https://${p.url}`,
+      title: p.header ? `${traffic.preview!.label}: ${p.url} with ${p.header}` : `Open the ${traffic.preview!.label}: ${p.url}`,
     }))
     if (traffic?.preview) label.push({ text: traffic.preview.label, color: slotStroke[traffic.preview.slot] })
     if (groups.waiting.length) label.push({ text: "waiting for approval", mark: "waiting" })
