@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -174,9 +175,29 @@ type HealthIn struct {
 }
 
 type DeployIn struct {
-	Workload   *string `json:"workload,omitempty" jsonschema:"stateless or stateful. A volume needs stateful"`
-	StartOrder *string `json:"startOrder,omitempty" jsonschema:"for stateful apps: empty starts instances one at a time, parallel starts them together"`
-	Strategy   *string `json:"strategy,omitempty" jsonschema:"rolling, recreate or blueGreen"`
+	Workload   *string      `json:"workload,omitempty" jsonschema:"stateless or stateful. A volume needs stateful"`
+	StartOrder *string      `json:"startOrder,omitempty" jsonschema:"for stateful apps: empty starts instances one at a time, parallel starts them together"`
+	Strategy   *string      `json:"strategy,omitempty" jsonschema:"rolling, recreate or blueGreen"`
+	Rolling    *RollingIn   `json:"rolling,omitempty" jsonschema:"for the rolling strategy: how far an update may go above and below the number of instances"`
+	BlueGreen  *BlueGreenIn `json:"blueGreen,omitempty" jsonschema:"for the blueGreen strategy; settings left out are kept"`
+}
+
+type RollingIn struct {
+	MaxSurge       *string `json:"maxSurge,omitempty" jsonschema:"extra instances during an update: a count such as 1 or a share such as 25%"`
+	MaxUnavailable *string `json:"maxUnavailable,omitempty" jsonschema:"instances that may be down during an update: a count or a share"`
+}
+
+type BlueGreenIn struct {
+	AutoPromote           *bool      `json:"autoPromote,omitempty" jsonschema:"move traffic to the new version as soon as it is healthy. When false the new version waits until someone promotes it in the web app; set a preview to try it meanwhile"`
+	ScaleDownDelaySeconds *int32     `json:"scaleDownDelaySeconds,omitempty" jsonschema:"seconds to keep the previous version running after promotion, so rolling back is instant; 0 to 3600"`
+	Preview               *PreviewIn `json:"preview,omitempty" jsonschema:"how to reach the new version before it gets traffic; replaces the current preview settings"`
+}
+
+type PreviewIn struct {
+	Mode        string `json:"mode" jsonschema:"none; header (requests to the app's own addresses that carry a header reach the new version); or subdomain (each address a.example.com gets a preview at a-<suffix>.example.com). Header and subdomain need the app to have an address"`
+	HeaderName  string `json:"headerName,omitempty" jsonschema:"for header: the header to send; default X-Aduana-Preview"`
+	HeaderValue string `json:"headerValue,omitempty" jsonschema:"for header: its value; default true"`
+	Suffix      string `json:"suffix,omitempty" jsonschema:"for subdomain: lowercase letters, numbers and dashes, up to 20; default preview"`
 }
 
 type AppSecurityIn struct {
@@ -311,12 +332,13 @@ type StepOut struct {
 }
 
 type DeployStatusOut struct {
-	App     string    `json:"app"`
-	Status  string    `json:"status" jsonschema:"building, awaiting_approval, deploying, succeeded, failed, timed_out, superseded, or none"`
-	Done    bool      `json:"done"`
-	Steps   []StepOut `json:"steps,omitempty"`
-	Waited  int       `json:"waitedSeconds,omitempty"`
-	Running string    `json:"running" jsonschema:"how the app's instances are doing now"`
+	App     string      `json:"app"`
+	Status  string      `json:"status" jsonschema:"building, awaiting_approval, deploying, succeeded, failed, timed_out, superseded, or none"`
+	Done    bool        `json:"done"`
+	Steps   []StepOut   `json:"steps,omitempty"`
+	Waited  int         `json:"waitedSeconds,omitempty"`
+	Running string      `json:"running" jsonschema:"how the app's instances are doing now"`
+	Rollout *RolloutOut `json:"rollout,omitempty" jsonschema:"for a blue/green app: which version serves, and the new one while it waits to be promoted"`
 }
 
 type DeploymentOut struct {
@@ -550,7 +572,7 @@ func init() {
 		})
 
 	define(&mcp.Tool{Name: "update_app_settings", Title: "Change an app's settings",
-		Description: "Changes some of an app's settings and keeps the rest: image, command, ports, instances and autoscaling, CPU and memory, health check, deploy strategy and who the app runs as. Saved, not deployed.",
+		Description: "Changes some of an app's settings and keeps the rest: image, command, ports, instances and autoscaling, CPU and memory, health check, deploy strategy (including blue/green promotion and how to preview the new version before it gets traffic) and who the app runs as. Saved, not deployed.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &safe, IdempotentHint: true}},
 		true, with(routePatchApp, routeChanges), func(ctx context.Context, c *call, in UpdateSettingsIn) (SavedOut, error) {
 			a, err := c.resolveApp(ctx, AppIn{in.Project, in.Environment, in.App})
@@ -772,6 +794,10 @@ func init() {
 			} else {
 				out.Next = "Use get_deploy_status with waitSeconds to follow it."
 			}
+			if waiting := c.waitForPromotion(ctx, ref, append(slices.Clone(out.Deploying), out.Building...)); len(waiting) > 0 {
+				out.Next += " The new version of " + strings.Join(waiting, ", ") + " won't get traffic until it's promoted: once it's ready, " +
+					"show the person how to preview it (get_deploy_status shows it under rollout) and use promote when they agree."
+			}
 			return out, nil
 		})
 
@@ -905,7 +931,8 @@ func init() {
 					a.app, a.all = app, fresh
 				}
 			}
-			out := DeployStatusOut{App: a.app.Name, Status: steps.Status, Done: !steps.Open, Waited: int(time.Since(start).Seconds()), Running: running(a.app, a.all)}
+			out := DeployStatusOut{App: a.app.Name, Status: steps.Status, Done: !steps.Open, Waited: int(time.Since(start).Seconds()), Running: running(a.app, a.all),
+				Rollout: rollout(a.app)}
 			for _, st := range steps.Steps {
 				so := StepOut{Step: st.Label, State: st.State, Summary: st.Summary}
 				for _, l := range st.Lines {

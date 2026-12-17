@@ -48,11 +48,24 @@ type patchResources struct {
 }
 
 type patchDeploy struct {
-	Workload   *string               `json:"workload,omitempty"`
-	StartOrder *string               `json:"startOrder,omitempty"`
-	Strategy   *string               `json:"strategy,omitempty"`
-	Rolling    *render.RollingSpec   `json:"rolling,omitempty"`
-	BlueGreen  *render.BlueGreenSpec `json:"blueGreen,omitempty"`
+	Workload   *string         `json:"workload,omitempty"`
+	StartOrder *string         `json:"startOrder,omitempty"`
+	Strategy   *string         `json:"strategy,omitempty"`
+	Rolling    *patchRolling   `json:"rolling,omitempty"`
+	BlueGreen  *patchBlueGreen `json:"blueGreen,omitempty"`
+}
+
+type patchRolling struct {
+	MaxSurge       *string `json:"maxSurge,omitempty"`
+	MaxUnavailable *string `json:"maxUnavailable,omitempty"`
+}
+
+// patchBlueGreen changes some blue/green settings. Preview is replaced whole: its fields
+// depend on its mode, and the ones left out get their defaults.
+type patchBlueGreen struct {
+	AutoPromote           *bool               `json:"autoPromote,omitempty"`
+	ScaleDownDelaySeconds *int32              `json:"scaleDownDelaySeconds,omitempty"`
+	Preview               *render.PreviewSpec `json:"preview,omitempty"`
 }
 
 type patchVolume struct {
@@ -90,11 +103,23 @@ func (p patchAppRequest) apply(spec *render.AppSpec) {
 	}
 	setIf(&spec.Health, p.Health)
 	if d := p.Deploy; d != nil {
+		wasBlueGreen := spec.Deploy.IsBlueGreen()
 		setIf(&spec.Deploy.Workload, d.Workload)
 		setIf(&spec.Deploy.StartOrder, d.StartOrder)
 		setIf(&spec.Deploy.Strategy, d.Strategy)
-		setIf(&spec.Deploy.Rolling, d.Rolling)
-		setIf(&spec.Deploy.BlueGreen, d.BlueGreen)
+		if r := d.Rolling; r != nil {
+			setIf(&spec.Deploy.Rolling.MaxSurge, r.MaxSurge)
+			setIf(&spec.Deploy.Rolling.MaxUnavailable, r.MaxUnavailable)
+		}
+		if !wasBlueGreen && spec.Deploy.IsBlueGreen() {
+			// As in the web app: an app moved onto blue/green keeps its previous revision a while.
+			spec.Deploy.BlueGreen = render.BlueGreenSpec{ScaleDownDelaySeconds: render.DefaultBlueGreenDelay}
+		}
+		if b := d.BlueGreen; b != nil {
+			setIf(&spec.Deploy.BlueGreen.AutoPromote, b.AutoPromote)
+			setIf(&spec.Deploy.BlueGreen.ScaleDownDelaySeconds, b.ScaleDownDelaySeconds)
+			setIf(&spec.Deploy.BlueGreen.Preview, b.Preview)
+		}
 	}
 	setIf(&spec.Routes, p.Routes)
 	setIf(&spec.AppSecurity, p.AppSecurity)
@@ -136,6 +161,15 @@ func (s *Server) patchApp(w http.ResponseWriter, r *http.Request) {
 	}, func(q *store.Queries) error {
 		if before.Volume != nil && after.Volume == nil {
 			return badRequest("a volume can't be detached here; use the web app")
+		}
+		// Settings for a strategy the app won't use would be dropped without a word.
+		if d := req.Deploy; d != nil {
+			if d.BlueGreen != nil && (after.Deploy.IsStateful() || !after.Deploy.IsBlueGreen()) {
+				return badRequest("blue/green settings only apply to the blueGreen strategy")
+			}
+			if d.Rolling != nil && (after.Deploy.IsStateful() || after.Deploy.Strategy != render.StrategyRolling) {
+				return badRequest("rolling settings only apply to the rolling strategy of a stateless app")
+			}
 		}
 		if after.Image != before.Image {
 			_, err := q.GetRepoLink(ctx, app.ID)

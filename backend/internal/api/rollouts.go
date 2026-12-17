@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -676,9 +677,23 @@ func (s *Server) promoteRollout(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// Revision, when given, is the one the caller means to promote, so a confirmed plan
+	// can't promote one deployed since.
+	var body struct {
+		Revision *int32 `json:"revision"`
+	}
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		s.fail(w, r, badRequest("the request body is not valid"))
+		return
+	}
 	err = s.audit.Mutate(req.ctx, req.ev, req.run(s, func(ctx context.Context, q *store.Queries, ro *store.AppRollout, app store.App) (map[string]any, error) {
 		if ro.Phase != phaseReady {
 			return nil, conflict("only a healthy new revision can be promoted")
+		}
+		if body.Revision != nil && *body.Revision != *app.DeployedRevision {
+			return nil, errPlanChanged
 		}
 		changes, _, err := s.promoteNow(ctx, q, ro, app)
 		return changes, err

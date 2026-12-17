@@ -708,6 +708,152 @@ func TestPatchAppKeepsWhatItIsNotTold(t *testing.T) {
 	}
 }
 
+// The deploy strategy's own settings can be changed a piece at a time, preview included.
+func TestMCPBlueGreenSettings(t *testing.T) {
+	e := newMCPEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	if _, err := e.app.Exec(context.Background(), `UPDATE clusters SET agent_version = '0.14.0'`); err != nil {
+		t.Fatal(err)
+	}
+	web := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1.27", Port: 8080})
+	dev, _ := e.addUser("dev@test.local", "Developer")
+	s := e.mcpSession(dev.mcpConnect("write").access)
+	app := func(deploy map[string]any) map[string]any {
+		return map[string]any{"project": "Shop", "environment": "staging", "app": "web", "deploy": deploy}
+	}
+
+	// Blue/green settings on a rolling app would be dropped, so they're refused.
+	if msg := callTool(t, s, "update_app_settings", app(map[string]any{"blueGreen": map[string]any{"autoPromote": true}}), true, nil); !strings.Contains(msg, "blueGreen strategy") {
+		t.Fatalf("blue/green settings on a rolling app: %s", msg)
+	}
+	callTool(t, s, "update_app_settings", app(map[string]any{"rolling": map[string]any{"maxSurge": "1"}}), false, nil)
+	if _, spec := e.appState(web.ID); spec.Deploy.Rolling.MaxSurge != "1" || spec.Deploy.Rolling.MaxUnavailable != render.DefaultUnavailable {
+		t.Fatalf("rolling: %+v", spec.Deploy.Rolling)
+	}
+
+	// Moving onto blue/green keeps the previous version a while, as the web app does.
+	callTool(t, s, "update_app_settings", app(map[string]any{"strategy": "blueGreen"}), false, nil)
+	if _, spec := e.appState(web.ID); !spec.Deploy.IsBlueGreen() || spec.Deploy.BlueGreen.ScaleDownDelaySeconds != render.DefaultBlueGreenDelay {
+		t.Fatalf("blue/green: %+v", spec.Deploy)
+	}
+	callTool(t, s, "update_app_settings", app(map[string]any{"blueGreen": map[string]any{"autoPromote": true, "scaleDownDelaySeconds": 600}}), false, nil)
+
+	// The preview alone keeps the rest.
+	callTool(t, s, "update_app_settings", app(map[string]any{"blueGreen": map[string]any{"preview": map[string]any{"mode": "header"}}}), false, nil)
+	_, spec := e.appState(web.ID)
+	bg := spec.Deploy.BlueGreen
+	if !bg.AutoPromote || bg.ScaleDownDelaySeconds != 600 || bg.Preview.Mode != render.PreviewHeader ||
+		bg.Preview.HeaderName != render.DefaultPreviewHeader || bg.Preview.HeaderValue != render.DefaultPreviewValue {
+		t.Fatalf("header preview: %+v", bg)
+	}
+	callTool(t, s, "update_app_settings", app(map[string]any{"blueGreen": map[string]any{"preview": map[string]any{"mode": "subdomain", "suffix": "next"}}}), false, nil)
+	_, spec = e.appState(web.ID)
+	if p := spec.Deploy.BlueGreen.Preview; p.Mode != render.PreviewSubdomain || p.Suffix != "next" || p.HeaderName != "" || !spec.Deploy.BlueGreen.AutoPromote {
+		t.Fatalf("subdomain preview: %+v", spec.Deploy.BlueGreen)
+	}
+	if msg := callTool(t, s, "update_app_settings", app(map[string]any{"blueGreen": map[string]any{"preview": map[string]any{"mode": "subdomain", "suffix": "Not OK"}}}), true, nil); !strings.Contains(msg, "suffix") {
+		t.Fatalf("bad suffix: %s", msg)
+	}
+
+	var got mcpsrv.AppOut
+	callTool(t, s, "get_app", map[string]any{"project": "Shop", "environment": "staging", "app": "web"}, false, &got)
+	if raw, _ := json.Marshal(got.Settings["deploy"]); !strings.Contains(string(raw), `"suffix":"next"`) {
+		t.Fatalf("get_app: %v", got.Settings["deploy"])
+	}
+}
+
+// A blue/green deploy that waits is previewed and promoted through MCP, after the person
+// confirms the plan.
+func TestMCPPromote(t *testing.T) {
+	e := newMCPEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	agent := e.newAgentKeys()
+	agent.enroll(e.client(), c.Token)
+	if err := agent.connect(); err != nil {
+		t.Fatal(err)
+	}
+	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1", Port: 8080, Instances: render.Instances{Min: 2, Max: 2},
+		Routes: []render.Route{{Host: "web.apps.test", Path: "/"}},
+		Deploy: render.DeploySpec{Strategy: render.StrategyBlueGreen, BlueGreen: render.BlueGreenSpec{
+			ScaleDownDelaySeconds: 300, Preview: render.PreviewSpec{Mode: render.PreviewSubdomain}}}})
+	h := &rolloutHarness{t: t, e: e, admin: admin, agent: agent, c: c, app: app, appPath: c.envPath() + "/apps/" + app.ID.String()}
+	admin.must(202, "POST", h.appPath+"/deploy", map[string]any{})
+	h.nextBundle()
+	h.report("blue", 1, true)
+
+	dev, _ := e.addUser("dev@test.local", "Developer")
+	s := e.mcpSession(dev.mcpConnect("write").access)
+	args := func(extra map[string]any) map[string]any {
+		out := map[string]any{"project": "Shop", "environment": "staging", "app": "web"}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+	if msg := callTool(t, s, "promote", args(nil), true, nil); !strings.Contains(msg, "no new version") {
+		t.Fatalf("nothing waiting: %s", msg)
+	}
+
+	// Deploying through MCP says the new version will wait.
+	h.setSpec(func(s *render.AppSpec) { s.Image = "nginx:2" })
+	plan := planOf(t, s, "deploy", args(nil))
+	done := planOf(t, s, "deploy", args(map[string]any{"confirmation": plan.Confirmation}))
+	if done.Status != "deploying" || !strings.Contains(done.Next, "promote") {
+		t.Fatalf("deploy: %+v", done)
+	}
+	h.nextBundle()
+	var got mcpsrv.AppOut
+	callTool(t, s, "get_app", args(nil), false, &got)
+	if ro := got.Rollout; ro == nil || ro.State != "starting" || ro.LiveRevision != 1 || ro.NewRevision == nil || *ro.NewRevision != 2 {
+		t.Fatalf("starting: %+v", got.Rollout)
+	}
+	if msg := callTool(t, s, "promote", args(nil), true, nil); !strings.Contains(msg, "isn't ready yet") {
+		t.Fatalf("promote before ready: %s", msg)
+	}
+
+	h.report("green", 2, true)
+	h.waitFor(phaseReady)
+	var status mcpsrv.DeployStatusOut
+	callTool(t, s, "get_deploy_status", args(nil), false, &status)
+	if ro := status.Rollout; ro == nil || ro.State != "waiting" || !slices.Equal(ro.Preview, []string{"https://web-preview.apps.test"}) {
+		t.Fatalf("waiting: %+v", status.Rollout)
+	}
+
+	// The first call only plans; a wrong code promotes nothing.
+	var p mcpsrv.PromoteOut
+	callTool(t, s, "promote", args(nil), false, &p)
+	if p.Status != "needs_confirmation" || p.Confirmation == "" || len(p.Plan) != 2 ||
+		!strings.Contains(p.Plan[0], "revision 1 to revision 2") || !strings.Contains(p.Plan[1], "5 minutes") {
+		t.Fatalf("plan: %+v", p)
+	}
+	var stale mcpsrv.PromoteOut
+	callTool(t, s, "promote", args(map[string]any{"confirmation": "0000000000"}), false, &stale)
+	if stale.Status != "plan_changed" || h.view().Rollout.Phase != phaseReady {
+		t.Fatalf("wrong code: %+v", stale)
+	}
+	// The API refuses to promote another revision than the one the caller confirmed.
+	if r := admin.do("POST", h.appPath+"/rollout/promote", map[string]any{"revision": 1}); r.Status != 409 || r.Code() != "plan_changed" {
+		t.Fatalf("stale revision: %d %s", r.Status, r.Body)
+	}
+
+	callTool(t, s, "promote", args(map[string]any{"confirmation": p.Confirmation}), false, &p)
+	if p.Status != "promoted" {
+		t.Fatalf("promote: %+v", p)
+	}
+	objs := h.nextBundle()
+	if !strings.Contains(selectorOf(t, objs["Service/web"]), `"aduana.io/slot":"green"`) {
+		t.Fatal("traffic didn't move")
+	}
+	if v := h.view(); v.Rollout.Phase != phasePromoted || v.Rollout.LiveRevision != 2 {
+		t.Fatalf("after promotion: %+v", v.Rollout)
+	}
+	if !hasEvent(admin.audit("&action=app.rollout_promote"), "app.rollout_promote", "success") {
+		t.Fatal("not audited")
+	}
+}
+
 func TestMCPDebugTools(t *testing.T) {
 	st := newTestStore(t)
 	e := newMCPEnv(t)

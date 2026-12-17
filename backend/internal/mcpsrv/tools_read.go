@@ -77,10 +77,11 @@ type apiApp struct {
 		Message   string        `json:"message"`
 		Instances []apiInstance `json:"instances"`
 	} `json:"status"`
-	DeployStatus    string     `json:"deployStatus"`
-	DeployError     string     `json:"deployError"`
-	StoppedAt       *time.Time `json:"stoppedAt"`
-	TemplateService string     `json:"templateService"`
+	DeployStatus    string      `json:"deployStatus"`
+	DeployError     string      `json:"deployError"`
+	Rollout         *apiRollout `json:"rollout"`
+	StoppedAt       *time.Time  `json:"stoppedAt"`
+	TemplateService string      `json:"templateService"`
 }
 
 type apiRepoSource struct {
@@ -374,6 +375,7 @@ type AppOut struct {
 	Alerts           []apiAlert       `json:"alerts,omitempty"`
 	EndpointNotices  []EndpointNotice `json:"endpointNotices,omitempty" jsonschema:"external endpoints that don't serve yet"`
 	FromTemplate     string           `json:"fromTemplate,omitempty"`
+	Rollout          *RolloutOut      `json:"rollout,omitempty" jsonschema:"for a blue/green app: which version serves, and the new one while it waits"`
 }
 
 type PendingItem struct {
@@ -491,7 +493,8 @@ func init() {
 				return AppOut{}, err
 			}
 			out := AppOut{AppSummary: summarize(a, all), ID: a.ID, Settings: a.Spec, DeployedRevision: a.DeployedRevision,
-				LatestRevision: a.LatestRevision, Secrets: all.SecretNames[a.ID], Alerts: all.Alerts[a.ID], FromTemplate: a.TemplateService}
+				LatestRevision: a.LatestRevision, Secrets: all.SecretNames[a.ID], Alerts: all.Alerts[a.ID], FromTemplate: a.TemplateService,
+				Rollout: rollout(a)}
 			if out.Secrets == nil {
 				out.Secrets = []string{}
 			}

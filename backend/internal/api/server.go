@@ -329,7 +329,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: appPath + "/builds/{buildID}/restart", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.restartBuild},
 		{Method: "GET", Path: appPath + "/logs", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", Handler: s.appLogs},
 		{Method: "GET", Path: appPath + "/logs/tail", Access: accessPerm, Perm: authz.AppObservability, Project: "projectID", MCP: mcpRead, Handler: s.appLogsTail}, // The latest lines, not a stream
-		{Method: "POST", Path: appPath + "/rollout/promote", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.promoteRollout},
+		{Method: "POST", Path: appPath + "/rollout/promote", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.promoteRollout},
 		{Method: "POST", Path: appPath + "/rollout/abort", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.abortRollout},
 		{Method: "POST", Path: appPath + "/rollback", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.rollback},
 		{Method: "POST", Path: appPath + "/restart", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.restartApp},
