@@ -12,7 +12,7 @@ A PR environment is a copy of an environment for one open pull request. The apps
 ## Before you start
 
 - The environment must have at least one app built from a repo. Otherwise there's nothing a pull request could change.
-- The environment can't be on a production cluster.
+- The environment can't be `prod`.
 - Your platform team's Git connection should send pull request events by webhook, so new pull requests and commits show up at once. Without it, aduana checks for open pull requests every minute.
 
 You need `environment:manage` to turn PR environments on.
@@ -72,4 +72,4 @@ A PR environment also follows its base environment's [access](/docs/user-guide/a
 
 ## Not in production
 
-PR environments can't be made from an environment on a production cluster, and can't run on one.
+PR environments can't be made from `prod`. A PR environment runs on the same cluster as the environment it was made from. If that cluster only runs some environments, the PR environment counts as its base environment.

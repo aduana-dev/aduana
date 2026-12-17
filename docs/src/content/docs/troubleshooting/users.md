@@ -105,17 +105,18 @@ These are problems you can fix yourself, or with someone in your team. For probl
 
 **Fix:** Delete its apps first. If it has PR environments, turn PR environments off and wait for them to go.
 
-### Production placement errors
+### Placement errors
 
-**Symptom:** Creating an environment or changing a cluster fails with one of:
+**Symptom:** Creating an environment or changing a cluster's placement fails with one of:
 
-- `<cluster> is a production cluster, so it only runs the prod environment`
-- `the prod environment can only run on a production cluster`
-- `a production cluster only runs the prod environment. <cluster> also runs <environments>`
+- `<cluster> doesn't run the <name> environment. It runs <environments>`
+- `the prod environment only runs on clusters set aside for it, and <cluster> isn't one`
+- `<cluster> doesn't run this project's environments`
+- `<cluster> still runs <environment> in <project>, …. Delete those environments first, or keep them in`
 
-**Cause:** A production cluster runs only `prod`, and `prod` runs only on a production cluster.
+**Cause:** Each cluster runs only the environments and projects set on its **Placement** tab. `prod` runs only on clusters that list it.
 
-**Fix:** Name the environment `prod` on a production cluster, or pick another cluster. Before marking a cluster **Production cluster**, move every other environment off it. See [Production](/docs/user-guide/production/).
+**Fix:** Pick another cluster, or ask whoever manages clusters to add the environment name or project. To narrow a cluster, first delete the environments the error names. See [Register a cluster](/docs/operator/deployment/register-a-cluster/#placement).
 
 ## Networking & domains
 

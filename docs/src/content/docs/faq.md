@@ -22,7 +22,7 @@ The security gate can also refuse an image. See [Security](/docs/user-guide/secu
 
 ### Why can't I name an environment `prod`?
 
-`prod` is kept for production. A production cluster runs only an environment named exactly `prod`, and `prod` runs only on a production cluster. Pick a cluster marked **Production** and the name fills in for you. If your organization has no production cluster yet, ask whoever manages clusters. See [Production](/docs/user-guide/production/).
+`prod` is kept for production. It runs only on clusters set aside for it. These are shown as **Production** when you pick a destination. If there's none yet, ask whoever manages clusters. See [Production](/docs/user-guide/production/).
 
 Names with `-pr-` and a number, such as `staging-pr-12`, are kept for PR environments too.
 

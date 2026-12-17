@@ -81,7 +81,8 @@ A healthy agent logs `identity ready` and then `connected`. The badge on the Clu
 | **Connected** | The platform heard from the agent in the last 90 seconds. |
 | **Unreachable** | The agent enrolled but isn't connected now. Deploys to this cluster wait. Projects on it show "Unreachable, deploys will wait". |
 | **Update available** | The agent reports a different version from the backend's `ADUANA_AGENT_VERSION`. See [Upgrade an agent](/docs/operator/deployment/upgrade-agent/). |
-| **Production** | The cluster is a production cluster. |
+| **Production** | The cluster runs `prod`. |
+| **Limited** | The cluster runs only some environments or some projects. |
 
 Common enrollment failures in the agent's log:
 
@@ -95,12 +96,17 @@ Once connected, a cluster card shows nodes, pods, and CPU and memory requested a
 
 Click the pencil on a cluster card to open its settings.
 
-### Production
+### Placement
 
-Turn on **Production cluster** to make it a production cluster. A production cluster only runs environments named exactly `prod`, and a `prod` environment only runs on a production cluster. People see production warnings while they work there. See [Production](/docs/user-guide/production/).
+The **Placement** tab sets which environments and projects the cluster runs. A new cluster runs every environment except `prod`, for every project. People creating an environment only see the clusters that run their project. They can only pick a cluster that runs the environment's name.
 
-- You can't turn it on while the cluster runs any environment other than `prod`, or while PR environments are set up on it.
-- You can't turn it off while it runs `prod`.
+- **Environments.** Turn off **All environments** to list the environment names the cluster runs, such as `staging` and `qa`. Names that environments already use are suggested. A PR environment, such as `staging-pr-12`, counts as the environment it was made from.
+- **`prod`** runs only on clusters that list it. With **All environments** on, tick **Also run prod** to list it. A cluster limited to just `prod` is a production cluster in the old sense: it runs each project's production and nothing else. See [Production](/docs/user-guide/production/).
+- **Projects.** Turn off **All projects** to tick the projects the cluster runs. Projects created later aren't added on their own.
+
+You can't save a limit that leaves out an environment already running on the cluster. The error names each environment and its project. Delete them, or keep them in the limit. Placement only applies when an environment is created, so moving an environment means creating it again on another cluster.
+
+Before this setting, clusters had a **Production cluster** switch. When you upgrade, each production cluster becomes one limited to `prod`. Environments that already ran there are kept in its list.
 
 ### Domains
 

@@ -60,7 +60,7 @@ See [Networking](/docs/user-guide/networking/).
 
 A **cluster** is a place where apps run, set up by your platform team. You pick one when you create an environment. Each cluster runs a small **agent** that connects out to aduana, applies your deploys, and reports status back. A cluster also provides the domains for public addresses and a place to run builds.
 
-A cluster can be marked as a **production cluster**. It then runs only environments named `prod`. See [Production](/docs/user-guide/production/).
+A cluster can be limited to some environments, such as `staging` and `qa`, and to some projects. `prod` runs only on clusters that list it. See [Production](/docs/user-guide/production/).
 
 ## Platform connections
 

@@ -1,21 +1,19 @@
 ---
 title: Production
-description: How the prod environment and production clusters work, and what changes when you deploy to production.
+description: How the prod environment works, where it runs, and what changes when you deploy to production.
 sidebar:
   order: 14
 ---
 
 import { Aside, Steps } from "@astrojs/starlight/components"
 
-aduana keeps production apart from everything else. Your platform team marks some clusters as **production clusters**, and production runs only there.
+aduana keeps production apart from everything else. Your platform team sets aside some clusters for `prod`, and production runs only there.
 
 ## The rules
 
-- A production cluster only runs environments named exactly `prod`.
-- An environment named `prod` only runs on a production cluster.
-- PR environments can't be made from `prod` or run on a production cluster.
-
-So every project's production lives on production clusters, and nothing else does.
+- An environment named `prod` only runs on a cluster your platform team set aside for it. Clusters that run every environment still don't run `prod`.
+- A cluster for production usually runs only `prod`. Your platform team can also let it run other environments.
+- PR environments can't be made from `prod`.
 
 ## Create the prod environment
 
@@ -27,7 +25,7 @@ You need `environment:manage`.
 
 2. Choose `prod` as the **Name**.
 
-3. Pick a **Destination**. Only destinations marked **Production** are listed, and when there is just one it's picked for you. If none are listed, ask your platform team to mark one as production.
+3. Pick a **Destination**. Only destinations that run `prod` can be picked, and when there is just one it's picked for you. If none can, ask your platform team to set one up.
 
 4. Optionally **Copy from** another environment, such as `staging`. This copies its apps with their settings, variables and network rules, plus approval settings and the canvas layout. Secrets and routes aren't copied, so add them before you deploy. Nothing deploys until you apply the changes.
 
@@ -35,7 +33,7 @@ You need `environment:manage`.
 
 </Steps>
 
-For any other name, production destinations are shown but can't be picked.
+For any other name, a destination that only runs `prod` is shown but can't be picked.
 
 ## What looks different
 

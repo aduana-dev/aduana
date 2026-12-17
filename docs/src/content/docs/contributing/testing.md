@@ -47,18 +47,19 @@ Most backend tests are in `backend/internal/api` and drive the real HTTP handler
 
 Helpers for common setup live next to the tests that introduced them: `e.setupCluster` and `e.createApp` in `agent_test.go` (with a fake agent), `e.addUser` and `e.addTeam` in `access_test.go`, `e.setupBuilds` in `builds_test.go`. Reuse them before writing new ones.
 
-A typical test reads as a story of requests and expected statuses. From `production_test.go`:
+A typical test reads as a story of requests and expected statuses. From `placement_test.go`:
 
 ```go
-func TestProductionClusters(t *testing.T) {
+func TestClusterEnvironmentLimits(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.signInAdmin()
 	c := e.setupCluster(admin) // dev, running staging
 	envs := "/projects/" + c.Project.ID.String() + "/environments"
 
-	// prod is kept for production clusters.
+	// By default a cluster runs every environment but prod.
+	admin.must(201, "POST", envs, createEnvironmentRequest{Name: "qa", ClusterID: c.ID})
 	if r := admin.do("POST", envs, createEnvironmentRequest{Name: "prod", ClusterID: c.ID}); r.Status != 400 {
-		t.Fatalf("prod on a non-production cluster: %d %s", r.Status, r.Body)
+		t.Fatalf("prod on a cluster that doesn't name it: %d %s", r.Status, r.Body)
 	}
 	// ...
 }

@@ -135,7 +135,7 @@ make cluster-prod
 make agent-image
 ```
 
-`make cluster-prod` leaves kubectl on `aduana-dev`. `make agent-image` loads the image into `aduana-prod` too when it's running. Register it as above with a different base domain, such as `apps.aduana-prod.test`, and apply its install file with `--context aduana-prod`. Then open it on **Clusters** and turn on **Production cluster**. It then runs each project's `prod` environment, and only that one.
+`make cluster-prod` leaves kubectl on `aduana-dev`. `make agent-image` loads the image into `aduana-prod` too when it's running. Register it as above with a different base domain, such as `apps.aduana-prod.test`, and apply its install file with `--context aduana-prod`. Then open it on **Clusters**, go to **Placement**, turn off **All environments** and add `prod`. It then runs each project's `prod` environment, and only that one.
 
 ### Add a cluster on the minimum Kubernetes version
 
