@@ -256,7 +256,6 @@ type Cluster struct {
 	CreatedBy               *uuid.UUID `json:"createdBy"`
 	Usage                   []byte     `json:"usage"`
 	UsageAt                 *time.Time `json:"usageAt"`
-	Production              bool       `json:"production"`
 	Telemetry               []byte     `json:"telemetry"`
 	TelemetrySecretsCipher  []byte     `json:"telemetrySecretsCipher"`
 	TelemetrySecretsDek     []byte     `json:"telemetrySecretsDek"`
@@ -265,6 +264,9 @@ type Cluster struct {
 	GatewayStatusAt         *time.Time `json:"gatewayStatusAt"`
 	TelemetryStatus         []byte     `json:"telemetryStatus"`
 	TelemetryStatusAt       *time.Time `json:"telemetryStatusAt"`
+	AllEnvironments         bool       `json:"allEnvironments"`
+	Environments            []string   `json:"environments"`
+	AllProjects             bool       `json:"allProjects"`
 }
 
 type ClusterDomain struct {
@@ -272,6 +274,11 @@ type ClusterDomain struct {
 	ClusterID uuid.UUID `json:"clusterId"`
 	IsDefault bool      `json:"isDefault"`
 	DomainID  uuid.UUID `json:"domainId"`
+}
+
+type ClusterProject struct {
+	ClusterID uuid.UUID `json:"clusterId"`
+	ProjectID uuid.UUID `json:"projectId"`
 }
 
 type CustomAlertRule struct {

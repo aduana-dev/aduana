@@ -1180,7 +1180,7 @@ func TestMCPAdminRevokeAndRateLimits(t *testing.T) {
 func TestMCPCreatesProjectsAndEnvironments(t *testing.T) {
 	e := newMCPEnv(t)
 	admin, _ := e.signInAdmin()
-	e.setupCluster(admin) // A cluster called dev, not production
+	e.setupCluster(admin) // A cluster called dev, running every environment but prod
 	dev, _ := e.addUser("dev@test.local", "Developer")
 	s := e.mcpSession(dev.mcpConnect("write").access)
 
@@ -1195,7 +1195,7 @@ func TestMCPCreatesProjectsAndEnvironments(t *testing.T) {
 
 	var cl mcpsrv.ClustersOut
 	callTool(t, s, "list_clusters", map[string]any{"project": "Billing"}, false, &cl)
-	if len(cl.Clusters) != 1 || cl.Clusters[0].Name != "dev" || cl.Clusters[0].Production {
+	if len(cl.Clusters) != 1 || cl.Clusters[0].Name != "dev" || !slices.Equal(cl.Clusters[0].Environments, []string{"*"}) {
 		t.Fatalf("clusters: %+v", cl)
 	}
 
@@ -1205,8 +1205,8 @@ func TestMCPCreatesProjectsAndEnvironments(t *testing.T) {
 	if created.Environment.Name != "dev" || created.Environment.Cluster != "dev" || len(created.CopiedApps) != 0 {
 		t.Fatalf("environment: %+v", created)
 	}
-	if msg := callTool(t, s, "create_environment", map[string]any{"project": "Billing", "name": "prod"}, true, nil); !strings.Contains(msg, "no production cluster") {
-		t.Fatalf("prod without a production cluster: %s", msg)
+	if msg := callTool(t, s, "create_environment", map[string]any{"project": "Billing", "name": "prod"}, true, nil); !strings.Contains(msg, "no cluster runs prod") {
+		t.Fatalf("prod without a cluster for it: %s", msg)
 	}
 	if msg := callTool(t, s, "create_environment", map[string]any{"project": "Billing", "name": "qa", "cluster": "edge"}, true, nil); !strings.Contains(msg, "These exist: dev") {
 		t.Fatalf("unknown cluster: %s", msg)

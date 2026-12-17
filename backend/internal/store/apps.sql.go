@@ -1072,7 +1072,7 @@ func (q *Queries) ListDeployments(ctx context.Context, appID uuid.UUID) ([]ListD
 }
 
 const listEnvironments = `-- name: ListEnvironments :many
-SELECT e.id, e.project_id, e.cluster_id, e.name, e.namespace, e.created_at, e.updated_at, e.created_by, e.require_approval, e.allow_self_approval, e.default_egress_applied, c.name AS cluster_name, c.last_seen_at AS cluster_last_seen_at, c.production
+SELECT e.id, e.project_id, e.cluster_id, e.name, e.namespace, e.created_at, e.updated_at, e.created_by, e.require_approval, e.allow_self_approval, e.default_egress_applied, c.name AS cluster_name, c.last_seen_at AS cluster_last_seen_at, (e.name = 'prod')::boolean AS production
 FROM environments e JOIN clusters c ON c.id = e.cluster_id
 WHERE e.project_id = $1 ORDER BY e.created_at
 `

@@ -113,7 +113,7 @@ type projectEnvironment struct {
 	ID     uuid.UUID `json:"id"`
 	Name   string    `json:"name"`
 	Online int       `json:"online"`
-	// Production is set on the environment that runs on a production cluster.
+	// Production is set on the prod environment.
 	Production bool         `json:"production"`
 	Apps       []projectApp `json:"apps"`
 }

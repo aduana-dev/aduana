@@ -286,7 +286,7 @@ Things to know before changing anything:
 - Network policy: an app may only call the apps and destinations its rules allow, and only apps its rules allow may call it. connect_apps allows traffic between two apps of the environment (both sides), allow_destination lets an app reach an admin-kept external destination, get_network_rules shows them.
 - For passwords and keys, prefer a generated secret (value ${{ secret(32) }}): aduana makes it and nobody, you included, ever sees it.
 
-- New projects start empty: create_project, then create_environment for each environment (list_clusters shows where one can run; prod runs only on a production cluster). create_environment can copy another environment's apps; they arrive saved, not deployed, and without secrets.
+- New projects start empty: create_project, then create_environment for each environment (list_clusters shows where one can run; prod runs only on a cluster set aside for it). create_environment can copy another environment's apps; they arrive saved, not deployed, and without secrets.
 
 Tools take project, environment and app names. Start with list_projects when you don't know them.`
 

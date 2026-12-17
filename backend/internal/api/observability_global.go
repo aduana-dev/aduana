@@ -35,7 +35,7 @@ type observableEnv struct {
 	Name        string          `json:"name"`
 	ProjectID   uuid.UUID       `json:"-"`
 	ProjectName string          `json:"-"`
-	Production  bool            `json:"production"`  // It runs on a production cluster
+	Production  bool            `json:"production"`  // It is the prod environment
 	PullRequest bool            `json:"pullRequest"` // A pull request's copy of another environment
 	Observed    bool            `json:"observed"`    // Its cluster collects telemetry
 	Connected   bool            `json:"connected"`   // Its cluster's agent is connected
@@ -80,7 +80,7 @@ func (s *Server) observableEnvironments(ctx context.Context) ([]*observableEnv, 
 			_, pr := authz.PRBase(row.EnvironmentName)
 			e = &observableEnv{
 				ID: row.EnvironmentID, Name: row.EnvironmentName, ProjectID: row.ProjectID, ProjectName: row.ProjectName,
-				Production: c.Production, PullRequest: pr, Observed: render.ParseTelemetry(c.Telemetry).Enabled,
+				Production: row.EnvironmentName == productionEnvironment, PullRequest: pr, Observed: render.ParseTelemetry(c.Telemetry).Enabled,
 				Connected: c.LastSeenAt != nil && time.Since(*c.LastSeenAt) < connectedAfter, Apps: []observableApp{}, cluster: c,
 			}
 			envs[row.EnvironmentID] = e

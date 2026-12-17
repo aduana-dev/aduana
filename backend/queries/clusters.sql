@@ -70,7 +70,55 @@ UPDATE clusters SET gateway_namespace = $2, updated_at = now() WHERE id = $1;
 SELECT * FROM environments WHERE cluster_id = $1 ORDER BY created_at FOR UPDATE;
 
 -- name: ListAppClusters :many
-SELECT id, name, production FROM clusters WHERE role = 'apps' ORDER BY lower(name);
+SELECT id, name FROM clusters WHERE role = 'apps' ORDER BY lower(name);
+
+-- name: ListProjectClusters :many
+-- The clusters that run apps and the project's environments, and which environments.
+SELECT c.id, c.name, c.all_environments, c.environments
+FROM clusters c
+WHERE c.role = 'apps'
+  AND (c.all_projects OR EXISTS (SELECT 1 FROM cluster_projects cp WHERE cp.cluster_id = c.id AND cp.project_id = @project_id))
+ORDER BY lower(c.name);
+
+-- name: ClusterRunsProject :one
+SELECT (c.all_projects OR EXISTS (SELECT 1 FROM cluster_projects cp WHERE cp.cluster_id = c.id AND cp.project_id = @project_id))::boolean
+FROM clusters c WHERE c.id = @cluster_id;
+
+-- name: ListClusterPlacements :many
+-- Every environment on a cluster with its project, and the name the cluster's limits are
+-- checked against: a PR environment's is its base environment's.
+SELECT e.id, e.project_id, p.name AS project_name, e.name, COALESCE(b.name, e.name)::text AS base_name
+FROM environments e
+JOIN projects p ON p.id = e.project_id
+LEFT JOIN pr_environments pr ON pr.environment_id = e.id
+LEFT JOIN environments b ON b.id = pr.base_environment_id
+WHERE e.cluster_id = $1
+ORDER BY lower(p.name), e.name;
+
+-- name: ListAllClusterProjects :many
+SELECT cp.cluster_id, p.id, p.name
+FROM cluster_projects cp JOIN projects p ON p.id = cp.project_id
+ORDER BY lower(p.name);
+
+-- name: ListClusterProjectIDs :many
+SELECT project_id FROM cluster_projects WHERE cluster_id = $1;
+
+-- name: ClearClusterProjects :exec
+DELETE FROM cluster_projects WHERE cluster_id = $1;
+
+-- name: AddClusterProjects :execrows
+-- Unknown project IDs add nothing, so the count tells whether every one exists.
+INSERT INTO cluster_projects (cluster_id, project_id)
+SELECT @cluster_id, p.id FROM projects p WHERE p.id = ANY (@project_ids::uuid[]);
+
+-- name: SetClusterAllProjects :exec
+UPDATE clusters SET all_projects = $2, updated_at = now() WHERE id = $1;
+
+-- name: ListEnvironmentNames :many
+-- The names environments go by, PR environments left out, for limiting clusters by name.
+SELECT DISTINCT e.name FROM environments e
+WHERE NOT EXISTS (SELECT 1 FROM pr_environments pr WHERE pr.environment_id = e.id)
+ORDER BY e.name;
 
 -- name: SetClusterUsage :exec
 UPDATE clusters SET usage = $2, usage_at = now() WHERE id = $1;
@@ -86,8 +134,8 @@ JOIN environments e ON e.id = a.environment_id
 CROSS JOIN LATERAL jsonb_array_elements(s.volumes) v
 GROUP BY e.cluster_id;
 
--- name: SetClusterProduction :exec
-UPDATE clusters SET production = $2, updated_at = now() WHERE id = $1;
+-- name: SetClusterEnvironments :exec
+UPDATE clusters SET all_environments = $2, environments = @environments::text[], updated_at = now() WHERE id = $1;
 
 -- name: SetClusterTelemetry :exec
 UPDATE clusters SET telemetry = $2, updated_at = now() WHERE id = $1;

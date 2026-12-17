@@ -3,6 +3,7 @@ package mcpsrv
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -16,13 +17,23 @@ const (
 	routeCreateEnvironment = "POST /projects/{projectID}/environments"
 )
 
-// productionEnvironment is the one environment a production cluster runs, as the API has it.
+// productionEnvironment runs only on clusters that name it, as the API has it.
 const productionEnvironment = "prod"
 
 type apiCluster struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Production bool   `json:"production"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	AllEnvironments bool     `json:"allEnvironments"`
+	Environments    []string `json:"environments"`
+}
+
+// runs says whether the cluster runs environments with this name, by the API's rule: the
+// ones it names, and with every environment allowed, every one but prod.
+func (cl apiCluster) runs(environment string) bool {
+	if slices.Contains(cl.Environments, environment) {
+		return true
+	}
+	return cl.AllEnvironments && environment != productionEnvironment
 }
 
 func (c *call) clusters(ctx context.Context, projectID string) ([]apiCluster, error) {
@@ -51,11 +62,9 @@ func pickCluster(all []apiCluster, want, environment string) (apiCluster, error)
 		}
 		return all[i], nil
 	}
-	// Only prod runs on a production cluster, and prod runs nowhere else.
-	prod := environment == productionEnvironment
 	var fits []apiCluster
 	for _, cl := range all {
-		if cl.Production == prod {
+		if cl.runs(environment) {
 			fits = append(fits, cl)
 		}
 	}
@@ -63,10 +72,7 @@ func pickCluster(all []apiCluster, want, environment string) (apiCluster, error)
 	case 1:
 		return fits[0], nil
 	case 0:
-		if prod {
-			return apiCluster{}, fmt.Errorf("there's no production cluster to run %s on. An aduana admin adds one", environment)
-		}
-		return apiCluster{}, fmt.Errorf("there's no cluster to run %s on. An aduana admin adds one", environment)
+		return apiCluster{}, fmt.Errorf("no cluster runs %s for this project. An aduana admin sets one up", environment)
 	}
 	fitNames := make([]string, len(fits))
 	for i, cl := range fits {
@@ -98,8 +104,8 @@ type ClustersOut struct {
 }
 
 type ClusterOut struct {
-	Name       string `json:"name"`
-	Production bool   `json:"production" jsonschema:"a production cluster runs only the prod environment, and prod runs only on one"`
+	Name         string   `json:"name"`
+	Environments []string `json:"environments" jsonschema:"the environment names the cluster runs for this project; * stands for every name but prod, which runs only where it is named"`
 }
 
 type CreateEnvironmentIn struct {
@@ -132,7 +138,11 @@ func init() {
 			}
 			out := ClustersOut{Project: pname, Clusters: []ClusterOut{}}
 			for _, cl := range all {
-				out.Clusters = append(out.Clusters, ClusterOut{Name: cl.Name, Production: cl.Production})
+				envs := slices.Clone(cl.Environments)
+				if cl.AllEnvironments {
+					envs = append([]string{"*"}, envs...)
+				}
+				out.Clusters = append(out.Clusters, ClusterOut{Name: cl.Name, Environments: envs})
 			}
 			return out, nil
 		})

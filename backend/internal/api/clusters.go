@@ -31,6 +31,8 @@ type clusterView struct {
 	Enrolled  bool                             `json:"enrolled"`
 	Outdated  bool                             `json:"outdated"`
 	Domains   []store.ListAllClusterDomainsRow `json:"domains"`
+	// ProjectIDs are the projects the cluster runs, when it doesn't run every project.
+	ProjectIDs []uuid.UUID `json:"projectIds"`
 	// Usage shadows the stored JSON so it's sent as an object. Nil until an agent 0.9.0 or
 	// later reports, and when the last report is too old to trust.
 	Usage   *clusterUsage `json:"usage"`
@@ -175,6 +177,7 @@ func toClusterView(c store.Cluster, domains []store.ListAllClusterDomainsRow) cl
 	v.TelemetryPasswords = len(c.TelemetrySecretsCipher) > 0
 	v.TelemetryPod = toTelemetryPodView(c.TelemetryStatus, c.TelemetryStatusAt)
 	v.Cluster.TelemetryStatus, v.Cluster.TelemetryStatusAt = nil, nil
+	v.ProjectIDs = []uuid.UUID{}
 	return v
 }
 
@@ -218,20 +221,50 @@ func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
 		}
 		deploys[b.ClusterID] = st
 	}
+	limited, err := s.q.ListAllClusterProjects(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	projectsOf := map[uuid.UUID][]uuid.UUID{}
+	for _, p := range limited {
+		projectsOf[p.ClusterID] = append(projectsOf[p.ClusterID], p.ID)
+	}
+	projects, err := s.q.ListProjectNames(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	names, err := s.q.ListEnvironmentNames(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	out := make([]clusterView, len(rows))
 	for i, c := range rows {
 		out[i] = toClusterView(c, byCluster[c.ID])
+		if ids := projectsOf[c.ID]; ids != nil {
+			out[i].ProjectIDs = ids
+		}
 		out[i].Storage = storage[c.ID]
 		out[i].TelemetryDeploy = deploys[c.ID]
 		out[i].Outdated = c.AgentVersion != "" && c.AgentVersion != s.cfg.AgentVersion
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"clusters": out, "telemetryAgent": minTelemetryAgent})
+	// Projects and environment names are what a cluster's limits are picked from.
+	writeJSON(w, http.StatusOK, map[string]any{"clusters": out, "telemetryAgent": minTelemetryAgent,
+		"projects": projects, "environmentNames": names})
 }
 
-// environmentClusters lists the clusters a new environment can run on, by name only, so
-// people who manage a project's environments can pick one without seeing cluster details.
+// environmentClusters lists the clusters a new environment of the project can run on, by
+// name and the environments each runs, so people who manage a project's environments can
+// pick one without seeing cluster details.
 func (s *Server) environmentClusters(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.q.ListAppClusters(r.Context())
+	projectID, err := projectIDFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	rows, err := s.q.ListProjectClusters(r.Context(), projectID)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -412,7 +445,11 @@ type updateClusterRequest struct {
 	GatewayClass     string     `json:"gatewayClass,omitempty"`   // Omitted keeps it
 	Role             string     `json:"role,omitempty"`           // apps or builds
 	BuildClusterID   *uuid.UUID `json:"buildClusterId,omitempty"` // Omitted keeps it; the zero UUID builds locally
-	Production       *bool      `json:"production,omitempty"`     // Omitted keeps it
+	// Where the cluster runs environments. Each omitted field keeps its value.
+	AllEnvironments *bool        `json:"allEnvironments,omitempty"`
+	Environments    *[]string    `json:"environments,omitempty"` // With every environment, only prod may be named
+	AllProjects     *bool        `json:"allProjects,omitempty"`
+	ProjectIDs      *[]uuid.UUID `json:"projectIds,omitempty"`
 }
 
 // updateCluster changes where traffic from the Gateway is allowed to come from. Every
@@ -480,18 +517,12 @@ func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
 		if err := q.SetClusterBuildTarget(ctx, store.SetClusterBuildTargetParams{ID: id, Role: role, BuildClusterID: target}); err != nil {
 			return err
 		}
+		if err := setClusterPlacement(ctx, q, c, req, changes); err != nil {
+			return err
+		}
 		envs, err := q.ListClusterEnvironments(ctx, id)
 		if err != nil {
 			return err
-		}
-		if req.Production != nil && *req.Production != c.Production {
-			if err := checkProductionChange(ctx, q, c, envs, *req.Production); err != nil {
-				return err
-			}
-			changes["production"] = map[string]bool{"before": c.Production, "after": *req.Production}
-			if err := q.SetClusterProduction(ctx, store.SetClusterProductionParams{ID: id, Production: *req.Production}); err != nil {
-				return err
-			}
 		}
 		for _, env := range envs {
 			project, err := q.GetProject(ctx, env.ProjectID)
@@ -511,30 +542,87 @@ func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// checkProductionChange refuses to mark a cluster as production while it runs anything
-// but prod, or makes PR environments, and to unmark it while it runs prod.
-func checkProductionChange(ctx context.Context, q *store.Queries, c store.Cluster, envs []store.Environment, production bool) error {
-	var others []string
-	for _, e := range envs {
-		if production && e.Name != productionEnvironment {
-			others = append(others, e.Name)
-		}
-		if !production && e.Name == productionEnvironment {
-			return badRequest(c.Name + " runs the " + productionEnvironment + " environment, which needs a production cluster")
+// setClusterPlacement saves the environments and projects a cluster runs, as far as the
+// request changes them. It refuses to leave out any environment the cluster runs now.
+func setClusterPlacement(ctx context.Context, q *store.Queries, c store.Cluster, req updateClusterRequest, changes map[string]any) error {
+	if req.AllEnvironments == nil && req.Environments == nil && req.AllProjects == nil && req.ProjectIDs == nil {
+		return nil
+	}
+	allEnvs, names := c.AllEnvironments, c.Environments
+	if req.AllEnvironments != nil {
+		allEnvs = *req.AllEnvironments
+	}
+	if req.Environments != nil {
+		names = *req.Environments
+	}
+	names, err := cleanEnvironmentNames(allEnvs, names)
+	if err != nil {
+		return err
+	}
+	allProjects := c.AllProjects
+	if req.AllProjects != nil {
+		allProjects = *req.AllProjects
+	}
+	before, err := q.ListClusterProjectIDs(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	projects := before
+	if req.ProjectIDs != nil {
+		projects = slices.Clone(*req.ProjectIDs)
+	}
+	if allProjects {
+		projects = nil
+	}
+	slices.SortFunc(projects, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	projects = slices.Compact(projects)
+	if !allProjects && len(projects) == 0 {
+		return badRequest("pick at least one project the cluster runs")
+	}
+
+	placed, err := q.ListClusterPlacements(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	var blocked []string
+	for _, p := range placed {
+		if !allowsEnvironment(allEnvs, names, p.BaseName) || (!allProjects && !slices.Contains(projects, p.ProjectID)) {
+			blocked = append(blocked, p.Name+" in "+p.ProjectName)
 		}
 	}
-	if len(others) > 0 {
-		slices.Sort(others)
-		others = slices.Compact(others)
-		return badRequest("a production cluster only runs the " + productionEnvironment + " environment. " + c.Name + " also runs " + strings.Join(others, ", "))
+	if len(blocked) > 0 {
+		return conflict(c.Name + " still runs " + strings.Join(blocked, ", ") + ". Delete those environments first, or keep them in")
 	}
-	if production {
-		hasRules, err := q.ClusterHasPRRules(ctx, c.ID)
-		if err != nil {
+
+	if allEnvs != c.AllEnvironments || !slices.Equal(names, c.Environments) {
+		changes["environments"] = map[string]any{
+			"before": map[string]any{"all": c.AllEnvironments, "names": c.Environments},
+			"after":  map[string]any{"all": allEnvs, "names": names},
+		}
+		if err := q.SetClusterEnvironments(ctx, store.SetClusterEnvironmentsParams{ID: c.ID, AllEnvironments: allEnvs, Environments: names}); err != nil {
 			return err
 		}
-		if hasRules {
-			return badRequest("turn off PR environments on " + c.Name + " first. A production cluster can't run them")
+	}
+	slices.SortFunc(before, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	if allProjects != c.AllProjects || !slices.Equal(projects, before) {
+		changes["projects"] = map[string]any{
+			"before": map[string]any{"all": c.AllProjects, "ids": before},
+			"after":  map[string]any{"all": allProjects, "ids": projects},
+		}
+		if err := q.SetClusterAllProjects(ctx, store.SetClusterAllProjectsParams{ID: c.ID, AllProjects: allProjects}); err != nil {
+			return err
+		}
+		if err := q.ClearClusterProjects(ctx, c.ID); err != nil {
+			return err
+		}
+		if len(projects) > 0 {
+			n, err := q.AddClusterProjects(ctx, store.AddClusterProjectsParams{ClusterID: c.ID, ProjectIds: projects})
+			if err != nil {
+				return err
+			}
+			if int(n) != len(projects) {
+				return badRequest("one of those projects no longer exists")
+			}
 		}
 	}
 	return nil

@@ -119,21 +119,6 @@ type createEnvironmentRequest struct {
 	CopyFrom *uuid.UUID `json:"copyFrom,omitempty"`
 }
 
-// productionEnvironment is the only environment a production cluster runs, and it runs
-// nowhere else.
-const productionEnvironment = "prod"
-
-// checkPlacement keeps prod and production clusters together.
-func checkPlacement(cluster store.Cluster, name string) error {
-	if cluster.Production && name != productionEnvironment {
-		return badRequest(cluster.Name + " is a production cluster, so it only runs the " + productionEnvironment + " environment")
-	}
-	if !cluster.Production && name == productionEnvironment {
-		return badRequest("the " + productionEnvironment + " environment can only run on a production cluster")
-	}
-	return nil
-}
-
 func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) {
 	projectID, err := projectIDFrom(r)
 	if err != nil {
@@ -183,7 +168,7 @@ func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) {
 		if cluster.Role != "apps" {
 			return badRequest("that cluster only runs builds")
 		}
-		if err := checkPlacement(cluster, req.Name); err != nil {
+		if err := checkPlacement(ctx, q, cluster, projectID, req.Name); err != nil {
 			return err
 		}
 		namespace := project.Slug + "-" + req.Name

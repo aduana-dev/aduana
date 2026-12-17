@@ -29,7 +29,7 @@ FROM projects p;
 
 -- Every environment's apps, for the project cards.
 -- name: ProjectsOverview :many
-SELECT e.project_id, e.id AS environment_id, e.name AS environment_name, c.production,
+SELECT e.project_id, e.id AS environment_id, e.name AS environment_name, (e.name = 'prod')::boolean AS production,
        a.id AS app_id, a.name AS app_name, COALESCE(r.spec->>'image', '')::text AS image,
        (l.app_id IS NOT NULL)::boolean AS from_repo, a.deployed_revision, s.phase,
        COALESCE(d.status, '')::text AS deploy_status

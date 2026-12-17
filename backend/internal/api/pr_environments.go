@@ -179,12 +179,8 @@ func (s *Server) setPRRule(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if req.Enabled {
-			cluster, err := q.GetCluster(ctx, env.ClusterID)
-			if err != nil {
-				return err
-			}
-			if cluster.Production {
-				return badRequest("PR environments can't be made from an environment on a production cluster")
+			if env.Name == productionEnvironment {
+				return badRequest("PR environments can't be made from the " + productionEnvironment + " environment")
 			}
 			triggers, err := q.PRTriggerApps(ctx, store.PRTriggerAppsParams{EnvironmentID: env.ID, Branch: req.TargetBranch})
 			if err != nil {
@@ -476,8 +472,12 @@ func (s *Server) createPREnvironment(ctx context.Context, base store.Environment
 		if err != nil {
 			return err
 		}
-		if cluster.Production {
-			return badRequest("PR environments can't run on a production cluster")
+		if base.Name == productionEnvironment {
+			return badRequest("PR environments can't be made from the " + productionEnvironment + " environment")
+		}
+		// A PR environment runs where its base environment runs, under the base's name.
+		if err := checkPlacement(ctx, q, cluster, base.ProjectID, base.Name); err != nil {
+			return err
 		}
 		name := prEnvironmentName(base.Name, row.Number, taken)
 		if err := render.ValidName(name, 63); err != nil {

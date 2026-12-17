@@ -37,7 +37,7 @@ func TestObservabilityAcrossProjects(t *testing.T) {
 			Name: name, BaseDomain: name + ".test", GatewayClass: "gc", GatewayNamespace: "gw-system", ClusterIssuer: "issuer",
 		}).json(t, &created)
 		if production {
-			if err := e.srv.q.SetClusterProduction(context.Background(), store.SetClusterProductionParams{ID: created.Cluster.ID, Production: true}); err != nil {
+			if err := e.srv.q.SetClusterEnvironments(context.Background(), store.SetClusterEnvironmentsParams{ID: created.Cluster.ID, Environments: []string{"prod"}}); err != nil {
 				t.Fatal(err)
 			}
 		}
