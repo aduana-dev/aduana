@@ -213,11 +213,11 @@ SELECT payload FROM bundles WHERE cluster_id = $1 AND scope = $2 ORDER BY revisi
 -- name: SetDeploymentInPlace :exec
 UPDATE deployments SET in_place = true WHERE id = $1;
 
--- name: ListEnvironmentDeployMarkers :many
--- Deployments that rolled something out in an environment since a time, for markers on the
--- Observability charts. In-place deployments leave the instances as they were, so they
+-- name: ListDeployMarkers :many
+-- Deployments that rolled something out in some environments since a time, for markers on
+-- the Observability charts. In-place deployments leave the instances as they were, so they
 -- aren't markers. The kind is empty for deployments from before deploy runs.
-SELECT d.id, d.app_id, d.app_revision, d.status, d.created_at, u.email AS triggered_by_email,
+SELECT d.id, d.app_id, a.environment_id, d.app_revision, d.status, d.created_at, u.email AS triggered_by_email,
   COALESCE(run.kind, '')::text AS kind,
   COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message
 FROM deployments d
@@ -234,7 +234,7 @@ LEFT JOIN LATERAL (
     AND right(r.spec->>'image', length(x.image_digest) + 1) = '@' || x.image_digest
   ORDER BY x.created_at DESC LIMIT 1
 ) b ON true
-WHERE a.environment_id = @environment_id AND d.created_at >= @since AND NOT d.in_place
+WHERE a.environment_id = ANY(@environment_ids::uuid[]) AND d.created_at >= @since AND NOT d.in_place
   AND d.status IN ('applied', 'failed')
   AND (sqlc.narg(app_id)::uuid IS NULL OR d.app_id = sqlc.narg(app_id))
 ORDER BY d.created_at;
@@ -254,3 +254,12 @@ FROM deployments d WHERE d.id = @id AND d.app_id = @app_id;
 SELECT d.app_revision, d.created_at, b.payload
 FROM deployments d JOIN bundles b ON b.id = d.bundle_id
 WHERE d.app_id = $1 ORDER BY d.created_at DESC LIMIT 1;
+
+-- name: ObservableEnvironments :many
+-- Every environment with its project and its apps, for the Observability page across projects.
+SELECT e.id AS environment_id, e.name AS environment_name, e.project_id, p.name AS project_name, e.cluster_id,
+       a.id AS app_id, a.name AS app_name
+FROM environments e
+JOIN projects p ON p.id = e.project_id
+LEFT JOIN apps a ON a.environment_id = e.id
+ORDER BY lower(p.name), e.created_at, a.name;

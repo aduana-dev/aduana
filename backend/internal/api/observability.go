@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -58,15 +59,7 @@ func (s *Server) observed(w http.ResponseWriter, r *http.Request) (observation, 
 		s.internal(w, r, err)
 		return o, false
 	}
-	o.rng = r.URL.Query().Get("range")
-	rng, ok := observabilityRanges[o.rng]
-	if !ok {
-		o.rng, rng = "1h", observabilityRanges["1h"]
-	}
-	// The window ends on a step, so the last point is a whole one and a refresh a few
-	// seconds later reads the same points.
-	to := time.Now().UTC().Truncate(rng.step).Add(rng.step)
-	o.window = telemetry.Window{From: to.Add(-rng.window), To: to, Step: rng.step}
+	o.rng, o.window = observationWindow(r)
 	// Rows say whose they are only by app ID, so the scope is always this environment's
 	// apps: an ID from elsewhere, even of the same cluster, reads nothing.
 	if v := r.URL.Query().Get("app"); v != "" {
@@ -87,6 +80,19 @@ func (s *Server) observed(w http.ResponseWriter, r *http.Request) (observation, 
 	}
 	o.run = s.clusterRunner(o.cluster)
 	return o, true
+}
+
+// observationWindow reads a request's range: the time it covers, ending now.
+func observationWindow(r *http.Request) (string, telemetry.Window) {
+	name := r.URL.Query().Get("range")
+	rng, ok := observabilityRanges[name]
+	if !ok {
+		name, rng = "1h", observabilityRanges["1h"]
+	}
+	// The window ends on a step, so the last point is a whole one and a refresh a few
+	// seconds later reads the same points.
+	to := time.Now().UTC().Truncate(rng.step).Add(rng.step)
+	return name, telemetry.Window{From: to.Add(-rng.window), To: to, Step: rng.step}
 }
 
 // failQuery answers a query that couldn't be run. An offline agent and a refusal by the
@@ -188,15 +194,17 @@ func firstLine(s string) string {
 
 // deployMarker is a deployment drawn on the metrics charts.
 type deployMarker struct {
-	ID       uuid.UUID `json:"id"`
-	AppID    uuid.UUID `json:"appId"`
-	Time     time.Time `json:"time"`
-	Revision int32     `json:"revision"`
-	Author   *string   `json:"author"` // Who triggered it; null when nobody did or they were removed
-	Kind     string    `json:"kind"`   // deploy, rollback, restart, stop or start; empty before deploy runs
-	Failed   bool      `json:"failed"`
-	Commit   string    `json:"commit"` // Short SHA of the commit a repo app's image was built from
-	Message  string    `json:"message"`
+	ID    uuid.UUID `json:"id"`
+	AppID uuid.UUID `json:"appId"`
+	// EnvironmentID is the app's environment, which tells markers apart across projects.
+	EnvironmentID uuid.UUID `json:"environmentId"`
+	Time          time.Time `json:"time"`
+	Revision      int32     `json:"revision"`
+	Author        *string   `json:"author"` // Who triggered it; null when nobody did or they were removed
+	Kind          string    `json:"kind"`   // deploy, rollback, restart, stop or start; empty before deploy runs
+	Failed        bool      `json:"failed"`
+	Commit        string    `json:"commit"` // Short SHA of the commit a repo app's image was built from
+	Message       string    `json:"message"`
 }
 
 // observabilityDeployments lists the deployments in the view's time range, for markers on
@@ -207,14 +215,22 @@ func (s *Server) observabilityDeployments(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	params := store.ListEnvironmentDeployMarkersParams{EnvironmentID: o.env.ID, Since: o.window.From}
+	params := store.ListDeployMarkersParams{EnvironmentIds: []uuid.UUID{o.env.ID}, Since: o.window.From}
 	if len(o.scope.Apps) == 1 && r.URL.Query().Get("app") != "" {
 		params.AppID = &o.scope.Apps[0]
 	}
-	rows, err := s.q.ListEnvironmentDeployMarkers(r.Context(), params)
+	out, err := s.deployMarkers(r.Context(), params)
 	if err != nil {
 		s.internal(w, r, err)
 		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deployments": out})
+}
+
+func (s *Server) deployMarkers(ctx context.Context, params store.ListDeployMarkersParams) ([]deployMarker, error) {
+	rows, err := s.q.ListDeployMarkers(ctx, params)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]deployMarker, 0, len(rows))
 	for _, d := range rows {
@@ -223,11 +239,11 @@ func (s *Server) observabilityDeployments(w http.ResponseWriter, r *http.Request
 			sha = sha[:7]
 		}
 		out = append(out, deployMarker{
-			ID: d.ID, AppID: d.AppID, Time: d.CreatedAt, Revision: d.AppRevision, Author: d.TriggeredByEmail, Kind: d.Kind,
+			ID: d.ID, AppID: d.AppID, EnvironmentID: d.EnvironmentID, Time: d.CreatedAt, Revision: d.AppRevision, Author: d.TriggeredByEmail, Kind: d.Kind,
 			Failed: d.Status == "failed", Commit: sha, Message: firstLine(d.CommitMessage),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deployments": out})
+	return out, nil
 }
 
 // observabilityUsage is one app's CPU and memory over time, across its instances, with

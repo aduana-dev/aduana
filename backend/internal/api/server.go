@@ -199,6 +199,15 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: "/analytics/security/ignores", Access: accessPerm, Perm: authz.AnalyticsSecurity, Handler: s.analyticsIgnores}, // Visible projects only
 		{Method: "GET", Path: "/analytics/advisory", Access: accessPerm, Perm: authz.AnalyticsAdvisory, Handler: s.analyticsAdvisory},       // Visible projects only
 
+		// Observability across projects: each handler keeps to the environments where the caller holds app:observability.
+		{Method: "GET", Path: "/observability/scope", Access: accessSelf, Handler: s.observabilityScope},
+		{Method: "GET", Path: "/observability/red", Access: accessSelf, Handler: s.globalObservabilityRed},
+		{Method: "GET", Path: "/observability/deployments", Access: accessSelf, Handler: s.globalObservabilityDeployments},
+		{Method: "GET", Path: "/observability/logs", Access: accessSelf, Handler: s.globalObservabilityLogs},
+		{Method: "GET", Path: "/observability/traces", Access: accessSelf, Handler: s.globalObservabilityTraces},
+		{Method: "GET", Path: "/observability/traces/{traceID}", Access: accessSelf, Handler: s.globalObservabilityTrace},
+		{Method: "GET", Path: "/observability/alerts", Access: accessSelf, Handler: s.globalObservabilityAlerts},
+
 		{Method: "POST", Path: "/agent/enroll", Access: accessPublic, Handler: s.enroll},
 		{Method: "GET", Path: "/agent/connect", Access: accessPublic, Handler: s.agentConnect},
 

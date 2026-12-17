@@ -85,6 +85,12 @@ LIMIT 200;
 -- name: EnvironmentOpenAlerts :many
 SELECT * FROM alerts WHERE environment_id = $1 AND resolved_at IS NULL ORDER BY opened_at;
 
+-- name: OpenAlertsIn :many
+-- Some environments' open alerts, newest first, for the Observability page across projects.
+SELECT * FROM alerts WHERE environment_id = ANY(@environment_ids::uuid[]) AND resolved_at IS NULL
+ORDER BY opened_at DESC
+LIMIT 500;
+
 -- name: AcknowledgeAlert :one
 -- Acknowledging closes the alert. If its rule still holds at the next check, a new one opens.
 UPDATE alerts SET acknowledged_at = now(), acknowledged_by = @user_id, acknowledged_label = @label::text, resolved_at = now()

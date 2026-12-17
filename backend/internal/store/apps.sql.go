@@ -918,6 +918,83 @@ func (q *Queries) ListApps(ctx context.Context, environmentID uuid.UUID) ([]List
 	return items, nil
 }
 
+const listDeployMarkers = `-- name: ListDeployMarkers :many
+SELECT d.id, d.app_id, a.environment_id, d.app_revision, d.status, d.created_at, u.email AS triggered_by_email,
+  COALESCE(run.kind, '')::text AS kind,
+  COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message
+FROM deployments d
+JOIN apps a ON a.id = d.app_id
+LEFT JOIN users u ON u.id = d.triggered_by
+LEFT JOIN LATERAL (
+  SELECT x.kind FROM deploy_runs x WHERE x.app_id = d.app_id AND x.deployment_id = d.id
+  ORDER BY x.started_at DESC LIMIT 1
+) run ON true
+LEFT JOIN app_revisions r ON r.app_id = d.app_id AND r.number = d.app_revision
+LEFT JOIN LATERAL (
+  SELECT x.commit_sha, x.commit_message FROM builds x
+  WHERE x.app_id = d.app_id AND x.status = 'succeeded' AND x.image_digest <> ''
+    AND right(r.spec->>'image', length(x.image_digest) + 1) = '@' || x.image_digest
+  ORDER BY x.created_at DESC LIMIT 1
+) b ON true
+WHERE a.environment_id = ANY($1::uuid[]) AND d.created_at >= $2 AND NOT d.in_place
+  AND d.status IN ('applied', 'failed')
+  AND ($3::uuid IS NULL OR d.app_id = $3)
+ORDER BY d.created_at
+`
+
+type ListDeployMarkersParams struct {
+	EnvironmentIds []uuid.UUID `json:"environmentIds"`
+	Since          time.Time   `json:"since"`
+	AppID          *uuid.UUID  `json:"appId"`
+}
+
+type ListDeployMarkersRow struct {
+	ID               uuid.UUID `json:"id"`
+	AppID            uuid.UUID `json:"appId"`
+	EnvironmentID    uuid.UUID `json:"environmentId"`
+	AppRevision      int32     `json:"appRevision"`
+	Status           string    `json:"status"`
+	CreatedAt        time.Time `json:"createdAt"`
+	TriggeredByEmail *string   `json:"triggeredByEmail"`
+	Kind             string    `json:"kind"`
+	CommitSha        string    `json:"commitSha"`
+	CommitMessage    string    `json:"commitMessage"`
+}
+
+// Deployments that rolled something out in some environments since a time, for markers on
+// the Observability charts. In-place deployments leave the instances as they were, so they
+// aren't markers. The kind is empty for deployments from before deploy runs.
+func (q *Queries) ListDeployMarkers(ctx context.Context, arg ListDeployMarkersParams) ([]ListDeployMarkersRow, error) {
+	rows, err := q.db.Query(ctx, listDeployMarkers, arg.EnvironmentIds, arg.Since, arg.AppID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDeployMarkersRow{}
+	for rows.Next() {
+		var i ListDeployMarkersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AppID,
+			&i.EnvironmentID,
+			&i.AppRevision,
+			&i.Status,
+			&i.CreatedAt,
+			&i.TriggeredByEmail,
+			&i.Kind,
+			&i.CommitSha,
+			&i.CommitMessage,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDeployments = `-- name: ListDeployments :many
 SELECT d.id, d.app_revision, d.status, d.error, d.message, d.created_at, d.finished_at, d.in_place, u.email AS triggered_by_email,
   COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message,
@@ -983,81 +1060,6 @@ func (q *Queries) ListDeployments(ctx context.Context, appID uuid.UUID) ([]ListD
 			&i.RunID,
 			&i.Kind,
 			&i.RunStatus,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listEnvironmentDeployMarkers = `-- name: ListEnvironmentDeployMarkers :many
-SELECT d.id, d.app_id, d.app_revision, d.status, d.created_at, u.email AS triggered_by_email,
-  COALESCE(run.kind, '')::text AS kind,
-  COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message
-FROM deployments d
-JOIN apps a ON a.id = d.app_id
-LEFT JOIN users u ON u.id = d.triggered_by
-LEFT JOIN LATERAL (
-  SELECT x.kind FROM deploy_runs x WHERE x.app_id = d.app_id AND x.deployment_id = d.id
-  ORDER BY x.started_at DESC LIMIT 1
-) run ON true
-LEFT JOIN app_revisions r ON r.app_id = d.app_id AND r.number = d.app_revision
-LEFT JOIN LATERAL (
-  SELECT x.commit_sha, x.commit_message FROM builds x
-  WHERE x.app_id = d.app_id AND x.status = 'succeeded' AND x.image_digest <> ''
-    AND right(r.spec->>'image', length(x.image_digest) + 1) = '@' || x.image_digest
-  ORDER BY x.created_at DESC LIMIT 1
-) b ON true
-WHERE a.environment_id = $1 AND d.created_at >= $2 AND NOT d.in_place
-  AND d.status IN ('applied', 'failed')
-  AND ($3::uuid IS NULL OR d.app_id = $3)
-ORDER BY d.created_at
-`
-
-type ListEnvironmentDeployMarkersParams struct {
-	EnvironmentID uuid.UUID  `json:"environmentId"`
-	Since         time.Time  `json:"since"`
-	AppID         *uuid.UUID `json:"appId"`
-}
-
-type ListEnvironmentDeployMarkersRow struct {
-	ID               uuid.UUID `json:"id"`
-	AppID            uuid.UUID `json:"appId"`
-	AppRevision      int32     `json:"appRevision"`
-	Status           string    `json:"status"`
-	CreatedAt        time.Time `json:"createdAt"`
-	TriggeredByEmail *string   `json:"triggeredByEmail"`
-	Kind             string    `json:"kind"`
-	CommitSha        string    `json:"commitSha"`
-	CommitMessage    string    `json:"commitMessage"`
-}
-
-// Deployments that rolled something out in an environment since a time, for markers on the
-// Observability charts. In-place deployments leave the instances as they were, so they
-// aren't markers. The kind is empty for deployments from before deploy runs.
-func (q *Queries) ListEnvironmentDeployMarkers(ctx context.Context, arg ListEnvironmentDeployMarkersParams) ([]ListEnvironmentDeployMarkersRow, error) {
-	rows, err := q.db.Query(ctx, listEnvironmentDeployMarkers, arg.EnvironmentID, arg.Since, arg.AppID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListEnvironmentDeployMarkersRow{}
-	for rows.Next() {
-		var i ListEnvironmentDeployMarkersRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.AppID,
-			&i.AppRevision,
-			&i.Status,
-			&i.CreatedAt,
-			&i.TriggeredByEmail,
-			&i.Kind,
-			&i.CommitSha,
-			&i.CommitMessage,
 		); err != nil {
 			return nil, err
 		}
@@ -1161,6 +1163,54 @@ SELECT pg_notify('aduana_agent', $1::text)
 func (q *Queries) NotifyAgent(ctx context.Context, dollar_1 string) error {
 	_, err := q.db.Exec(ctx, notifyAgent, dollar_1)
 	return err
+}
+
+const observableEnvironments = `-- name: ObservableEnvironments :many
+SELECT e.id AS environment_id, e.name AS environment_name, e.project_id, p.name AS project_name, e.cluster_id,
+       a.id AS app_id, a.name AS app_name
+FROM environments e
+JOIN projects p ON p.id = e.project_id
+LEFT JOIN apps a ON a.environment_id = e.id
+ORDER BY lower(p.name), e.created_at, a.name
+`
+
+type ObservableEnvironmentsRow struct {
+	EnvironmentID   uuid.UUID  `json:"environmentId"`
+	EnvironmentName string     `json:"environmentName"`
+	ProjectID       uuid.UUID  `json:"projectId"`
+	ProjectName     string     `json:"projectName"`
+	ClusterID       uuid.UUID  `json:"clusterId"`
+	AppID           *uuid.UUID `json:"appId"`
+	AppName         *string    `json:"appName"`
+}
+
+// Every environment with its project and its apps, for the Observability page across projects.
+func (q *Queries) ObservableEnvironments(ctx context.Context) ([]ObservableEnvironmentsRow, error) {
+	rows, err := q.db.Query(ctx, observableEnvironments)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ObservableEnvironmentsRow{}
+	for rows.Next() {
+		var i ObservableEnvironmentsRow
+		if err := rows.Scan(
+			&i.EnvironmentID,
+			&i.EnvironmentName,
+			&i.ProjectID,
+			&i.ProjectName,
+			&i.ClusterID,
+			&i.AppID,
+			&i.AppName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const pinResolvedImage = `-- name: PinResolvedImage :exec

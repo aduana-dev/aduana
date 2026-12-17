@@ -765,6 +765,7 @@ type TraceSummary struct {
 	Status   string    `json:"status"`
 	Error    bool      `json:"error"`
 	Duration float64   `json:"durationMs"`
+	nanos    uint64    // Duration as stored, which page tokens carry
 }
 
 // Traces lists the requests the scope's apps served, in f.Sort's order (newest first by
@@ -839,28 +840,29 @@ FROM (
 	if err != nil {
 		return nil, "", err
 	}
-	var durations []uint64
 	for _, row := range a.Data {
 		if len(row) != 10 {
 			return nil, "", fmt.Errorf("a row of %d columns, want 10", len(row))
 		}
-		durations = append(durations, integer(row[9]))
 		ns := int64(integer(row[1]))
 		out = append(out, TraceSummary{
 			TraceID: text(row[0]), Time: time.Unix(0, ns).UTC(), Cursor: strconv.FormatInt(ns, 10), App: text(row[2]), Instance: text(row[3]),
 			Name: text(row[4]), Method: text(row[5]), Route: text(row[6]), Status: text(row[7]), Error: integer(row[8]) == 1,
-			Duration: float64(integer(row[9])) / 1e6,
+			Duration: float64(integer(row[9])) / 1e6, nanos: integer(row[9]),
 		})
 	}
 	if len(out) <= limit {
 		return out, "", nil
 	}
-	last := out[limit-1]
-	next = last.Cursor
-	if f.Sort == "slowest" || f.Sort == "fastest" {
-		next = strconv.FormatUint(durations[limit-1], 10) + "." + last.Cursor
+	return out[:limit], pageToken(f.Sort, out[limit-1]), nil
+}
+
+// pageToken is the token that reads on past a trace, in a sort's order.
+func pageToken(sort string, t TraceSummary) string {
+	if sort == "slowest" || sort == "fastest" {
+		return strconv.FormatUint(t.nanos, 10) + "." + t.Cursor
 	}
-	return out[:limit], next, nil
+	return t.Cursor
 }
 
 // Span is one step of a trace.

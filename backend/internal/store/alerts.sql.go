@@ -1103,6 +1103,52 @@ func (q *Queries) OpenAlert(ctx context.Context, arg OpenAlertParams) (Alert, er
 	return i, err
 }
 
+const openAlertsIn = `-- name: OpenAlertsIn :many
+SELECT id, project_id, environment_id, app_id, kind, threshold, window_minutes, value, peak, opened_at, resolved_at, acknowledged_at, acknowledged_by, acknowledged_label, rule_id, rule_name, measure, comparison FROM alerts WHERE environment_id = ANY($1::uuid[]) AND resolved_at IS NULL
+ORDER BY opened_at DESC
+LIMIT 500
+`
+
+// Some environments' open alerts, newest first, for the Observability page across projects.
+func (q *Queries) OpenAlertsIn(ctx context.Context, environmentIds []uuid.UUID) ([]Alert, error) {
+	rows, err := q.db.Query(ctx, openAlertsIn, environmentIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Alert{}
+	for rows.Next() {
+		var i Alert
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.EnvironmentID,
+			&i.AppID,
+			&i.Kind,
+			&i.Threshold,
+			&i.WindowMinutes,
+			&i.Value,
+			&i.Peak,
+			&i.OpenedAt,
+			&i.ResolvedAt,
+			&i.AcknowledgedAt,
+			&i.AcknowledgedBy,
+			&i.AcknowledgedLabel,
+			&i.RuleID,
+			&i.RuleName,
+			&i.Measure,
+			&i.Comparison,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const openCustomAlert = `-- name: OpenCustomAlert :one
 INSERT INTO alerts (project_id, environment_id, app_id, kind, threshold, window_minutes, value, peak, rule_id, rule_name, measure, comparison)
 VALUES ($1, $2, $3, 'custom', $4, $5, $6, $6, $7, $8, $9, $10)
