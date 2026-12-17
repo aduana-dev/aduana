@@ -5,6 +5,7 @@ import { useState, type FormEvent, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
+import { CheckList } from "@/components/check-list"
 import { ConfirmDialog } from "@/components/name-dialog"
 import { DestinationsEditor } from "@/components/telemetry-destinations"
 import { EmptyState, ErrorNotice, h2, Page } from "@/components/page"
@@ -17,6 +18,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup } from "@/components/ui/select"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Combobox } from "@/components/ui/combobox"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
@@ -131,7 +133,7 @@ export function NewClusterPage() {
             {field("clusterIssuer", "Certificate issuer", "The cert-manager ClusterIssuer to use.")}
           </CardContent>
         </Card>
-        <p className="text-muted-foreground text-sm">Builds, production and observability are set on the cluster's page once it's registered.</p>
+        <p className="text-muted-foreground text-sm">Placement, builds and observability are set on the cluster's page once it's registered. A new cluster runs every environment but prod, for every project.</p>
         <div className="flex gap-2">
           <Button type="submit" disabled={save.isPending}>{save.isPending ? "Registering…" : "Register and get the install command"}</Button>
           <Button variant="ghost" asChild><Link to="/clusters">Cancel</Link></Button>
@@ -218,28 +220,128 @@ function GatewaySetting({ cluster, manage }: { cluster: Cluster; manage: boolean
   )
 }
 
-// ProductionSetting marks the cluster that runs each project's prod environment. It only
-// runs prod, and the server refuses the switch while it runs anything else.
-function ProductionSetting({ cluster, manage }: { cluster: Cluster; manage: boolean }) {
+const PROD = "prod" // Runs only on clusters that name it
+
+// PlacementSetting limits the environments and projects the cluster runs. The server
+// refuses a limit that leaves out an environment running there now.
+function PlacementSetting({ cluster, manage, projects, environmentNames }: {
+  cluster: Cluster; manage: boolean; projects: { id: string; name: string }[]; environmentNames: string[]
+}) {
   const queryClient = useQueryClient()
+  const initial = () => ({
+    allEnvironments: cluster.allEnvironments,
+    names: cluster.environments.filter((n) => cluster.allEnvironments ? n === PROD : true),
+    allProjects: cluster.allProjects,
+    projectIds: cluster.projectIds,
+  })
+  const [form, setForm] = useState(initial)
+  const [typed, setTyped] = useState("")
+  const runsProd = form.names.includes(PROD)
+  const environments = form.allEnvironments ? (runsProd ? [PROD] : []) : form.names
+  const unchanged = form.allEnvironments === cluster.allEnvironments && form.allProjects === cluster.allProjects
+    && [...environments].sort().join() === [...cluster.environments].sort().join()
+    && (form.allProjects || [...form.projectIds].sort().join() === [...cluster.projectIds].sort().join())
   const save = useMutation({
-    mutationFn: (production: boolean) => api.patch(`/clusters/${cluster.id}`, { gatewayNamespace: cluster.gatewayNamespace, production }),
-    onSuccess: (_, production) => {
-      toast.success(production ? `${cluster.name} is a production cluster` : `${cluster.name} is no longer a production cluster`)
+    mutationFn: () => api.patch(`/clusters/${cluster.id}`, {
+      gatewayNamespace: cluster.gatewayNamespace,
+      allEnvironments: form.allEnvironments, environments,
+      allProjects: form.allProjects, projectIds: form.allProjects ? [] : form.projectIds,
+    }),
+    onSuccess: () => {
+      toast.success(`Saved where ${cluster.name} runs environments`)
       return queryClient.invalidateQueries({ queryKey: ["clusters"] })
     },
-    onError: (e) => toast.error(e.message),
   })
+  function addName(e?: FormEvent) {
+    e?.preventDefault()
+    const n = typed.trim().toLowerCase()
+    if (n && !form.names.includes(n)) setForm({ ...form, names: [...form.names, n] })
+    setTyped("")
+  }
+  const setProd = (on: boolean) => setForm({ ...form, names: on ? [...form.names, PROD] : form.names.filter((n) => n !== PROD) })
+  const suggestions = environmentNames.filter((n) => !form.names.includes(n))
+  const nameList = `env-names-${cluster.id}`
   return (
-    <div className="grid max-w-sm gap-2">
-      <div className="flex items-center gap-2">
-        <Switch id={`prod-${cluster.id}`} checked={cluster.production} disabled={!manage || save.isPending} onCheckedChange={(v) => save.mutate(v)} />
-        <Label htmlFor={`prod-${cluster.id}`} className="font-normal">Production cluster</Label>
+    <div className="grid max-w-xl gap-6">
+      {save.error && <Alert variant="destructive"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
+      <div className="grid gap-3">
+        <div className="flex items-center gap-2">
+          <Switch id={`all-envs-${cluster.id}`} checked={form.allEnvironments} disabled={!manage}
+            onCheckedChange={(v) => setForm({ ...form, allEnvironments: v, names: v ? form.names.filter((n) => n === PROD) : form.names })} />
+          <Label htmlFor={`all-envs-${cluster.id}`} className="font-normal">All environments</Label>
+        </div>
+        {form.allEnvironments ? (
+          <label className="flex items-center gap-2 text-sm">
+            <Checkbox checked={runsProd} disabled={!manage} onCheckedChange={(v) => setProd(!!v)} />
+            Also run {PROD}
+          </label>
+        ) : (
+          <div className="grid gap-2">
+            <div className="flex flex-wrap gap-1.5" role="list" aria-label="Environments this cluster runs">
+              {form.names.length === 0 && <span className="text-muted-foreground text-sm">No environments yet. Add at least one.</span>}
+              {form.names.map((n) => (
+                <Badge key={n} role="listitem" variant={n === PROD ? "destructive" : "secondary"} className="gap-1 font-mono">
+                  {n}
+                  {manage && (
+                    <button type="button" aria-label={`Remove ${n}`} className="opacity-70 hover:opacity-100"
+                      onClick={() => setForm({ ...form, names: form.names.filter((x) => x !== n) })}><X className="size-3" /></button>
+                  )}
+                </Badge>
+              ))}
+            </div>
+            {manage && (
+              <div className="flex gap-2">
+                <Input aria-label="Environment name" placeholder="e.g. staging" maxLength={22} list={nameList} {...tech} value={typed}
+                  onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addName(e) }} />
+                <datalist id={nameList}>{suggestions.map((n) => <option key={n} value={n} />)}</datalist>
+                <Button type="button" variant="outline" disabled={!typed.trim()} onClick={() => addName()}><Plus /> Add</Button>
+              </div>
+            )}
+          </div>
+        )}
+        <p className="text-muted-foreground text-xs">
+          {form.allEnvironments
+            ? `Every environment runs here except ${PROD}, unless you tick it. ${PROD} only runs on clusters that name it.`
+            : "Only environments with these names run here. A PR environment counts as the environment it was made from."}
+          {" "}A cluster that runs {PROD} is shown as a production cluster.
+        </p>
       </div>
-      <p className="text-muted-foreground text-xs">
-        A production cluster only runs the prod environment, and prod only runs on one. People see a production notice while they work there.
-      </p>
+      <div className="grid gap-3">
+        <div className="flex items-center gap-2">
+          <Switch id={`all-projects-${cluster.id}`} checked={form.allProjects} disabled={!manage}
+            onCheckedChange={(v) => setForm({ ...form, allProjects: v })} />
+          <Label htmlFor={`all-projects-${cluster.id}`} className="font-normal">All projects</Label>
+        </div>
+        {!form.allProjects && (
+          <CheckList label="Projects" items={projects} picked={form.projectIds} empty="There are no projects yet."
+            onChange={(ids) => setForm({ ...form, projectIds: ids })} />
+        )}
+        <p className="text-muted-foreground text-xs">
+          {form.allProjects ? "Every project, including new ones, can put environments here." : "Only the ticked projects can put environments here. New projects aren't added on their own."}
+        </p>
+      </div>
+      {manage && (
+        <div className="flex gap-2">
+          <Button variant="outline" disabled={unchanged || save.isPending} onClick={() => save.mutate()}>{save.isPending ? "Saving…" : "Save"}</Button>
+          {!unchanged && <Button variant="ghost" onClick={() => { setForm(initial()); save.reset() }}>Discard</Button>}
+        </div>
+      )}
     </div>
+  )
+}
+
+// placementBadges show at a glance whether the cluster runs prod, and whether it's limited.
+function PlacementBadges({ c }: { c: Cluster }) {
+  return (
+    <>
+      {c.environments.includes(PROD) && <Badge variant="destructive">Production</Badge>}
+      {(!c.allEnvironments || !c.allProjects) && (
+        <Badge variant="outline" title={[
+          !c.allEnvironments && `Runs ${c.environments.join(", ")}`,
+          !c.allProjects && `Runs ${c.projectIds.length} ${c.projectIds.length === 1 ? "project" : "projects"}`,
+        ].filter(Boolean).join(". ")}>Limited</Badge>
+      )}
+    </>
   )
 }
 
@@ -711,7 +813,7 @@ function ClusterCard({ c, manage, onUpgrade }: { c: Cluster; manage: boolean; on
         <CardTitle {...h2} className="flex min-w-0 items-center gap-2">
           {h && <span className={cn("size-2 shrink-0 rounded-full", levelBar[h])} title={healthText[h]}><span className="sr-only">{healthText[h]}: </span></span>}
           <Link to={`/clusters/${c.id}`} className="truncate hover:underline">{c.name}</Link>
-          {c.production && <Badge variant="destructive">Production</Badge>}
+          <PlacementBadges c={c} />
         </CardTitle>
         <CardDescription className="flex flex-col gap-1.5 text-xs">
           <div className="flex flex-wrap items-center gap-2">
@@ -794,7 +896,7 @@ function Section({ title, description, children, className }: { title: string; d
   )
 }
 
-const tabs = [["overview", "Overview"], ["connection", "Connection"], ["domains", "Domains"], ["builds", "Builds"], ["observability", "Observability"]] as const
+const tabs = [["overview", "Overview"], ["placement", "Placement"], ["connection", "Connection"], ["domains", "Domains"], ["builds", "Builds"], ["observability", "Observability"]] as const
 
 // ClusterPage is one cluster's settings, a tab per concern. Each section saves by itself.
 export function ClusterPage({ me }: { me: Me }) {
@@ -848,7 +950,7 @@ export function ClusterPage({ me }: { me: Me }) {
       {back}
       <div className="flex flex-wrap items-center gap-2">
         {agentState(c)}
-        {c.production && <Badge variant="destructive">Production</Badge>}
+        <PlacementBadges c={c} />
         {c.telemetry.enabled && <Badge variant="secondary">Observed</Badge>}
         {c.outdated && <Badge className="bg-warning text-warning-foreground">Update available</Badge>}
       </div>
@@ -881,6 +983,12 @@ export function ClusterPage({ me }: { me: Me }) {
             <Readiness c={c} />
           </Section>
         </TabsContent>
+        <TabsContent value="placement" className="mt-4 grid max-w-2xl gap-4">
+          <Section title="Placement" description="Which environments and projects this cluster runs. New environments can only be created where they fit.">
+            <PlacementSetting key={`${c.id}-${c.allEnvironments}-${c.environments.join()}-${c.allProjects}-${c.projectIds.join()}`} cluster={c} manage={manage}
+              projects={list.data?.projects ?? []} environmentNames={list.data?.environmentNames ?? []} />
+          </Section>
+        </TabsContent>
         <TabsContent value="connection" className="mt-4 grid max-w-2xl gap-4">
           <Section title="Agent" description="The agent runs in the cluster and connects out to aduana. aduana never calls the cluster.">
             <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
@@ -889,9 +997,6 @@ export function ClusterPage({ me }: { me: Me }) {
               <dt className="text-muted-foreground">Gateway API</dt><dd>{c.connected ? (c.hasGatewayApi ? "Installed" : "Missing") : "—"}</dd>
               <dt className="text-muted-foreground">cert-manager</dt><dd>{c.connected ? (c.hasCertManager ? "Installed" : "Missing") : "—"}</dd>
             </dl>
-          </Section>
-          <Section title="Production" description="Whether this cluster runs each project's prod environment.">
-            <ProductionSetting key={c.id} cluster={c} manage={manage} />
           </Section>
           {manage && (
             <Section title="Danger zone" description="Re-enrolling replaces the agent's credentials. Deleting removes the cluster from aduana." className="ring-destructive/30">

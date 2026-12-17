@@ -1879,11 +1879,17 @@ function PullRequestBanner({ env }: { env: Environment }) {
 
 const NO_COPY = "__start_empty__"
 
-const PROD = "prod" // The only environment a production cluster runs, and it runs nowhere else
+const PROD = "prod" // Runs only on destinations that name it
 
 // The names offered first; any other valid name can still be typed.
 const SUGGESTED_NAMES = ["dev", "qa", "ppd", PROD]
 const OTHER_NAME = "__other__"
+
+// runsLabel says which environments a destination runs, for one that doesn't suit the name.
+function runsLabel(c: Pick<Cluster, "allEnvironments" | "environments">) {
+  if (c.allEnvironments) return `Doesn't run ${PROD}`
+  return `Only runs ${c.environments.join(", ")}`
+}
 
 function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenChange }: {
   projectId: string; onCreated: (env: Environment) => void; open?: boolean; onOpenChange?: (v: boolean) => void
@@ -1900,7 +1906,7 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
   const [copyFrom, setCopyFrom] = useState(NO_COPY)
   const clusters = useQuery({
     queryKey: ["environment-clusters", projectId], enabled: open,
-    queryFn: () => api.get<{ clusters: Pick<Cluster, "id" | "name" | "production">[] }>(`/projects/${projectId}/clusters`).then((r) => r.clusters),
+    queryFn: () => api.get<{ clusters: Pick<Cluster, "id" | "name" | "allEnvironments" | "environments">[] }>(`/projects/${projectId}/clusters`).then((r) => r.clusters),
   })
   const envs = useQuery({
     queryKey: ["environments", projectId], enabled: open,
@@ -1909,10 +1915,11 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
   const nameOf = (c: string, t: string) => (c === OTHER_NAME ? t.trim() : c)
   const name = nameOf(choice, typed)
   const taken = new Set((envs.data ?? []).map((e) => e.name))
-  // prod runs only on a production destination, and a production destination runs only prod.
-  const fits = (c: { production: boolean }, n: string) => c.production === (n === PROD)
-  const productionClusters = (clusters.data ?? []).filter((c) => c.production)
-  const noProductionDestination = name === PROD && clusters.isSuccess && productionClusters.length === 0
+  // The list only has destinations that run this project. Each runs the environments it
+  // names, or every one but prod.
+  const fits = (c: Pick<Cluster, "allEnvironments" | "environments">, n: string) =>
+    c.environments.includes(n) || (c.allEnvironments && n !== PROD)
+  const noDestination = !!name && clusters.isSuccess && !(clusters.data ?? []).some((c) => fits(c, name))
   function nameChanged(next: string) {
     if (!next) return
     // When only one destination suits the name, choose it; drop a choice that no longer suits it.
@@ -1955,7 +1962,7 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
   }
   const cluster = clusters.data?.find((c) => c.id === clusterId)
   const ready = !!name && !!cluster && fits(cluster, name)
-  const destinations = (clusters.data ?? []).filter((c) => name !== PROD || c.production)
+  const destinations = clusters.data ?? []
   return (
     <Dialog open={open} onOpenChange={(v) => { setOpen(v); save.reset() }}>
       {controlled === undefined && <DialogTrigger asChild><Button variant="outline" size="sm"><Plus /> New environment</Button></DialogTrigger>}
@@ -1993,7 +2000,7 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
               <Input ref={typedInput} id="env-name" aria-label="Environment name" required maxLength={22} value={typed} placeholder="e.g. staging"
                 onChange={(e) => typeName(e.target.value)} />
             )}
-            {name === PROD && <p className="text-muted-foreground text-xs">{PROD} runs only on a production destination.</p>}
+            {name === PROD && <p className="text-muted-foreground text-xs">{PROD} runs only on a destination set aside for it.</p>}
           </div>
           <div className="grid gap-2">
             <Label>Destination</Label>
@@ -2002,12 +2009,12 @@ function NewEnvironmentDialog({ projectId, onCreated, open: controlled, onOpenCh
               options={destinations.map((c) => ({
                 value: c.id, text: c.name, disabled: !fits(c, name),
                 label: <>
-                  {c.name}{c.production && <Badge variant="destructive" className="ml-1 px-1.5 py-0 text-xs">Production</Badge>}
-                  {!fits(c, name) && <span className="text-muted-foreground ml-auto text-xs">Only runs {PROD}</span>}
+                  {c.name}{c.environments.includes(PROD) && <Badge variant="destructive" className="ml-1 px-1.5 py-0 text-xs">Production</Badge>}
+                  {!fits(c, name) && <span className="text-muted-foreground ml-auto text-xs">{runsLabel(c)}</span>}
                 </>,
               }))} />
-            {noProductionDestination && (
-              <p className="text-destructive text-xs">{PROD} needs a production destination. Ask an operator to mark one as Production.</p>
+            {noDestination && (
+              <p className="text-destructive text-xs">No destination runs {name} for this project. Ask an operator to set one up.</p>
             )}
           </div>
           {(envs.data?.length ?? 0) > 0 && (
@@ -2188,7 +2195,7 @@ export function CanvasPage({ me }: { me: Me }) {
                   ...(canEnv ? [{ options: [{ value: NEW_ENV, text: "New environment", className: "text-muted-foreground", label: <><Plus className="text-primary" /> New environment</> }] }] : []),
                 ]} />
               {env?.production && (
-                <Badge variant="destructive" className="shrink-0 uppercase" title="This environment runs on a production cluster">Production</Badge>
+                <Badge variant="destructive" className="shrink-0 uppercase" title="This is the production environment">Production</Badge>
               )}
             </>
           )}

@@ -50,7 +50,7 @@ export function ProjectSettings({ me, projectId, env, approval, appCount, onDele
     pane = env.production ? (
       <SettingsPane title="PR environments">
         <p className="text-muted-foreground rounded-lg border border-dashed px-4 py-6 text-center text-sm">
-          PR environments aren&apos;t available here: a production cluster only runs the prod environment.
+          PR environments aren&apos;t available for the prod environment.
         </p>
       </SettingsPane>
     ) : <PREnvironmentSettings key={env.id} base={base} projectId={projectId} canManage={can(me, "environment:manage", projectId, env.name)} />

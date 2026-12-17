@@ -150,7 +150,7 @@ export interface ProjectEnvironment {
   id: string
   name: string
   online: number
-  production: boolean // Runs on a production cluster: the project's prod environment
+  production: boolean // The project's prod environment
   apps: ProjectApp[]
 }
 
@@ -327,7 +327,12 @@ export interface Cluster {
   connected: boolean
   enrolled: boolean
   buildClusterId: string | null
-  production: boolean // Runs only the prod environment
+  // The environments it runs: the names listed, and with allEnvironments, every one but
+  // prod. prod runs only where it is listed.
+  allEnvironments: boolean
+  environments: string[]
+  allProjects: boolean
+  projectIds: string[] // The projects it runs, when not every project
   outdated: boolean
   domains: ClusterDomain[] | null
   usage: ClusterUsage | null // Null before agent 0.9.0 reports, or when its report is stale
@@ -415,6 +420,8 @@ export interface TelemetryCheck {
 export interface ClusterList {
   clusters: Cluster[]
   telemetryAgent: string // The first agent version that can run the telemetry pod and read its data
+  projects: { id: string; name: string }[] // Every project, for limiting a cluster to some
+  environmentNames: string[] // The names environments go by, for limiting a cluster to some
 }
 
 // ClusterUsage covers every node and pod in the cluster, not only aduana's.
@@ -437,7 +444,7 @@ export interface Environment {
   namespace: string // The Kubernetes namespace its apps run in
   clusterId: string
   clusterName: string
-  production: boolean // On a production cluster
+  production: boolean // The prod environment
   domains: string[] // The ones on the cluster that this project may use
   defaultDomain: string
   approvalDomains?: string[] // Endpoints under these wait for someone to approve them
@@ -1646,7 +1653,7 @@ export interface ObservabilityScope {
     environments: {
       id: string
       name: string
-      production: boolean // It runs on a production cluster
+      production: boolean // It is the prod environment
       pullRequest: boolean // A pull request's copy of another environment
       observed: boolean // Its cluster collects telemetry
       connected: boolean
