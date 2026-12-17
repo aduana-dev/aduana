@@ -34,6 +34,8 @@ In the drawer you can:
 
 The drawer keeps the newest 500 lines. The status next to the buttons reads **Live**, **Paused**, **Connecting…** or **Unavailable**.
 
+Secrets in log lines, such as tokens and passwords, are masked: `gh_token_12345` shows as `gh_t***`. This applies to live logs, build logs and Observability. Your platform team can tell you which patterns are masked.
+
 <Aside type="note">
 The drawer starts with each instance's most recent lines and streams new ones while it's open. aduana doesn't store logs. For history, ship your logs to your company's log system.
 </Aside>

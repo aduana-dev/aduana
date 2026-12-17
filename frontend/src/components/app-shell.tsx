@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Blocks, Building2, BookOpen, Boxes, ChartLine, ChevronRight, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, ExternalLink, KeyRound, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, Telescope, UserCog, Users } from "lucide-react"
+import { Blocks, Building2, BookOpen, Boxes, ChartLine, ChevronRight, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, ExternalLink, EyeOff, KeyRound, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, Telescope, UserCog, Users } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import { useState } from "react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
@@ -209,6 +209,7 @@ export function AppShell({ me }: { me: Me }) {
         { to: "/clusters", icon: Server, label: "Clusters", show: can(me, "cluster:read") },
         { to: "/domains", icon: Globe, label: "Domains", show: can(me, "domain:manage"), count: pendingEndpoints },
         { to: "/network", icon: Network, label: "Network destinations", show: can(me, "network:destinations") },
+        { to: "/log-masking", icon: EyeOff, label: "Log masking", show: can(me, "logs:masking") },
         { to: "/git", icon: GitBranch, label: "Git sources", show: can(me, "git:connect") },
         { to: "/registries", icon: Boxes, label: "Image registries", show: can(me, "registry:manage") },
       ],

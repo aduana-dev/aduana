@@ -1,0 +1,53 @@
+---
+title: Log masking
+description: How aduana masks secrets that apps print in their logs, which patterns are built in, and how to add your own.
+sidebar:
+  order: 5
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+Apps sometimes print secrets: a token in a failed request, a password in a connection string. aduana masks them in every log line it shows, stores or sends on. A secret of 8 characters or more keeps its first 4 and ends in `***`, so `gh_token_12345` shows as `gh_t***`. A shorter secret shows as `***`.
+
+## Where lines are masked
+
+| Logs | Masked |
+| --- | --- |
+| Live logs, in the UI and through MCP | By the backend, as each line arrives from the agent. Lines forwarded between backend replicas are already masked. |
+| Build logs | By the backend, before it stores each chunk, and again when it shows a log stored before a rule existed. |
+| Stored logs (Observability) and log destinations | By the cluster's telemetry collector, before a line is written to ClickHouse or sent to any destination, and again by the backend when it shows lines. |
+
+The collector runs the same patterns as the backend, as OTTL `replace_pattern` statements at the end of the `transform/lines` processor, after the line's level and trace ID are read. Both use RE2, so a line is masked the same way in both places. Masking an already masked line changes nothing.
+
+## Built-in patterns
+
+These are always on and can't be turned off. **Platform → Log masking** lists them with an example of each.
+
+- GitHub, GitLab and Slack tokens
+- AWS access key IDs, Google API keys, Stripe keys, and AI API keys (`sk-…`)
+- JSON Web Tokens
+- `Authorization` headers and `Bearer` tokens
+- Passwords in URLs, such as `postgres://app:<password>@db`
+- Values of keys whose names end in password, secret, token, api key, access key or private key, in `key=value`, `key: value` and JSON form
+- Lines of a PEM private key's body
+
+## Adding your own rules
+
+You need the `logs:masking` permission. Roles that hold `cluster:manage` were given it when it was added. Open **Platform → Log masking** and choose **Add rule**.
+
+- A pattern is a regular expression in [RE2 syntax](https://github.com/google/re2/wiki/Syntax), one line of at most 300 characters. It can't match empty text.
+- By default, everything the pattern matches is the secret.
+- To keep the text around the secret, name the secret part `secret`: `ssn=(?P<secret>\d+)` shows `ssn=123456789` as `ssn=1234***`. The `secret` group must be at the top level of the pattern, not inside another group, a repetition or a choice.
+- **Try it** shows a pasted line with the built-in rules, the saved rules and the draft applied.
+- There can be at most 50 rules. Every change is recorded in the audit log.
+
+When a rule changes, aduana sends every cluster that stores logs a new cluster bundle, and its collector restarts with the new rules. Each backend replica picks up the change within 15 seconds.
+
+<Aside type="caution">
+A new rule masks lines from the moment it applies. Lines a cluster stored before then stay as they were in ClickHouse and in your log destinations. aduana still masks them when it shows them, but a search in Observability runs against the stored text, so someone could confirm a secret they already guess until those lines expire. If a secret leaked, rotate it.
+</Aside>
+
+## Limits
+
+- Masking works one line at a time. A secret split across lines is masked only where a pattern matches within one line: a PEM private key's 64-character body lines are, its last, shorter line isn't.
+- The cluster's log exclusions match the masked line.

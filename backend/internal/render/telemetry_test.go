@@ -3,6 +3,8 @@ package render
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -154,10 +156,10 @@ func TestTelemetryDestinationsGetTheirOwnPipelines(t *testing.T) {
 	if err := s.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	c := collectorConfig(s)
+	c := collectorConfig(s, nil)
 	plain := s
 	plain.Destinations = nil
-	base := collectorConfig(plain)
+	base := collectorConfig(plain, nil)
 
 	pipelines := c["service"].(obj)["pipelines"].(obj)
 	basePipelines := base["service"].(obj)["pipelines"].(obj)
@@ -286,5 +288,25 @@ func TestTelemetryDestinationsAreValidated(t *testing.T) {
 	}
 	if d := ParseTelemetry([]byte(`{"destinations":[{"id":"0a1b2c3d","metrics":{}}]}`)).Destinations; d[0].Headers == nil || d[0].Metrics.Drop == nil {
 		t.Errorf("lists stay lists: %+v", d)
+	}
+}
+
+// Masking runs in transform/lines, after the level and trace are read, and every logs
+// pipeline runs it: ClickHouse's and each destination's.
+func TestTelemetryMasksLogLinesInEveryPipeline(t *testing.T) {
+	s := destinationsCluster()
+	masking := []string{`replace_pattern(log.body, "a", "b")`, `replace_pattern(log.body, "c", "d")`}
+	c := collectorConfig(s, masking)
+	statements := c["processors"].(obj)["transform/lines"].(obj)["log_statements"].([]obj)[0]["statements"].([]string)
+	if got := statements[len(statements)-2:]; got[0] != masking[0] || got[1] != masking[1] {
+		t.Errorf("masking isn't last: %v", got)
+	}
+	if !reflect.DeepEqual(statements[:len(statements)-2], logStatements()) {
+		t.Error("masking changed the other statements")
+	}
+	for name, p := range c["service"].(obj)["pipelines"].(obj) {
+		if strings.HasPrefix(name, "logs") && !slices.Contains(p.(obj)["processors"].([]string), "transform/lines") {
+			t.Errorf("pipeline %s doesn't mask", name)
+		}
 	}
 }

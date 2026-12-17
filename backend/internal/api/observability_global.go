@@ -414,6 +414,7 @@ func (s *Server) globalObservabilityLogs(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	lines, more := telemetry.MergeLogs(f.Limit, f.After != "", pages...)
+	s.maskLogLines(r.Context(), lines)
 	out := map[string]any{"range": o.rng, "from": o.window.From, "to": o.window.To, "lines": lines, "more": more, "unavailable": unavailable}
 	if first {
 		m := telemetry.MergeFacets(facets...)

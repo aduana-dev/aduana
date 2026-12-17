@@ -91,7 +91,8 @@ func (s *Server) watchLocalLogs(ctx context.Context, cluster, app uuid.UUID) (<-
 				return
 			case c := <-chunks:
 				select {
-				case out <- logLine{Instance: c.Instance, Text: c.Text, Time: c.Time}:
+				// Masked here, so lines forwarded to another replica are masked too.
+				case out <- logLine{Instance: c.Instance, Text: s.maskLog(ctx, c.Text), Time: c.Time}:
 				default: // A slow viewer loses lines rather than holding up the agent.
 				}
 			}

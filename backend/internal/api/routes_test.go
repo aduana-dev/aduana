@@ -84,7 +84,8 @@ func TestEveryMutatingRouteIsAudited(t *testing.T) {
 		"POST /oauth/register": true, // Stores nothing: the client ID is the registration, sealed
 		// Issues tokens for a consent that was audited (oauth.grant). A reused code or refresh
 		// token ends the connection and is audited, in revokeForReuse.
-		"POST /oauth/token": true,
+		"POST /oauth/token":         true,
+		"POST /log-masking/preview": true, // Masks a sample line it is sent; stores nothing
 	}
 	for _, rt := range (&Server{}).Routes() {
 		name := handlerName(rt.Handler)

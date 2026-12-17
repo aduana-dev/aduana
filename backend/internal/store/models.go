@@ -468,6 +468,15 @@ type ImageSize struct {
 	CheckedAt time.Time `json:"checkedAt"`
 }
 
+type LogMaskRule struct {
+	ID        uuid.UUID  `json:"id"`
+	Name      string     `json:"name"`
+	Pattern   string     `json:"pattern"`
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedAt time.Time  `json:"updatedAt"`
+	CreatedBy *uuid.UUID `json:"createdBy"`
+}
+
 type NetworkDestination struct {
 	ID            uuid.UUID  `json:"id"`
 	Name          string     `json:"name"`

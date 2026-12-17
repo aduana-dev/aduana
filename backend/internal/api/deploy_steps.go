@@ -223,7 +223,9 @@ func (s *Server) buildSteps(ctx context.Context, q *store.Queries, in stepsInput
 
 	if in.build != nil {
 		add(ciStep(*in.build))
-		add(buildStep(*in.build, ended))
+		b := *in.build
+		b.Log = s.maskLog(ctx, b.Log) // Logs stored before a rule existed
+		add(buildStep(b, ended))
 	}
 	scan, err := s.scanStep(ctx, q, in, ended, notReached)
 	if err != nil {

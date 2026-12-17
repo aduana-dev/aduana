@@ -61,7 +61,8 @@ type Server struct {
 		version string
 	}
 
-	advisoryFacts factsCache // What images' SBOMs say, for the advisory
+	advisoryFacts factsCache  // What images' SBOMs say, for the advisory
+	masks         maskerCache // The rules that mask secrets in logs, as last read
 
 	apiMux     *chi.Mux // The /api/v1 routes, which MCP tools call in-process
 	limits     *limits  // Per-IP rate limits on the endpoints open to anyone
@@ -221,6 +222,11 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: "/network-destinations", Access: accessPerm, Perm: authz.NetworkDestinations, Handler: s.createDestination},
 		{Method: "PUT", Path: "/network-destinations/{destinationID}", Access: accessPerm, Perm: authz.NetworkDestinations, Handler: s.updateDestination},
 		{Method: "DELETE", Path: "/network-destinations/{destinationID}", Access: accessPerm, Perm: authz.NetworkDestinations, Handler: s.deleteDestination},
+		{Method: "GET", Path: "/log-masking", Access: accessSelf, Handler: s.listLogMasking}, // Anyone may see why a line shows ***
+		{Method: "POST", Path: "/log-masking/preview", Access: accessPerm, Perm: authz.LogMasking, Handler: s.previewLogMasking},
+		{Method: "POST", Path: "/log-masking/rules", Access: accessPerm, Perm: authz.LogMasking, Handler: s.createLogMaskRule},
+		{Method: "PUT", Path: "/log-masking/rules/{ruleID}", Access: accessPerm, Perm: authz.LogMasking, Handler: s.updateLogMaskRule},
+		{Method: "DELETE", Path: "/log-masking/rules/{ruleID}", Access: accessPerm, Perm: authz.LogMasking, Handler: s.deleteLogMaskRule},
 		{Method: "GET", Path: "/registry-sources", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.listRegistrySources},
 		{Method: "POST", Path: "/registry-sources", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.createRegistrySource},
 		{Method: "POST", Path: "/registry-sources/test", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.testRegistrySource},

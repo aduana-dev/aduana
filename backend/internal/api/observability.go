@@ -332,6 +332,7 @@ func (s *Server) observabilityLogs(w http.ResponseWriter, r *http.Request) {
 		s.failQuery(w, r, err)
 		return
 	}
+	s.maskLogLines(ctx, lines)
 	out := map[string]any{"range": o.rng, "from": o.window.From, "to": o.window.To, "lines": lines, "more": more}
 	// The first page also says what the filters could be narrowed to.
 	if f.Before == "" && f.After == "" {

@@ -44,6 +44,7 @@ const (
 	AnalyticsActivity   Permission = "analytics:activity"
 	AnalyticsImages     Permission = "analytics:images"
 	AnalyticsDomains    Permission = "analytics:domains"
+	LogMasking          Permission = "logs:masking"
 
 	// Project permissions, granted to team members.
 	ProjectDelete       Permission = "project:delete"
@@ -98,6 +99,7 @@ var Catalog = []Definition{
 	{AnalyticsActivity, ScopeGlobal, false, "See Analytics › Activity, for projects you can see"},
 	{AnalyticsImages, ScopeGlobal, false, "See Analytics › Images: which images every project's apps run, and their sizes"},
 	{AnalyticsDomains, ScopeGlobal, false, "See Analytics › Domains: every project's endpoints under each domain"},
+	{LogMasking, ScopeGlobal, false, "Add and change the patterns that mask secrets in every app's logs"},
 
 	{ProjectDelete, ScopeProject, false, "Delete the project"},
 	{ProjectTeams, ScopeProject, false, "Choose which teams work on the project, and who has access to each environment"},

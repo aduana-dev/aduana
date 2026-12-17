@@ -1257,7 +1257,8 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 		if b.Status != "dispatched" && b.Status != "running" {
 			return nil
 		}
-		if err := q.AppendBuildLog(ctx, store.AppendBuildLogParams{Chunk: u.Log, ID: id}); err != nil {
+		// Chunks are whole lines, so a secret is never split between two.
+		if err := q.AppendBuildLog(ctx, store.AppendBuildLogParams{Chunk: s.maskLog(ctx, u.Log), ID: id}); err != nil {
 			return err
 		}
 		ok := u.Phase == "succeeded" && strings.HasPrefix(u.Digest, "sha256:")
@@ -1293,7 +1294,7 @@ func (s *Server) touchBuild(ctx context.Context, cluster store.Cluster, id uuid.
 		if b.Status != "dispatched" && b.Status != "running" {
 			return nil
 		}
-		return q.AppendBuildLog(ctx, store.AppendBuildLogParams{Chunk: chunk, ID: id})
+		return q.AppendBuildLog(ctx, store.AppendBuildLogParams{Chunk: s.maskLog(ctx, chunk), ID: id})
 	})
 }
 
@@ -1383,7 +1384,9 @@ func (s *Server) listBuilds(w http.ResponseWriter, r *http.Request) {
 		Gate     *store.AppBuildGatesRow `json:"gate,omitempty"` // Set when the security gate held or refused its deploy
 	}
 	builds := make([]buildView, len(rows))
+	masker := s.logMasker(r.Context())
 	for i, row := range rows {
+		row.Log = masker.Mask(row.Log) // Logs stored before a rule existed
 		builds[i] = buildView{row, json.RawMessage(row.CiChecks), scans[row.ID], gateOf[row.ID]}
 	}
 	link, err := s.q.GetRepoLink(r.Context(), app.ID)

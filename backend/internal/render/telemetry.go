@@ -343,6 +343,9 @@ type TelemetryTarget struct {
 	CollectorImage string
 	// SecretsVersion changes when a password does, so the pods restart and read the new one.
 	SecretsVersion string
+	// LogMasking are the OTTL statements that mask secrets in log lines, run on every line
+	// before it is stored or sent on (see logmask.OTTL).
+	LogMasking []string
 }
 
 // managedPods selects the pods aduana deployed, the only ones observed.
@@ -442,7 +445,9 @@ const (
 
 // collectorConfig is the OpenTelemetry Collector's configuration: it receives from OBI,
 // tails the container log files, and writes everything to the cluster's ClickHouse.
-func collectorConfig(t Telemetry) obj {
+// masking runs on every log line after aduana has read its level and trace, so the
+// secrets it hides reach neither ClickHouse nor any destination.
+func collectorConfig(t Telemetry, masking []string) obj {
 	// One exporter a signal, each making its own tables with that signal's lifetime.
 	exporter := func(days int) obj {
 		return obj{
@@ -537,7 +542,7 @@ func collectorConfig(t Telemetry) obj {
 		processors["filter/lines"] = obj{"error_mode": "ignore", "logs": obj{"log_record": drop}}
 		processors["transform/lines"] = obj{
 			"error_mode":     "ignore",
-			"log_statements": []obj{{"context": "log", "statements": logStatements()}},
+			"log_statements": []obj{{"context": "log", "statements": append(logStatements(), masking...)}},
 		}
 		chain := []string{"memory_limiter", "k8s_attributes", "filter/lines", "transform/lines"}
 		if under := belowLevel(t.Logs.MinLevel); t.Logs.MinLevel != "" && under != "" {
@@ -742,7 +747,7 @@ func (b *builder) addTelemetry(t TelemetryTarget) {
 		b.fail(err)
 		return
 	}
-	collector, err := json.MarshalIndent(collectorConfig(s), "", "  ")
+	collector, err := json.MarshalIndent(collectorConfig(s, t.LogMasking), "", "  ")
 	if err != nil {
 		b.fail(err)
 		return

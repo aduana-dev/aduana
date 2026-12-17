@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"aduana/backend/internal/audit"
+	"aduana/backend/internal/logmask"
 	"aduana/backend/internal/render"
 	"aduana/backend/internal/secretstore"
 	"aduana/backend/internal/secure"
@@ -524,7 +525,15 @@ func (s *Server) clusterBundle(ctx context.Context, q *store.Queries, c store.Cl
 	for i, d := range rows {
 		domains[i] = d.Domain
 	}
-	return render.ClusterBundle(c.ID.String(), c.GatewayClass, c.ClusterIssuer, domains, s.telemetryTarget(c), revision)
+	target := s.telemetryTarget(c)
+	if target != nil && target.Settings.Logs.On {
+		rules, err := logMaskRules(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		target.LogMasking = logmask.OTTL(rules)
+	}
+	return render.ClusterBundle(c.ID.String(), c.GatewayClass, c.ClusterIssuer, domains, target, revision)
 }
 
 // RefreshClusterBundles sends a cluster a new cluster bundle when this version of aduana

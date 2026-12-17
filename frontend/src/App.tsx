@@ -3,6 +3,7 @@ import { TemplatesPage } from "@/pages/templates"
 import { TemplatePage } from "@/pages/template"
 import { TemplateEditorPage } from "@/pages/template-editor"
 import { NetworkPage } from "@/pages/network"
+import { LogMaskingPage } from "@/pages/log-masking"
 import { Navigate, Route, Routes, useLocation } from "react-router-dom"
 
 import { AppShell } from "@/components/app-shell"
@@ -81,6 +82,7 @@ export default function App() {
         <Route path="/teams/:id" element={<TeamDetailPage me={user} />} />
         {can(user, "audit:read") && <Route path="/audit" element={<AuditPage />} />}
         {can(user, "network:destinations") && <Route path="/network" element={<NetworkPage />} />}
+        {can(user, "logs:masking") && <Route path="/log-masking" element={<LogMaskingPage />} />}
         <Route path="*" element={<Navigate to="/projects" replace />} />
       </Route>
     </Routes>
