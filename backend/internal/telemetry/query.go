@@ -708,8 +708,48 @@ type TraceFilter struct {
 	OKOnly      bool          // Only requests that didn't fail
 	Fields      []FieldFilter // By method, route, status, instance, trace, or an attribute of the request
 	MinDuration time.Duration // Only requests at least this slow
-	Before      string        // A trace's Cursor: only traces that started before it
+	Sort        string        // One of TraceSorts; newest when empty
+	Before      string        // The Next of the page before: only traces past it in the sort order
 	Limit       int
+}
+
+// TraceSorts are the orders the list of traces can be read in.
+var TraceSorts = map[string]bool{"newest": true, "oldest": true, "slowest": true, "fastest": true}
+
+// tracePage is the condition for the traces past a page token, in the sort's order, and
+// the ORDER BY of the sort. A token is a trace's start in Unix nanoseconds; sorted by
+// duration, it is its duration and its start, both in nanoseconds: 1500000.1700000000000000000.
+func tracePage(sort, token string, params map[string]string) (cond, order string, err error) {
+	switch sort {
+	case "slowest", "fastest":
+		order = "Duration DESC, Timestamp DESC"
+		op := "<"
+		if sort == "fastest" {
+			order, op = "Duration ASC, Timestamp ASC", ">"
+		}
+		if token == "" {
+			return "", order, nil
+		}
+		d, ts, ok := strings.Cut(token, ".")
+		if _, err := strconv.ParseUint(d, 10, 64); !ok || err != nil {
+			return "", "", ErrBadCursor
+		}
+		if _, err := strconv.ParseInt(ts, 10, 64); err != nil {
+			return "", "", ErrBadCursor
+		}
+		params["pageDuration"], params["pageTime"] = d, ts
+		return "(Duration, toUnixTimestamp64Nano(Timestamp)) " + op + " ({pageDuration:UInt64}, {pageTime:Int64})", order, nil
+	case "oldest":
+		if token == "" {
+			return "", "Timestamp ASC", nil
+		}
+		if _, err := strconv.ParseInt(token, 10, 64); err != nil {
+			return "", "", ErrBadCursor
+		}
+		params["pageTime"] = token
+		return "Timestamp > fromUnixTimestamp64Nano({pageTime:Int64})", "Timestamp ASC", nil
+	}
+	return "", "Timestamp DESC", nil
 }
 
 // TraceSummary is one request an app served: where its trace entered the environment.
@@ -727,27 +767,38 @@ type TraceSummary struct {
 	Duration float64   `json:"durationMs"`
 }
 
-// Traces lists the requests the scope's apps served, newest first: for each trace, the
-// first server span of it that the scope holds. A trace that came in through an app of
-// another environment starts, here, where it reached this one.
-func Traces(ctx context.Context, run Runner, sc Scope, w Window, f TraceFilter) ([]TraceSummary, bool, error) {
+// Traces lists the requests the scope's apps served, in f.Sort's order (newest first by
+// default): for each trace, the first server span of it that the scope holds. A trace that
+// came in through an app of another environment starts, here, where it reached this one.
+// next is the token that reads the page after this one, or empty when this is the last.
+func Traces(ctx context.Context, run Runner, sc Scope, w Window, f TraceFilter) (traces []TraceSummary, next string, err error) {
 	out := []TraceSummary{}
 	if len(sc.Apps) == 0 {
-		return out, false, nil
+		return out, "", nil
 	}
 	clauses := []string{
 		"ServiceName IN {apps:Array(String)}", serverSpan,
 		"Timestamp >= fromUnixTimestamp64Nano({from:Int64})", "Timestamp < fromUnixTimestamp64Nano({to:Int64})",
 	}
 	params := map[string]string{"apps": sc.apps(), "from": strconv.FormatInt(w.From.UnixNano(), 10), "to": strconv.FormatInt(w.To.UnixNano(), 10)}
-	if f.Before != "" {
-		if _, err := strconv.ParseInt(f.Before, 10, 64); err != nil {
-			return nil, false, ErrBadCursor
-		}
-		clauses, params["before"] = append(clauses, "Timestamp < fromUnixTimestamp64Nano({before:Int64})"), f.Before
-	}
 	// What the outer filters see is the trace's first span, so they run after LIMIT BY.
 	var outer []string
+	if f.Sort == "" || f.Sort == "newest" {
+		// Spans after the page's start can't change which span a trace starts with.
+		if f.Before != "" {
+			if _, err := strconv.ParseInt(f.Before, 10, 64); err != nil {
+				return nil, "", ErrBadCursor
+			}
+			clauses, params["before"] = append(clauses, "Timestamp < fromUnixTimestamp64Nano({before:Int64})"), f.Before
+		}
+	}
+	page, order, err := tracePage(f.Sort, f.Before, params)
+	if err != nil {
+		return nil, "", err
+	}
+	if page != "" {
+		outer = append(outer, page)
+	}
 	if f.Text != "" {
 		outer, params["text"] = append(outer, "(positionCaseInsensitiveUTF8(SpanName, {text:String}) > 0 OR positionCaseInsensitiveUTF8(route, {text:String}) > 0)"), stringParam(f.Text)
 	}
@@ -779,19 +830,21 @@ FROM (
     ` + failedSpan + ` AS failed
   FROM otel_traces WHERE ` + strings.Join(clauses, " AND ") + `
   ORDER BY Timestamp ASC LIMIT 1 BY TraceId
-)` + where + fmt.Sprintf(" ORDER BY Timestamp DESC LIMIT %d", limit+1)
+)` + where + fmt.Sprintf(" ORDER BY %s LIMIT %d", order, limit+1)
 	raw, err := run(ctx, q, params)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	a, err := parse(raw)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
+	var durations []uint64
 	for _, row := range a.Data {
 		if len(row) != 10 {
-			return nil, false, fmt.Errorf("a row of %d columns, want 10", len(row))
+			return nil, "", fmt.Errorf("a row of %d columns, want 10", len(row))
 		}
+		durations = append(durations, integer(row[9]))
 		ns := int64(integer(row[1]))
 		out = append(out, TraceSummary{
 			TraceID: text(row[0]), Time: time.Unix(0, ns).UTC(), Cursor: strconv.FormatInt(ns, 10), App: text(row[2]), Instance: text(row[3]),
@@ -799,10 +852,15 @@ FROM (
 			Duration: float64(integer(row[9])) / 1e6,
 		})
 	}
-	if len(out) > limit {
-		return out[:limit], true, nil
+	if len(out) <= limit {
+		return out, "", nil
 	}
-	return out, false, nil
+	last := out[limit-1]
+	next = last.Cursor
+	if f.Sort == "slowest" || f.Sort == "fastest" {
+		next = strconv.FormatUint(durations[limit-1], 10) + "." + last.Cursor
+	}
+	return out[:limit], next, nil
 }
 
 // Span is one step of a trace.

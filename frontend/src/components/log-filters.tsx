@@ -96,8 +96,9 @@ export function toggleLevel(cur: FieldFilter[], level: string): FieldFilter[] {
 
 // The same keys the stored-log search takes: words of letters, digits, _ @ $ -, joined with dots.
 const keyPattern = /^[A-Za-z0-9_@$-]+(\.[A-Za-z0-9_@$-]+){0,3}$/
-// A word is plain characters and quoted runs, which may hold spaces.
-const wordPattern = /(?:[^\s"]+|"[^"]*"?)+/g
+// A word is plain characters and quoted runs, which may hold spaces. Each character can
+// only be read one way, so a long word can't make the match backtrack for ever.
+const wordPattern = /(?:[^\s"]|"[^"]*(?:"|$))+/g
 
 // parseToken reads a word typed in the search bar as a filter, or null when it's text to
 // search for. A value with spaces is quoted: msg="disk full".
@@ -111,6 +112,15 @@ export function parseToken(word: string): FieldFilter | null {
   } else if (!value || value.includes('"')) return null
   if (value.length > 500) return null
   return { key: m[1], value, not: m[2] === "!=" }
+}
+
+// searchText is what's typed less any word that is a filter, finished or still being
+// written (key=, key!=, key="disk), so a filter being typed isn't searched for as text.
+export function searchText(typed: string) {
+  return typed.replace(wordPattern, (w) => {
+    const m = /^([^=!\s"]+)!?=/.exec(w)
+    return m && keyPattern.test(m[1]) ? "" : w
+  }).replace(/\s+/g, " ").trim()
 }
 
 // tokenText writes a filter the way it's typed.
@@ -134,7 +144,7 @@ export type Suggestion = { value: string; hint?: ReactNode; icon?: ReactNode }
 // LogSearchBar is the one place to search and filter logs or requests. Words are searched
 // for; key=value and key!=value become pills that filter by a property, or by one of the
 // panel's specialKeys.
-export function LogSearchBar({ filters, onFiltersChange, text, onTextChange, keys, specialKeys, values, pillLabel, label = "Search and filter logs", placeholder = "Search, or filter with key=value" }: {
+export function LogSearchBar({ filters, onFiltersChange, text, onTextChange, keys, specialKeys, values, pillLabel, canFilter, label = "Search and filter logs", placeholder = "Search, or filter with key=value" }: {
   filters: FieldFilter[]
   onFiltersChange: (f: FieldFilter[]) => void
   text: string
@@ -143,6 +153,7 @@ export function LogSearchBar({ filters, onFiltersChange, text, onTextChange, key
   specialKeys: Record<string, string> // Keys with a meaning of their own here, and what each means
   values: (key: string) => Suggestion[] // Known values of a key
   pillLabel?: (f: FieldFilter) => string | undefined // A shorter way to show a value
+  canFilter?: (f: FieldFilter) => boolean // False keeps a filter the panel can't apply as text, to fix
   label?: string
   placeholder?: string
 }) {
@@ -152,7 +163,7 @@ export function LogSearchBar({ filters, onFiltersChange, text, onTextChange, key
   const [dismissed, setDismissed] = useState(false)
 
   // A log key is only a filter in the panels that support it; elsewhere it's a property.
-  const accept = (f: FieldFilter) => !isSearchKey(f.key) || f.key in specialKeys
+  const accept = (f: FieldFilter) => (!isSearchKey(f.key) || f.key in specialKeys) && (canFilter?.(f) ?? true)
   function commit(found: FieldFilter[], rest: string) {
     let next = filters
     const kept: string[] = []
@@ -165,7 +176,7 @@ export function LogSearchBar({ filters, onFiltersChange, text, onTextChange, key
   }
 
   // The word being typed: the last one, when the caret is right after it.
-  const word = /(?:[^\s"]+|"[^"]*"?)+$/.exec(text)?.[0] ?? ""
+  const word = /(?:[^\s"]|"[^"]*(?:"|$))+$/.exec(text)?.[0] ?? ""
   const suggestions = useMemo((): { label: string; apply: string; hint?: ReactNode; icon?: ReactNode }[] => {
     const m = /^([^=!\s"]+)(!?=)(.*)$/.exec(word)
     if (m) {
@@ -186,7 +197,7 @@ export function LogSearchBar({ filters, onFiltersChange, text, onTextChange, key
     setActive(-1)
     setDismissed(false)
     // A finished filter followed by a space becomes a pill.
-    const m = /((?:[^\s"]+|"[^"]*"?)+)\s+$/.exec(next)
+    const m = /((?:[^\s"]|"[^"]*(?:"|$))+)\s+$/.exec(next)
     if (m && m.index + m[0].length === next.length) {
       const f = parseToken(m[1])
       if (f && accept(f)) return commit([f], next.slice(0, m.index).trimEnd())

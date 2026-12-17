@@ -14,7 +14,7 @@ import { DeleteAppDialog } from "@/components/delete-app-dialog"
 import { VariablesTab } from "@/components/variables-tab"
 import { BuildScan, SecurityFlag, VulnerabilitiesTab } from "@/components/security"
 import { AdvisoryFlag, AppAdvisory, useAdvisory } from "@/components/advisory"
-import { LineProperties, LogSearchBar, addFilter, pickKeys, lineFields, matchesFields, splitFilters, toggleLevel, type FieldFilter, type Suggestion } from "@/components/log-filters"
+import { LineProperties, LogSearchBar, addFilter, pickKeys, lineFields, matchesFields, searchText, splitFilters, toggleLevel, type FieldFilter, type Suggestion } from "@/components/log-filters"
 import { useFollowScroll } from "@/hooks/use-follow-scroll"
 import { clearGateNotice, useGateNotice } from "@/components/changes"
 import { DeploySteps, type HeaderTone } from "@/components/deploy-steps"
@@ -1013,7 +1013,7 @@ function LogsTab({ base, instances, initial = "all", appName, slots = [] }: {
     setUnseen(0)
   }, [follow])
 
-  const q = query.trim().toLowerCase()
+  const q = searchText(query).toLowerCase()
   const want = splitFilters(filters)
   const replicas = [...new Set(lines.map((l) => l.instance))].sort()
   const colorOf = (instance: string) => replicaColors[Math.max(0, replicas.indexOf(instance)) % replicaColors.length]

@@ -1665,7 +1665,7 @@ export interface ObservabilityLogs {
 export interface TraceSummary {
   traceId: string
   time: string
-  cursor: string // Passed back as before to read older ones
+  cursor: string // The trace's start, in Unix nanoseconds
   appId: string
   instance: string
   name: string
@@ -1677,8 +1677,9 @@ export interface TraceSummary {
 }
 
 export interface ObservabilityTraces {
-  traces: TraceSummary[] // Newest first
+  traces: TraceSummary[] // In the sort asked for, newest first by default
   more: boolean
+  next?: string // Passed back as before to read the next page; absent on the last
 }
 
 export interface TraceSpan {

@@ -94,3 +94,59 @@ func TestTraceFilters(t *testing.T) {
 		t.Errorf("params %v", gotParams)
 	}
 }
+
+func TestTraceSorts(t *testing.T) {
+	app := uuid.New()
+	var gotSQL string
+	var gotParams map[string]string
+	rows := `{"data":[["a","100","` + app.String() + `","p","GET /a","GET","/a","200","0","3000000"],["b","200","` + app.String() + `","p","GET /b","GET","/b","200","0","2000000"]]}`
+	run := func(_ context.Context, sql string, params map[string]string) ([]byte, error) {
+		gotSQL, gotParams = sql, params
+		return []byte(rows), nil
+	}
+	sc, w := Scope{Apps: []uuid.UUID{app}}, Window{From: time.Unix(1700000000, 0), To: time.Unix(1700003600, 0)}
+
+	// The slowest first, one per page: the token carries the duration and the start.
+	got, next, err := Traces(context.Background(), run, sc, w, TraceFilter{Sort: "slowest", Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].TraceID != "a" || next != "3000000.100" {
+		t.Errorf("got %+v next %q", got, next)
+	}
+	if !strings.Contains(gotSQL, "ORDER BY Duration DESC, Timestamp DESC LIMIT 2") {
+		t.Errorf("sql:\n%s", gotSQL)
+	}
+	if _, _, err := Traces(context.Background(), run, sc, w, TraceFilter{Sort: "slowest", Before: next, Limit: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gotSQL, "(Duration, toUnixTimestamp64Nano(Timestamp)) < ({pageDuration:UInt64}, {pageTime:Int64})") ||
+		gotParams["pageDuration"] != "3000000" || gotParams["pageTime"] != "100" {
+		t.Errorf("sql %s params %v", gotSQL, gotParams)
+	}
+	if _, _, err := Traces(context.Background(), run, sc, w, TraceFilter{Sort: "fastest", Before: next}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gotSQL, ") > ({pageDuration:UInt64}") || !strings.Contains(gotSQL, "ORDER BY Duration ASC, Timestamp ASC") {
+		t.Errorf("sql:\n%s", gotSQL)
+	}
+	// A newest-first token isn't one of a duration sort.
+	if _, _, err := Traces(context.Background(), run, sc, w, TraceFilter{Sort: "slowest", Before: "100"}); err != ErrBadCursor {
+		t.Errorf("err %v", err)
+	}
+
+	// The newest first, as before: the token is the start, and the last page has none.
+	got, next, err = Traces(context.Background(), run, sc, w, TraceFilter{Before: "300"})
+	if err != nil || len(got) != 2 || next != "" {
+		t.Errorf("got %+v next %q err %v", got, next, err)
+	}
+	if !strings.Contains(gotSQL, "Timestamp < fromUnixTimestamp64Nano({before:Int64})") || !strings.Contains(gotSQL, "ORDER BY Timestamp DESC") {
+		t.Errorf("sql:\n%s", gotSQL)
+	}
+	if _, next, _ = Traces(context.Background(), run, sc, w, TraceFilter{Limit: 1}); next != "100" {
+		t.Errorf("next %q", next)
+	}
+	if _, _, err := Traces(context.Background(), run, sc, w, TraceFilter{Sort: "oldest", Before: "100"}); err != nil || !strings.Contains(gotSQL, "Timestamp > fromUnixTimestamp64Nano({pageTime:Int64})") {
+		t.Errorf("err %v sql:\n%s", err, gotSQL)
+	}
+}

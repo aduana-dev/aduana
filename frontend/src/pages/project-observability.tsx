@@ -1,11 +1,11 @@
 import { useQuery } from "@tanstack/react-query"
-import { ArrowDownToLine, Clock, Pause, Play, Waypoints } from "lucide-react"
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpDown, Clock, Pause, Play, Waypoints } from "lucide-react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceLine, XAxis, YAxis } from "recharts"
 import { Link, useSearchParams } from "react-router-dom"
 
 import { AlertsSection } from "@/components/alerts"
-import { LineProperties, LogSearchBar, addFilter, pickKeys, lineFields, splitFilters, toggleLevel, tokenText, type FieldFilter, type Suggestion } from "@/components/log-filters"
+import { LineProperties, LogSearchBar, addFilter, pickKeys, lineFields, searchText, splitFilters, toggleLevel, type FieldFilter, type Suggestion } from "@/components/log-filters"
 import { useFollowScroll } from "@/hooks/use-follow-scroll"
 import { ItemIcon, Value, opStyle, type ChangeItem } from "@/components/changes"
 import { LogRow, levelStyle, parseLine, type Level } from "@/components/app-inspector"
@@ -55,9 +55,48 @@ function useView() {
     app: params.get("oapp") ?? allApps,
     trace: params.get("trace"),
     traceAt: params.get("at"),
-    traceLogs: params.get("tlog"), // Logs narrowed to one trace's lines
+    traceLogs: params.get("tlog"), // Logs and Traces narrowed to one trace
+    sort: (traceSorts.some((t) => t === params.get("sort")) ? params.get("sort") : "newest") as TraceSort,
     set,
   }
+}
+
+// The orders the trace list can be read in.
+const traceSorts = ["newest", "oldest", "slowest", "fastest"] as const
+type TraceSort = (typeof traceSorts)[number]
+
+// A Search is what one section's search bar holds. Pills that mean the same in Logs and
+// Traces are kept apart from it and shown in both: see sharedPill.
+type Search = { typed: string; filters: FieldFilter[] }
+type SearchBox = Search & { setFilters: (f: FieldFilter[]) => void; setTyped: (t: string) => void }
+
+const isTraceId = (v: string) => /^[0-9a-f]{32}$/i.test(v)
+// Log properties that apps commonly write a request's trace ID in.
+const traceIdKeys = new Set(["trace_id", "traceId", "traceID", "trace.id"])
+// sharedPill says whether a pill follows from Logs to Traces and back: the instance, and a
+// trace ID under one of traceIdKeys. The trace pill itself is shared through the URL.
+const sharedPill = (f: FieldFilter) => !f.not && (f.key === "instance" || (traceIdKeys.has(f.key) && isTraceId(f.value)))
+
+// useDebouncedText is the text a search bar's words search for, read a moment after typing stops.
+function useDebouncedText(typed: string) {
+  const [text, setText] = useState(() => searchText(typed))
+  useEffect(() => {
+    const t = setTimeout(() => setText(searchText(typed)), 300)
+    return () => clearTimeout(t)
+  }, [typed])
+  return text
+}
+
+// SortHead is a column heading that sorts by its column.
+function SortHead({ label, dir, onClick, className }: { label: string; dir: "asc" | "desc" | null; onClick: () => void; className?: string }) {
+  const Icon = dir === "asc" ? ArrowUp : dir === "desc" ? ArrowDown : ArrowUpDown
+  return (
+    <TableHead className={className} aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : undefined}>
+      <button type="button" onClick={onClick} className={cn("hover:text-foreground inline-flex items-center gap-1", dir && "text-foreground")}>
+        {label}<Icon className={cn("size-3", !dir && "opacity-40")} />
+      </button>
+    </TableHead>
+  )
 }
 
 // How often each range is read again while it isn't paused.
@@ -211,6 +250,7 @@ function DeployDialog({ base, marker, appName, onClose }: { base: string; marker
 }
 
 const splitLabel: Record<string, string> = { app: "App", route: "Route", status: "Status" }
+type GroupSortKey = "label" | "requests" | "errors" | "p50" | "p95" | "p99"
 
 // Metrics charts the requests apps served. compact keeps only requests and duration, for an
 // app's panel; the errors and the split by route or status are in the Observability view.
@@ -227,6 +267,10 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName, compact 
     placeholderData: (prev) => prev,
   })
   const [picked, setPicked] = useState<DeployMarker | null>(null)
+  // The split's rows come busiest first; any column can sort them instead.
+  const [groupSort, setGroupSort] = useState<{ key: GroupSortKey; desc: boolean }>({ key: "requests", desc: true })
+  const sortGroups = (key: GroupSortKey) => setGroupSort((cur) => ({ key, desc: cur.key === key ? !cur.desc : key !== "label" }))
+  const dirOf = (key: GroupSortKey) => (groupSort.key === key ? (groupSort.desc ? "desc" : "asc") : null)
   // Deployments in the range, drawn as markers on the charts. Charts still draw without them.
   const deploys = useQuery({
     queryKey: ["observability", "deployments", base, app, range],
@@ -266,6 +310,16 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName, compact 
         label={{ position: "insideTopRight", content: (p: { viewBox?: unknown }) => <DeployFlag x={(p.viewBox as Box | undefined)?.x} y={(p.viewBox as Box | undefined)?.y} marker={m} appName={names.get(m.appId)} showApp={app === allApps} onOpen={() => setPicked(m)} /> }} />
     ))
   const peak = Math.max(1, ...d.groups.map((g) => g.requests))
+  const labelOf = (g: RedStats & { key: string }) => (by === "app" ? names.get(g.key) ?? "deleted app" : g.key)
+  const sortValue = (g: RedStats & { key: string }): number | string | null =>
+    groupSort.key === "label" ? labelOf(g) : groupSort.key === "requests" ? g.requests : groupSort.key === "errors" ? errorShare(g) : g[groupSort.key] ?? null
+  // Rows with nothing to sort by go last either way.
+  const groups = [...d.groups].sort((a, b) => {
+    const x = sortValue(a), y = sortValue(b)
+    if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1
+    const c = typeof x === "string" ? x.localeCompare(y as string) : x - (y as number)
+    return groupSort.desc ? -c : c
+  })
   return (
     <div className="grid gap-4">
       <DeployDialog base={base} marker={picked} appName={picked ? names.get(picked.appId) : undefined} onClose={() => setPicked(null)} />
@@ -326,19 +380,19 @@ function Metrics({ base, app, range, paused, names, onApp, clusterName, compact 
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>{splitLabel[by]}</TableHead>
+              <SortHead label={splitLabel[by]} dir={dirOf("label")} onClick={() => sortGroups("label")} />
               <TableHead className="w-1/4">Share of requests</TableHead>
-              <TableHead className="text-right">Requests</TableHead>
-              <TableHead className="text-right">Errors</TableHead>
-              <TableHead className="text-right">p50</TableHead>
-              <TableHead className="text-right">p95</TableHead>
-              <TableHead className="text-right">p99</TableHead>
+              <SortHead label="Requests" className="text-right" dir={dirOf("requests")} onClick={() => sortGroups("requests")} />
+              <SortHead label="Errors" className="text-right" dir={dirOf("errors")} onClick={() => sortGroups("errors")} />
+              <SortHead label="p50" className="text-right" dir={dirOf("p50")} onClick={() => sortGroups("p50")} />
+              <SortHead label="p95" className="text-right" dir={dirOf("p95")} onClick={() => sortGroups("p95")} />
+              <SortHead label="p99" className="text-right" dir={dirOf("p99")} onClick={() => sortGroups("p99")} />
             </TableRow>
           </TableHeader>
           <TableBody>
-            {d.groups.map((g) => {
+            {groups.map((g) => {
               const share = errorShare(g)
-              const label = by === "app" ? names.get(g.key) ?? "deleted app" : g.key
+              const label = labelOf(g)
               return (
                 <TableRow key={g.key} className={cn(by === "app" && "cursor-pointer")} onClick={by === "app" ? () => onApp(g.key) : undefined}
                   title={by === "app" ? `Show ${label} only` : g.key}>
@@ -561,24 +615,17 @@ function LineDetails({ line, onFilter, onTrace }: { line: Line; onFilter: (f: Fi
   )
 }
 
-function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, onTraceChange }: {
+// Only a whole trace ID narrows the lines, and one instance at a time.
+const logsCanFilter = (f: FieldFilter) => (f.key === "trace" ? !f.not && isTraceId(f.value) : f.key === "instance" ? !f.not : true)
+
+function Logs({ base, app, range, paused, names, clusterName, onTrace, search }: {
   base: string; app: string; range: string; paused: boolean; names: Map<string, string>; clusterName: string; onTrace: (traceId: string, at: string) => void
-  traceId: string | null; onTraceChange: (traceId: string | null) => void
+  search: SearchBox
 }) {
-  const [typed, setTyped] = useState("")
-  const [text, setText] = useState("")
-  // The search bar's pills. The trace one lives in the URL, so a link keeps it.
-  const [own, setOwn] = useState<FieldFilter[]>([])
-  const filters = useMemo(() => [...own, ...(traceId ? [{ key: "trace", value: traceId, not: false }] : [])], [own, traceId])
-  const setFilters = (next: FieldFilter[]) => {
-    const trace = next.find((f) => f.key === "trace" && !f.not)
-    // Only a whole trace ID narrows the lines; anything else goes back to the text to fix.
-    const id = trace && /^[0-9a-f]{32}$/i.test(trace.value) ? trace.value.toLowerCase() : null
-    if (trace && !id) setTyped((t) => [t.trim(), tokenText(trace)].filter(Boolean).join(" "))
-    if (id !== traceId) onTraceChange(id)
-    setOwn(next.filter((f) => f.key !== "trace"))
-  }
-  const want = splitFilters(own)
+  const { typed, setTyped, filters, setFilters } = search
+  const text = useDebouncedText(typed)
+  const traceId = filters.find((f) => f.key === "trace")?.value.toLowerCase()
+  const want = splitFilters(filters.filter((f) => f.key !== "trace"))
   const { fields, instance } = want
   // Levels left out are sent as the levels kept.
   const levels = want.notLevels.length > 0
@@ -587,12 +634,6 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [unseen, setUnseen] = useState(0)
   const { box, follow, followRef, setFollow, toBottom, onScroll: followScroll, paneProps } = useFollowScroll()
-  useEffect(() => {
-    const t = setTimeout(() => setText(typed.trim()), 300)
-    return () => clearTimeout(t)
-  }, [typed])
-  // An instance belongs to one app, so changing the app clears it.
-  useEffect(() => setOwn((cur) => cur.filter((f) => f.key !== "instance")), [app])
   const params = new URLSearchParams({ range })
   if (app !== allApps) params.set("app", app)
   if (instance) params.set("instance", instance)
@@ -604,6 +645,13 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
   // Not following pauses the stream, so the lines being read hold still.
   const stream = useLogStream(base, query, paused || !follow)
   const { lines, facets } = stream
+  // The properties the search bar offers. A narrower search finds fewer, so the ones seen
+  // stay offered until the app changes.
+  const [keys, setKeys] = useState<string[]>([])
+  useEffect(() => setKeys([]), [app])
+  useEffect(() => {
+    if (facets.fields?.length) setKeys((cur) => [...new Set([...facets.fields!, ...cur])].slice(0, 200))
+  }, [facets.fields])
 
   // A new search starts at its newest lines.
   useEffect(() => { setFollow(true); setUnseen(0); setOpen(new Set()) }, [query, setFollow])
@@ -646,13 +694,20 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
     if (!open.has(key)) setFollow(false)
     setOpen((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n })
   }
-  const addField = (f: FieldFilter) => setFilters(addFilter(filters, f))
+  const addField = (f: FieldFilter) => { if (logsCanFilter(f)) setFilters(addFilter(filters, f)) }
   const levelShown = (l: string) => (want.levels.length === 0 || want.levels.includes(l)) && !want.notLevels.includes(l)
   // What the search bar suggests after key=.
   const values = (key: string): Suggestion[] => {
     if (key === "level") return shownLevels.map((l) => ({ value: l, hint: l === "unknown" ? "no level" : (facets.levels?.[l] ?? 0).toLocaleString() }))
     if (key === "instance") return (facets.instances ?? []).map((i) => ({ value: i }))
-    return []
+    if (key === "trace") return [...new Set(lines.map((l) => l.traceId).filter(Boolean) as string[])].reverse().slice(0, 40).map((value) => ({ value }))
+    // Any other property: the values the lines shown have for it, the most common first.
+    const counts = new Map<string, number>()
+    for (const l of lines) {
+      const v = lineFields(parseLine(0, l.instance, l.time, l.body)).find(([k]) => k === key)?.[1]
+      if (v !== undefined && v.length <= 200) counts.set(v, (counts.get(v) ?? 0) + 1)
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 40).map(([value, n]) => ({ value, hint: n.toLocaleString() }))
   }
 
   // With every app listed, a line is told apart by its app; within one app, by its instance.
@@ -666,8 +721,8 @@ function Logs({ base, app, range, paused, names, clusterName, onTrace, traceId, 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <LogSearchBar filters={filters} onFiltersChange={setFilters} text={typed} onTextChange={setTyped}
-          keys={facets.fields ?? []} specialKeys={pickKeys("level", "instance", "trace")} values={values}
+        <LogSearchBar filters={filters} onFiltersChange={setFilters} text={typed} onTextChange={setTyped} canFilter={logsCanFilter}
+          keys={keys} specialKeys={pickKeys("level", "instance", "trace")} values={values}
           pillLabel={(f) => (f.key === "trace" && f.value.length > 12 ? `${f.value.slice(0, 12)}…` : f.key === "level" && f.value === "unknown" ? "no level" : undefined)} />
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -744,54 +799,54 @@ function StatusChip({ status, error }: { status: string; error: boolean }) {
   return <span className={cn("rounded px-1.5 py-0.5 font-mono text-[11px]", error ? "bg-destructive/15 text-destructive" : "bg-muted text-muted-foreground")}>{status || (error ? "error" : "ok")}</span>
 }
 
-function Traces({ base, app, range, paused, names, clusterName, onOpen }: {
+// A failed or min_duration pill the requests can't be filtered by stays text to fix, and
+// so does a trace pill without a whole trace ID.
+const tracesCanFilter = (f: FieldFilter) =>
+  f.key === "failed" ? ["true", "false"].includes(f.value.toLowerCase())
+    : f.key === "min_duration" ? !f.not && durationMs(f.value) !== null
+    : f.key === "trace" ? !f.not && isTraceId(f.value)
+    : true
+
+function Traces({ base, app, range, paused, names, clusterName, onOpen, search, sort, onSort }: {
   base: string; app: string; range: string; paused: boolean; names: Map<string, string>; clusterName: string; onOpen: (t: TraceSummary) => void
+  search: SearchBox; sort: TraceSort; onSort: (s: TraceSort) => void
 }) {
-  const [typed, setTyped] = useState("")
-  const [text, setText] = useState("")
-  const [filters, setOwn] = useState<FieldFilter[]>([])
-  // A failed or min_duration pill the requests can't be filtered by goes back to the text to fix.
-  const setFilters = (next: FieldFilter[]) => {
-    const bad = next.filter((f) =>
-      (f.key === "failed" && !["true", "false"].includes(f.value.toLowerCase())) || (f.key === "min_duration" && (f.not || durationMs(f.value) === null)))
-    if (bad.length) setTyped((t) => [t.trim(), ...bad.map(tokenText)].filter(Boolean).join(" "))
-    setOwn(next.filter((f) => !bad.includes(f)))
-  }
+  const { typed, setTyped, filters, setFilters } = search
+  const text = useDebouncedText(typed)
   const failed = filters.find((f) => f.key === "failed")
   const minPill = filters.find((f) => f.key === "min_duration")
-  const fields = filters.filter((f) => f.key !== "failed" && f.key !== "min_duration")
+  // A trace ID that came from a log property filters by the trace.
+  const fields = filters.filter((f) => f.key !== "failed" && f.key !== "min_duration").map((f) => (traceIdKeys.has(f.key) && isTraceId(f.value) ? { ...f, key: "trace" } : f))
   const [older, setOlder] = useState<TraceSummary[]>([])
-  const [more, setMore] = useState<boolean | null>(null)
+  const [next, setNext] = useState<string | null>(null) // The page after the ones read further on
   const [loadingMore, setLoadingMore] = useState(false)
-  useEffect(() => {
-    const t = setTimeout(() => setText(typed.trim()), 300)
-    return () => clearTimeout(t)
-  }, [typed])
   const params = new URLSearchParams({ range })
   if (app !== allApps) params.set("app", app)
   if (text) params.set("q", text)
   if (failed) params.set("errors", String((failed.value.toLowerCase() === "true") !== failed.not))
   if (minPill) params.set("minMs", String(durationMs(minPill.value)))
   for (const f of fields) params.append("field", `${f.key}${f.not ? "!" : ""}=${f.value}`)
+  if (sort !== "newest") params.set("sort", sort)
   const query = params.toString()
-  useEffect(() => { setOlder([]); setMore(null) }, [query])
+  useEffect(() => { setOlder([]); setNext(null) }, [query])
   const traces = useQuery({
     queryKey: ["observability", "traces", base, query],
     queryFn: () => api.get<ObservabilityTraces>(`${base}/observability/traces?${query}`),
-    // Pages read further back stop the refresh, so they don't shift underneath.
+    // Pages read further on stop the refresh, so they don't shift underneath.
     refetchInterval: paused || older.length > 0 ? false : refreshEvery(range),
     placeholderData: (prev) => prev,
   })
   const list = [...(traces.data?.traces ?? []), ...older]
-  const hasMore = more ?? traces.data?.more ?? false
+  const token = older.length > 0 ? next : traces.data?.next ?? null
   async function loadMore() {
-    const last = list[list.length - 1]
-    if (!last) return
+    if (!token) return
     setLoadingMore(true)
     try {
-      const r = await api.get<ObservabilityTraces>(`${base}/observability/traces?${query}&before=${last.cursor}`)
+      const r = await api.get<ObservabilityTraces>(`${base}/observability/traces?${query}&before=${encodeURIComponent(token)}`)
       setOlder((cur) => [...cur, ...r.traces])
-      setMore(r.more)
+      setNext(r.next ?? null)
+    } catch (e) {
+      console.error("Couldn't read more traces:", e)
     } finally {
       setLoadingMore(false)
     }
@@ -812,7 +867,7 @@ function Traces({ base, app, range, paused, names, clusterName, onOpen }: {
   return (
     <div className="grid gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <LogSearchBar filters={filters} onFiltersChange={setFilters} text={typed} onTextChange={setTyped}
+        <LogSearchBar filters={filters} onFiltersChange={setFilters} text={typed} onTextChange={setTyped} canFilter={tracesCanFilter}
           keys={[]} specialKeys={traceKeys} values={values} label="Search and filter requests" placeholder="Search by route or name, or filter with key=value"
           pillLabel={(f) => (f.key === "trace" && f.value.length > 12 ? `${f.value.slice(0, 12)}…` : undefined)} />
       </div>
@@ -825,11 +880,13 @@ function Traces({ base, app, range, paused, names, clusterName, onOpen }: {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="w-28">Time</TableHead>
+                <SortHead label="Time" className="w-28" dir={sort === "newest" ? "desc" : sort === "oldest" ? "asc" : null}
+                  onClick={() => onSort(sort === "newest" ? "oldest" : "newest")} />
                 <TableHead className="w-40">App</TableHead>
                 <TableHead>Request</TableHead>
                 <TableHead className="w-20">Status</TableHead>
-                <TableHead className="w-64">Duration</TableHead>
+                <SortHead label="Duration" className="w-64" dir={sort === "slowest" ? "desc" : sort === "fastest" ? "asc" : null}
+                  onClick={() => onSort(sort === "slowest" ? "fastest" : "slowest")} />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -852,7 +909,11 @@ function Traces({ base, app, range, paused, names, clusterName, onOpen }: {
             </TableBody>
           </Table>
           <div className="text-muted-foreground flex justify-center border-t px-4 py-2 text-xs">
-            {hasMore ? <Button variant="ghost" size="sm" disabled={loadingMore} onClick={loadMore}>{loadingMore ? "Loading…" : "Load older"}</Button> : "That's every traced request in this time."}
+            {token ? (
+              <Button variant="ghost" size="sm" disabled={loadingMore || traces.isPlaceholderData} onClick={loadMore}>
+                {loadingMore ? "Loading…" : sort === "newest" ? "Load older" : sort === "oldest" ? "Load newer" : sort === "slowest" ? "Load faster" : "Load slower"}
+              </Button>
+            ) : "That's every traced request in this time."}
           </div>
         </div>
       )}
@@ -1002,6 +1063,27 @@ export function ProjectObservability({ projectId, env, apps, canAlert, appId, me
   const signal = { metrics: "metrics", logs: "logs", traces: "traces", alerts: "metrics" } as const
   const openAlerts = apps.filter((a) => !appId || a.id === appId).reduce((n, a) => n + (a.alerts?.length ?? 0), 0)
   const openTrace = (traceId: string, at: string | null) => view.set({ trace: traceId, at })
+
+  // Each section's search stays as it was when switching between them, and the pills that
+  // mean the same in both (sharedPill, and the trace in the URL) show in both.
+  const [searches, setSearches] = useState<Record<"logs" | "traces", Search>>({ logs: { typed: "", filters: [] }, traces: { typed: "", filters: [] } })
+  const [shared, setShared] = useState<FieldFilter[]>([])
+  // An instance belongs to one app, so changing the app clears it.
+  useEffect(() => setShared((cur) => cur.filter((f) => f.key !== "instance")), [app])
+  const traceId = view.traceLogs && isTraceId(view.traceLogs) ? view.traceLogs.toLowerCase() : null
+  const searchBox = (sec: "logs" | "traces"): SearchBox => ({
+    typed: searches[sec].typed,
+    filters: [...searches[sec].filters, ...shared, ...(traceId ? [{ key: "trace", value: traceId, not: false }] : [])],
+    setTyped: (typed) => setSearches((cur) => ({ ...cur, [sec]: { ...cur[sec], typed } })),
+    setFilters: (next) => {
+      // The search bar only lets through a trace pill with a whole trace ID.
+      const trace = next.find((f) => f.key === "trace" && !f.not)
+      const id = trace ? trace.value.toLowerCase() : null
+      if (id !== traceId) view.set({ tlog: id })
+      setShared(next.filter(sharedPill))
+      setSearches((cur) => ({ ...cur, [sec]: { ...cur[sec], filters: next.filter((f) => f !== trace && !sharedPill(f)) } }))
+    },
+  })
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col", !appId && "overflow-auto")}>
       <div className={cn("flex flex-wrap items-center gap-2 border-b py-2", !appId && "px-4")}>
@@ -1059,9 +1141,10 @@ export function ProjectObservability({ projectId, env, apps, canAlert, appId, me
             )
           ) : section === "logs" ? (
             <Logs base={base} app={app} range={view.range} paused={paused} names={names} clusterName={env.clusterName} onTrace={openTrace}
-              traceId={view.traceLogs && /^[0-9a-f]{32}$/.test(view.traceLogs) ? view.traceLogs : null} onTraceChange={(id) => view.set({ tlog: id })} />
+              search={searchBox("logs")} />
           ) : (
-            <Traces base={base} app={app} range={view.range} paused={paused} names={names} clusterName={env.clusterName} onOpen={(t) => openTrace(t.traceId, t.cursor)} />
+            <Traces base={base} app={app} range={view.range} paused={paused} names={names} clusterName={env.clusterName} onOpen={(t) => openTrace(t.traceId, t.cursor)}
+              search={searchBox("traces")} sort={view.sort} onSort={(v) => view.set({ sort: v === "newest" ? null : v })} />
           )}
       </div>
       <TraceDrawer base={base} traceId={view.trace} at={view.traceAt} names={names} onClose={() => view.set({ trace: null, at: null })}

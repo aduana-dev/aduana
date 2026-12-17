@@ -114,6 +114,7 @@ type TracesIn struct {
 	Text        string `json:"text,omitempty" jsonschema:"words in the request's name or route"`
 	ErrorsOnly  bool   `json:"errorsOnly,omitempty"`
 	MinMs       int    `json:"minMs,omitempty" jsonschema:"only requests that took at least this many milliseconds"`
+	Sort        string `json:"sort,omitempty" jsonschema:"newest (default), oldest, slowest or fastest"`
 	Range       string `json:"range,omitempty" jsonschema:"15m, 1h (default), 3h, 24h or 7d"`
 	Limit       int    `json:"limit,omitempty" jsonschema:"default 20, at most 50"`
 }
@@ -180,7 +181,7 @@ type TraceSummaryOut struct {
 }
 
 type TracesOut struct {
-	Traces []TraceSummaryOut `json:"traces" jsonschema:"newest first"`
+	Traces []TraceSummaryOut `json:"traces" jsonschema:"in the sort asked for, newest first by default"`
 	More   bool              `json:"more"`
 }
 
@@ -599,7 +600,7 @@ func init() {
 		})
 
 	define(&mcp.Tool{Name: "list_traces", Title: "List requests",
-		Description: "Requests an environment's apps served (one per trace), newest first, with route, status and duration. Filter by text, failed only, or slowness. Needs the cluster's observability with traces on."},
+		Description: "Requests an environment's apps served (one per trace), newest first or in the sort asked for, with route, status and duration. Filter by text, failed only, or slowness; sort by slowest to find the slowest requests. Needs the cluster's observability with traces on."},
 		false, with(routeObsTraces), func(ctx context.Context, c *call, in TracesIn) (TracesOut, error) {
 			ref, all, appID, err := c.optionalApp(ctx, in.Project, in.Environment, in.App)
 			if err != nil {
@@ -614,6 +615,9 @@ func init() {
 			}
 			if in.MinMs > 0 {
 				q.Set("minMs", strconv.Itoa(in.MinMs))
+			}
+			if in.Sort != "" {
+				q.Set("sort", in.Sort)
 			}
 			limit := in.Limit
 			if limit <= 0 {

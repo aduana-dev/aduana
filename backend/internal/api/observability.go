@@ -336,7 +336,11 @@ func (s *Server) observabilityTraces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	f := telemetry.TraceFilter{Text: truncate(strings.TrimSpace(q.Get("q")), 200), ErrorsOnly: q.Get("errors") == "true", OKOnly: q.Get("errors") == "false", Before: q.Get("before")}
+	f := telemetry.TraceFilter{Text: truncate(strings.TrimSpace(q.Get("q")), 200), ErrorsOnly: q.Get("errors") == "true", OKOnly: q.Get("errors") == "false", Before: q.Get("before"), Sort: q.Get("sort")}
+	if f.Sort != "" && !telemetry.TraceSorts[f.Sort] {
+		s.fail(w, r, badRequest("sort must be newest, oldest, slowest or fastest"))
+		return
+	}
 	fields, err := fieldFilters(q["field"])
 	if err != nil {
 		s.fail(w, r, err)
@@ -356,16 +360,16 @@ func (s *Server) observabilityTraces(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	traces, more, err := telemetry.Traces(r.Context(), o.run, o.scope, o.window, f)
+	traces, next, err := telemetry.Traces(r.Context(), o.run, o.scope, o.window, f)
 	if errors.Is(err, telemetry.ErrBadCursor) {
-		s.fail(w, r, badRequest("before must be a trace's cursor"))
+		s.fail(w, r, badRequest("before must be the next of the page before, in the same sort"))
 		return
 	}
 	if err != nil {
 		s.failQuery(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"range": o.rng, "from": o.window.From, "to": o.window.To, "traces": traces, "more": more})
+	writeJSON(w, http.StatusOK, map[string]any{"range": o.rng, "from": o.window.From, "to": o.window.To, "traces": traces, "more": next != "", "next": next})
 }
 
 // fieldFilters reads field parameters: key=value, or key!=value for anything else.
