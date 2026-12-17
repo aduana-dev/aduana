@@ -4,10 +4,36 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"aduana/backend/internal/logmask"
 )
+
+// The collector fills in ${...} anywhere in its configuration from the environment and
+// fails on names that can't be variables, such as a replacement's ${0}. Only the
+// configuration's own ${env:...} may reach it unescaped; every other $ is written $$.
+func TestCollectorConfigEscapesDollars(t *testing.T) {
+	s := destinationsCluster()
+	s.Logs.Exclude = []string{`GET /healthz$`, `x${HOME}`}
+	raw, err := json.Marshal(collectorConfig(s, logmask.OTTL([]logmask.Rule{{Name: "pin", Pattern: `pin=(?P<secret>\d+)$`}})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unescaped := regexp.MustCompile(`(^|[^$])(\$\$)*\$\{`)
+	for _, m := range unescaped.FindAllStringIndex(string(raw), -1) {
+		if !strings.HasPrefix(string(raw[m[1]:]), "env:") {
+			t.Errorf("an unescaped ${ the collector would fill in: …%s…", raw[max(0, m[0]-40):min(len(raw), m[1]+20)])
+		}
+	}
+	for _, want := range []string{`$${0}`, `$${secret}`, `healthz$$`, `x$${HOME}`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("config lacks %s", want)
+		}
+	}
+}
 
 func telemetryBundle(t *testing.T, s Telemetry) (kinds map[string]int, text string) {
 	t.Helper()

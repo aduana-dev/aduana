@@ -395,9 +395,16 @@ var levelWords = []struct{ level, words string }{
 	{"trace", "trace"},
 }
 
-// ottlString writes s as an OTTL string literal.
+// ottlString writes s as an OTTL string literal, ready for the collector's configuration.
 func ottlString(s string) string {
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+	return configText(`"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`)
+}
+
+// configText escapes text for the collector's configuration, which reads ${...} anywhere
+// in it as a variable to fill in: $$ stands for a lone $. A regular expression's $ anchor
+// and a replacement's ${1} reach OTTL as written.
+func configText(s string) string {
+	return strings.ReplaceAll(s, "$", "$$")
 }
 
 // logStatements are what the collector works out for every log line: whose it is, its
@@ -442,6 +449,16 @@ const (
 	ContainerMemory       = "container.memory.working_set"
 	containerUsageSeconds = 60
 )
+
+// maskingStatements are the masking's OTTL statements, escaped for the collector's
+// configuration.
+func maskingStatements(masking []string) []string {
+	out := make([]string, len(masking))
+	for i, s := range masking {
+		out[i] = configText(s)
+	}
+	return out
+}
 
 // collectorConfig is the OpenTelemetry Collector's configuration: it receives from OBI,
 // tails the container log files, and writes everything to the cluster's ClickHouse.
@@ -542,7 +559,7 @@ func collectorConfig(t Telemetry, masking []string) obj {
 		processors["filter/lines"] = obj{"error_mode": "ignore", "logs": obj{"log_record": drop}}
 		processors["transform/lines"] = obj{
 			"error_mode":     "ignore",
-			"log_statements": []obj{{"context": "log", "statements": append(logStatements(), masking...)}},
+			"log_statements": []obj{{"context": "log", "statements": append(logStatements(), maskingStatements(masking)...)}},
 		}
 		chain := []string{"memory_limiter", "k8s_attributes", "filter/lines", "transform/lines"}
 		if under := belowLevel(t.Logs.MinLevel); t.Logs.MinLevel != "" && under != "" {
