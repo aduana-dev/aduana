@@ -79,6 +79,16 @@ Volumes have their own usage chart. See [Volumes and config files](/docs/user-gu
 
 ## Across projects
 
+**Observability** in the sidebar is the Observability view for every project at once. It has the same metrics, logs and traces, and lists open alerts. It shows only the environments where you hold `app:observability`.
+
+- It starts on production environments. Use the pickers at the top to narrow it to some projects, to pick other environments (pull requests' copies included), or to pick one app.
+- Each app is named with its project, so lines and requests from different projects stay apart.
+- Opening a trace shows its spans from every project you can read, whatever the filters. You can follow a request from one project's app into another's.
+- To acknowledge an alert or change its rules, choose **Open in project**.
+- If some environments' telemetry can't be read right now, the page names them and shows the rest.
+
+The Observability view on each project's canvas is still there.
+
 **Analytics › Overview** in the sidebar shows numbers across every project you can see: projects, healthy services, average deploy time, successful builds, a deployments chart, and how many services have open vulnerabilities.
 
 ## Activity
