@@ -111,19 +111,24 @@ type Config struct {
 	// AlternateURLs are other addresses the UI is opened at, such as http://localhost:5173
 	// next to a tunnel's public address. Sign-in returns to the one in use. Everything
 	// sent outside aduana, such as webhook URLs and MCP, uses PublicURL.
-	AlternateURLs        []string
-	AgentURL             string // Where agents dial; defaults to PublicURL
-	AgentImage           string
-	AgentPullSecret      string // A .dockerconfigjson for pulling AgentImage, or empty
-	AgentVersion         string // What agents should be running
-	OIDC                 OIDC
-	TrustProxyHeaders    bool
-	AuditRetentionMonths int
-	Scan                 Scan
-	Telemetry            Telemetry
-	PeerAddr             string // Where other replicas reach this one, for forwarded logs; empty listens nowhere
-	PeerURL              string // How other replicas address this one; empty turns forwarding off
-	MCP                  MCP
+	AlternateURLs     []string
+	AgentURL          string // Where agents dial; defaults to PublicURL
+	AgentImage        string
+	AgentPullSecret   string // A .dockerconfigjson for pulling AgentImage, or empty
+	AgentVersion      string // What agents should be running
+	OIDC              OIDC
+	TrustProxyHeaders bool
+	// AllowInternalWebhooks lets deploy webhooks call loopback and private addresses, for
+	// a self-hosted install whose notification targets sit on the same network. Off by
+	// default: webhooks can't reach the backend's own host or the cluster's services.
+	// Link-local addresses, where clouds serve instance credentials, stay blocked either way.
+	AllowInternalWebhooks bool
+	AuditRetentionMonths  int
+	Scan                  Scan
+	Telemetry             Telemetry
+	PeerAddr              string // Where other replicas reach this one, for forwarded logs; empty listens nowhere
+	PeerURL               string // How other replicas address this one; empty turns forwarding off
+	MCP                   MCP
 }
 
 // MCP is the endpoint that MCP clients such as Claude Code use, and aduana's OAuth
@@ -194,7 +199,8 @@ func Load() (Config, error) {
 			OBIImage:       env("ADUANA_OBI_IMAGE", "otel/ebpf-instrument:v1.0.0"),
 			CollectorImage: env("ADUANA_OTELCOL_IMAGE", "otel/opentelemetry-collector-contrib:0.166.0"),
 		},
-		TrustProxyHeaders: os.Getenv("ADUANA_TRUST_PROXY_HEADERS") == "true",
+		TrustProxyHeaders:     os.Getenv("ADUANA_TRUST_PROXY_HEADERS") == "true",
+		AllowInternalWebhooks: os.Getenv("ADUANA_ALLOW_INTERNAL_WEBHOOKS") == "true",
 	}
 	if c.AgentURL == "" {
 		c.AgentURL = c.PublicURL

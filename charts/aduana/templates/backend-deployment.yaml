@@ -63,6 +63,8 @@ spec:
               value: {{ include "aduana.image" (list . .Values.agent.image) | quote }}
             - name: ADUANA_TRUST_PROXY_HEADERS
               value: {{ $c.trustProxyHeaders | quote }}
+            - name: ADUANA_ALLOW_INTERNAL_WEBHOOKS
+              value: {{ $c.allowInternalWebhooks | quote }}
             - name: ADUANA_OIDC_ISSUER
               value: {{ required "config.oidc.issuer is required: people sign in through your IdP" $c.oidc.issuer | quote }}
             - name: ADUANA_OIDC_CLIENT_ID

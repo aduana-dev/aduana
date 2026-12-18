@@ -158,7 +158,10 @@ func newEnv(t *testing.T, mutate ...func(*config.Config)) *env {
 		t.Fatal(err)
 	}
 	cfg := config.Config{PublicURL: "http://aduana.test", AuditRetentionMonths: 12,
-		OIDC: config.OIDC{Issuer: "http://idp.invalid", ClientID: "aduana", GroupsClaim: "groups", Label: "SSO", RoleGroups: testRoleGroups}}
+		// Test webhook receivers listen on loopback, so allow internal targets here. The
+		// strict default is covered by TestWebhookURLBlocksInternalTargets and TestInternalIP.
+		AllowInternalWebhooks: true,
+		OIDC:                  config.OIDC{Issuer: "http://idp.invalid", ClientID: "aduana", GroupsClaim: "groups", Label: "SSO", RoleGroups: testRoleGroups}}
 	for _, m := range mutate {
 		m(&cfg)
 	}

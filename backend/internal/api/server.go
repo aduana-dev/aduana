@@ -64,6 +64,8 @@ type Server struct {
 	advisoryFacts factsCache  // What images' SBOMs say, for the advisory
 	masks         maskerCache // The rules that mask secrets in logs, as last read
 
+	webhookHTTP *http.Client // Sends deliveries; refuses blocked addresses at dial time
+
 	apiMux     *chi.Mux // The /api/v1 routes, which MCP tools call in-process
 	limits     *limits  // Per-IP rate limits on the endpoints open to anyone
 	routesOnce sync.Once
@@ -83,6 +85,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit
 	s.tel = newTelemetryState()
 	s.oidc = newOIDCClient(cfg)
 	s.limits = newLimits()
+	s.webhookHTTP = webhookClient(cfg.AllowInternalWebhooks)
 	return s
 }
 
@@ -146,18 +149,18 @@ func (s *Server) Routes() []Route {
 		{Method: "PATCH", Path: "/users/{userID}", Access: accessPerm, Perm: authz.UserManage, Handler: s.updateUser},
 		{Method: "GET", Path: "/users/{userID}/oauth-grants", Access: accessPerm, Perm: authz.UserManage, Handler: s.listUserGrants},
 		{Method: "DELETE", Path: "/users/{userID}/oauth-grants/{grantID}", Access: accessPerm, Perm: authz.UserManage, Handler: s.revokeUserGrant},
-		{Method: "GET", Path: "/templates", Access: accessSelf, MCP: mcpRead, Handler: s.listTemplates},                             // The ones the caller may use
+		{Method: "GET", Path: "/templates", Access: accessSelf, MCP: mcpRead, Handler: s.listTemplates}, // The ones the caller may use
 		{Method: "POST", Path: "/templates", Access: accessPerm, Perm: authz.TemplateCreate, MCP: mcpWrite, Handler: s.createTemplate},
-		{Method: "GET", Path: "/templates/{templateID}", Access: accessSelf, MCP: mcpRead, Handler: s.getTemplate},                             // The draft only for managers
-		{Method: "PATCH", Path: "/templates/{templateID}", Access: accessSelf, Handler: s.updateTemplate},                        // Managers
-		{Method: "PUT", Path: "/templates/{templateID}/draft", Access: accessSelf, MCP: mcpWrite, Handler: s.saveTemplateDraft},                 // Managers
-		{Method: "POST", Path: "/templates/{templateID}/publish", Access: accessSelf, MCP: mcpWrite, Handler: s.publishTemplate},                // Managers
-		{Method: "GET", Path: "/templates/{templateID}/access", Access: accessSelf, Handler: s.getTemplateAccess},                // Managers
-		{Method: "PUT", Path: "/templates/{templateID}/access", Access: accessSelf, Handler: s.setTemplateAccess},                // Managers
-		{Method: "PUT", Path: "/templates/{templateID}/versions/{version}", Access: accessSelf, Handler: s.setVersionImportance}, // Managers
+		{Method: "GET", Path: "/templates/{templateID}", Access: accessSelf, MCP: mcpRead, Handler: s.getTemplate},                     // The draft only for managers
+		{Method: "PATCH", Path: "/templates/{templateID}", Access: accessSelf, Handler: s.updateTemplate},                              // Managers
+		{Method: "PUT", Path: "/templates/{templateID}/draft", Access: accessSelf, MCP: mcpWrite, Handler: s.saveTemplateDraft},        // Managers
+		{Method: "POST", Path: "/templates/{templateID}/publish", Access: accessSelf, MCP: mcpWrite, Handler: s.publishTemplate},       // Managers
+		{Method: "GET", Path: "/templates/{templateID}/access", Access: accessSelf, Handler: s.getTemplateAccess},                      // Managers
+		{Method: "PUT", Path: "/templates/{templateID}/access", Access: accessSelf, Handler: s.setTemplateAccess},                      // Managers
+		{Method: "PUT", Path: "/templates/{templateID}/versions/{version}", Access: accessSelf, Handler: s.setVersionImportance},       // Managers
 		{Method: "POST", Path: "/templates/{templateID}/versions/{version}/rollback", Access: accessSelf, Handler: s.rollbackTemplate}, // Managers
 		{Method: "GET", Path: "/templates/{templateID}/manifests", Access: accessPerm, Perm: authz.ManifestRead, Handler: s.templateManifests},
-		{Method: "GET", Path: "/templates/{templateID}/deploys", Access: accessSelf, Handler: s.templateDeploys},                 // Managers
+		{Method: "GET", Path: "/templates/{templateID}/deploys", Access: accessSelf, Handler: s.templateDeploys}, // Managers
 
 		// A template's managers pick its repos from the Git servers' lists, as people adding apps do.
 		{Method: "GET", Path: "/templates/{templateID}/git-sources", Access: accessSelf, Handler: s.listTemplateGitSources},
@@ -193,12 +196,12 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: "/projects/{projectID}/favorite", Access: accessProject, Project: "projectID", Handler: s.setFavorite},
 		{Method: "DELETE", Path: "/projects/{projectID}/favorite", Access: accessProject, Project: "projectID", Handler: s.setFavorite},
 
-		{Method: "GET", Path: "/analytics/stats", Access: accessPerm, Perm: authz.AnalyticsOverview, Handler: s.analyticsStats},             // Visible projects only
-		{Method: "GET", Path: "/analytics/deployments", Access: accessPerm, Perm: authz.AnalyticsOverview, Handler: s.analyticsDeployments}, // Visible projects only
-		{Method: "GET", Path: "/analytics/activity", Access: accessPerm, Perm: authz.AnalyticsActivity, Handler: s.analyticsActivity},       // Visible projects only
-		{Method: "GET", Path: "/analytics/security", Access: accessPerm, Perm: authz.AnalyticsSecurity, Handler: s.analyticsSecurity},       // Visible projects only
+		{Method: "GET", Path: "/analytics/stats", Access: accessPerm, Perm: authz.AnalyticsOverview, Handler: s.analyticsStats},              // Visible projects only
+		{Method: "GET", Path: "/analytics/deployments", Access: accessPerm, Perm: authz.AnalyticsOverview, Handler: s.analyticsDeployments},  // Visible projects only
+		{Method: "GET", Path: "/analytics/activity", Access: accessPerm, Perm: authz.AnalyticsActivity, Handler: s.analyticsActivity},        // Visible projects only
+		{Method: "GET", Path: "/analytics/security", Access: accessPerm, Perm: authz.AnalyticsSecurity, Handler: s.analyticsSecurity},        // Visible projects only
 		{Method: "GET", Path: "/analytics/security/ignores", Access: accessPerm, Perm: authz.AnalyticsSecurity, Handler: s.analyticsIgnores}, // Visible projects only
-		{Method: "GET", Path: "/analytics/advisory", Access: accessPerm, Perm: authz.AnalyticsAdvisory, Handler: s.analyticsAdvisory},       // Visible projects only
+		{Method: "GET", Path: "/analytics/advisory", Access: accessPerm, Perm: authz.AnalyticsAdvisory, Handler: s.analyticsAdvisory},        // Visible projects only
 
 		// Observability across projects: each handler keeps to the environments where the caller holds app:observability.
 		{Method: "GET", Path: "/observability/scope", Access: accessSelf, Handler: s.observabilityScope},
@@ -324,7 +327,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: appPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.deployApp},
 		{Method: "GET", Path: appPath + "/deployments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listDeployments},
 		{Method: "GET", Path: appPath + "/deployments/{deploymentID}/diff", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.deploymentDiff},
-		{Method: "GET", Path: appPath + "/volume/usage", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.volumeUsage}, // ?range=1h|3h|24h|7d
+		{Method: "GET", Path: appPath + "/volume/usage", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.volumeUsage},               // ?range=1h|3h|24h|7d
 		{Method: "GET", Path: appPath + "/deploy-steps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.deploySteps}, // ?deployment=, ?run= or ?build=
 		{Method: "GET", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listBuilds},
 		{Method: "PUT", Path: appPath + "/repo", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateRepo},
@@ -398,12 +401,12 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	api := chi.NewRouter()
-		api.NotFound(func(w http.ResponseWriter, _ *http.Request) {
-			writeError(w, http.StatusNotFound, "not_found", "not found")
-		})
-		for _, rt := range s.Routes() {
-			api.Method(rt.Method, rt.Path, s.guard(rt))
-		}
+	api.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "not found")
+	})
+	for _, rt := range s.Routes() {
+		api.Method(rt.Method, rt.Path, s.guard(rt))
+	}
 	s.apiMux = api
 	r.Mount("/api/v1", api)
 	s.mountMCP(r)

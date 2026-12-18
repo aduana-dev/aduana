@@ -52,35 +52,56 @@ var webhookEvents = []string{eventPreDeploy, eventPostDeploy}
 // gives up after len(retryBackoff)+1 attempts, about an hour and three quarters.
 var retryBackoff = []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute, time.Hour}
 
-// webhookHTTP sends deliveries. It never follows redirects, and never dials link-local
-// addresses, where clouds serve instance credentials.
-var webhookHTTP = &http.Client{
-	Timeout: webhookTimeout,
-	CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	},
-	Transport: &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, Control: refuseLinkLocal}).DialContext,
-		TLSHandshakeTimeout: 5 * time.Second,
-		MaxIdleConns:        20,
-		IdleConnTimeout:     time.Minute,
-	},
+// webhookClient sends deliveries. It never follows redirects, and refuses to dial a
+// blocked address, checked on the resolved IP at dial time so a host name that resolves
+// to one, including through DNS rebinding, is refused too. allowInternal lets it reach
+// loopback and private addresses; link-local addresses stay blocked regardless.
+func webhookClient(allowInternal bool) *http.Client {
+	return &http.Client{
+		Timeout: webhookTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+		Transport: &http.Transport{
+			Proxy:               http.ProxyFromEnvironment,
+			DialContext:         (&net.Dialer{Timeout: 5 * time.Second, Control: refuseBlocked(allowInternal)}).DialContext,
+			TLSHandshakeTimeout: 5 * time.Second,
+			MaxIdleConns:        20,
+			IdleConnTimeout:     time.Minute,
+		},
+	}
 }
 
-func refuseLinkLocal(_, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return err
+func refuseBlocked(allowInternal bool) func(string, string, syscall.RawConn) error {
+	return func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		if ip := net.ParseIP(host); ip != nil && blockedIP(ip, allowInternal) {
+			return fmt.Errorf("webhooks can't call internal address %s", host)
+		}
+		return nil
 	}
-	if ip := net.ParseIP(host); ip != nil && linkLocal(ip) {
-		return fmt.Errorf("webhooks can't call link-local address %s", host)
-	}
-	return nil
 }
 
-func linkLocal(ip net.IP) bool {
-	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+// blockedIP reports whether a webhook must not reach ip. Link-local addresses, where clouds
+// serve instance credentials, and the unspecified address are always blocked. The loopback
+// and private ranges (RFC 1918, IPv6 unique-local) where the backend host and the cluster's
+// services sit, and the carrier-grade NAT range, are blocked unless the install allows
+// internal webhook targets.
+func blockedIP(ip net.IP, allowInternal bool) bool {
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	return !allowInternal && (ip.IsLoopback() || ip.IsPrivate() || cgnat(ip))
+}
+
+// cgnat reports whether ip is in the carrier-grade NAT range 100.64.0.0/10 (RFC 6598),
+// which net.IP.IsPrivate doesn't cover but Kubernetes networks sometimes use.
+func cgnat(ip net.IP) bool {
+	v4 := ip.To4()
+	return v4 != nil && v4[0] == 100 && v4[1]&0xc0 == 64
 }
 
 // webhookAAD binds a webhook's sealed secret to its seal ID: its own ID, or for a copy
@@ -90,10 +111,10 @@ func webhookAAD(sealID uuid.UUID) []byte { return aad("webhook-secret", sealID) 
 // --- Configuration ---
 
 type webhookRequest struct {
-	Name           string      `json:"name"`
-	URL            string      `json:"url"`
-	Events         []string    `json:"events"`
-	Enabled        *bool       `json:"enabled"`
+	Name    string   `json:"name"`
+	URL     string   `json:"url"`
+	Events  []string `json:"events"`
+	Enabled *bool    `json:"enabled"`
 	// How the URL is called. An empty method is POST; an empty body sends the event's JSON.
 	Method  string          `json:"method"`
 	Params  []webhookParam  `json:"params"`
@@ -102,30 +123,31 @@ type webhookRequest struct {
 }
 
 type webhookView struct {
-	ID             uuid.UUID       `json:"id"`
-	Name           string          `json:"name"`
-	URL            string          `json:"url"`
-	Events         []string        `json:"events"`
-	Enabled        bool            `json:"enabled"`
-	Method         string          `json:"method"`
-	Params         []webhookParam  `json:"params"`
-	Headers        []webhookHeader `json:"headers"` // Secret ones come without their value
-	Body           string          `json:"body"`
-	CreatedAt      time.Time       `json:"createdAt"`
-	UpdatedAt      time.Time       `json:"updatedAt"`
-	LastStatus     string          `json:"lastStatus"`
+	ID         uuid.UUID       `json:"id"`
+	Name       string          `json:"name"`
+	URL        string          `json:"url"`
+	Events     []string        `json:"events"`
+	Enabled    bool            `json:"enabled"`
+	Method     string          `json:"method"`
+	Params     []webhookParam  `json:"params"`
+	Headers    []webhookHeader `json:"headers"` // Secret ones come without their value
+	Body       string          `json:"body"`
+	CreatedAt  time.Time       `json:"createdAt"`
+	UpdatedAt  time.Time       `json:"updatedAt"`
+	LastStatus string          `json:"lastStatus"`
 	// Secret is only ever sent when it's made: on create and on rotate.
 	Secret string `json:"secret,omitempty"`
 }
 
 // validate checks a webhook's settings. previous are the headers saved before.
-func (req *webhookRequest) validate(previous []webhookHeader) error {
+// allowInternal lets the URL name a loopback or private address.
+func (req *webhookRequest) validate(previous []webhookHeader, allowInternal bool) error {
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" || len(req.Name) > maxWebhookName {
 		return badRequest(fmt.Sprintf("give the webhook a name of up to %d characters", maxWebhookName))
 	}
 	req.URL = strings.TrimSpace(req.URL)
-	if err := validateWebhookURL(req.URL); err != nil {
+	if err := validateWebhookURL(req.URL, allowInternal); err != nil {
 		return err
 	}
 	cfg := webhookRequestConfig{Method: req.Method, URL: req.URL, Params: req.Params, Headers: req.Headers, Body: req.Body}
@@ -149,7 +171,7 @@ func (req *webhookRequest) validate(previous []webhookHeader) error {
 	return nil
 }
 
-func validateWebhookURL(raw string) error {
+func validateWebhookURL(raw string, allowInternal bool) error {
 	if raw == "" || len(raw) > maxURLLength {
 		return badRequest("enter the URL to call")
 	}
@@ -157,8 +179,8 @@ func validateWebhookURL(raw string) error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return badRequest("the URL must start with http:// or https:// and name a host")
 	}
-	if ip := net.ParseIP(u.Hostname()); ip != nil && linkLocal(ip) {
-		return badRequest("webhooks can't call link-local addresses")
+	if ip := net.ParseIP(u.Hostname()); ip != nil && blockedIP(ip, allowInternal) {
+		return badRequest("webhooks can't call internal or private addresses")
 	}
 	return nil
 }
@@ -263,7 +285,7 @@ func (s *Server) createWebhook(w http.ResponseWriter, r *http.Request) {
 	var view webhookView
 	ev := audit.Event{Action: "webhook.create", TargetType: "webhook", TargetID: id.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		if err := req.validate(nil); err != nil {
+		if err := req.validate(nil, s.cfg.AllowInternalWebhooks); err != nil {
 			return err
 		}
 		enabled := req.Enabled == nil || *req.Enabled
@@ -357,7 +379,7 @@ func (s *Server) updateWebhook(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if err := req.validate(previous); err != nil {
+		if err := req.validate(previous, s.cfg.AllowInternalWebhooks); err != nil {
 			return err
 		}
 		enabled := current.Enabled
@@ -683,7 +705,7 @@ func (s *Server) send(ctx context.Context, d store.ClaimDueDeliveriesRow) (int32
 	req.Header.Set("X-Aduana-Delivery", d.ID.String())
 	req.Header.Set("X-Aduana-Timestamp", ts)
 	req.Header.Set("X-Aduana-Signature", signWebhook(secret, ts, body))
-	res, err := webhookHTTP.Do(req)
+	res, err := s.webhookHTTP.Do(req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {

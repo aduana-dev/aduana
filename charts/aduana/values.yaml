@@ -48,6 +48,10 @@ config:
   # ADUANA_TRUST_PROXY_HEADERS: take the client address from X-Forwarded-For. The backend
   # is only reachable through the web pods, so this is safe in this chart.
   trustProxyHeaders: true
+  # ADUANA_ALLOW_INTERNAL_WEBHOOKS: let deploy webhooks call loopback and private addresses.
+  # Off by default, so webhooks can't reach the backend's host or the cluster's own services.
+  # Link-local addresses, where clouds serve instance credentials, stay blocked either way.
+  allowInternalWebhooks: false
   # People sign in only through your OIDC identity provider. Required.
   oidc:
     issuer: ""

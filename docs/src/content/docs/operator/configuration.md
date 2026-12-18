@@ -20,6 +20,7 @@ The backend checks its settings at startup and refuses to start, listing every p
 | `ADUANA_ALTERNATE_URLS` | None | Other addresses people open the UI at, comma-separated, such as `http://localhost:5173` next to a tunnel's public URL. Sign-in returns to the address in use, so register each one's `/api/v1/auth/oidc/callback` with your IdP, and cookies are `Secure` only on `https://` ones. Webhook URLs, MCP and links aduana sends out keep using `ADUANA_PUBLIC_URL`. |
 | `ADUANA_MASTER_KEY` | Required | 32 random bytes, base64-encoded. Generate with `openssl rand -base64 32`. Every key aduana uses derives from it. Never change it on a running installation. |
 | `ADUANA_TRUST_PROXY_HEADERS` | `false` | When `true`, the client address recorded in the audit log comes from the rightmost `X-Forwarded-For` entry. Turn on only when clients can reach the backend through your proxy alone. |
+| `ADUANA_ALLOW_INTERNAL_WEBHOOKS` | `false` | When `true`, deploy webhooks may call loopback and private addresses. Off by default, so a webhook can't make the backend reach its own host or the cluster's internal services. Turn on only for a self-hosted install whose notification targets sit on the same network. Link-local addresses, where clouds serve instance credentials, stay blocked either way. |
 
 ## Agents
 

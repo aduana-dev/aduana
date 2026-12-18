@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -589,5 +590,86 @@ func TestWebhookRequestIsConfigurable(t *testing.T) {
 		if r := h.admin.do("PATCH", path, req); r.Status != 400 {
 			t.Errorf("%s: %d %s", name, r.Status, r.Body)
 		}
+	}
+}
+
+// TestWebhookURLBlocksInternalTargets guards the SSRF boundary: with internal targets off
+// (the default), a webhook URL must not name the loopback, private, link-local, carrier-
+// grade NAT or unspecified addresses, where the backend host and the cluster's own services
+// sit. Only link-local used to be refused, which left 127.0.0.1, RFC 1918 and the in-cluster
+// API server reachable.
+func TestWebhookURLBlocksInternalTargets(t *testing.T) {
+	reject := []string{
+		"http://127.0.0.1/hook",
+		"http://127.0.0.1:8080/hook",
+		"https://127.0.0.1/hook",
+		"http://[::1]/hook",
+		"http://10.0.0.5/hook",
+		"http://10.96.0.1:443/", // in-cluster Kubernetes API
+		"http://172.16.4.4/hook",
+		"http://192.168.1.1/hook",
+		"http://169.254.169.254/latest/meta-data/", // cloud instance metadata
+		"http://100.64.0.1/hook",                   // carrier-grade NAT
+		"http://[fc00::1]/hook",                    // IPv6 unique-local
+		"http://0.0.0.0/hook",
+	}
+	for _, raw := range reject {
+		if err := validateWebhookURL(raw, false); err == nil {
+			t.Errorf("validateWebhookURL(%q, false) = nil, want it rejected as internal", raw)
+		}
+	}
+	accept := []string{
+		"https://example.com/hook",
+		"https://hooks.example.com:8443/path?q=1",
+		"http://8.8.8.8/hook", // a public literal is fine; only internal ranges are blocked
+	}
+	for _, raw := range accept {
+		if err := validateWebhookURL(raw, false); err != nil {
+			t.Errorf("validateWebhookURL(%q, false) = %v, want it accepted", raw, err)
+		}
+	}
+}
+
+// TestWebhookURLAllowInternal covers the operator opt-in: loopback and private targets
+// become allowed, but link-local (cloud instance metadata) stays blocked either way.
+func TestWebhookURLAllowInternal(t *testing.T) {
+	nowAllowed := []string{"http://127.0.0.1:8080/hook", "http://10.0.0.5/hook", "http://100.64.0.1/hook", "http://[fc00::1]/hook"}
+	for _, raw := range nowAllowed {
+		if err := validateWebhookURL(raw, true); err != nil {
+			t.Errorf("validateWebhookURL(%q, true) = %v, want it accepted when internal targets are allowed", raw, err)
+		}
+	}
+	stillBlocked := []string{"http://169.254.169.254/latest/meta-data/", "http://[fe80::1]/hook", "http://0.0.0.0/hook"}
+	for _, raw := range stillBlocked {
+		if err := validateWebhookURL(raw, true); err == nil {
+			t.Errorf("validateWebhookURL(%q, true) = nil, want link-local or unspecified still blocked", raw)
+		}
+	}
+}
+
+// TestBlockedIP covers the predicate the dial-time Control uses, so a host name that
+// resolves to an internal address (including through DNS rebinding) is refused on connect.
+func TestBlockedIP(t *testing.T) {
+	blocked := []string{
+		"127.0.0.1", "::1", "10.1.2.3", "172.31.255.255", "192.168.0.1",
+		"169.254.169.254", "100.64.0.1", "100.127.255.255", "fc00::1", "fe80::1", "0.0.0.0",
+	}
+	for _, s := range blocked {
+		if ip := net.ParseIP(s); ip == nil || !blockedIP(ip, false) {
+			t.Errorf("blockedIP(%q, false) = false, want true", s)
+		}
+	}
+	public := []string{"8.8.8.8", "1.1.1.1", "93.184.216.34", "100.63.255.255", "100.128.0.0", "2606:2800:220:1::1"}
+	for _, s := range public {
+		if ip := net.ParseIP(s); ip == nil || blockedIP(ip, false) {
+			t.Errorf("blockedIP(%q, false) = true, want false", s)
+		}
+	}
+	// link-local stays blocked even when internal targets are allowed; private ranges don't.
+	if ip := net.ParseIP("169.254.169.254"); !blockedIP(ip, true) {
+		t.Error("blockedIP(169.254.169.254, true) = false, want link-local always blocked")
+	}
+	if ip := net.ParseIP("127.0.0.1"); blockedIP(ip, true) {
+		t.Error("blockedIP(127.0.0.1, true) = true, want loopback allowed when internal targets are allowed")
 	}
 }
