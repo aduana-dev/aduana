@@ -141,6 +141,10 @@ services:
     build:
       context: ./docs
       dockerfile: Dockerfile.dev
+    environment:
+      # The UI's dev server swaps this for the address each page is opened at, so the docs'
+      # absolute links (canonical, llms.txt) work on localhost and through a tunnel alike.
+      ADUANA_DOCS_SITE: https://aduana-public-url.invalid
     develop:
       watch:
         - action: sync

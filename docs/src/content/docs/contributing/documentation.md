@@ -14,7 +14,7 @@ This site lives in `docs/`. It's an [Astro Starlight](https://starlight.astro.bu
 | `make watch` | The Compose `docs` service runs `astro dev`, and the frontend's Vite proxy serves it at http://localhost:5173/docs/ |
 | On your machine | Run `pnpm install` in `docs/` once, then `make docs` next to `make frontend`. Astro listens on :4321 |
 
-Vite proxies `/docs` to `ADUANA_DOCS_URL`, which defaults to `http://127.0.0.1:4321`. In Compose it's `http://docs:4321`. The proxy passes WebSockets too, so hot reload works through it. The UI's sidebar links to the docs as **Documentation**.
+Vite proxies `/docs` to `ADUANA_DOCS_URL`, which defaults to `http://127.0.0.1:4321`. In Compose it's `http://docs:4321`. Astro's dev server links its own scripts and styles at root paths such as `/@vite/client` and `/node_modules/...`, which the UI's dev server also uses, so the proxy adds `/docs` to those paths in every docs page and script it passes on. The proxy passes WebSockets too, and Astro's hot reload listens at `/docs/__vite_hmr`, so hot reload works through it. In Compose the docs are built with the same placeholder site URL as the web image, and the proxy swaps it for the address you opened the docs at, so `llms.txt` and canonical links point at localhost or the tunnel, whichever you're on. The UI's sidebar links to the docs as **Documentation**.
 
 Under `make watch`, saving a page hot-reloads it. Changing `astro.config.mjs`, `package.json` or the lockfile rebuilds the docs image.
 

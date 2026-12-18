@@ -18,6 +18,8 @@ export default defineConfig({
   // The UI's dev server proxies /docs here with the browser's Host header, so accept any host
   // (a dev tunnel, a LAN address) rather than only localhost.
   server: { port: 4321, host: true, allowedHosts: true },
+  // Live reload through the UI's dev server, which forwards only /docs here.
+  vite: { server: { hmr: { path: "/docs/__vite_hmr" } } },
   integrations: [
     // Must come before Starlight so it sees ```mermaid blocks first.
     mermaid({ autoTheme: true, enableLog: false }),
