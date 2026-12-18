@@ -12,6 +12,31 @@ import (
 	"github.com/google/uuid"
 )
 
+const activityEventEnvironment = `-- name: ActivityEventEnvironment :one
+SELECT e.name
+FROM environments e
+WHERE e.project_id = $1
+  AND (e.id = $2
+       OR e.id = (SELECT environment_id FROM apps WHERE id = $2)
+       OR e.id = (SELECT environment_id FROM deleted_apps WHERE id = $2))
+LIMIT 1
+`
+
+type ActivityEventEnvironmentParams struct {
+	ProjectID uuid.UUID `json:"projectId"`
+	TargetID  uuid.UUID `json:"targetId"`
+}
+
+// The environment an activity event's target belongs to, within the project: the target's
+// own environment when it is a live or since-deleted app, or the environment itself. It
+// scopes the change detail, which only someone who may read that environment should see.
+func (q *Queries) ActivityEventEnvironment(ctx context.Context, arg ActivityEventEnvironmentParams) (string, error) {
+	row := q.db.QueryRow(ctx, activityEventEnvironment, arg.ProjectID, arg.TargetID)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
 const deploymentsForBundle = `-- name: DeploymentsForBundle :many
 SELECT a.id AS app_id, a.name, d.app_revision,
        COALESCE((SELECT p.app_revision FROM deployments p

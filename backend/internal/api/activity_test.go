@@ -4,7 +4,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"aduana/backend/internal/render"
+	"aduana/backend/internal/store"
 )
 
 // A project's activity lists its changes by name, without values only auditors may see.
@@ -75,4 +78,67 @@ func TestProjectActivity(t *testing.T) {
 	// Events from another project aren't found through this one.
 	other, _, _ := strings.Cut(strings.TrimPrefix(e.createProjectEnv(admin, c, "Other"), "/projects/"), "/")
 	admin.must(404, "GET", "/projects/"+other+"/activity/"+updates[0].ID.String()+"/changes", nil)
+}
+
+// TestActivityChangesEnforceEnvironmentAccess guards the environment boundary on the
+// change-detail endpoint. Its route carries no {environmentID}, so the route guard only
+// confirms AppRead somewhere in the project; the handler itself must refuse an event whose
+// environment the viewer may not read. Before the fix, a user with AppRead limited to
+// staging could read production apps' settings and variable values through this endpoint.
+func TestActivityChangesEnforceEnvironmentAccess(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin) // Project "Shop" with a "staging" environment.
+
+	var prod store.Environment
+	admin.must(201, "POST", "/projects/"+c.Project.ID.String()+"/environments",
+		createEnvironmentRequest{Name: "production", ClusterID: c.ID}).json(t, &prod)
+	prodPath := "/projects/" + c.Project.ID.String() + "/environments/" + prod.ID.String()
+
+	// A production app whose update records a variable value only production viewers should see.
+	var prodApp store.App
+	admin.must(201, "POST", prodPath+"/apps", createAppRequest{Name: "api", Spec: render.AppSpec{Image: "nginx:1"}}).json(t, &prodApp)
+	admin.must(204, "PUT", prodPath+"/apps/"+prodApp.ID.String(),
+		map[string]any{"spec": render.AppSpec{Image: "nginx:2", Variables: map[string]string{"TOKEN": "prod-only-value"}}})
+
+	// A staging app update, as a positive control the limited user may read.
+	stagingApp := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1"})
+	admin.must(204, "PUT", c.envPath()+"/apps/"+stagingApp.ID.String(),
+		map[string]any{"spec": render.AppSpec{Image: "nginx:2"}})
+
+	// A user who may read apps only in staging, on a team that works on the project.
+	dev, devID := e.signIn("stager@test.local", "user")
+	e.addTeam(admin, "Stagers", []uuid.UUID{c.Project.ID}, devID, "app:read@staging")
+
+	eventIn := func(env string) uuid.UUID {
+		var out struct {
+			Events []activityItem `json:"events"`
+		}
+		admin.must(200, "GET", "/projects/"+c.Project.ID.String()+"/activity", nil).json(t, &out)
+		for _, ev := range out.Events {
+			if ev.Action == "app.update" && ev.EnvironmentName == env {
+				return ev.ID
+			}
+		}
+		t.Fatalf("no app.update event in %s", env)
+		return uuid.Nil
+	}
+	base := "/projects/" + c.Project.ID.String() + "/activity/"
+	prodEvent, stagingEvent := eventIn("production"), eventIn("staging")
+
+	// The limited user is refused the production event, and its value never reaches them.
+	r := dev.do("GET", base+prodEvent.String()+"/changes", nil)
+	if r.Status != 404 {
+		t.Fatalf("staging-only user read a production event's changes: %d %s", r.Status, r.Body)
+	}
+	if strings.Contains(string(r.Body), "prod-only-value") {
+		t.Fatal("production variable value leaked to a staging-only user")
+	}
+
+	// They still read their own environment's events, and an admin reads production's: the
+	// 404 is the environment boundary, not a broken endpoint.
+	dev.must(200, "GET", base+stagingEvent.String()+"/changes", nil)
+	if body := admin.must(200, "GET", base+prodEvent.String()+"/changes", nil).Body; !strings.Contains(string(body), "prod-only-value") {
+		t.Fatalf("admin didn't see the production change detail: %s", body)
+	}
 }

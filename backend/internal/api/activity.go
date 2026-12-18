@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"aduana/backend/internal/authz"
 	"aduana/backend/internal/store"
 )
 
@@ -182,6 +184,29 @@ func revisionDiff(r *http.Request, q *store.Queries, appID uuid.UUID, from, to i
 	return diffRevisions(before, after), nil
 }
 
+// eventEnvironment finds the environment an activity event's change detail belongs to, so
+// the caller can check the viewer may read that environment. gated is false for events
+// whose target is neither an app nor an environment: their detail isn't environment-scoped.
+// A target that names an app or environment the project no longer holds yields errNotFound,
+// so an unresolvable target fails closed rather than skipping the check.
+func (s *Server) eventEnvironment(ctx context.Context, projectID uuid.UUID, targetType, targetID string) (string, bool, error) {
+	if targetType != "app" && targetType != "environment" {
+		return "", false, nil
+	}
+	id, err := uuid.Parse(targetID)
+	if err != nil {
+		return "", false, nil // A named target, not an ID: nothing environment-scoped to gate.
+	}
+	name, err := s.q.ActivityEventEnvironment(ctx, store.ActivityEventEnvironmentParams{ProjectID: projectID, TargetID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", true, errNotFound
+	}
+	if err != nil {
+		return "", true, err
+	}
+	return name, true, nil
+}
+
 // activityChanges shows what an activity event changed: an app's settings and variables
 // between the revisions it made, or each app a deploy shipped. since, when set, is the
 // oldest of a run of edits shown as one row, so the whole run is compared at once.
@@ -209,6 +234,25 @@ func (s *Server) activityChanges(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+
+	// The change detail is environment-scoped, but this route has no environment in its
+	// path, so the guard only confirmed AppRead somewhere in the project. Re-check it for
+	// the environment the event belongs to, so someone limited to one environment can't
+	// read another's app settings and variable values.
+	if env, gated, err := s.eventEnvironment(ctx, projectID, ev.TargetType, ev.TargetID); err != nil {
+		s.fail(w, r, err)
+		return
+	} else if gated {
+		eff, err := s.effective(r)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if !eff.CanIn(authz.AppRead, projectID, env) {
+			s.fail(w, r, errNotFound)
+			return
+		}
 	}
 
 	apps := []activityApp{}

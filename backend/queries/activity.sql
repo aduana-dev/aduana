@@ -28,6 +28,18 @@ FROM audit_events
 WHERE id = @id AND project_id = @project_id
 LIMIT 1;
 
+-- The environment an activity event's target belongs to, within the project: the target's
+-- own environment when it is a live or since-deleted app, or the environment itself. It
+-- scopes the change detail, which only someone who may read that environment should see.
+-- name: ActivityEventEnvironment :one
+SELECT e.name
+FROM environments e
+WHERE e.project_id = @project_id
+  AND (e.id = @target_id
+       OR e.id = (SELECT environment_id FROM apps WHERE id = @target_id)
+       OR e.id = (SELECT environment_id FROM deleted_apps WHERE id = @target_id))
+LIMIT 1;
+
 -- The apps a deploy shipped, each with the revision it replaced (0 for a first deploy).
 -- name: DeploymentsForBundle :many
 SELECT a.id AS app_id, a.name, d.app_revision,
