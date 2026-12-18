@@ -28,7 +28,7 @@ jobs:
           - name: aduana-agent
             dockerfile: agent/Dockerfile
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # Only the published build targets arm64.
       - uses: docker/setup-qemu-action@v3
         if: inputs.publish
