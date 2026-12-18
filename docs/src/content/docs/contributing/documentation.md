@@ -40,7 +40,7 @@ In production, serve `docs/dist` at `/docs/` from the same reverse proxy that se
 `docs/astro.config.mjs` holds the whole setup:
 
 - **Theme.** `@catppuccin/starlight`, with Mocha in dark mode, Latte in light mode, and the Mauve accent.
-- **Sidebar.** One group per audience: Overview, User guides, Operator guides (with Prerequisites, Architecture and Deployment), and Contributing. Each group lists its folder's pages automatically, so adding a page needs no config change. FAQ and Troubleshooting sit at the top level.
+- **Sidebar.** One group per audience: Overview, User guides, Operator guides (with Prerequisites, Architecture, Deployment and Security), and Contributing. Each group lists its folder's pages automatically, so adding a page needs no config change. FAQ and Troubleshooting sit at the top level.
 - **Edit links and dates.** Each page links to its source on GitHub, and shows when it was last changed, from Git history.
 - **llms.txt.** `starlight-llms-txt` writes files for AI tools into `dist`:
   - `llms.txt`, an index of the site

@@ -15,7 +15,9 @@ const description =
 export default defineConfig({
   site: process.env.ADUANA_DOCS_SITE ?? "http://localhost:5173",
   base: "/docs",
-  server: { port: 4321, host: true },
+  // The UI's dev server proxies /docs here with the browser's Host header, so accept any host
+  // (a dev tunnel, a LAN address) rather than only localhost.
+  server: { port: 4321, host: true, allowedHosts: true },
   integrations: [
     // Must come before Starlight so it sees ```mermaid blocks first.
     mermaid({ autoTheme: true, enableLog: false }),
@@ -35,21 +37,24 @@ export default defineConfig({
         editLink: { baseUrl: `${repo}/edit/${process.env.ADUANA_REPO_BRANCH || "master"}/docs/` },
       }),
       lastUpdated: true,
+      // Every group starts collapsed; Starlight opens the groups that hold the current page.
       sidebar: [
-        { label: "Overview", items: [{ autogenerate: { directory: "overview" } }] },
-        { label: "User guides", items: [{ autogenerate: { directory: "user-guide" } }] },
+        { label: "Overview", collapsed: true, items: [{ autogenerate: { directory: "overview", collapsed: true } }] },
+        { label: "User guides", collapsed: true, items: [{ autogenerate: { directory: "user-guide", collapsed: true } }] },
         {
           label: "Operator guides",
+          collapsed: true,
           items: [
-            { label: "Prerequisites", items: [{ autogenerate: { directory: "operator/prerequisites" } }] },
-            { label: "Architecture", items: [{ autogenerate: { directory: "operator/architecture" } }] },
-            { label: "Deployment", items: [{ autogenerate: { directory: "operator/deployment" } }] },
+            { label: "Prerequisites", collapsed: true, items: [{ autogenerate: { directory: "operator/prerequisites", collapsed: true } }] },
+            { label: "Architecture", collapsed: true, items: [{ autogenerate: { directory: "operator/architecture", collapsed: true } }] },
+            { label: "Deployment", collapsed: true, items: [{ autogenerate: { directory: "operator/deployment", collapsed: true } }] },
+            { label: "Security", collapsed: true, items: [{ autogenerate: { directory: "operator/security", collapsed: true } }] },
             { slug: "operator/configuration" },
           ],
         },
-        { label: "Contributing", collapsed: true, items: [{ autogenerate: { directory: "contributing" } }] },
+        { label: "Contributing", collapsed: true, items: [{ autogenerate: { directory: "contributing", collapsed: true } }] },
         { slug: "faq" },
-        { label: "Troubleshooting", items: [{ autogenerate: { directory: "troubleshooting" } }] },
+        { label: "Troubleshooting", collapsed: true, items: [{ autogenerate: { directory: "troubleshooting", collapsed: true } }] },
       ],
       plugins: [
         // Same flavours and accent as the UI theme (frontend/src/index.css), so the docs match the app.

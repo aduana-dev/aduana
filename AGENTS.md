@@ -16,6 +16,7 @@ Instructions for coding agents working in this repository. Read [HANDOFF.md](HAN
 
 ## Rules
 
+- **Publish every security review in the docs.** See [Security reviews](#security-reviews).
 - **Never touch the Compose database's data.** It holds the user's real data. Don't run `docker compose down -v`, don't remove the `pgdata` volume, and don't sign in to the running stack from scripts. Use a separate database for checks and drop it afterwards.
 - After changing `backend/queries/*.sql` or `proto/`, run `make generate` and commit the generated code.
 - Migrations are append-only. Add a new numbered file in `backend/migrations/`; never edit one that has been committed.
@@ -66,6 +67,19 @@ When the scan fails, fix the cause rather than hiding it:
 - **The Trivy binary** in the backend image: bump `aquasec/trivy` in `backend/Dockerfile`.
 
 Suppress a finding in a `.trivyignore` file at the repo root only when it doesn't affect aduana and there is no fix to take. Give the reason in a comment next to the ID, and tell the user.
+
+## Security reviews
+
+Every security review of aduana's code is published in the docs, in `docs/src/content/docs/operator/security/`, whether it finds anything or not. Do this as part of the review, not as a follow-up.
+
+- **One page per review:** `review-YYYY-MM.md`, titled "Security review, <Month YYYY>". A second review in the same month updates that page and adds a section with its date. Copy the structure of `review-2026-12.md`: a header table (date, baseline commit, scope, affected releases, fixed in, result), What to do, Summary, Method, one section per finding (what was wrong, impact, reproduction, fix, regression test), Checked and found clean, Other observations, and How the fixes were verified.
+- **Sidebar order:** `checks.md` stays at `order: 1`. Give each new review the next free number, so reviews are listed oldest first.
+- **The review table** in `checks.md`: add a row for the new review at the top, with the date, scope, findings by severity, and their status.
+- **Affected releases:** check them against the release tags (`git show <tag>:<path>`), don't guess. Until the fix is released, write "The first release after <latest tag>", and change it to the version number when the release is tagged.
+- **Every fixed finding gets a regression test** that fails without the fix. Name the test in the review, and check that it fails with the fix turned off.
+- **A finding that isn't fixed yet** is listed with its status and the workaround, and the page is updated when the fix lands.
+- **Changes to the automated checks**, such as the Trivy version, the scan's severity threshold, or the route-table tests, are reflected in `checks.md` in the same change.
+- Follow the docs style in `docs/src/content/docs/contributing/documentation.md`, and run `pnpm build` in `docs/` before you finish.
 
 ## Commits
 

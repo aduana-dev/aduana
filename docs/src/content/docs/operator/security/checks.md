@@ -1,0 +1,44 @@
+---
+title: Security checks
+description: The security checks that run on every change to aduana, and the security reviews of its code, with what each one found.
+sidebar:
+  order: 1
+---
+
+aduana is checked for security in two ways. Automated checks run on every pull request and every push to `master`, and fail the build when they find a problem. Security reviews read the code by hand, look for flaws the automated checks can't see, and are published here with what they found and how it was fixed.
+
+## On every change
+
+CI (`.github/workflows/ci.yml`) runs these on every pull request, every push to `master`, and every `v*` tag.
+
+### Image vulnerability scan
+
+CI builds each image, `aduana-backend`, `aduana-web` and `aduana-agent`, and scans it with Trivy 0.77.0:
+
+```bash
+trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 scan/<image>:ci
+```
+
+The build fails when an image has a CRITICAL vulnerability that has a fix. On a `v*` tag, no image is published until all three pass. Run the same scan locally with `make scan` before you change a Dockerfile, a base image, `go.mod` or `go.sum`, and before every release tag: new vulnerabilities are published against unchanged images all the time.
+
+The backend and agent images are distroless (`gcr.io/distroless/static:nonroot`), with no shell or package manager. The web image is `nginx-unprivileged` on Alpine, and runs `apk upgrade` when it's built.
+
+A finding is suppressed in `.trivyignore` only when it doesn't affect aduana and there is no fix to take, with the reason next to its ID.
+
+### Access tests on the route table
+
+Every API route is one row in the route table in `backend/internal/api/server.go`, and every request passes through one guard that applies the row's access rule. Tests in `backend/internal/api/routes_test.go` read that table and fail the build when:
+
+- a route doesn't declare who may reach it, or names a permission that doesn't exist (`TestEveryRouteIsProtected`)
+- a route that changes data doesn't write an audit entry (`TestEveryMutatingRouteIsAudited`)
+- a route is opened to MCP clients without being added to the written-out list in the test, or MCP can reach a route that can't be undone (`TestMCPRoutes`)
+
+### Regression tests for fixed findings
+
+Each finding a security review fixes gets a test that fails if the flaw comes back. The tests are listed in each review below.
+
+## Security reviews
+
+| Date | Scope | Findings | Report |
+| --- | --- | --- | --- |
+| 2026-12-17 | Backend source | 1 Medium, 1 Low to Medium, both fixed | [Security review, December 2026](/docs/operator/security/review-2026-12/) |
