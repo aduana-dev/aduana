@@ -64,7 +64,8 @@ export default defineConfig({
     allowedHosts: true,
     // Same origin as the UI, so the session cookie stays first-party.
     proxy: {
-      "/api": { target: apiURL, changeOrigin: false },
+      // ws: agents hold a websocket open at /api/v1/agent/connect, through a dev tunnel too.
+      "/api": { target: apiURL, changeOrigin: false, ws: true },
       // MCP clients such as Claude Code, and the OAuth discovery documents they read first.
       "/mcp": { target: apiURL, changeOrigin: false },
       "/.well-known": { target: apiURL, changeOrigin: false },
