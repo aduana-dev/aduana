@@ -4,7 +4,10 @@
 # - user@aduana.local or user, password user, in the group "authors": the User role.
 # - admin@aduana.local or admin, password admin, in "aduana-admins": the Admin role.
 # .env maps the groups to roles. Hashes: htpasswd -bnBC 10 "" <password> | tr -d ':\n'
-issuer: http://localhost:5556/dex
+# The issuer is the public address the cloudflared tunnel maps to dex:5556. The browser and
+# the backend both use it. Add the hostname in the Cloudflare dashboard (Zero Trust →
+# Networks → Tunnels → Public hostnames): aduana-oidc.brunocasc.io → http://dex:5556.
+issuer: https://aduana-oidc.brunocasc.io/dex
 storage:
   type: memory
 web:
