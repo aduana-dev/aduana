@@ -112,3 +112,4 @@ These are for development and tests. Don't set them on a real installation.
 | Variable | Read by | Default | Description |
 | --- | --- | --- | --- |
 | `ADUANA_DOCS_SITE` | `docs` build (`astro.config.mjs`) | `http://localhost:5173` | The public URL the docs are served under, without `/docs`. Used for absolute links, the sitemap and the `llms.txt` files. Set it when you run `pnpm build` for a real installation. |
+| `ADUANA_DOCS_BASE` | `docs` build (`astro.config.mjs`) | `/docs` | The path the docs are served under. Only the public docs site changes it. Leave it unset for an installation, because the UI links to the docs at `/docs`. |

@@ -27,13 +27,29 @@ pnpm build
 
 This writes a static site to `docs/dist`. `make test` runs the same build, so a broken page fails it.
 
-Every URL lives under the base path `/docs`. `ADUANA_DOCS_SITE` sets the absolute site URL at build time, for canonical links and `llms.txt`. It defaults to `http://localhost:5173`. Set it to the install's public URL, the same as `ADUANA_PUBLIC_URL`, when building for a real install:
+Every URL lives under the base path `/docs`, except on the [public site](#public-site). `ADUANA_DOCS_SITE` sets the absolute site URL at build time, for canonical links and `llms.txt`. It defaults to `http://localhost:5173`. Set it to the install's public URL, the same as `ADUANA_PUBLIC_URL`, when building for a real install:
 
 ```bash
 ADUANA_DOCS_SITE=https://aduana.example.com pnpm build
 ```
 
 In production, serve `docs/dist` at `/docs/` from the same reverse proxy that serves the UI. See [Frontend and docs](/docs/operator/deployment/frontend-and-docs/).
+
+## Public site
+
+The same docs are published at https://docs.aduana.dev. The `Docs` workflow (`.github/workflows/docs.yml`) builds them and deploys them to GitHub Pages on every push to `master` that changes `docs/`. You can also start it by hand from the **Actions** tab.
+
+The public site follows `master`, so it can describe changes that aren't released yet. The docs each install serves at `/docs` match the version it runs.
+
+The public site sits at the root of its domain, so the workflow builds with `ADUANA_DOCS_BASE=/`. Pages still link to each other as `/docs/...`, and `docs/src/rebase-links.mjs` rewrites those links in the built files. The build fails if it misses one, and CI runs this build on every pull request.
+
+The dev server doesn't rewrite links, so preview the public site from a build:
+
+```bash
+cd docs
+ADUANA_DOCS_BASE=/ pnpm build
+ADUANA_DOCS_BASE=/ pnpm preview
+```
 
 ## How the site is set up
 

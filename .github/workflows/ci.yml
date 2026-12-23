@@ -98,6 +98,17 @@ jobs:
         working-directory: ${{ matrix.dir }}
       - run: pnpm build
         working-directory: ${{ matrix.dir }}
+      # docs.yml publishes the docs at the root of their own domain, and only after a merge.
+      - name: Build the public docs site
+        if: matrix.dir == 'docs'
+        working-directory: docs
+        env:
+          ADUANA_DOCS_BASE: /
+        run: |
+          pnpm build
+          if grep -rnoE --include='*.html' '(href|src)="/docs[/"#?][^"]*' dist; then
+            echo "These links still point at /docs"; exit 1
+          fi
 
   chart:
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}

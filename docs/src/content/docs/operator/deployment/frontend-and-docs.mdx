@@ -38,7 +38,7 @@ flowchart LR
    pnpm build          # writes frontend/dist
    ```
 
-2. **Build the docs.** Set `ADUANA_DOCS_SITE` to your public URL, without `/docs`. It becomes the absolute address in the sitemap, canonical links and the `llms.txt` files. The `/docs` base path is fixed.
+2. **Build the docs.** Set `ADUANA_DOCS_SITE` to your public URL, without `/docs`. It becomes the absolute address in the sitemap, canonical links and the `llms.txt` files. Leave `ADUANA_DOCS_BASE` unset: the UI links to the docs at `/docs`, and the proxy serves them there.
 
    ```sh
    cd docs

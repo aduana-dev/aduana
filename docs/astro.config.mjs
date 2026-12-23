@@ -4,8 +4,15 @@ import starlightCatppuccin from "@catppuccin/starlight"
 import mermaid from "astro-mermaid"
 import { defineConfig } from "astro/config"
 import starlightLlmsTxt from "starlight-llms-txt"
+import rebaseLinks from "./src/rebase-links.mjs"
 
 const repo = process.env.ADUANA_REPO_URL?.replace(/\/$/, "")
+
+// aduana serves these docs at /docs, and the content links there. The public site has its own
+// domain and sets ADUANA_DOCS_BASE=/, which also rewrites those links at build time.
+const docsBase = process.env.ADUANA_DOCS_BASE || "/docs"
+if (!docsBase.startsWith("/")) throw new Error(`ADUANA_DOCS_BASE must start with "/", got "${docsBase}"`)
+const base = docsBase.replace(/\/+$/, "")
 
 const description =
   "aduana is an internal developer platform. Developers ship apps from a visual canvas without needing to know Kubernetes runs them."
@@ -14,15 +21,16 @@ const description =
 // Set ADUANA_DOCS_SITE to the platform's public URL when building for a real install.
 export default defineConfig({
   site: process.env.ADUANA_DOCS_SITE ?? "http://localhost:5173",
-  base: "/docs",
+  base: base || "/",
   // The UI's dev server proxies /docs here with the browser's Host header, so accept any host
   // (a dev tunnel, a LAN address) rather than only localhost.
   server: { port: 4321, host: true, allowedHosts: true },
   // Live reload through the UI's dev server, which forwards only /docs here.
-  vite: { server: { hmr: { path: "/docs/__vite_hmr" } } },
+  vite: { server: { hmr: { path: `${base}/__vite_hmr` } } },
   integrations: [
     // Must come before Starlight so it sees ```mermaid blocks first.
     mermaid({ autoTheme: true, enableLog: false }),
+    rebaseLinks(base),
     starlight({
       title: "aduana",
       description,
@@ -30,8 +38,8 @@ export default defineConfig({
       customCss: ["./src/styles/brand.css"],
       // Click a diagram or screenshot to open it full screen and zoom. Served from public/ under the docs base.
       head: [
-        { tag: "script", attrs: { src: "/docs/diagram-zoom.js", defer: true } },
-        { tag: "script", attrs: { src: "/docs/ask-claude.js", defer: true } },
+        { tag: "script", attrs: { src: `${base}/diagram-zoom.js`, defer: true } },
+        { tag: "script", attrs: { src: `${base}/ask-claude.js`, defer: true } },
       ],
       // The repository the docs link to, if any; CI passes the one it builds from.
       ...(repo && {

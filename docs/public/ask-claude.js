@@ -2,6 +2,9 @@
 // named in the prefilled question, so Claude reads the index and then the pages it needs.
 // Nothing is sent until the reader submits the question on claude.ai.
 (function () {
+  // This script sits at the root of the docs, whatever path they are served under.
+  var indexUrl = new URL("llms.txt", document.currentScript.src).href;
+
   var style = document.createElement("style");
   style.textContent = [
     ".ask-claude { display: inline-flex; align-items: center; gap: 0.4rem; align-self: center;",
@@ -21,10 +24,8 @@
     '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></svg>';
 
   function askUrl() {
-    // llms.txt is served from the docs base on the same origin as the platform.
-    var index = location.origin + "/docs/llms.txt";
     var prompt =
-      "Use the aduana documentation index at " + index + " to answer my questions about aduana. " +
+      "Use the aduana documentation index at " + indexUrl + " to answer my questions about aduana. " +
       "Read the pages it links to as you need them.\n\nMy question: ";
     return "https://claude.ai/new?q=" + encodeURIComponent(prompt);
   }
