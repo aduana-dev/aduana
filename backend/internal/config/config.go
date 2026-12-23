@@ -178,7 +178,7 @@ func Load() (Config, error) {
 		AgentURL:           strings.TrimRight(os.Getenv("ADUANA_AGENT_URL"), "/"),
 		AgentImage:         env("ADUANA_AGENT_IMAGE", "aduana-agent:dev"),
 		AgentPullSecret:    os.Getenv("ADUANA_AGENT_PULL_SECRET"),
-		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.16.0"),
+		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.16.1"),
 		OIDC: OIDC{
 			Issuer:       os.Getenv("ADUANA_OIDC_ISSUER"),
 			ClientID:     os.Getenv("ADUANA_OIDC_CLIENT_ID"),

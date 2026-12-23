@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"log/slog"
 	"path"
 	"regexp"
 	"sort"
@@ -174,6 +175,7 @@ func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, 
 		if err != nil && !apierrors.IsNotFound(err) {
 			report(&agentv1.BuildUpdate{BuildId: p.BuildId, Phase: "running", Log: "warning: build credentials were not removed\n"})
 		}
+		dropUnstarted(context.WithoutCancel(ctx), cs, name)
 	}()
 	if _, err := cs.BatchV1().Jobs(namespace).Create(ctx, job(name, p, p.TrivyImage != "" && scanCache(ctx, cs)), metav1.CreateOptions{}); err != nil {
 		fail("The build couldn't start: " + err.Error())
@@ -347,9 +349,12 @@ func scanResources(p *agentv1.BuildPayload) corev1.ResourceRequirements {
 }
 
 func waitForPod(ctx context.Context, cs kubernetes.Interface, name string) (string, error) {
-	for range 120 {
+	for range 300 {
 		pods, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: "aduana.io/build=" + name})
-		if err == nil && len(pods.Items) > 0 {
+		// Before a pod has a node, Kubernetes answers a request for its logs with an empty
+		// log rather than an error, which reads as a step that ended without printing
+		// anything. A pod can wait a while for one, such as while its volume is created.
+		if err == nil && len(pods.Items) > 0 && pods.Items[0].Spec.NodeName != "" {
 			return pods.Items[0].Name, nil
 		}
 		select {
@@ -359,6 +364,20 @@ func waitForPod(ctx context.Context, cs kubernetes.Interface, name string) (stri
 		}
 	}
 	return "", fmt.Errorf("the build never started; the cluster may be out of capacity")
+}
+
+// dropUnstarted deletes a Job whose pod hasn't started. Its credentials are gone by now, so
+// the pod would wait for them until the Job's deadline. A Job that ran is left for its TTL.
+func dropUnstarted(ctx context.Context, cs kubernetes.Interface, name string) {
+	pods, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: "aduana.io/build=" + name})
+	if err == nil && len(pods.Items) > 0 && pods.Items[0].Status.Phase != corev1.PodPending {
+		return
+	}
+	background := metav1.DeletePropagationBackground
+	err = cs.BatchV1().Jobs(namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &background})
+	if err != nil && !apierrors.IsNotFound(err) {
+		slog.Warn("a job that never started was not removed", "job", name, "error", err)
+	}
 }
 
 // streamLogs follows one container, retrying while it is still starting.

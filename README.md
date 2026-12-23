@@ -13,7 +13,7 @@ An internal developer platform. Developers ship apps from a visual canvas withou
 With [microsandbox](https://microsandbox.dev/) installed, this sets up a release of aduana and a cluster for it to deploy to, in two microVMs that leave your machine untouched:
 
 ```bash
-curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --version 0.12.0
+curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --version 0.12.1
 ```
 
 See [Quick install](docs/src/content/docs/operator/deployment/quick-install.md) for what it creates and how to remove it.

@@ -26,7 +26,7 @@ This is for trying aduana out. The sign-in passwords are public, and nothing is 
 ## Install
 
 ```sh
-curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --version 0.12.0
+curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --version 0.12.1
 ```
 
 `--version` is the release to install, 0.12.0 or later. Without it you get the latest one. The script pulls the published chart and images and builds nothing. It takes a few minutes, mostly downloads.
@@ -58,10 +58,19 @@ Follow [Getting started](/docs/user-guide/getting-started/), and give the app an
 - **The security gate** refuses images with high or critical vulnerabilities that have not been ignored. To try such an image anyway, open the app, choose **Vulnerabilities** and change its **Security gate**. See [Security](/docs/user-guide/security/#the-security-gate).
 - **Containers can't run as root.** Use an image that sets another user, such as `nginxinc/nginx-unprivileged:alpine` on port 8080.
 
+## Look around the clusters
+
+Both microVMs have `kubectl` and [k9s](https://k9scli.io/):
+
+```sh
+msb exec -t aduana-platform -- k9s
+msb exec -t aduana-apps -- k9s
+```
+
 ## Options
 
 ```sh
-curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --version 0.12.0 --ui-port 9090
+curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --version 0.12.1 --ui-port 9090
 ```
 
 | Option | Default | What it sets |
@@ -93,7 +102,7 @@ There is no upgrade command. To try another release, uninstall and install again
 
 microsandbox's Linux kernel is smaller than a normal one. That leaves these gaps, which a real cluster doesn't have:
 
-- **No request metrics or traces.** They need eBPF probes the kernel doesn't support. Logs, and each app's CPU and memory, do work. The cluster's settings show the telemetry pod as not ready for this reason.
+- **No request metrics or traces.** They come from an eBPF program that attaches to kernel and app functions, and microsandbox builds its kernel without the support for that: kprobes, uprobes, tracing and BTF. No setting turns them on. Logs, and each app's CPU and memory, do work. The cluster's settings show the telemetry pod as not ready for this reason, with an error about `/sys/kernel/tracing`.
 - **No load balancing between instances for calls inside the cluster.** One instance gets all the calls from other apps. Requests to an app's public address are spread normally.
 
 ## If it doesn't work
@@ -101,6 +110,7 @@ microsandbox's Linux kernel is smaller than a normal one. That leaves these gaps
 - **`port … is in use`**: pick another port with the options above.
 - **`the microVM aduana-platform already exists`**: run `start` to use it, or `uninstall` to begin again.
 - **An `sslip.io` address doesn't resolve**: some routers and DNS filters drop public names that point at `127.0.0.1`. Use another DNS server, or add the name to `/etc/hosts`.
+- **A scan fails with `The scan ended without a result`**: agents before 0.16.1, which aduana 0.12.0 installs, do this on a cluster's first scan. Open the app, choose **Vulnerabilities** and click **Scan now**.
 - **Anything else**: look inside the microVMs.
 
   ```sh

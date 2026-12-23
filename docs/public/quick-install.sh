@@ -4,7 +4,7 @@
 #   aduana-platform  k3s with aduana, PostgreSQL, ClickHouse and Dex (sign-in)
 #   aduana-apps      k3s with Envoy Gateway, cert-manager and the aduana agent
 #
-#   curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --version 0.12.0
+#   curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --version 0.12.1
 #
 # Everything runs inside the microVMs: nothing is installed on the host, and `uninstall`
 # removes it all. For evaluation only. Docs: https://docs.aduana.dev/operator/deployment/quick-install/
@@ -20,6 +20,9 @@ CERT_MANAGER_VERSION=v1.21.3
 POSTGRES_IMAGE=postgres:18-alpine
 CLICKHOUSE_IMAGE=clickhouse/clickhouse-server:26.8-distroless
 DEX_IMAGE=ghcr.io/dexidp/dex:v2.46.1
+K9S_VERSION=v0.60.0
+K9S_SHA256_ARM64=02f77292730706f30448a7ed30024558505b889a8d04d0a33fbb89ee9a1d3acc
+K9S_SHA256_AMD64=5a85507b091a02d5891c90c2265d94f3ceb87b37bd9104f463fb919e7d71c53d
 
 # The oldest release whose API this script speaks.
 MIN_VERSION=0.12.0
@@ -139,7 +142,8 @@ create_vm() {
   for p in "$@"; do args+=(-p "$p"); done
   # Only the host itself gets in, whatever address a port is bound to. The microVM trusts
   # the CAs the host trusts, or downloads fail behind a proxy that inspects TLS.
-  msb create "$K3S_IMAGE" --name "$vm" -q -c "$CPUS" -m "$MEMORY" --root-disk "flat:$DISK" \
+  # KUBECONFIG is for k9s: k3s's own kubectl finds the file by itself.
+  msb create "$K3S_IMAGE" --name "$vm" -q -e KUBECONFIG=/etc/rancher/k3s/k3s.yaml -c "$CPUS" -m "$MEMORY" --root-disk "flat:$DISK" \
     --net-rule allow@public --net-rule allow@dns --net-rule allow@host \
     --net-default-ingress deny --net-rule allow:ingress@127.0.0.0/8 --trust-host-cas \
     "${args[@]}" </dev/null >/dev/null
@@ -170,6 +174,18 @@ EOF
 
 boot_k3s() { # <vm>
   msb exec "$1" -d -q -- sh /usr/local/bin/start-k3s </dev/null >/dev/null
+}
+
+# k9s, to look around each cluster. The microVM checks it, as hosts differ in sha256 tools.
+install_k9s() {
+  local arch=amd64 sum=$K9S_SHA256_AMD64 vm
+  case $(uname -m) in arm64 | aarch64) arch=arm64 sum=$K9S_SHA256_ARM64 ;; esac
+  curl -fsSL -m 300 -o "$TMP/k9s.tar.gz" \
+    "https://github.com/derailed/k9s/releases/download/$K9S_VERSION/k9s_Linux_$arch.tar.gz" || return 1
+  for vm in "$PLATFORM" "$APPS"; do
+    msb exec "$vm" --stream -q -- sh -c "cat > /tmp/k9s.tar.gz && echo '$sum  /tmp/k9s.tar.gz' | sha256sum -c - &&
+      tar -xzf /tmp/k9s.tar.gz -C /usr/local/bin k9s && rm /tmp/k9s.tar.gz" <"$TMP/k9s.tar.gz" >/dev/null || return 1
+  done
 }
 
 # Helm runs in a pod, which has a CA bundle of its own: give it the microVM's.
@@ -520,6 +536,7 @@ cmd_install() {
     retry 120 k "$vm" get crd helmcharts.helm.cattle.io || die "Kubernetes didn't start in $vm. See: msb exec $vm -- tail /var/log/k3s.log"
   done
   for vm in "$PLATFORM" "$APPS"; do share_cas "$vm"; done
+  install_k9s || warn "k9s couldn't be installed. Everything else works without it"
   install_platform
   install_apps_prerequisites
 
@@ -554,6 +571,8 @@ aduana $VERSION is ready.
 
   kubectl     msb exec $PLATFORM -- kubectl get pods -A
               msb exec $APPS -- kubectl get pods -A
+  k9s         msb exec -t $PLATFORM -- k9s
+              msb exec -t $APPS -- k9s
 
 This is for trying aduana out. Don't put real data or secrets in it.
 EOF
