@@ -51,6 +51,10 @@ ADUANA_DOCS_BASE=/ pnpm build
 ADUANA_DOCS_BASE=/ pnpm preview
 ```
 
+## The quick install script
+
+`docs/public/quick-install.sh` is served as it is, at https://docs.aduana.dev/quick-install.sh. Other sites link to that address, so don't move it. A change to it goes live with the next docs deploy, without a release. It must keep working with every release from its `MIN_VERSION`, on the `bash` 3.2 that macOS ships. Check it with `shellcheck`, then run an install and an uninstall. See [Quick install](/docs/operator/deployment/quick-install/).
+
 ## How the site is set up
 
 `docs/astro.config.mjs` holds the whole setup:
