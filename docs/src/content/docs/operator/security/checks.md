@@ -37,7 +37,7 @@ Every API route is one row in the route table in `backend/internal/api/server.go
 
 ### Security defaults of the Helm chart
 
-The Helm chart reads secrets only from a Secret the operator creates. `make chart` renders the chart and fails the build when it accepts a secret as a value, prints one in an error, or renders a Secret of its own. See [Install with Helm](/docs/operator/deployment/helm/).
+The Helm chart reads secrets only from a Secret the operator creates. `make chart` renders the chart and fails the build when it accepts a secret as a value, prints one in an error, or renders a Secret of its own. It also fails when the default values leave out a NetworkPolicy for the web, backend or Trivy pods. See [Install with Helm](/docs/operator/deployment/helm/).
 
 ### Regression tests for fixed findings
 

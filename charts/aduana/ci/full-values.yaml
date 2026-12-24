@@ -21,3 +21,9 @@ ingress:
 httpRoute:
   enabled: true
   parentRefs: [{name: gw, namespace: gateway-system}]
+networkPolicy:
+  web:
+    from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}}]
+  backend:
+    extraFrom: [{podSelector: {matchLabels: {app: internal-gateway}}}]
+    egress: [{ports: [{port: 5432}, {port: 443}]}]

@@ -154,6 +154,8 @@ Pass your values file each time. `--reuse-values` keeps the old chart's defaults
 
 When upgrading from a version with a local Admin, set `config.oidc.issuer`, `config.oidc.clientId` and `config.roleGroups` first, and remove `secrets.adminPassword` and `config.adminEmail`. Role mappings in the database aren't carried over. See [Upgrading from a version with local sign-in](/docs/operator/deployment/identity/#upgrading-from-a-version-with-local-sign-in).
 
+Versions after 0.14.0 add [network policies](#network-policies), on by default. Before upgrading, check whether something other than the web pods connects to the backend's Service.
+
 A new release can also bring a new agent; the Clusters page then shows **Update available**. See [Upgrade an agent](/docs/operator/deployment/upgrade-agent/).
 
 ### Move secrets out of your values
@@ -211,6 +213,46 @@ kubectl -n aduana rollout restart deploy/aduana-backend deploy/aduana-trivy
 ```
 
 Never change `ADUANA_MASTER_KEY`. After changing `ADUANA_AGENT_PULL_SECRET`, clusters that are already registered need **Update agent** and the new file applied.
+
+## Network policies
+
+The chart adds a NetworkPolicy for each of its Deployments, so other apps in the cluster can't reach the backend or Trivy:
+
+| Pods | Accept connections from | Can reach |
+| --- | --- | --- |
+| **web** | Anyone, on 8080 | DNS and the backend |
+| **backend** | The web pods on 8080, and other backend replicas on 8091 | Anything |
+| **trivy** | The backend | DNS and HTTPS, to download its database |
+
+They also protect the audit log. The backend takes each person's address from a header that the web pods set, so a pod that could reach it directly could forge that address.
+
+They only work if the cluster's network plugin enforces NetworkPolicy, as Calico and Cilium do. Other plugins ignore them.
+
+Tighten them for your cluster in the values:
+
+```yaml title="aduana-values.yaml"
+networkPolicy:
+  web:
+    # Only your Ingress controller or Gateway.
+    from:
+      - namespaceSelector:
+          matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
+  backend:
+    # Everything the backend may reach. DNS, Trivy and other replicas are always allowed.
+    egress:
+      - to: [{ipBlock: {cidr: 10.0.12.5/32}}]   # PostgreSQL
+        ports: [{port: 5432}]
+      - ports: [{port: 443}]                    # Identity provider, Git, registries, webhooks
+```
+
+`backend.egress` is open by default because the chart can't know where your database, identity provider, Git hosts, registries, webhooks and telemetry stores are. Once you set it, anything you leave out stops working.
+
+You need to change the defaults when:
+
+- **Something other than the web pods routes to the backend's Service**, such as a separate route for agents. Point it at the web Service instead, or add it to `networkPolicy.backend.extraFrom`.
+- **Trivy downloads its database from a mirror inside the cluster** whose pods don't listen on 443. Add it to `networkPolicy.trivyServer.extraEgress`. A port in `config.scanning.trivyDbRepository` is allowed already.
+
+To turn them all off, set `networkPolicy.enabled` to `false`.
 
 ## Long-lived connections
 

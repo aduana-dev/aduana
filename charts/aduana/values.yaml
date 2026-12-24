@@ -42,8 +42,9 @@ secrets:
 
 # Plain settings. See the Configuration reference in the docs for each one.
 config:
-  # ADUANA_TRUST_PROXY_HEADERS: take the client address from X-Forwarded-For. The backend
-  # is only reachable through the web pods, so this is safe in this chart.
+  # ADUANA_TRUST_PROXY_HEADERS: take the client address from X-Forwarded-For. Safe while
+  # networkPolicy keeps everything but the web pods from reaching the backend. Without it,
+  # any pod in the cluster can forge the address the audit log records.
   trustProxyHeaders: true
   # ADUANA_ALLOW_INTERNAL_WEBHOOKS: let deploy webhooks call loopback and private addresses.
   # Off by default, so webhooks can't reach the backend's host or the cluster's own services.
@@ -108,8 +109,8 @@ backend:
     repository: aduana-backend
     tag: ""
     pullPolicy: IfNotPresent
-  # Replicas forward live logs to each other on port 8091, pod to pod. If a NetworkPolicy
-  # restricts the backend, allow that port between backend pods.
+  # Replicas forward live logs to each other on port 8091, pod to pod. The chart's
+  # networkPolicy allows it.
   replicaCount: 1
   resources:
     requests:
@@ -132,6 +133,7 @@ backend:
     capabilities:
       drop: [ALL]
   service:
+    # For anything but ClusterIP, also set networkPolicy.backend.extraFrom.
     type: ClusterIP
     port: 8080
   nodeSelector: {}
@@ -208,6 +210,35 @@ web:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+
+# Limits who the pods talk to:
+#   web      accepts anyone, and reaches only the backend.
+#   backend  accepts only the web pods, and other replicas on 8091. Reaches anything.
+#   trivy    accepts only the backend, and reaches only HTTPS, for its database.
+# Only a network plugin that enforces NetworkPolicy applies these. Others ignore them.
+networkPolicy:
+  enabled: true
+  web:
+    # Who may reach the web pods, as NetworkPolicy peers. Empty allows anyone. Set it to your
+    # Ingress or Gateway's pods to keep other apps in the cluster out.
+    from: []
+    #  - namespaceSelector:
+    #      matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
+  backend:
+    # Who else may reach the API on 8080 directly, as peers. Needed when something other than
+    # the web pods routes to the backend's Service.
+    extraFrom: []
+    # What the backend may reach, as egress rules. Empty allows anything, because only you know
+    # where your database, identity provider, Git hosts, registries, webhooks and telemetry
+    # stores are. DNS, Trivy and other replicas are always allowed.
+    egress: []
+    #  - to: [{ipBlock: {cidr: 10.0.12.5/32}}]
+    #    ports: [{port: 5432}]
+    #  - ports: [{port: 443}]
+  trivyServer:
+    # Further egress rules, such as for a database mirror inside the cluster whose pods don't
+    # listen on 443. A port in config.scanning.trivyDbRepository is allowed already.
+    extraEgress: []
 
 # Routes the public URL's host to the web pods, which serve the UI and docs and forward /api.
 # The agents' WebSocket and the UI's event streams stay open for long, so raise the

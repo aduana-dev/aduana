@@ -20,3 +20,9 @@ If that image is private, set ADUANA_AGENT_PULL_SECRET in the Secret {{ include 
 Secrets are read from the Secret {{ include "aduana.secretName" . }}, which Helm doesn't manage. Back up its ADUANA_MASTER_KEY:
 it can't be replaced. After changing the Secret, restart the pods that read it:
   kubectl -n {{ .Release.Namespace }} rollout restart deploy/{{ include "aduana.fullname" . }}-backend{{ if .Values.config.scanning.enabled }} deploy/{{ include "aduana.fullname" . }}-trivy{{ end }}
+{{- $np := .Values.networkPolicy | default dict }}
+{{- if and (dig "enabled" true $np) (ne .Values.backend.service.type "ClusterIP") (not (dig "backend" "extraFrom" list $np)) }}
+
+WARNING: the backend's Service is a {{ .Values.backend.service.type }}, but its network policy only lets the web pods in.
+Add whoever connects to it to networkPolicy.backend.extraFrom, or point them at the web Service.
+{{- end }}
