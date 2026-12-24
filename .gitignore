@@ -6,3 +6,5 @@ bin/
 .DS_Store
 .pgdata/
 .astro/
+/backend/coverage/
+/agent/coverage/

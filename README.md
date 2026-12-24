@@ -105,6 +105,7 @@ Sign in as `admin` / `admin` or `user` / `user`. To receive webhooks from outsid
 | --- | --- |
 | `make deps` | Starts only the databases and the sign-in server, to run the apps on your machine |
 | `make test` | Runs the backend and agent tests, and builds the frontend and docs. Run `make deps` first |
+| `make cover` | Runs the backend and agent tests and reports their coverage. Run `make deps` first |
 | `make cluster` | Creates a local minikube cluster to deploy to |
 | `make agent-image` | Builds the agent and loads it into your local clusters |
 | `make generate` | Regenerates code after a change to SQL queries or the agent protocol |

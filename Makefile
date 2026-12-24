@@ -1,4 +1,4 @@
-.PHONY: watch deps backend frontend docs test generate cluster cluster-prod cluster-min registry tunnel tunnel-prod tunnel-min agent-image scan clean
+.PHONY: watch deps backend frontend docs test cover cover-backend cover-agent generate cluster cluster-prod cluster-min registry tunnel tunnel-prod tunnel-min agent-image scan clean
 
 # The local clusters. On the Clusters page, mark PROD_CLUSTER as a production cluster; it
 # then runs each project's prod environment.
@@ -65,12 +65,23 @@ agent-image: ## Build aduana-agent and load it into the local clusters that are 
 	  fi; \
 	done
 
+# Without these, the tests that need a database are skipped.
+TEST_ENV := ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres \
+  ADUANA_TEST_CLICKHOUSE_URL=http://aduana:aduana_dev@127.0.0.1:8123
+
 test: ## Run backend tests against the Compose Postgres and ClickHouse
-	cd backend && ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres \
-	  ADUANA_TEST_CLICKHOUSE_URL=http://aduana:aduana_dev@127.0.0.1:8123 go test ./...
+	cd backend && $(TEST_ENV) go test ./...
 	cd agent && go test ./...
 	cd frontend && pnpm build
 	cd docs && pnpm build
+
+cover: cover-backend cover-agent ## Run the Go tests and report their coverage
+
+cover-backend: ## Same for the backend only. Needs the databases from `make deps`
+	$(TEST_ENV) sh deploy/ci/coverage.sh backend
+
+cover-agent: ## Same for the agent only
+	sh deploy/ci/coverage.sh agent
 
 # Same check as CI's images job: build each image for linux/amd64 and fail on fixable
 # CRITICAL vulnerabilities. Needs Docker and trivy (brew install trivy).

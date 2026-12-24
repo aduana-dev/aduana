@@ -115,8 +115,8 @@ jobs:
             -c "SELECT pg_reload_conf()"
       - run: go vet ./...
         working-directory: backend
-      - run: go test ./...
-        working-directory: backend
+      - name: Test and report coverage
+        run: sh deploy/ci/coverage.sh backend
         env:
           ADUANA_TEST_ADMIN_URL: postgres://postgres:postgres_dev@127.0.0.1:5432/postgres
           ADUANA_TEST_CLICKHOUSE_URL: http://aduana:aduana_dev@127.0.0.1:8123
@@ -131,8 +131,10 @@ jobs:
         with:
           go-version-file: agent/go.mod
           cache-dependency-path: agent/go.sum
-      - run: go vet ./... && go test ./...
+      - run: go vet ./...
         working-directory: agent
+      - name: Test and report coverage
+        run: sh deploy/ci/coverage.sh agent
 
   frontend:
     needs: [changes]
