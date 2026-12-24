@@ -63,12 +63,22 @@ func TestAppsShowWhatTheirImageRuns(t *testing.T) {
 	e.srv.scanTick(ctx)
 	check("after the scan", "laravel")
 
-	// The next deployed image hasn't been scanned: the app keeps its icon.
+	// A revision that was saved but never deployed ran something else. It doesn't count, even
+	// though its image was scanned for another app.
 	if _, err := e.owner.Exec(ctx, `INSERT INTO app_revisions (app_id, number, spec)
-		SELECT app_id, number + 1, jsonb_set(spec, '{image}', to_jsonb('ghcr.io/acme/api@sha256:'||repeat('e', 64))) FROM app_revisions`); err != nil {
+		SELECT app_id, number + 1, jsonb_set(spec, '{image}', to_jsonb('ghcr.io/acme/api@sha256:'||repeat('f', 64))) FROM app_revisions`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.owner.Exec(ctx, "UPDATE apps SET latest_revision = latest_revision + 1, deployed_revision = deployed_revision + 1"); err != nil {
+	if _, err := e.owner.Exec(ctx, "INSERT INTO sboms (digest, sbom, package_count, tech) VALUES ('sha256:'||repeat('f', 64), '', 0, 'django')"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The next deployed image hasn't been scanned: the app keeps its icon.
+	if _, err := e.owner.Exec(ctx, `INSERT INTO app_revisions (app_id, number, spec)
+		SELECT app_id, number + 1, jsonb_set(spec, '{image}', to_jsonb('ghcr.io/acme/api@sha256:'||repeat('e', 64))) FROM app_revisions ORDER BY number DESC LIMIT 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.owner.Exec(ctx, "UPDATE apps SET latest_revision = latest_revision + 2, deployed_revision = deployed_revision + 2"); err != nil {
 		t.Fatal(err)
 	}
 	check("while a new image waits", "laravel")
