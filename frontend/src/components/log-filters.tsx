@@ -100,6 +100,9 @@ const keyPattern = /^[A-Za-z0-9_@$-]+(\.[A-Za-z0-9_@$-]+){0,3}$/
 // only be read one way, so a long word can't make the match backtrack for ever.
 const wordPattern = /(?:[^\s"]|"[^"]*(?:"|$))+/g
 
+// isFilter says whether the search takes a filter.
+export const isFilter = (f: FieldFilter) => keyPattern.test(f.key) && f.value.length <= 500
+
 // parseToken reads a word typed in the search bar as a filter, or null when it's text to
 // search for. A value with spaces is quoted: msg="disk full".
 export function parseToken(word: string): FieldFilter | null {

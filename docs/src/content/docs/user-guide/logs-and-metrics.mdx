@@ -69,6 +69,15 @@ CPU and memory show the average across instances and the busiest one, read every
 
 Errors, routes, logs and traces are in the **Observability** view, next to the environment picker. You need the `app:observability` permission. Its logs use the same search bar as the drawer, over the stored lines, and also take `trace=<trace ID>` to show one request's lines. Its traces use the same kind of bar: words search request names and routes, and `method=`, `route=`, `status=`, `instance=`, `trace=`, `failed=true` or `false`, and `min_duration=500ms` (or `1s`, `2m`) filter the requests. Any other key matches an attribute of the request, such as `user.id=42`.
 
+### Your filters are remembered
+
+Leave the Observability view and come back, and it opens the way you left it: the same section, app, time range, sort order and searches. Each project remembers its own, and so does the view [across projects](#across-projects). They're kept in your browser, so another browser or device starts fresh.
+
+- **Share a view** by copying the address. It holds every filter, including the words and filters in the search bars, so don't share one with anything private in it.
+- **Opening someone's link** shows their filters, and yours stay as they were. If you change a filter there, that view becomes the one that's remembered.
+- **Reset filters** appears when something is filtered, and puts everything back to the defaults.
+- A trace you opened, or narrowed the logs to, isn't remembered.
+
 ## Instance health
 
 Open the app and pick an instance in the logs drawer to see its state, its restart count, and the last error reported for it, such as a crash or a failed health check.

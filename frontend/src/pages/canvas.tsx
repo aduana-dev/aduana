@@ -15,6 +15,8 @@ import { AppMark } from "@/components/app-mark"
 import { ActivityPanel, activityKey } from "@/components/activity-panel"
 import { AppInspector } from "@/components/app-inspector"
 import { ProjectObservability } from "@/pages/project-observability"
+import { RememberFilters } from "@/components/remember-filters"
+import { dropInstance, traceKeys, viewKeys } from "@/lib/observability-filters"
 import type { FocusTarget, PolicyFocus } from "@/components/network-policies"
 import { ChangesBar, ChangesDialog, countChanges, useChanges, useGateProgress } from "@/components/changes"
 import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
@@ -2106,6 +2108,13 @@ export function CanvasPage({ me }: { me: Me }) {
     else p.delete("env")
     return p
   }, { replace: true }), [setSearchParams])
+  // Instances belong to one environment, so picking another clears a filter by one.
+  const switchEnv = useCallback((name: string | null) => setSearchParams((p) => {
+    dropInstance(p)
+    if (name) p.set("env", name)
+    else p.delete("env")
+    return p
+  }, { replace: true }), [setSearchParams])
   // The project page has three views: the canvas, what was observed of an environment, and the
   // project's settings. Only people who may see an environment's telemetry get the second view.
   const canObserve = (envName?: string) => can(me, "app:observability", projectId, envName)
@@ -2113,7 +2122,7 @@ export function CanvasPage({ me }: { me: Me }) {
   const wantsObserving = viewParam === "observability"
   const settingsView = viewParam === "settings"
   const setView = useCallback((view: "canvas" | "observability" | "settings") => setSearchParams((p) => {
-    for (const k of ["section", "oapp", "range", "trace", "at", "tlog"]) p.delete(k)
+    for (const k of [...viewKeys, ...traceKeys]) p.delete(k)
     if (view === "canvas") p.delete("view")
     else p.set("view", view)
     return p
@@ -2219,7 +2228,7 @@ export function CanvasPage({ me }: { me: Me }) {
           <div className="bg-muted flex items-center gap-0.5 rounded-lg p-0.5">
           {envs.data && envs.data.length > 0 && (
             <>
-              <Combobox value={env?.id ?? ""} onValueChange={(v) => (v === NEW_ENV ? setCreatingEnv(true) : chooseEnv(envs.data?.find((e) => e.id === v)?.name ?? null))}
+              <Combobox value={env?.id ?? ""} onValueChange={(v) => (v === NEW_ENV ? setCreatingEnv(true) : switchEnv(envs.data?.find((e) => e.id === v)?.name ?? null))}
                 size="sm" aria-label="Environment" searchPlaceholder="Search environments" emptyText="No environment matches."
                 className={cn("bg-background dark:bg-background h-7 w-auto min-w-28 font-medium shadow-xs", env?.production && "border-destructive/60")}
                 groups={[
@@ -2292,7 +2301,11 @@ export function CanvasPage({ me }: { me: Me }) {
       {settingsView && (
         <ProjectSettings me={me} projectId={projectId} env={env} approval={requests.data} appCount={appCount} onDeleteEnvironment={deleteEnvironment} />
       )}
-      {env && observing && <ProjectObservability key={env.id} projectId={projectId} env={env} apps={apps.data?.apps ?? []} canAlert={can(me, "app:alerts-write", projectId, env.name)} />}
+      {env && observing && (
+        <RememberFilters scope={projectId} keys={viewKeys}>
+          <ProjectObservability key={env.id} projectId={projectId} env={env} apps={apps.data?.apps ?? []} canAlert={can(me, "app:alerts-write", projectId, env.name)} />
+        </RememberFilters>
+      )}
       {env && onCanvas && (
         <div className="relative flex min-h-0 flex-1 flex-col">
           {env.pullRequest && <PullRequestBanner env={env} />}

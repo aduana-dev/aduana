@@ -1,10 +1,9 @@
 import { useQuery } from "@tanstack/react-query"
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpDown, Clock, Pause, Play, Waypoints } from "lucide-react"
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpDown, Clock, Pause, Play, RotateCcw, Waypoints } from "lucide-react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceLine, XAxis, YAxis } from "recharts"
-import { useSearchParams } from "react-router-dom"
 
-import { LineProperties, LogSearchBar, addFilter, pickKeys, lineFields, searchText, splitFilters, toggleLevel, type FieldFilter, type Suggestion } from "@/components/log-filters"
+import { LineProperties, LogSearchBar, addFilter, isFilter, pickKeys, lineFields, searchText, splitFilters, toggleLevel, type FieldFilter, type Suggestion } from "@/components/log-filters"
 import { useFollowScroll } from "@/hooks/use-follow-scroll"
 import { ItemIcon, Value, opStyle, type ChangeItem } from "@/components/changes"
 import { LogRow, levelStyle, parseLine, type Level } from "@/components/app-inspector"
@@ -23,6 +22,7 @@ import {
   api, ApiError, type DeployMarker, type ObservabilityLogs, type ObservabilityRed,
   type ObservabilityTrace, type ObservabilityTraces, type ObservabilityUsage, type RedStats, type TraceSpan, type TraceSummary, type UnavailableEnvironment,
 } from "@/lib/api"
+import { defaultRange, traceIdKeys, useFilterParams, type FilterChanges } from "@/lib/observability-filters"
 import { cn } from "@/lib/utils"
 
 const ranges = [
@@ -32,7 +32,6 @@ const ranges = [
   { value: "24h", label: "Last 24 hr" },
   { value: "7d", label: "Last 7 days" },
 ]
-const defaultRange = "15m"
 
 const allApps = "all"
 export type Section = "metrics" | "logs" | "traces" | "alerts"
@@ -55,14 +54,7 @@ function observabilityUrl(source: Source, path: string, params = "", scoped = tr
 
 // The view's state lives in the URL, so a link opens the same app, range, section and trace.
 function useView() {
-  const [params, setParams] = useSearchParams()
-  const set = useCallback((changes: Record<string, string | null>) => setParams((p) => {
-    for (const [k, v] of Object.entries(changes)) {
-      if (v === null || v === "") p.delete(k)
-      else p.set(k, v)
-    }
-    return p
-  }, { replace: true }), [setParams])
+  const { params, set, reset, dropApp, filtered } = useFilterParams()
   const section = params.get("section")
   return {
     section: (section === "logs" || section === "traces" || section === "alerts" ? section : "metrics") as Section,
@@ -72,7 +64,7 @@ function useView() {
     traceAt: params.get("at"),
     traceLogs: params.get("tlog"), // Logs and Traces narrowed to one trace
     sort: (traceSorts.some((t) => t === params.get("sort")) ? params.get("sort") : "newest") as TraceSort,
-    set,
+    params, set, reset, dropApp, filtered,
   }
 }
 
@@ -86,11 +78,58 @@ type Search = { typed: string; filters: FieldFilter[] }
 type SearchBox = Search & { setFilters: (f: FieldFilter[]) => void; setTyped: (t: string) => void }
 
 const isTraceId = (v: string) => /^[0-9a-f]{32}$/i.test(v)
-// Log properties that apps commonly write a request's trace ID in.
-const traceIdKeys = new Set(["trace_id", "traceId", "traceID", "trace.id"])
 // sharedPill says whether a pill follows from Logs to Traces and back: the instance, and a
 // trace ID under one of traceIdKeys. The trace pill itself is shared through the URL.
 const sharedPill = (f: FieldFilter) => !f.not && (f.key === "instance" || (traceIdKeys.has(f.key) && isTraceId(f.value)))
+
+// Searches is what both search bars hold, and the pills they share.
+type Searches = { logs: Search; traces: Search; shared: FieldFilter[] }
+
+const writePill = (f: FieldFilter) => `${f.key}${f.not ? "!" : ""}=${f.value}`
+// readPills reads the pills a URL holds, leaving out any the section can't filter by: a link
+// may be cut short or written by hand, and one bad filter would fail the whole search.
+function readPills(params: URLSearchParams, name: string, accept: (f: FieldFilter) => boolean) {
+  return params.getAll(name).reduce<FieldFilter[]>((pills, v) => {
+    const m = /^([^=!]+)(!?)=([\s\S]*)$/.exec(v)
+    const f = m && { key: m[1], value: m[3], not: m[2] === "!" }
+    return f && isFilter(f) && accept(f) ? addFilter(pills, f) : pills
+  }, [])
+}
+const readSearches = (params: URLSearchParams): Searches => ({
+  logs: { typed: params.get("lq") ?? "", filters: readPills(params, "lf", (f) => f.key !== "trace" && !sharedPill(f) && logsCanFilter(f)) },
+  traces: { typed: params.get("tq") ?? "", filters: readPills(params, "tf", (f) => f.key !== "trace" && !sharedPill(f) && tracesCanFilter(f)) },
+  shared: readPills(params, "pill", sharedPill),
+})
+const writeSearches = (s: Searches): FilterChanges => ({
+  lq: s.logs.typed, lf: s.logs.filters.map(writePill),
+  tq: s.traces.typed, tf: s.traces.filters.map(writePill),
+  pill: s.shared.map(writePill),
+})
+
+// useSearches keeps the search bars and the URL the same. Typing goes to the URL a moment
+// after it stops, since browsers limit how often a page may change its address.
+function useSearches(params: URLSearchParams, set: (changes: FilterChanges) => void) {
+  const [searches, setSearches] = useState(() => readSearches(params))
+  const inUrl = JSON.stringify(writeSearches(readSearches(params)))
+  const synced = useRef(inUrl) // The searches the URL and the bars last agreed on
+  // The URL changed by other means, such as a reset or another app: the bars follow it.
+  useEffect(() => {
+    if (inUrl === synced.current) return
+    synced.current = inUrl
+    setSearches(readSearches(new URLSearchParams(params)))
+  }, [inUrl, params])
+  useEffect(() => {
+    const changes = writeSearches(searches)
+    const next = JSON.stringify(changes)
+    if (next === synced.current) return
+    const t = setTimeout(() => {
+      synced.current = next
+      set(changes)
+    }, 300)
+    return () => clearTimeout(t)
+  }, [searches, set])
+  return [searches, setSearches] as const
+}
 
 // useDebouncedText is the text a search bar's words search for, read a moment after typing stops.
 function useDebouncedText(typed: string) {
@@ -1101,27 +1140,27 @@ export function ObservabilityView({ source, appOptions, names, openAlerts, alert
   const [paused, setPaused] = useState(false)
   const section: Section = metricsOnly ? "metrics" : view.section
   const app = appId ?? (appOptions.some((g) => g.options.some((o) => o.value === view.app)) ? view.app : allApps)
+  // An app that's deleted, or of another environment, drops out of the filter.
+  const { dropApp } = view
+  const gone = !appId && view.app !== allApps && app === allApps && appOptions.some((g) => g.options.length > 0)
+  useEffect(() => { if (gone) dropApp() }, [gone, dropApp])
   const sections: [Section, string][] = [["metrics", "Metrics"], ["logs", "Logs"], ["traces", "Traces"], ["alerts", "Alerts"]]
   const openTrace = (traceId: string, at: string | null) => view.set({ trace: traceId, at })
 
   // Each section's search stays as it was when switching between them, and the pills that
   // mean the same in both (sharedPill, and the trace in the URL) show in both.
-  const [searches, setSearches] = useState<Record<"logs" | "traces", Search>>({ logs: { typed: "", filters: [] }, traces: { typed: "", filters: [] } })
-  const [shared, setShared] = useState<FieldFilter[]>([])
-  // An instance belongs to one app, so changing the app clears it.
-  useEffect(() => setShared((cur) => cur.filter((f) => f.key !== "instance")), [app])
+  const [searches, setSearches] = useSearches(view.params, view.set)
   const traceId = view.traceLogs && isTraceId(view.traceLogs) ? view.traceLogs.toLowerCase() : null
   const searchBox = (sec: "logs" | "traces"): SearchBox => ({
     typed: searches[sec].typed,
-    filters: [...searches[sec].filters, ...shared, ...(traceId ? [{ key: "trace", value: traceId, not: false }] : [])],
+    filters: [...searches[sec].filters, ...searches.shared, ...(traceId ? [{ key: "trace", value: traceId, not: false }] : [])],
     setTyped: (typed) => setSearches((cur) => ({ ...cur, [sec]: { ...cur[sec], typed } })),
     setFilters: (next) => {
       // The search bar only lets through a trace pill with a whole trace ID.
       const trace = next.find((f) => f.key === "trace" && !f.not)
       const id = trace ? trace.value.toLowerCase() : null
       if (id !== traceId) view.set({ tlog: id })
-      setShared(next.filter(sharedPill))
-      setSearches((cur) => ({ ...cur, [sec]: { ...cur[sec], filters: next.filter((f) => f !== trace && !sharedPill(f)) } }))
+      setSearches((cur) => ({ ...cur, shared: next.filter(sharedPill), [sec]: { ...cur[sec], filters: next.filter((f) => f !== trace && !sharedPill(f)) } }))
     },
   })
   const notice = blocked?.(section)
@@ -1140,6 +1179,9 @@ export function ObservabilityView({ source, appOptions, names, openAlerts, alert
           ))}
         </nav>}
         <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          {view.filtered && !appId && (
+            <Button variant="ghost" size="sm" onClick={view.reset}><RotateCcw /> Reset filters</Button>
+          )}
           {filters}
           {!appId && (
             <Combobox value={app} onValueChange={(v) => view.set({ oapp: v === allApps ? null : v })} size="sm" align="end" aria-label="App" className="w-auto max-w-56"
@@ -1149,7 +1191,7 @@ export function ObservabilityView({ source, appOptions, names, openAlerts, alert
                 : [{ options: [everyApp] }, ...appOptions]} />
           )}
           {section !== "alerts" && (
-            <Select value={view.range} onValueChange={(v) => view.set({ range: v === defaultRange ? null : v })}>
+            <Select value={view.range} onValueChange={(v) => view.set({ range: v })}>
               <SelectTrigger size="sm" className="w-auto gap-2" aria-label="Time range"><Clock className="size-4" /><SelectValue /></SelectTrigger>
               <SelectContent align="end"><SelectGroup>{ranges.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}</SelectGroup></SelectContent>
             </Select>
