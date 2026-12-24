@@ -3,12 +3,14 @@ import {
   type Connection, type Edge, type Node, type NodeProps,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { Box, FileText, GitBranch, HardDrive, Package, Pencil, Trash2, TriangleAlert } from "lucide-react"
+import { FileText, GitBranch, HardDrive, Package, Pencil, Trash2, TriangleAlert } from "lucide-react"
 import { createContext, useContext, useEffect, useMemo, useState } from "react"
 
+import { AppMark } from "@/components/app-mark"
 import { ConfigFileRows, type ConfigFileAt } from "@/components/config-file-dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuGroup } from "@/components/ui/dropdown-menu"
 import type { NetworkSpec, TemplateDoc, TemplateService } from "@/lib/api"
+import { appKind } from "@/lib/app-kind"
 import { cn } from "@/lib/utils"
 
 type ServiceNodeData = { service: TemplateService; problems: number }
@@ -32,15 +34,16 @@ function ServiceNode({ data, selected }: NodeProps<Node<ServiceNodeData>>) {
   const editable = useContext(Editable)
   const required = s.variables.filter((v) => !v.value.trim() && !v.optional).length + (s.tagInput ? 1 : 0) + (s.source === "repo" && !s.repo?.branch ? 1 : 0)
   return (
-    <div className={cn("bg-card text-card-foreground relative w-60 rounded-xl border-2 p-3 shadow-sm",
-      problems > 0 ? "border-warning/60" : "border-border", selected && "ring-ring ring-2 ring-offset-2 ring-offset-background")}>
+    <div className="group w-60 pb-1.5">
+    <div data-selected={selected} className={cn("block3d text-card-foreground p-3 [--depth:6px] group-hover:[--depth:9px]",
+      problems > 0 ? "[--edge:var(--warning)]" : "[--edge:var(--ctp-overlay0)]")}>
       <Handle type="target" position={Position.Left} className="!opacity-0" isConnectableStart={false}
         style={{ inset: 0, zIndex: 10, width: "auto", height: "auto", transform: "none", borderRadius: 12, border: 0, background: "transparent" }} />
       <Handle type="source" position={Position.Right} title="Drag to another service to let this one call it" isConnectable={editable}
         className={cn("!size-3.5 !border-2 !border-card !bg-primary transition-opacity hover:!scale-125", !editable && "!opacity-0")} />
       <div className="flex items-center gap-2">
-        <Box className="text-muted-foreground size-4 shrink-0" />
-        <span className="truncate font-medium">{s.name || "unnamed"}</span>
+        <AppMark kind={appKind({ image: s.image, fromRepo: s.source === "repo" })} />
+        <span className="truncate text-base font-semibold">{s.name || "unnamed"}</span>
         {problems > 0 && <TriangleAlert className="ml-auto size-4 shrink-0 text-warning" aria-label={`${problems} problems`} />}
       </div>
       <p className="text-muted-foreground mt-1 flex items-center gap-1.5 truncate font-mono text-xs" title={sourceLine(s)}>
@@ -64,6 +67,7 @@ function ServiceNode({ data, selected }: NodeProps<Node<ServiceNodeData>>) {
           <ConfigFileRows files={files} disabled={!openFile} onOpen={(at) => openFile?.(s.key, at)} />
         </div>
       )}
+    </div>
     </div>
   )
 }

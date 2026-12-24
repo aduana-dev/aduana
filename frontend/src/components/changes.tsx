@@ -249,7 +249,7 @@ export function ChangesBar({ base, changes, gate, canDeploy, canWrite, requireAp
         requested ? (
           <Button size="sm" disabled>Waiting for approval</Button>
         ) : (
-          <Button size="sm" className={production ? "bg-destructive text-destructive-foreground hover:bg-destructive/80" : undefined}
+          <Button size="sm" variant={production ? "critical" : "default"}
             disabled={deploy.isPending} onClick={() => (production ? onDetails() : deploy.mutate(""))}>
             {production ? "Review production deploy" : requireApproval ? "Request deploy" : "Deploy"} <kbd className="ml-1 text-[10px] opacity-75">⇧+Enter</kbd>
           </Button>
@@ -467,7 +467,7 @@ export function ChangesDialog({ open, onOpenChange, base, changes, gate, me, can
                 : <span className="truncate"><span className="text-foreground font-medium">{redeploy.join(", ")}</span> will redeploy</span>}
             </span>
             {canDeploy && (
-              <Button className={production ? "bg-destructive text-destructive-foreground hover:bg-destructive/80" : undefined}
+              <Button variant={production ? "critical" : "default"}
                 disabled={deploy.isPending || !!requests?.requested || scanning} onClick={() => deploy.mutate(message)}>
                 <Check /> {requests?.requested ? "Waiting for approval" : scanning ? "Waiting for the scan" : requests?.requireApproval
                   ? (production ? "Request production deploy" : "Request deploy")

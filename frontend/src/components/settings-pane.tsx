@@ -13,7 +13,7 @@ export function SettingsPane({ title, description, action, onBack, children }: {
     <section className="grid gap-5">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="grid min-w-0 flex-1 gap-1">
-          <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight">
+          <h2 className="flex items-center gap-2 display text-2xl leading-tight">
             {onBack && <Button type="button" variant="ghost" size="icon" className="-ml-2 size-7" aria-label="Back" onClick={onBack}><ArrowLeft /></Button>}
             {title}
           </h2>

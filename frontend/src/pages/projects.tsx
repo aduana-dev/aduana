@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowUpDown, Check, ChevronDown, Circle, Database, Ellipsis, GitBranch, Globe, LayoutGrid, List, ListFilter, MessagesSquare, Package, Plus, Search, Star, Trash2, TriangleAlert, Zap } from "lucide-react"
+import { ArrowUpDown, Check, ChevronDown, Circle, Ellipsis, LayoutGrid, List, ListFilter, Plus, Search, Star, Trash2, TriangleAlert } from "lucide-react"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
 import { Link } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
+import { AppMark } from "@/components/app-mark"
 import { ConfirmDialog } from "@/components/name-dialog"
 import { EmptyState, ErrorNotice, Page } from "@/components/page"
 import { NewProjectDialog } from "@/components/new-project-dialog"
@@ -15,6 +16,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, type Me, type Project, type ProjectApp, type ProjectEnvironment } from "@/lib/api"
+import { appKind } from "@/lib/app-kind"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
@@ -56,17 +58,6 @@ function useNarrow() {
   )
 }
 
-// appIcon guesses what an app is from its image, so the cards read at a glance.
-function appIcon(app: ProjectApp) {
-  if (app.fromRepo) return GitBranch
-  const image = app.image.toLowerCase().split("/").pop() ?? ""
-  if (/^(postgres|postgis|mysql|mariadb|mongo|cockroach|clickhouse|timescale)/.test(image)) return Database
-  if (/^(redis|valkey|keydb|memcached|dragonfly)/.test(image)) return Zap
-  if (/^(rabbitmq|nats|kafka|redpanda|mosquitto|emqx)/.test(image)) return MessagesSquare
-  if (/^(nginx|caddy|httpd|traefik|envoy|haproxy)/.test(image)) return Globe
-  return Package
-}
-
 const stateText: Record<ProjectApp["state"], string> = {
   online: "Online",
   deploying: "Deploying",
@@ -104,7 +95,7 @@ function timeAgo(iso: string) {
 function StateMark({ state }: { state: ProjectApp["state"] }) {
   if (state === "online") return null
   return (
-    <span aria-hidden className="bg-card ring-card absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full ring-2">
+    <span aria-hidden className="bg-card ring-card absolute -top-2 -right-2 flex size-4 items-center justify-center rounded-full ring-2">
       {state === "failing" ? <TriangleAlert className="text-destructive size-3" />
         : state === "deploying" ? <Spinner className="text-warning size-3 motion-reduce:animate-none" />
         : <Circle className="text-muted-foreground size-2.5" />}
@@ -112,17 +103,15 @@ function StateMark({ state }: { state: ProjectApp["state"] }) {
   )
 }
 
-// AppTile is one app: its icon, its state, and with a caption its name. Without a caption the
+// AppTile is one app: its mark with its name under it, or in a row, just its mark. In a row the
 // name and state still reach screen readers and the tooltip.
-function AppTile({ app, small, caption }: { app: ProjectApp; small?: boolean; caption?: boolean }) {
-  const Icon = appIcon(app)
+function AppTile({ app, small }: { app: ProjectApp; small?: boolean }) {
   return (
-    <span title={`${app.name}: ${stateText[app.state]}`} className="flex min-w-0 flex-col items-center gap-1">
-      <span className={cn("bg-card relative flex shrink-0 items-center justify-center rounded-lg border shadow-sm", small ? "size-7 rounded-md" : "size-10")}>
-        <Icon className={small ? "size-3.5" : "size-4.5"} aria-hidden="true" />
+    <span title={`${app.name}: ${stateText[app.state]}`} className="flex min-w-0 flex-col items-center gap-1.5">
+      <AppMark kind={appKind(app)} outline={app.state === "new"} className={small ? "size-7" : "size-10 rounded-lg [&>svg]:size-4.5"}>
         <StateMark state={app.state} />
-      </span>
-      {caption && <span aria-hidden className={cn("max-w-full truncate text-xs", app.state === "failing" ? "text-destructive font-medium" : "text-muted-foreground")}>{app.name}</span>}
+      </AppMark>
+      {!small && <span aria-hidden className={cn("max-w-full truncate text-xs", app.state === "failing" ? "text-destructive font-medium" : "text-muted-foreground")}>{app.name}</span>}
       <span className="sr-only">{app.name}: {stateText[app.state]}</span>
     </span>
   )
@@ -134,12 +123,10 @@ function AppTiles({ apps, label, empty = "No apps yet" }: { apps: ProjectApp[]; 
   const shown = apps.length > 8 ? apps.slice(0, 7) : apps
   const more = apps.length - shown.length
   return (
-    <ul aria-label={label} className="grid gap-x-3 gap-y-2" style={{ gridTemplateColumns: `repeat(${Math.min(apps.length, 4)}, minmax(0, 1fr))` }}>
-      {shown.map((a) => <li key={a.id} className="flex min-w-0 justify-center"><AppTile app={a} caption /></li>)}
+    <ul aria-label={label} className="grid gap-x-2 gap-y-3" style={{ gridTemplateColumns: `repeat(${Math.min(apps.length, 4)}, minmax(0, 1fr))` }}>
+      {shown.map((a) => <li key={a.id} className="flex min-w-0 justify-center"><AppTile app={a} /></li>)}
       {more > 0 && (
-        <li className="flex justify-center">
-          <span className="bg-card text-muted-foreground flex size-10 items-center justify-center rounded-lg border text-xs font-medium shadow-sm">+{more}<span className="sr-only"> more apps</span></span>
-        </li>
+        <li className="text-muted-foreground flex items-center justify-center text-sm font-semibold">+{more}<span className="sr-only"> more apps</span></li>
       )}
     </ul>
   )
@@ -246,9 +233,9 @@ function HiddenFailure({ env }: { env: ProjectEnvironment }) {
 function ProjectCard({ project, canDelete, attention, onFavorite, onDeleted }: ItemProps) {
   const { env, hidden, setEnvId, href } = useEnvChoice(project, attention)
   return (
-    <article className="group bg-card hover:border-foreground/20 has-[h3_a:focus-visible]:ring-ring/50 relative flex flex-col rounded-xl border transition-colors has-[h3_a:focus-visible]:ring-3">
+    <article className="group pressable relative flex flex-col rounded-xl">
       <header className="flex items-center gap-1 py-2 pr-2 pl-4">
-        <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">
+        <h3 className="min-w-0 flex-1 truncate text-base font-semibold">
           <Link to={href} className="outline-none after:absolute after:inset-0 after:rounded-xl">{project.name}</Link>
         </h3>
         <div className="relative z-10 flex">
@@ -256,9 +243,8 @@ function ProjectCard({ project, canDelete, attention, onFavorite, onDeleted }: I
           {canDelete && <ProjectMenu project={project} onDeleted={onDeleted} />}
         </div>
       </header>
-      <div className="bg-muted/30 pointer-events-none mx-2 mb-2 flex flex-col rounded-lg border"
-        style={{ backgroundImage: "radial-gradient(circle, var(--border) 1px, transparent 1px)", backgroundSize: "14px 14px" }}>
-        <div className="flex h-44 items-center justify-center p-4">
+      <div className="yard pointer-events-none mx-2 mb-2 flex flex-1 flex-col rounded-lg">
+        <div className="flex h-44 items-center justify-center p-3">
           <AppTiles apps={env?.apps ?? []} label={`Apps in ${env?.name ?? "this project"}`} empty={env ? undefined : "No environments yet"} />
         </div>
         <footer className="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-2.5 text-xs">
@@ -480,7 +466,7 @@ export function ProjectsPage({ me }: { me: Me }) {
             <section key={sec.title} className="grid gap-2">
               <h2 className={cn("text-muted-foreground text-xs font-medium", sec.hidden && "sr-only")}>{sec.title}</h2>
               {layout === "grid" ? (
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid gap-x-5 gap-y-6 sm:grid-cols-2 lg:grid-cols-3">
                   {sec.items.map((p) => <ProjectCard key={p.id} {...itemProps(p)} />)}
                 </div>
               ) : (

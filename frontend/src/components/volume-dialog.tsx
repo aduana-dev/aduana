@@ -148,7 +148,7 @@ function VolumeDrawer({ app, volume, base, canWrite, onClose, onSaved }: {
             <HardDrive className="size-5" />
           </span>
           <div className="grid min-w-0 gap-1">
-            <SheetTitle className="truncate text-xl font-semibold">{app.name} <span className="text-muted-foreground font-mono font-normal">{volume.mountPath}</span></SheetTitle>
+            <SheetTitle className="truncate text-2xl leading-tight">{app.name} <span className="text-muted-foreground font-mono font-normal">{volume.mountPath}</span></SheetTitle>
             <SheetDescription className="text-xs">{volume.sizeGi} Gi per instance</SheetDescription>
           </div>
           <SheetClose asChild>

@@ -19,10 +19,10 @@ export function Page({
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 p-4 md:p-8">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-2">
-          <SidebarTrigger className="mt-0.5" />
+          <SidebarTrigger className="mt-1" />
           <div>
-            <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-            {description && <p className="text-muted-foreground mt-1 text-sm">{description}</p>}
+            <h1 className="display text-4xl leading-none">{title}</h1>
+            {description && <p className="text-muted-foreground mt-2 text-sm">{description}</p>}
           </div>
         </div>
         {action}
@@ -34,9 +34,9 @@ export function Page({
 
 export function EmptyState({ title, body, action }: { title: string; body: string; action?: ReactNode }) {
   return (
-    <Empty className="border px-6 py-16">
+    <Empty className="border px-6 py-14">
       <EmptyHeader>
-        <EmptyTitle role="heading" aria-level={2} className="text-base">{title}</EmptyTitle>
+        <EmptyTitle role="heading" aria-level={2} className="text-2xl leading-tight">{title}</EmptyTitle>
         <EmptyDescription>{body}</EmptyDescription>
       </EmptyHeader>
       {action && <EmptyContent>{action}</EmptyContent>}
