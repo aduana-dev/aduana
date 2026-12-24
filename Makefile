@@ -96,7 +96,7 @@ scan: ## Build the images and scan them with Trivy, as CI does before publishing
 	  trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress scan/$$name:local; \
 	done
 
-chart: ## Lint and render the Helm chart, and check its security defaults
+chart: ## Lint and render the Helm chart, and run its tests. Needs helm
 	sh deploy/ci/chart.sh
 
 generate: ## Regenerate code after changing queries or the agent protocol

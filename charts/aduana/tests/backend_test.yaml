@@ -1,0 +1,117 @@
+suite: Backend
+values: [../ci/default-values.yaml]
+release: {name: aduana}
+chart: {appVersion: 1.2.3}
+templates: [backend-deployment.yaml]
+tests:
+  - it: reads its secrets from the operator's Secret
+    template: backend-deployment.yaml
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].envFrom", content: {secretRef: {name: aduana-secrets}}}
+
+  # Counting too many proxies lets people forge the address in the audit log, and too few
+  # records the proxy's.
+  - it: trusts only the web pods' forwarded address without an Ingress
+    template: backend-deployment.yaml
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_TRUSTED_PROXY_COUNT, value: "1"}}
+
+  - it: counts a Gateway as a proxy
+    template: backend-deployment.yaml
+    set: {httpRoute: {enabled: true, parentRefs: [{name: gw}]}}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_TRUSTED_PROXY_COUNT, value: "2"}}
+
+  - it: takes the number of proxies that is set
+    template: backend-deployment.yaml
+    set: {ingress.enabled: true, config.trustedProxyCount: 3}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_TRUSTED_PROXY_COUNT, value: "3"}}
+
+  - it: runs the release's images from the registry
+    template: backend-deployment.yaml
+    set: {imageRegistry: ghcr.io/acme/}
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].image", value: "ghcr.io/acme/aduana-backend:1.2.3"}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_AGENT_IMAGE, value: "ghcr.io/acme/aduana-agent:1.2.3"}}
+
+  - it: prefers an image tag that is set
+    template: backend-deployment.yaml
+    set: {backend.image.tag: 9.9.9, agent.image.tag: 8.8.8}
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].image", value: "aduana-backend:9.9.9"}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_AGENT_IMAGE, value: "aduana-agent:8.8.8"}}
+
+  # Without it, replicas can't forward live logs to each other.
+  - it: knows its own pod IP
+    template: backend-deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+
+  - it: drops the trailing slash of its URLs
+    template: backend-deployment.yaml
+    set: {publicUrl: "https://aduana.example.com:8443/", agent.url: "https://agents.example.com/"}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_PUBLIC_URL, value: "https://aduana.example.com:8443"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_AGENT_URL, value: "https://agents.example.com"}}
+
+  - it: gives each role its groups
+    template: backend-deployment.yaml
+    set:
+      config.roleGroups:
+        admin: Admins
+        platform: [Platform, SRE]
+        release-manager: Release
+        user: ""
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_ROLE_ADMIN_SG, value: Admins}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_ROLE_PLATFORM_SG, value: "Platform,SRE"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_ROLE_RELEASE_MANAGER_SG, value: Release}}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_ROLE_USER_SG}, any: true}
+
+  - it: leaves optional settings to the backend's defaults
+    template: backend-deployment.yaml
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_AGENT_URL}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_AUDIT_RETENTION_MONTHS}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_MCP}, any: true}
+
+  - it: passes the optional settings on
+    template: backend-deployment.yaml
+    set:
+      config.mcp.enabled: false
+      config.auditRetentionMonths: 24
+      extraEnv: [{name: EXTRA, value: "1"}]
+      extraEnvFrom: [{secretRef: {name: more}}]
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_MCP, value: "off"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_AUDIT_RETENTION_MONTHS, value: "24"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: EXTRA, value: "1"}}
+      - contains: {path: "spec.template.spec.containers[0].envFrom", content: {secretRef: {name: more}}}
+
+  - it: refuses to install without a public URL
+    template: backend-deployment.yaml
+    set: {publicUrl: ""}
+    asserts:
+      - failedTemplate: {errorPattern: publicUrl is required}
+
+  # Nobody could sign in without these three.
+  - it: refuses to install without an OIDC issuer
+    template: backend-deployment.yaml
+    set: {config.oidc.issuer: ""}
+    asserts:
+      - failedTemplate: {errorPattern: config.oidc.issuer is required}
+
+  - it: refuses to install without an OIDC client
+    template: backend-deployment.yaml
+    set: {config.oidc.clientId: ""}
+    asserts:
+      - failedTemplate: {errorPattern: config.oidc.clientId is required}
+
+  - it: refuses to install without an Admin group
+    template: backend-deployment.yaml
+    set: {config.roleGroups: {admin: "", platform: SRE}}
+    asserts:
+      - failedTemplate: {errorPattern: config.roleGroups.admin is required}

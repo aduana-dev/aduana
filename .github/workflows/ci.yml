@@ -192,7 +192,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
-      - name: Lint, render and check the security defaults
+      - name: Lint, render and test
         run: make chart
 
   # Pull requests and master only check that each image builds and passes the scan. Nothing

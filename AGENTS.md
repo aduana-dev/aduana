@@ -19,6 +19,7 @@ Instructions for coding agents working in this repository. Read [HANDOFF.md](HAN
 - **Publish every security review in the docs.** See [Security reviews](#security-reviews).
 - **Never touch the Compose database's data.** It holds the user's real data. Don't run `docker compose down -v`, don't remove the `pgdata` volume, and don't sign in to the running stack from scripts. Use a separate database for checks and drop it afterwards.
 - After changing `backend/queries/*.sql` or `proto/`, run `make generate` and commit the generated code.
+- After changing a template or a default in `charts/aduana/`, add or update a test in `charts/aduana/tests/`.
 - Migrations are append-only. Add a new numbered file in `backend/migrations/`; never edit one that has been committed.
 - **Use distroless runtime images** (`gcr.io/distroless/static:nonroot` for static Go binaries) whenever the process needs no shell, package manager or other OS tools. The backend and agent images are distroless. The web image stays on `nginx-unprivileged` Alpine because no distroless nginx image exists and its entrypoint fills in the config template with a shell script. Reach for Alpine only for a runtime image that needs those tools, and say why in a comment in the Dockerfile.
 - **Build on Debian-based images** (`golang:1.27`, `node:26-slim`), not Alpine, in build stages and in the `Dockerfile.dev` images. Compiling on Alpine's musl is slower. The build stage never ships, so its size doesn't matter.
@@ -38,7 +39,7 @@ Start Postgres first with `make deps`. The Go tests create and drop their own da
 make test
 ```
 
-That runs the backend, agent and frontend tests and builds the frontend and docs. CI also runs `go vet` and lints the Helm chart, which `make test` doesn't:
+That runs the backend, agent and frontend tests and builds the frontend and docs. CI also runs `go vet`, and lints, renders and tests the Helm chart, which `make test` doesn't:
 
 ```bash
 (cd backend && go vet ./...)
