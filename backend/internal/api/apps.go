@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -1198,6 +1197,8 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// deleteSecret takes a secret out of the app's next deploy. What already runs, and any
+// revision it could be rolled back to, keeps the value until then.
 func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request) {
 	app, err := s.appFrom(r)
 	if err != nil {
@@ -1207,21 +1208,11 @@ func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 	ctx := r.Context()
 	by := sessionFrom(ctx).UserID
-	var removed uuid.UUID
 	ev := audit.Event{Action: "secret.delete", TargetType: "app", TargetID: app.ID.String(), Changes: map[string]any{"secret": name}}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
 		locked, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: app.ID, EnvironmentID: app.EnvironmentID})
 		if err != nil {
 			return err
-		}
-		rows, err := q.ListAppSecrets(ctx, app.ID)
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			if row.Name == name {
-				removed = row.ID
-			}
 		}
 		n, err := q.DeleteSecret(ctx, store.DeleteSecretParams{AppID: app.ID, Name: name})
 		if err != nil {
@@ -1235,9 +1226,6 @@ func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
-	}
-	if err := s.secrets.Delete(ctx, removed); err != nil {
-		slog.Error("secrets: removing from the store", "secret", removed, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

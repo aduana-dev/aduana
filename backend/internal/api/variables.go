@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -89,7 +88,6 @@ func (s *Server) changeVariables(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var removed []uuid.UUID
 	ev := audit.Event{Action: "app.variables_update", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		locked, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: app.ID, EnvironmentID: env.ID})
@@ -140,11 +138,10 @@ func (s *Server) changeVariables(w http.ResponseWriter, r *http.Request) {
 				deleted = append(deleted, name)
 				continue
 			}
-			if sec, ok := secrets[name]; ok {
+			if _, ok := secrets[name]; ok {
 				if _, err := q.DeleteSecret(ctx, store.DeleteSecretParams{AppID: app.ID, Name: name}); err != nil {
 					return err
 				}
-				removed = append(removed, sec.ID)
 				deleted = append(deleted, name)
 				continue
 			}
@@ -197,11 +194,6 @@ func (s *Server) changeVariables(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
-	}
-	for _, id := range removed {
-		if err := s.secrets.Delete(ctx, id); err != nil {
-			slog.Error("secrets: removing from the store", "secret", id, "error", err)
-		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

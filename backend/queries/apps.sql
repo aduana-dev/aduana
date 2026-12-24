@@ -84,7 +84,7 @@ WHERE r.app_id = a.id AND a.environment_id = @environment_id
 
 -- name: UpsertSecret :one
 INSERT INTO secrets (app_id, name, updated_by) VALUES ($1, $2, $3)
-ON CONFLICT (app_id, name) DO UPDATE
+ON CONFLICT (app_id, name) WHERE deleted_at IS NULL DO UPDATE
   SET current_version = (SELECT COALESCE(max(v.version), secrets.current_version) FROM secret_versions v WHERE v.secret_id = secrets.id) + 1,
       updated_at = now(), updated_by = EXCLUDED.updated_by
 RETURNING *;
@@ -95,10 +95,32 @@ INSERT INTO secret_versions (secret_id, version, ciphertext, wrapped_dek, kek_id
 -- name: ListAppSecrets :many
 SELECT s.id, s.name, s.current_version, s.updated_at, u.email AS updated_by_email
 FROM secrets s LEFT JOIN users u ON u.id = s.updated_by
-WHERE s.app_id = $1 ORDER BY s.name;
+WHERE s.app_id = $1 AND s.deleted_at IS NULL ORDER BY s.name;
+
+-- name: AppSecretIDs :many
+-- Every secret of an app, deleted ones included.
+SELECT id FROM secrets WHERE app_id = $1;
 
 -- name: DeleteSecret :execrows
-DELETE FROM secrets WHERE app_id = $1 AND name = $2;
+-- Hides a secret from the app and its next revisions. The values stay for the revisions
+-- that pin them: EraseUnusedSecrets removes them.
+UPDATE secrets SET deleted_at = now() WHERE app_id = $1 AND name = $2 AND deleted_at IS NULL;
+
+-- name: ReviveSecret :execrows
+-- Brings back a deleted secret at the version a revision pins, unless another secret took
+-- its name since.
+UPDATE secrets s SET deleted_at = NULL, current_version = @version, updated_at = now(), updated_by = @updated_by
+WHERE s.id = @id AND s.app_id = @app_id AND s.deleted_at IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM secrets o WHERE o.app_id = s.app_id AND o.name = s.name AND o.deleted_at IS NULL);
+
+-- name: EraseUnusedSecrets :many
+-- Deleted secrets that no revision pins anymore, so nothing can run with them again.
+DELETE FROM secrets s
+WHERE s.app_id = $1 AND s.deleted_at IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM app_revisions r
+  WHERE r.app_id = s.app_id AND r.secrets @> jsonb_build_array(jsonb_build_object('id', s.id::text))
+)
+RETURNING s.id;
 
 -- name: GetSecretVersion :one
 SELECT * FROM secret_versions WHERE secret_id = $1 AND version = $2;
@@ -203,7 +225,7 @@ WHERE e.cluster_id = ANY (@cluster_ids::uuid[]) AND a.id <> @app_id;
 SELECT spec FROM app_revisions WHERE app_id = $1 AND number = $2;
 
 -- name: EnvironmentSecretNames :many
-SELECT s.app_id, s.name FROM secrets s JOIN apps a ON a.id = s.app_id WHERE a.environment_id = $1 ORDER BY s.name;
+SELECT s.app_id, s.name FROM secrets s JOIN apps a ON a.id = s.app_id WHERE a.environment_id = $1 AND s.deleted_at IS NULL ORDER BY s.name;
 
 -- name: SetSecretVersion :exec
 UPDATE secrets SET current_version = $2, updated_at = now(), updated_by = $3 WHERE id = $1;

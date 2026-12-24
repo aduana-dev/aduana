@@ -722,6 +722,16 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		app.LatestRevision = number
+		// Secrets deleted since are part of the app again, so its next change keeps them.
+		target, err := loadRevision(ctx, q, id, req.Revision)
+		if err != nil {
+			return err
+		}
+		for _, pin := range target.secrets {
+			if _, err := reviveSecret(ctx, q, id, pin, by); err != nil {
+				return err
+			}
+		}
 		ev.Changes = map[string]any{"app": app.Name, "toRevision": req.Revision, "newRevision": number}
 		if locked.RequireApproval {
 			if err := s.allowDeploy(ctx, q, []store.App{app}); err != nil {
