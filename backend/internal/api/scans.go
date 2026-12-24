@@ -366,6 +366,12 @@ func (s *Server) matchScan(ctx context.Context, sc store.Scan) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// The tech only picks an icon, so not finding one out never fails the scan.
+	if tech, err := scan.Tech(raw); err != nil {
+		slog.Warn("scans: reading what the image runs", "digest", sc.Subject, "error", err)
+	} else if err := s.q.SetImageTech(ctx, store.SetImageTechParams{Digest: sc.Subject, Tech: tech}); err != nil {
+		slog.Warn("scans: storing what the image runs", "digest", sc.Subject, "error", err)
+	}
 	dir, err := os.MkdirTemp("", "aduana-sbom-")
 	if err != nil {
 		return "", err

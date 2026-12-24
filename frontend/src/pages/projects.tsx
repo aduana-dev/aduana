@@ -16,7 +16,6 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, type Me, type Project, type ProjectApp, type ProjectEnvironment } from "@/lib/api"
-import { appKind } from "@/lib/app-kind"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
@@ -106,13 +105,14 @@ function StateMark({ state }: { state: ProjectApp["state"] }) {
 // AppTile is one app: its mark with its name under it, or in a row, just its mark. In a row the
 // name and state still reach screen readers and the tooltip.
 function AppTile({ app, small }: { app: ProjectApp; small?: boolean }) {
+  const title = `${app.name}: ${stateText[app.state]}`
   return (
-    <span title={`${app.name}: ${stateText[app.state]}`} className="flex min-w-0 flex-col items-center gap-1.5">
-      <AppMark kind={appKind(app)} outline={app.state === "new"} className={small ? "size-7" : "size-10 rounded-lg [&>svg]:size-4.5"}>
+    <span title={title} className="flex min-w-0 flex-col items-center gap-1.5">
+      <AppMark app={app} title={title} outline={app.state === "new"} className={small ? "size-7" : "size-10 rounded-lg [&>svg]:size-4.5"}>
         <StateMark state={app.state} />
       </AppMark>
       {!small && <span aria-hidden className={cn("max-w-full truncate text-xs", app.state === "failing" ? "text-destructive font-medium" : "text-muted-foreground")}>{app.name}</span>}
-      <span className="sr-only">{app.name}: {stateText[app.state]}</span>
+      <span className="sr-only">{title}</span>
     </span>
   )
 }

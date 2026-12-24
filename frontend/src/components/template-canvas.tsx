@@ -10,7 +10,6 @@ import { AppMark } from "@/components/app-mark"
 import { ConfigFileRows, type ConfigFileAt } from "@/components/config-file-dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuGroup } from "@/components/ui/dropdown-menu"
 import type { NetworkSpec, TemplateDoc, TemplateService } from "@/lib/api"
-import { appKind } from "@/lib/app-kind"
 import { cn } from "@/lib/utils"
 
 type ServiceNodeData = { service: TemplateService; problems: number }
@@ -42,7 +41,7 @@ function ServiceNode({ data, selected }: NodeProps<Node<ServiceNodeData>>) {
       <Handle type="source" position={Position.Right} title="Drag to another service to let this one call it" isConnectable={editable}
         className={cn("!size-3.5 !border-2 !border-card !bg-primary transition-opacity hover:!scale-125", !editable && "!opacity-0")} />
       <div className="flex items-center gap-2">
-        <AppMark kind={appKind({ image: s.image, fromRepo: s.source === "repo" })} />
+        <AppMark app={{ image: s.image, fromRepo: s.source === "repo" }} className="size-7 [&>svg]:size-4" />
         <span className="truncate text-base font-semibold">{s.name || "unnamed"}</span>
         {problems > 0 && <TriangleAlert className="ml-auto size-4 shrink-0 text-warning" aria-label={`${problems} problems`} />}
       </div>

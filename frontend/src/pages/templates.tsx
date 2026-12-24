@@ -14,7 +14,6 @@ import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { api, type Me, type Template } from "@/lib/api"
-import { appKind } from "@/lib/app-kind"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
@@ -36,7 +35,7 @@ function TemplateYard({ services }: { services: string[] }) {
   return (
     <span aria-hidden className="yard flex h-24 flex-wrap content-center items-center justify-center gap-2 rounded-lg">
       {services.slice(0, 5).map((s) => (
-        <AppMark key={s} kind={appKind({ image: s })} className="size-10 rounded-lg [&>svg]:size-4.5" />
+        <AppMark key={s} app={{ image: s }} className="size-10 rounded-lg [&>svg]:size-4.5" />
       ))}
     </span>
   )

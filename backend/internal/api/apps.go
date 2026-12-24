@@ -538,6 +538,8 @@ type appView struct {
 	// TemplateService its service in that template.
 	TemplateInstance *uuid.UUID `json:"templateInstance"`
 	TemplateService  string     `json:"templateService,omitempty"`
+	// Tech is what the app's image runs, such as laravel or nginx, once a scan has told.
+	Tech string `json:"tech,omitempty"`
 }
 
 // plainStatus rewrites Kubernetes reasons, because developers shouldn't need to know them.
@@ -591,7 +593,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	for i, a := range rows {
 		v := appView{ID: a.ID, Name: a.Name, LatestRevision: a.LatestRevision, DeployedRevision: a.DeployedRevision,
 			Spec: normalizedSpec(a.Spec), DeployStatus: a.DeployStatus, DeployError: a.DeployError, StoppedAt: a.StoppedAt,
-			TemplateInstance: a.TemplateInstanceID}
+			TemplateInstance: a.TemplateInstanceID, Tech: a.Tech}
 		if a.TemplateService != nil {
 			v.TemplateService = *a.TemplateService
 		}
