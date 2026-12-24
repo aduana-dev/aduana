@@ -437,6 +437,15 @@ func TestLiveRunsWaitForTheDeployToBeHealthy(t *testing.T) {
 	}
 	h.e.eventually("canvases told it's live", func() bool { return len(events) > 0 })
 
+	// A repo app's run starts with its build, so it can start before another deploy and still
+	// go live after it.
+	if _, err := h.e.app.Exec(context.Background(), "UPDATE deploy_runs SET started_at = started_at - interval '1 hour' WHERE id = $1", second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := live(); got == nil || got.ID != second.ID {
+		t.Fatalf("a deploy that started first and finished last: %+v", got)
+	}
+
 	// A restart changes nothing that's live.
 	h.admin.must(202, "POST", appPath+"/restart", nil)
 	h.apply(true)
