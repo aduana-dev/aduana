@@ -4,10 +4,10 @@
 # - user@aduana.local or user, password user, in the group "authors": the User role.
 # - admin@aduana.local or admin, password admin, in "aduana-admins": the Admin role.
 # .env maps the groups to roles. Hashes: htpasswd -bnBC 10 "" <password> | tr -d ':\n'
-# The issuer is the public address the cloudflared tunnel maps to dex:5556. The browser and
-# the backend both use it. Add the hostname in the Cloudflare dashboard (Zero Trust →
-# Networks → Tunnels → Public hostnames): aduana-oidc.brunocasc.io → http://dex:5556.
-issuer: https://aduana-oidc.brunocasc.io/dex
+# Dex's entrypoint fills in the template parts from the environment, which Compose sets from
+# .env. The browser and the backend must both reach the issuer at the same address:
+# localhost:5556 by default, or a tunnel's address.
+issuer: {{ getenv "ADUANA_OIDC_ISSUER" "http://localhost:5556/dex" }}
 storage:
   type: memory
 web:
@@ -21,7 +21,12 @@ staticClients:
     # Every address the UI is opened at: ADUANA_PUBLIC_URL and ADUANA_ALTERNATE_URLS.
     redirectURIs:
       - http://localhost:5173/api/v1/auth/oidc/callback
-      - https://aduana.brunocasc.io/api/v1/auth/oidc/callback
+{{- range (printf "%s,%s" (getenv "ADUANA_PUBLIC_URL") (getenv "ADUANA_ALTERNATE_URLS") | strings.Split ",") }}
+{{- $url := . | strings.TrimSpace | strings.TrimSuffix "/" }}
+{{- if and $url (ne $url "http://localhost:5173") }}
+      - {{ $url }}/api/v1/auth/oidc/callback
+{{- end }}
+{{- end }}
 enablePasswordDB: true
 staticPasswords:
   - email: user

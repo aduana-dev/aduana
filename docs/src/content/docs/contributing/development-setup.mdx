@@ -76,7 +76,7 @@ Vite proxies `/api` to `ADUANA_API_URL` (default `http://127.0.0.1:8080`) and `/
 
 ## Sign in
 
-Sign-in always goes through an identity provider. In development that's Dex, on `localhost:5556`. After **Continue with Dev SSO**, sign in to Dex with either user, by username or email:
+Sign-in always goes through an identity provider. In development that's Dex, on `localhost:5556`. Open http://localhost:5173, choose **Continue with Sign In**, and sign in to Dex with either user, by username or email:
 
 | Login | Password | IdP group | Role |
 | --- | --- | --- | --- |
@@ -87,7 +87,37 @@ Both are Dex static password users in `deploy/dev/dex.yaml`. Dex looks passwords
 
 `.env.example` sets `ADUANA_ROLE_ADMIN_SG=aduana-admins` and `ADUANA_ROLE_USER_SG=authors`. To try another role as `user`, point its variable at `authors` instead, such as `ADUANA_ROLE_PLATFORM_SG=authors`, and restart the backend.
 
-The backend container forwards `localhost:5556` to Dex, so the issuer URL is the same for the browser and the backend.
+The browser and the backend must reach Dex at the same address, the issuer. The backend container forwards its own `localhost:5556` to Dex, so the default, `http://localhost:5556/dex`, works for both.
+
+### Use a tunnel
+
+A tunnel is optional. You need one only when webhooks, GitHub App callbacks or remote MCP clients must reach aduana from outside. The Compose `cloudflared` service runs your own Cloudflare tunnel, and stays off unless you turn on its profile.
+
+<Steps>
+
+1. In the Cloudflare dashboard, add two public hostnames to the tunnel: one for the UI, to `http://frontend:5173`, and one for Dex, to `http://dex:5556`.
+
+2. Set these in `.env`, with your own hostnames:
+
+   ```bash
+   COMPOSE_PROFILES=tunnel
+   TUNNEL_TOKEN=<your tunnel's token>
+   ADUANA_PUBLIC_URL=https://aduana.example.com
+   ADUANA_ALTERNATE_URLS=http://localhost:5173
+   ADUANA_OIDC_ISSUER=https://aduana-oidc.example.com/dex
+   ```
+
+   Dex reads its issuer and callback URLs from the same variables, so `deploy/dev/dex.yaml` needs no change.
+
+3. Run `make watch` again.
+
+</Steps>
+
+You can then sign in at both addresses. Signing in at `localhost:5173` also needs the tunnel to be up, because the issuer is the tunnel's address.
+
+<Aside type="caution">
+Dex's development passwords are public. Anyone who finds the tunnel's address can sign in as an Admin.
+</Aside>
 
 ## Attach a local cluster
 
