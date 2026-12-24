@@ -32,7 +32,7 @@ pnpm build   # tsc -b, then vite build into frontend/dist
 pnpm lint    # oxlint
 ```
 
-`pnpm build` is the type check. There are no frontend unit tests, so `make test` runs `pnpm build` to catch type errors. oxlint treats `react/rules-of-hooks` as an error.
+`pnpm build` is the type check, and `pnpm test` runs the unit tests with Vitest. `make test` runs both. oxlint treats `react/rules-of-hooks` as an error.
 
 ## Where things go
 

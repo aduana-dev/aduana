@@ -17,8 +17,9 @@ This runs, in order:
 
 1. Backend tests, with `ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres`.
 2. Agent tests, `cd agent && go test ./...`.
-3. The frontend build, `cd frontend && pnpm build`, which type-checks with `tsc -b`.
-4. The docs build, `cd docs && pnpm build`.
+3. The frontend's unit tests, `cd frontend && pnpm test`.
+4. The frontend build, `cd frontend && pnpm build`, which type-checks with `tsc -b`.
+5. The docs build, `cd docs && pnpm build`.
 
 It doesn't run `pnpm lint`. Run that in `frontend/` yourself.
 
@@ -101,6 +102,6 @@ They need no cluster; they use fake Kubernetes clients and fixtures such as `age
 
 ## Frontend and docs
 
-There are no frontend unit tests. `pnpm build` catches type errors, and `pnpm lint` catches hook mistakes. Check UI changes by hand in the running app.
+Frontend unit tests run with Vitest and sit next to the code they test, as `*.test.ts`. They cover logic in `frontend/src/lib`, such as the remembered Observability filters, not components. `pnpm build` catches type errors, and `pnpm lint` catches hook mistakes. Check UI changes by hand in the running app.
 
 The docs build fails on broken frontmatter or MDX. It doesn't check links.
