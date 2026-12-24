@@ -174,7 +174,7 @@ function AcrossProjects() {
       </header>
       <div className="flex min-h-0 flex-1 px-2 pb-2">
         <main className="bg-background relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border">
-          <ObservabilityView source={source} appOptions={appOptions} names={names} openAlerts={alerts.data?.alerts.length ?? 0}
+          <ObservabilityView source={source} appOptions={appOptions} appsLoaded={!!scope.data} names={names} openAlerts={alerts.data?.alerts.length ?? 0}
             blocked={blocked} filters={filters}
             alerts={(app) => <GlobalAlerts alerts={{ data: alerts.data?.alerts, error: alerts.error }} app={app} />} />
         </main>

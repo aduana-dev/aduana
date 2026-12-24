@@ -21,7 +21,7 @@ const signal = { metrics: "metrics", logs: "logs", traces: "traces", alerts: "me
 // With appId it is the Observability tab of one app: the same sections, narrowed to that app and
 // laid out to sit inside the app's panel instead of filling the page. metricsOnly leaves out
 // the other sections and their picker, for the app's Metrics tab.
-export function ProjectObservability({ projectId, env, apps, canAlert, appId, metricsOnly }: { projectId: string; env: Environment; apps: App[]; canAlert: boolean; appId?: string; metricsOnly?: boolean }) {
+export function ProjectObservability({ projectId, env, apps, appsLoaded = true, canAlert, appId, metricsOnly }: { projectId: string; env: Environment; apps: App[]; appsLoaded?: boolean; canAlert: boolean; appId?: string; metricsOnly?: boolean }) {
   const base = `/projects/${projectId}/environments/${env.id}`
   const source: Source = useMemo(() => ({ base, clusterName: env.clusterName, envPath: () => base }), [base, env.clusterName])
   const status = useQuery({
@@ -55,7 +55,7 @@ export function ProjectObservability({ projectId, env, apps, canAlert, appId, me
     return null
   }
   return (
-    <ObservabilityView source={source} appOptions={appOptions} names={names} openAlerts={openAlerts} blocked={blocked} appId={appId} metricsOnly={metricsOnly}
+    <ObservabilityView source={source} appOptions={appOptions} appsLoaded={appsLoaded} names={names} openAlerts={openAlerts} blocked={blocked} appId={appId} metricsOnly={metricsOnly}
       alerts={(app, paused) => <AlertsSection base={base} app={app} names={names} canWrite={canAlert} paused={paused} />} />
   )
 }

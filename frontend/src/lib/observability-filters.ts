@@ -19,33 +19,56 @@ export const traceIdKeys = new Set(["trace_id", "traceId", "traceID", "trace.id"
 
 const defaults: Record<string, string> = { range: defaultRange, env: defaultEnvs, sort: "newest" }
 
-// Memory is where a view's filters are remembered, and which parameters they are.
-export type Memory = { storageKey: string; keys: string[] }
+export type FilterChanges = Record<string, string | string[] | null>
+
+// Memory is where a view's filters are remembered, and which parameters they are. place is
+// the environment the view shows, when that isn't one of its filters. draft holds edits to
+// the searches that are remembered already but not in the URL yet.
+export type Memory = { storageKey: string; keys: string[]; place?: string; draft: { current: FilterChanges | null } }
 export const MemoryContext = createContext<Memory | null>(null)
 
 // A person's filters are their own on a shared browser, and each project has its own.
 export const storageKeyFor = (userId: string, scope: string) => `aduana.observability.${userId}.${scope}`
 
+// The stored parameter that says which place the filters were picked in.
+const placeKey = "in"
+
 // A pill is written key=value, or key!=value. It's read back up to its first "=", so any
 // value survives.
 const pillKey = (pill: string) => pill.split(/!?=/, 1)[0]
 
-export function recall({ storageKey, keys }: Memory): [string, string][] {
+// recall reads the remembered filters. Instances belong to one environment, so one picked
+// in another is left out.
+export function recall({ storageKey, keys, place }: Memory): [string, string][] {
   try {
-    return [...new URLSearchParams(localStorage.getItem(storageKey) ?? "")].filter(([k]) => keys.includes(k))
+    const stored = new URLSearchParams(localStorage.getItem(storageKey) ?? "")
+    if (stored.get(placeKey) !== (place ?? null)) dropInstance(stored)
+    return [...stored].filter(([k]) => keys.includes(k))
   } catch {
     return []
   }
 }
 
-function remember({ storageKey, keys }: Memory, entries: [string, string][]) {
+function remember({ storageKey, keys, place }: Memory, entries: [string, string][]) {
   const kept = entries.filter(([k, v]) => keys.includes(k) && !(k === "pill" && traceIdKeys.has(pillKey(v))))
+  if (place) kept.push([placeKey, place])
   try {
     localStorage.setItem(storageKey, new URLSearchParams(kept).toString())
   } catch { /* Storage blocked: the filters just aren't remembered */ }
 }
 
-export type FilterChanges = Record<string, string | string[] | null>
+// withChanges is the parameters with some of them changed.
+export function withChanges(params: URLSearchParams, changes: FilterChanges) {
+  const next = new URLSearchParams(params)
+  for (const [k, v] of Object.entries(changes)) {
+    next.delete(k)
+    for (const one of Array.isArray(v) ? v : [v]) if (one) next.append(k, one)
+  }
+  // The range is always written, so a link to a view with nothing else picked still says
+  // so, instead of opening with the filters of whoever follows it.
+  if (!next.has("range")) next.set("range", defaultRange)
+  return next
+}
 
 // useFilterParams reads the view's parameters and changes them. A change the person makes to
 // a filter is remembered, with the rest of the view; opening someone's link isn't.
@@ -53,35 +76,36 @@ export function useFilterParams() {
   const memory = useContext(MemoryContext)
   const [params, setParams] = useSearchParams()
   const set = useCallback((changes: FilterChanges) => {
-    const next = new URLSearchParams(params)
-    for (const [k, v] of Object.entries(changes)) {
-      next.delete(k)
-      for (const one of Array.isArray(v) ? v : [v]) if (one) next.append(k, one)
-    }
+    const draft = memory?.draft.current
+    const next = withChanges(params, { ...draft, ...changes })
     // An instance belongs to one app, so changing the app clears it.
     if ("oapp" in changes && !("pill" in changes)) dropInstance(next)
-    // The range is always written, so a link to a view with nothing else picked still says
-    // so, instead of opening with the filters of whoever follows it.
-    if (!next.has("range")) next.set("range", defaultRange)
+    if (memory) memory.draft.current = null
     setParams(next, { replace: true })
 
     const changed = Object.keys(changes)
     if (!memory || changed.some((k) => traceKeys.includes(k))) return
     // The section is where the person is, not a filter: moving around someone's link
     // leaves their own filters alone.
-    if (changed.every((k) => k === "section")) {
+    if (!draft && changed.every((k) => k === "section")) {
       const section = next.get("section")
       remember(memory, [...recall(memory).filter(([k]) => k !== "section"), ...(section ? [["section", section] as [string, string]] : [])])
     } else remember(memory, [...next])
   }, [memory, params, setParams])
 
+  // edit remembers a change to the searches at once, so leaving right after it doesn't lose
+  // it. The URL gets it with the next set.
+  const edit = useCallback((changes: FilterChanges) => {
+    if (!memory) return
+    memory.draft.current = { ...memory.draft.current, ...changes }
+    remember(memory, [...withChanges(params, memory.draft.current)])
+  }, [memory, params])
+
   // dropApp takes out an app that can't be shown here. It isn't the person's choice, so what
   // they picked stays remembered for the environment it belongs to.
   const dropApp = useCallback(() => {
-    const next = new URLSearchParams(params)
-    next.delete("oapp")
+    const next = withChanges(params, { oapp: null })
     dropInstance(next)
-    if (!next.has("range")) next.set("range", defaultRange)
     setParams(next, { replace: true })
   }, [params, setParams])
 
@@ -92,7 +116,7 @@ export function useFilterParams() {
     set(Object.fromEntries(keys.map((k) => [k, null])))
   }, [memory, params, set])
   const filtered = [...(memory?.keys ?? viewKeys), "tlog"].some((k) => k !== "section" && params.has(k) && params.get(k) !== defaults[k])
-  return { params, set, reset, dropApp, filtered }
+  return { params, set, edit, draft: memory?.draft, reset, dropApp, filtered }
 }
 
 // dropInstance removes the instance pill, for when the app it belongs to changes.
