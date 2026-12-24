@@ -1,0 +1,34 @@
+#!/bin/sh
+# Lints and renders the Helm chart with each file in its ci/ directory, and checks that it
+# neither accepts secret values nor renders a Secret.
+set -eu
+
+chart=charts/aduana
+values=$chart/ci/default-values.yaml
+
+for f in "$chart"/ci/*.yaml; do
+  helm lint --strict "$chart" -f "$f"
+  out=$(helm template aduana "$chart" -f "$f")
+  if printf '%s\n' "$out" | grep -q '^kind: Secret$'; then
+    echo "$f: the chart renders a Secret" >&2; exit 1
+  fi
+done
+
+# refuses <text the error must have> <helm arguments...>
+refuses() {
+  want=$1; shift
+  if out=$(helm template aduana "$chart" -f "$values" "$@" 2>&1); then
+    echo "the chart accepted: $*" >&2; exit 1
+  fi
+  case $out in
+    *do-not-print*) echo "the error prints the secret: $*" >&2; exit 1 ;;
+    *"$want"*) ;;
+    *) printf 'unexpected error for %s:\n%s\n' "$*" "$out" >&2; exit 1 ;;
+  esac
+}
+
+refuses "secrets.existingSecret is required" --set secrets.existingSecret=
+for key in masterKey databaseUrl migrateDatabaseUrl oidcClientSecret agentPullSecret trivyServerToken; do
+  refuses "secrets.$key isn't supported" --set "secrets.$key=do-not-print"
+done
+echo "The chart takes no secret values"

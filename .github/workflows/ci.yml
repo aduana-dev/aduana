@@ -190,12 +190,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
-      - name: Lint and render
-        run: |
-          for f in charts/aduana/ci/*.yaml; do
-            helm lint --strict charts/aduana -f "$f"
-            helm template aduana charts/aduana -f "$f" > /dev/null
-          done
+      - name: Lint, render and check the security defaults
+        run: make chart
 
   # Pull requests and master only check that each image builds and passes the scan. Nothing
   # is published, so this doesn't wait for the tests.

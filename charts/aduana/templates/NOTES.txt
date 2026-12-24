@@ -15,6 +15,8 @@ none of the groups under config.roleGroups can't sign in. Register this redirect
   {{ include "aduana.publicUrl" . }}/api/v1/auth/oidc/callback
 
 Clusters you register pull the agent from {{ include "aduana.image" (list . .Values.agent.image) }}.
-{{- if and (not .Values.secrets.agentPullSecret) (not .Values.secrets.existingSecret) }}
-If that image is private, set secrets.agentPullSecret so install files can pull it.
-{{- end }}
+If that image is private, set ADUANA_AGENT_PULL_SECRET in the Secret {{ include "aduana.secretName" . }}, so install files can pull it.
+
+Secrets are read from the Secret {{ include "aduana.secretName" . }}, which Helm doesn't manage. Back up its ADUANA_MASTER_KEY:
+it can't be replaced. After changing the Secret, restart the pods that read it:
+  kubectl -n {{ .Release.Namespace }} rollout restart deploy/{{ include "aduana.fullname" . }}-backend{{ if .Values.config.scanning.enabled }} deploy/{{ include "aduana.fullname" . }}-trivy{{ end }}

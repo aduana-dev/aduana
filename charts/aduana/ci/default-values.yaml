@@ -1,10 +1,7 @@
 # Values CI renders and lints the chart with.
 publicUrl: https://aduana.example.com
 secrets:
-  masterKey: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-  databaseUrl: postgres://aduana_app:app@postgres:5432/aduana
-  migrateDatabaseUrl: postgres://aduana_owner:owner@postgres:5432/aduana
-  oidcClientSecret: s3cret
+  existingSecret: aduana-secrets
 config:
   oidc: {issuer: https://idp.example.com, clientId: aduana}
   roleGroups: {admin: SG-Aduana-Admin}

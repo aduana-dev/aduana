@@ -258,8 +258,8 @@ share_cas() { # <vm>
 # --- Platform cluster -------------------------------------------------------------------
 
 install_platform() {
-  local owner_pw app_pw pg_pw oidc_secret master_key
-  owner_pw=$(hex 16) app_pw=$(hex 16) pg_pw=$(hex 16) oidc_secret=$(hex 16)
+  local owner_pw app_pw pg_pw oidc_secret trivy_token master_key
+  owner_pw=$(hex 16) app_pw=$(hex 16) pg_pw=$(hex 16) oidc_secret=$(hex 16) trivy_token=$(hex 32)
   master_key=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
   # bcrypt of "admin" and "user".
   # shellcheck disable=SC2016
@@ -403,6 +403,16 @@ kind: Service
 metadata: {name: dex, namespace: aduana}
 spec: {type: LoadBalancer, selector: {app: dex}, ports: [{port: $DEX_PORT, targetPort: 5556}]}
 ---
+apiVersion: v1
+kind: Secret
+metadata: {name: aduana-secrets, namespace: aduana}
+stringData:
+  ADUANA_MASTER_KEY: "$master_key"
+  ADUANA_DATABASE_URL: "postgres://aduana_app:$app_pw@postgres:5432/aduana"
+  ADUANA_MIGRATE_DATABASE_URL: "postgres://aduana_owner:$owner_pw@postgres:5432/aduana"
+  ADUANA_OIDC_CLIENT_SECRET: "$oidc_secret"
+  ADUANA_TRIVY_SERVER_TOKEN: "$trivy_token"
+---
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata: {name: aduana, namespace: kube-system}
@@ -414,11 +424,7 @@ spec:
   valuesContent: |
     publicUrl: http://localhost:$UI_PORT
     imageRegistry: $REGISTRY
-    secrets:
-      masterKey: $master_key
-      databaseUrl: postgres://aduana_app:$app_pw@postgres:5432/aduana
-      migrateDatabaseUrl: postgres://aduana_owner:$owner_pw@postgres:5432/aduana
-      oidcClientSecret: $oidc_secret
+    secrets: {existingSecret: aduana-secrets}
     config:
       oidc: {issuer: "http://$DEX_HOST:$DEX_PORT/dex", clientId: aduana}
       roleGroups: {admin: admins, user: users}

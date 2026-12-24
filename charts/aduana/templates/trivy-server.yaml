@@ -27,13 +27,10 @@ spec:
         {{- with $t.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+      {{- with $t.podAnnotations }}
       annotations:
-        {{- if not .Values.secrets.existingSecret }}
-        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-        {{- end }}
-        {{- with $t.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-        {{- end }}
+      {{- end }}
     spec:
       automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
@@ -61,8 +58,8 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: {{ include "aduana.secretName" . }}
+                  # Required, so the server never runs open to the rest of the cluster.
                   key: ADUANA_TRIVY_SERVER_TOKEN
-                  optional: true
           ports:
             - name: http
               containerPort: 4954

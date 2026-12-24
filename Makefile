@@ -1,4 +1,4 @@
-.PHONY: watch deps backend frontend docs test cover cover-backend cover-agent generate cluster cluster-prod cluster-min registry tunnel tunnel-prod tunnel-min agent-image scan clean
+.PHONY: watch deps backend frontend docs test cover cover-backend cover-agent generate cluster cluster-prod cluster-min registry tunnel tunnel-prod tunnel-min agent-image scan chart clean
 
 # The local clusters. On the Clusters page, mark PROD_CLUSTER as a production cluster; it
 # then runs each project's prod environment.
@@ -94,6 +94,9 @@ scan: ## Build the images and scan them with Trivy, as CI does before publishing
 	  docker build --platform linux/amd64 -f $$file -t scan/$$name:local . ; \
 	  trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress scan/$$name:local; \
 	done
+
+chart: ## Lint and render the Helm chart, and check its security defaults
+	sh deploy/ci/chart.sh
 
 generate: ## Regenerate code after changing queries or the agent protocol
 	cd backend && go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate

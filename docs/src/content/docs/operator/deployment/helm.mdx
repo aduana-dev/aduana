@@ -12,8 +12,10 @@ To try aduana on your own machine first, see [Quick install](/docs/operator/depl
 The chart in `charts/aduana` runs two Deployments:
 
 - **backend**: the API, with no volume. One replica, because live logs don't cross replicas yet.
-- **trivy**: Trivy in server mode, with scanning on. It keeps the vulnerability database (about 2 GiB), and the backend matches scans against it. By default it downloads the database when each pod starts; set `trivyServer.persistence.enabled` to keep it on a volume. A token in the chart's Secret (`ADUANA_TRIVY_SERVER_TOKEN`) is generated for you.
+- **trivy**: Trivy in server mode, with scanning on. It keeps the vulnerability database (about 2 GiB), and the backend matches scans against it. By default it downloads the database when each pod starts; set `trivyServer.persistence.enabled` to keep it on a volume. It accepts only clients with the token in your Secret (`ADUANA_TRIVY_SERVER_TOKEN`).
 - **web**: nginx serving the UI and these docs, forwarding `/api` to the backend. Two replicas.
+
+The chart takes no secret values. You create a Kubernetes Secret with the master key, the database URLs and the rest, and give the chart its name, so they never sit in a values file or in Helm's release history.
 
 An Ingress or an HTTPRoute sends your public host name to the web pods. PostgreSQL isn't included.
 
@@ -27,24 +29,68 @@ An Ingress or an HTTPRoute sends your public host name to the web pods. PostgreS
 The chart is `oci://ghcr.io/<owner>/charts/aduana`, where `<owner>` is the account or organization that publishes aduana. Each release's chart defaults to that release's images.
 
 <Aside type="caution" title="Private packages">
-While these packages are private, both your Helm client and your clusters need credentials. Create a GitHub token that can only read packages (`read:packages`), and use it in steps 2 and 4.
+While these packages are private, both your Helm client and your clusters need credentials. Create a GitHub token that can only read packages (`read:packages`), and use it in steps 2 and 3.
 </Aside>
 
 ## Install
 
 <Steps>
 
-1. **Create the database and its two roles.** See step 1 of [Deploy the backend](/docs/operator/deployment/backend/). The connection strings go in the values below.
+1. **Create the database and its two roles.** See step 1 of [Deploy the backend](/docs/operator/deployment/backend/). The connection strings go in the Secret in step 3.
 
-2. **Let the cluster pull the images**, if they're private.
+2. **Create the namespace.** If the images are private, also let the cluster pull them.
 
    ```sh
    kubectl create namespace aduana
+   # Only for private images:
    kubectl -n aduana create secret docker-registry ghcr \
      --docker-server=ghcr.io --docker-username=<github user> --docker-password=<token>
    ```
 
-3. **Write your values.**
+3. **Create the Secret.** Its keys are the backend's variable names. Generate the two random values into a file only you can read:
+
+   ```sh
+   (umask 077; cat > aduana-secrets.env <<EOF
+   ADUANA_MASTER_KEY=$(openssl rand -base64 32)
+   ADUANA_TRIVY_SERVER_TOKEN=$(openssl rand -hex 32)
+   EOF
+   )
+   ```
+
+   Then add the rest in an editor, which keeps them out of your shell history. Write each value as it is, without quotes:
+
+   ```ini title="aduana-secrets.env"
+   ADUANA_DATABASE_URL=postgres://aduana_app:change-me-app@db.internal:5432/aduana?sslmode=require
+   ADUANA_MIGRATE_DATABASE_URL=postgres://aduana_owner:change-me-owner@db.internal:5432/aduana?sslmode=require
+   ADUANA_OIDC_CLIENT_SECRET=<client secret>
+   ```
+
+   | Key | Needed | What it is |
+   | --- | --- | --- |
+   | `ADUANA_MASTER_KEY` | Always | Every key aduana uses derives from it. |
+   | `ADUANA_DATABASE_URL` | Always | The `aduana_app` role, which serves requests. |
+   | `ADUANA_MIGRATE_DATABASE_URL` | Always | The `aduana_owner` role, which runs migrations. |
+   | `ADUANA_TRIVY_SERVER_TOKEN` | With scanning on, the default | Shared by the backend and the Trivy server. |
+   | `ADUANA_OIDC_CLIENT_SECRET` | If your identity provider gave you one | The OIDC client secret. |
+   | `ADUANA_AGENT_PULL_SECRET` | If the agent image is private | Lets registered clusters pull it. See below. |
+
+   Install files name the agent image, and clusters pull it themselves. If it's private, `ADUANA_AGENT_PULL_SECRET` puts a pull secret in every install file. Build its value with:
+
+   ```sh
+   printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' "$(printf '%s:%s' <github user> <token> | base64 | tr -d '\n')"
+   ```
+
+   Create the Secret:
+
+   ```sh
+   kubectl -n aduana create secret generic aduana-secrets --from-env-file=aduana-secrets.env
+   ```
+
+   Save `ADUANA_MASTER_KEY` in your password manager, then delete the file. The master key can't be replaced: without it, enrolled agents and stored secrets are lost.
+
+   A tool that creates Secrets for you, such as External Secrets or Sealed Secrets, works too. The chart only needs the Secret's name.
+
+4. **Write your values.**
 
    ```yaml title="aduana-values.yaml"
    publicUrl: https://aduana.example.com
@@ -53,12 +99,7 @@ While these packages are private, both your Helm client and your clusters need c
    imagePullSecrets:
      - name: ghcr
    secrets:
-     masterKey: <output of openssl rand -base64 32>
-     databaseUrl: postgres://aduana_app:change-me-app@db.internal:5432/aduana?sslmode=require
-     migrateDatabaseUrl: postgres://aduana_owner:change-me-owner@db.internal:5432/aduana?sslmode=require
-     oidcClientSecret: <client secret>
-     # Lets registered clusters pull the private agent image. See step 4.
-     agentPullSecret: '{"auths":{"ghcr.io":{"auth":"<base64 of user:token>"}}}'
+     existingSecret: aduana-secrets
    config:
      oidc:
        issuer: https://idp.example.com
@@ -79,15 +120,7 @@ While these packages are private, both your Helm client and your clusters need c
          hosts: [aduana.example.com]
    ```
 
-   To keep secrets out of the values file, create a Secret whose keys are the variable names, such as `ADUANA_MASTER_KEY` and `ADUANA_DATABASE_URL`, and set `secrets.existingSecret` to its name. Every option is described in the chart's `values.yaml`. To use the Gateway API, set `httpRoute.enabled` and `httpRoute.parentRefs` instead of `ingress`.
-
-4. **Let clusters pull the agent**, if its image is private. Install files name the agent image, and clusters pull it themselves. `secrets.agentPullSecret` (`ADUANA_AGENT_PULL_SECRET`) puts a pull secret in every install file. Build its value with:
-
-   ```sh
-   printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' "$(printf '%s:%s' <github user> <token> | base64 | tr -d '\n')"
-   ```
-
-   Clusters registered before you set it need **Update agent** and the new file applied.
+   Every option is described in the chart's `values.yaml`. To use the Gateway API, set `httpRoute.enabled` and `httpRoute.parentRefs` instead of `ingress`.
 
 5. **Install.**
 
@@ -117,12 +150,70 @@ helm upgrade aduana oci://ghcr.io/<owner>/charts/aduana --version <new version> 
 
 The backend migrates the database when it starts.
 
+Pass your values file each time. `--reuse-values` keeps the old chart's defaults, so settings a new version adds are missing.
+
 When upgrading from a version with a local Admin, set `config.oidc.issuer`, `config.oidc.clientId` and `config.roleGroups` first, and remove `secrets.adminPassword` and `config.adminEmail`. Role mappings in the database aren't carried over. See [Upgrading from a version with local sign-in](/docs/operator/deployment/identity/#upgrading-from-a-version-with-local-sign-in).
 
 A new release can also bring a new agent; the Clusters page then shows **Update available**. See [Upgrade an agent](/docs/operator/deployment/upgrade-agent/).
 
+### Move secrets out of your values
+
+Up to 0.14.0, the chart also took secrets as values, such as `secrets.masterKey`, and created a Secret from them. Later versions refuse those values. Keep the Secret the chart created, and point the chart at it:
+
+<Steps>
+
+1. **Tell Helm to keep the Secret.** It's named after the release, `aduana` here. Without this, Helm would delete it during the upgrade, along with your master key. The chart refuses to upgrade until it's done.
+
+   ```sh
+   kubectl -n aduana annotate secret aduana helm.sh/resource-policy=keep
+   ```
+
+   If a GitOps tool such as Argo CD applies the chart, turn off pruning for this Secret as well. The chart can't check that for you.
+
+2. **Back up the master key**, if you haven't yet. This prints it:
+
+   ```sh
+   kubectl -n aduana get secret aduana -o jsonpath='{.data.ADUANA_MASTER_KEY}' | base64 -d
+   ```
+
+3. **Change your values.** Remove everything else under `secrets`:
+
+   ```yaml title="aduana-values.yaml"
+   secrets:
+     existingSecret: aduana
+   ```
+
+4. **Upgrade**, with the command above. Don't use `--reuse-values`, which brings the old values back.
+
+5. **Remove the old copies.** Helm keeps past releases, with their values, in the cluster. Once the new version works, delete them. You can't roll back to them afterwards.
+
+   ```sh
+   kubectl -n aduana delete secret -l 'owner=helm,name=aduana,status!=deployed'
+   ```
+
+   If the old values file was committed to Git, the secrets are still in its history. Change the database passwords and the client secret. The master key can't be changed, so restrict who can read that repository.
+
+</Steps>
+
+If you already used `secrets.existingSecret`, check that your Secret has `ADUANA_TRIVY_SERVER_TOKEN`. It's now required while scanning is on. To add it:
+
+```sh
+kubectl -n aduana patch secret aduana-secrets \
+  -p "{\"stringData\":{\"ADUANA_TRIVY_SERVER_TOKEN\":\"$(openssl rand -hex 32)\"}}"
+```
+
+## Change a secret
+
+Pods read the Secret when they start, and Helm doesn't notice when it changes. After changing it, restart the pods that use it:
+
+```sh
+kubectl -n aduana rollout restart deploy/aduana-backend deploy/aduana-trivy
+```
+
+Never change `ADUANA_MASTER_KEY`. After changing `ADUANA_AGENT_PULL_SECRET`, clusters that are already registered need **Update agent** and the new file applied.
+
 ## Long-lived connections
 
-Agents hold a WebSocket to `/api/v1/agent/connect`, and the UI streams logs and canvas updates as Server-Sent Events. Whatever sits in front of the web Service must upgrade WebSockets and allow connections to stay open, at least several minutes. With ingress-nginx, that's the annotations in step 3. The web pods already handle both.
+Agents hold a WebSocket to `/api/v1/agent/connect`, and the UI streams logs and canvas updates as Server-Sent Events. Whatever sits in front of the web Service must upgrade WebSockets and allow connections to stay open, at least several minutes. With ingress-nginx, that's the annotations in step 4. The web pods already handle both.
 
 If clusters reach aduana by another address, set `agent.url`. See [A separate address for agents](/docs/operator/deployment/frontend-and-docs/#a-separate-address-for-agents).
