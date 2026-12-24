@@ -4,7 +4,7 @@
 #   aduana-platform  k3s with aduana, PostgreSQL, ClickHouse and Dex (sign-in)
 #   aduana-apps      k3s with Envoy Gateway, cert-manager and the aduana agent
 #
-#   curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --version 0.12.1
+#   curl -fsSL https://docs.aduana.dev/quick-install.sh | bash
 #
 # Everything runs inside the VMs: nothing is installed on the host, and `uninstall`
 # removes it all. For evaluation only. Docs: https://docs.aduana.dev/operator/deployment/quick-install/
@@ -102,7 +102,7 @@ require_lima() {
   local version
   command -v curl >/dev/null || die "curl is required"
   command -v limactl >/dev/null || die "Lima is required. Install it (on macOS: brew install lima), then run this again.
-  Other systems: https://lima-vm.io/docs/installation/"
+  Linux and Windows: https://docs.aduana.dev/operator/deployment/quick-install/#install-lima"
   version=$(limactl --version | sed -nE 's/.* v?([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')
   [ -z "$version" ] || at_least "$version" "$MIN_LIMA" || die "Lima $MIN_LIMA or later is required, and this is $version"
 }

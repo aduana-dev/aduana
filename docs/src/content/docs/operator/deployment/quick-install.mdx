@@ -5,6 +5,8 @@ sidebar:
   order: -1
 ---
 
+import { TabItem, Tabs } from "@astrojs/starlight/components"
+
 One script sets up aduana and a cluster for it to deploy to, each in its own [Lima](https://lima-vm.io/) virtual machine. Nothing is installed on your machine, and one command removes it all.
 
 :::caution
@@ -13,26 +15,93 @@ This is for trying aduana out. The sign-in passwords are public, and nothing is 
 
 ## Before you start
 
-- **Lima** 2.0 or later. It runs on macOS and Linux. The quick install is tested on macOS with Apple silicon.
-
-  ```sh
-  brew install lima
-  ```
-
-  For other systems, see [Lima's installation guide](https://lima-vm.io/docs/installation/).
-
+- **Lima** 2.0 or later. See [Install Lima](#install-lima).
 - **`curl` and `bash`**.
 - **Memory.** Each VM can use up to 4 GB.
 - **Disk.** Keep about 20 GB free.
 - **Free ports** 9080, 9556, 9123 and 443 on `127.0.0.1`. You can pick others.
 
+## Install Lima
+
+These steps follow [Lima's installation guide](https://lima-vm.io/docs/installation/), which lists more ways to install it.
+
+<Tabs syncKey="os">
+<TabItem label="macOS">
+
+With [Homebrew](https://brew.sh/):
+
+```sh
+brew install lima
+```
+
+Or with MacPorts: `sudo port install lima`.
+
+The quick install is tested on Apple silicon.
+
+</TabItem>
+<TabItem label="Linux">
+
+The quick install isn't tested on Linux yet.
+
+1. Install QEMU, which Lima runs its VMs with. On Debian and Ubuntu:
+
+   ```sh
+   sudo apt-get update
+   sudo apt-get install -y curl jq qemu-utils ovmf qemu-system-x86
+   ```
+
+   On an ARM machine, install `qemu-system-arm` and `qemu-efi-aarch64` instead of `qemu-system-x86` and `ovmf`.
+
+2. Install Lima, with `brew install lima` or from its release:
+
+   ```bash
+   VERSION=$(curl -fsSL https://api.github.com/repos/lima-vm/lima/releases/latest | jq -r .tag_name)
+   curl -fsSL "https://github.com/lima-vm/lima/releases/download/${VERSION}/lima-${VERSION:1}-$(uname -s)-$(uname -m).tar.gz" | sudo tar Cxzvm /usr/local
+   ```
+
+3. Let your user run VMs with KVM, then log out and back in:
+
+   ```sh
+   sudo usermod -aG kvm "$USER"
+   ```
+
+   Without KVM the VMs are too slow to use. `ls /dev/kvm` shows whether your machine has it.
+
+Run Lima as a normal user. It refuses to run as root.
+
+</TabItem>
+<TabItem label="Windows">
+
+The quick install isn't tested on Windows yet. Run it inside WSL2, on Windows 11. Don't use Lima's own Windows version (`winget install Lima.Lima`): the script needs `bash` and an Ubuntu VM, and Lima's WSL2 driver doesn't start one.
+
+1. In PowerShell, install WSL2 with Ubuntu. Restart if it asks you to.
+
+   ```powershell
+   wsl --install -d Ubuntu
+   ```
+
+2. Open **Ubuntu** from the Start menu and check that it can run VMs:
+
+   ```sh
+   ls /dev/kvm
+   ```
+
+   If the file is missing, turn on virtualization in your computer's firmware settings, and check that `nestedVirtualization` isn't off in `.wslconfig`.
+
+3. Follow the **Linux** steps in that Ubuntu window, and run the quick install there too. To log out and back in, run `wsl --shutdown` in PowerShell and open Ubuntu again.
+
+WSL2 passes `localhost` on to Windows, so you open aduana and your apps in your Windows browser. Apps are on port 8443 there.
+
+</TabItem>
+</Tabs>
+
 ## Install
 
 ```sh
-curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --version 0.12.1
+curl -fsSL https://docs.aduana.dev/quick-install.sh | bash
 ```
 
-`--version` is the release to install, 0.12.0 or later. Without it you get the latest one. The script pulls the published chart and images and builds nothing. It takes a few minutes, mostly downloads.
+This installs the latest release. For another one, 0.12.0 or later, see [Options](#options). The script pulls the published chart and images and builds nothing. It takes a few minutes, mostly downloads.
 
 To read the script first, open [quick-install.sh](https://docs.aduana.dev/quick-install.sh).
 
@@ -77,7 +146,7 @@ Observability is already on. Send your app some requests, then open **Observabil
 ## Options
 
 ```sh
-curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --version 0.12.1 --ui-port 9090
+curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --ui-port 9090
 ```
 
 | Option | Default | What it sets |
