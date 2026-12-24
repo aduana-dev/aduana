@@ -38,7 +38,7 @@ Start Postgres first with `make deps`. The Go tests create and drop their own da
 make test
 ```
 
-That runs the backend and agent tests and builds the frontend and docs. CI also runs `go vet` and lints the Helm chart, which `make test` doesn't:
+That runs the backend, agent and frontend tests and builds the frontend and docs. CI also runs `go vet` and lints the Helm chart, which `make test` doesn't:
 
 ```bash
 (cd backend && go vet ./...)
