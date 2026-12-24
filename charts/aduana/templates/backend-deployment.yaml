@@ -17,7 +17,7 @@ spec:
     metadata:
       labels:
         {{- include "aduana.labels" . | nindent 8 }}
-        {{- include "aduana.selectorLabels" (list . "backend") | nindent 8 }}
+        app.kubernetes.io/component: backend
         {{- with $b.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
