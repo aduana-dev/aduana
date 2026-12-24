@@ -61,7 +61,7 @@ ADUANA_DOCS_BASE=/ pnpm preview
 
 - **Theme.** The docs share the look of the [landing page](https://aduana.dev). `@catppuccin/starlight` sets the base colours, with Mocha in dark mode, Latte in light mode, and the Blue accent. `docs/src/styles/theme.css` adds the landing page's fonts, surfaces and buttons, and colours the diagrams. `docs/src/styles/home.css` styles the homepage.
 - **Fonts.** Headings use Archivo, in the landing page's cut (`docs/src/assets/fonts/`). It has only ASCII and typographic punctuation, so other characters in a heading show in Geist. Text uses Geist, and code uses Geist Mono.
-- **Homepage.** `index.mdx` builds its map of the docs from the `Board` and `Section` components, and the quick install from `Install`. Pages listed there are picked by hand, so update them when you rename a page.
+- **Homepage.** `Hero.astro` puts the logo above the headline, as on the landing page, so the top bar leaves it out there. `index.mdx` builds its map of the docs from the `Board` and `Section` components, and the quick install from `Install`. Pages listed there are picked by hand, so update them when you rename a page.
 - **Sidebar.** One group per audience: Overview, User guides, Operator guides (with Prerequisites, Architecture, Deployment and Security), and Contributing. Each group lists its folder's pages automatically, so adding a page needs no config change. FAQ and Troubleshooting sit at the top level.
 - **Edit links and dates.** Each page links to its source on GitHub, and shows when it was last changed, from Git history.
 - **llms.txt.** `starlight-llms-txt` writes files for AI tools into `dist`:

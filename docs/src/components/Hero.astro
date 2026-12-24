@@ -1,0 +1,36 @@
+---
+// Starlight's hero with the landing page's logo above the headline. The logo is here rather than
+// in the title, which llms.txt also reads. The 404 page uses this too, without the logo.
+import { LinkButton } from "@astrojs/starlight/components"
+
+const { data, id } = Astro.locals.starlightRoute.entry
+const { title = data.title, tagline, actions = [] } = data.hero ?? {}
+const isHome = id !== "404"
+---
+
+<div class="hero">
+  <div class="stack">
+    <div class="copy">
+      {isHome && (
+        <div class="logo" translate="no">
+          <svg viewBox="0 0 48 48" aria-hidden="true">
+            <g transform="rotate(-10 24 24)" fill="none" stroke-linecap="round">
+              <circle cx="24" cy="24" r="20.5" stroke="var(--blue)" stroke-width="3" />
+              <circle cx="24" cy="24" r="15.5" stroke="var(--blue)" stroke-width="1.8" stroke-dasharray="0.01 3.735" />
+              <circle cx="24" cy="24" r="6" stroke="var(--text)" stroke-width="3.2" />
+              <path d="M30 18V30" stroke="var(--text)" stroke-width="3.2" />
+            </g>
+          </svg>
+          aduana
+        </div>
+      )}
+      <h1 id="_top" data-page-title set:html={title} />
+      {tagline && <div class="tagline" set:html={tagline} />}
+    </div>
+    {actions.length > 0 && (
+      <div class="actions">
+        {actions.map(({ link, text, variant }) => <LinkButton href={link} variant={variant}>{text}</LinkButton>)}
+      </div>
+    )}
+  </div>
+</div>

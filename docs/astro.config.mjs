@@ -43,7 +43,7 @@ export default defineConfig({
         "./src/styles/theme.css",
         "./src/styles/home.css",
       ],
-      components: { Head: "./src/components/Head.astro" },
+      components: { Head: "./src/components/Head.astro", Hero: "./src/components/Hero.astro" },
       expressiveCode: {
         themes: ["catppuccin-mocha", "catppuccin-latte"],
         // Set on the theme rather than in CSS, so syntax colours are checked for contrast against it.
