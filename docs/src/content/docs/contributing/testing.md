@@ -31,6 +31,18 @@ ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres g
 ```
 :::
 
+## Measure coverage
+
+Start the databases with `make deps`, then:
+
+```bash
+make cover
+```
+
+This runs the backend and agent tests and prints the share of statements they reach in each. Generated code, such as the sqlc queries, isn't counted. To see which lines the tests miss, open `backend/coverage/index.html` or `agent/coverage/index.html`. To measure one of them, run `make cover-backend` or `make cover-agent`.
+
+CI reports the same numbers in the summary of each run. There is no minimum, so low coverage doesn't fail a build.
+
 ## Backend tests
 
 Most backend tests are in `backend/internal/api` and drive the real HTTP handler. `newEnv(t)` in `backend/internal/api/harness_test.go` sets each test up as production runs:

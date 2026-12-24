@@ -5,3 +5,4 @@ frontend
 .env
 .claude
 **/*_test.go
+**/coverage
