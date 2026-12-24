@@ -37,6 +37,14 @@ These are problems you can fix yourself, or with someone in your team. For probl
 
 **Fix:** Use an image built to run as a normal user, such as `nginx/nginx-unprivileged:alpine` on port 8080, or add a `USER` line to your Dockerfile.
 
+### "can't roll back to revision"
+
+**Symptom:** A rollback fails with `can't roll back to revision <number>: it uses secrets that were deleted and whose values are gone (<names>). Set them again on the app, change its settings to what you need, and deploy`.
+
+**Cause:** Someone deleted those secrets before aduana kept the values of deleted secrets. The app would start without them. Nothing was changed.
+
+**Fix:** Set the named secrets again on the app's **Variables** tab, set its image and other settings to what the old revision used, and deploy. See [Delete a secret](/docs/user-guide/variables-and-secrets/#delete-a-secret).
+
 ### "We couldn't download this image"
 
 **Symptom:** The app shows `We couldn't download this image. Check its name and that it's public.`

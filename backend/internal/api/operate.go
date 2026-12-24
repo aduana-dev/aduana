@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -710,6 +711,13 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		if _, err := q.GetRevision(ctx, store.GetRevisionParams{AppID: id, Number: req.Revision}); err != nil {
 			return badRequest("that revision doesn't exist")
 		}
+		target, err := loadRevision(ctx, q, id, req.Revision)
+		if err != nil {
+			return err
+		}
+		if err := checkSecretsKept(ctx, q, req.Revision, target); err != nil {
+			return err
+		}
 		volume, err := keptVolume(ctx, q, app, req.Revision)
 		if err != nil {
 			return err
@@ -723,10 +731,6 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		}
 		app.LatestRevision = number
 		// Secrets deleted since are part of the app again, so its next change keeps them.
-		target, err := loadRevision(ctx, q, id, req.Revision)
-		if err != nil {
-			return err
-		}
 		for _, pin := range target.secrets {
 			if _, err := reviveSecret(ctx, q, id, pin, by); err != nil {
 				return err
@@ -748,6 +752,29 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, result)
+}
+
+// checkSecretsKept refuses a rollback to a revision whose secrets are gone, which would
+// start the app without them. Only secrets deleted before aduana kept their values are.
+func checkSecretsKept(ctx context.Context, q *store.Queries, revision int32, target revisionState) error {
+	var gone []string
+	for name, pin := range target.secrets {
+		id, err := uuid.Parse(pin.ID)
+		if err != nil {
+			return err
+		}
+		_, err = q.GetSecretVersion(ctx, store.GetSecretVersionParams{SecretID: id, Version: pin.Version})
+		if errors.Is(err, pgx.ErrNoRows) {
+			gone = append(gone, name)
+		} else if err != nil {
+			return err
+		}
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+	slices.Sort(gone)
+	return conflict(fmt.Sprintf("can't roll back to revision %d: it uses secrets that were deleted and whose values are gone (%s). Set them again on the app, change its settings to what you need, and deploy", revision, strings.Join(gone, ", ")))
 }
 
 // keptVolume is the volume a rollback to revision keeps, as a spec fragment: the one that
