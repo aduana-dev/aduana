@@ -34,13 +34,15 @@ Each card shows, from top to bottom:
 
 Click a card to open its panel.
 
-![The panel for web: Live, with the tabs Deployments, Variables, Security and Settings, its public address, size, and its active deployment.](../../../assets/canvas/canvas-app-panel.png)
+![The panel for web: Live, with the tabs Deployments, Variables, Vulnerabilities, Advisory, Metrics and Settings, its public address, size, and its active deployment.](../../../assets/canvas/canvas-app-panel.png)
 
 | Tab | What's in it |
 | --- | --- |
 | **Deployments** | The live deploy and its history. Roll back, redeploy, view logs. See [Deployments and rollbacks](/docs/user-guide/deployments/). |
 | **Variables** | Variables and secrets. See [Variables and secrets](/docs/user-guide/variables-and-secrets/). |
 | **Vulnerabilities** | The app's security gate, its known vulnerabilities and leaked secrets, and findings it ignores. See [Security](/docs/user-guide/security/). |
+| **Advisory** | Checks the app against practices that make it safer and easier to run. See [Advisory](/docs/user-guide/advisory/). |
+| **Metrics** | Charts of the app's requests, when its cluster is observed (needs `app:observability`). See [Logs and metrics](/docs/user-guide/logs-and-metrics/). |
 | **Settings** | Source, ports and endpoints, health check, size, scaling, container security, network policies and more. |
 
 ## Connect two apps
@@ -65,19 +67,21 @@ Right-click the empty canvas to add an app. **Recently deleted** appears there t
 
 Right-click an app for everything you can do with it:
 
-![The app menu for api: View logs, View settings, View variables, View network policies, Attach volume, Add config file, Duplicate, Redeploy, Shutdown, Delete service.](../../../assets/canvas/canvas-app-menu.png)
+![The app menu for api: Logs, Settings, Variables, Manifests, Network, Attach volume, Add config file, Duplicate, Redeploy, Shut down, Delete app.](../../../assets/canvas/canvas-app-menu.png)
 
 | Item | What it does |
 | --- | --- |
-| **View logs** | Opens the live logs (needs `app:observability`). |
-| **View builds** | Repo apps only. Opens the build history. |
-| **View settings** / **View variables** / **View network policies** | Opens that part of the app panel. |
-| **Attach volume** / **View volume** | Adds or shows persistent storage. |
+| **Logs** | Opens the live logs (needs `app:observability`). |
+| **Builds** | Repo apps only. Opens the build history. |
+| **Settings** / **Variables** | Opens that tab of the app panel. |
+| **Manifests** | Shows what aduana sent the cluster in the latest deploy (needs `manifest:read`). |
+| **Network** | **Endpoints** and **Policies** open those settings. **Allow this app to call** links it to another app or a destination. |
+| **Attach volume** / **Volume** | Adds or shows persistent storage. |
 | **Add config file** | Puts a file you write into every instance. |
 | **Duplicate** | Copies the app under a new name. |
 | **Redeploy** | Replaces running instances with fresh ones, keeping the current revision. |
-| **Start** / **Shutdown** | Stops every instance, or starts them again. Settings stay as they are. |
-| **Delete service** | Deletes the app. It can be restored for 7 days. |
+| **Shut down** / **Start** | Stops every instance, or starts them again. Settings stay as they are. |
+| **Delete app** | Deletes the app. It can be restored for 7 days. |
 
 Apps from a template are grouped. Right-click the group to **Upgrade to vN**, **Dismiss vN**, or **Ungroup**.
 
