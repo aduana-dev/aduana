@@ -50,6 +50,9 @@ LEFT JOIN LATERAL (
   SELECT b.tech FROM app_revisions n
   JOIN sboms b ON b.digest = split_part(coalesce(n.resolved_image, n.spec->>'image'), '@', 2)
   WHERE n.app_id = a.id AND n.number <= a.deployed_revision AND b.tech IS NOT NULL
+    -- A revision that was saved but never deployed says nothing about what the app ran.
+    AND (n.number = a.deployed_revision OR EXISTS (
+      SELECT 1 FROM deployments p WHERE p.app_id = a.id AND p.app_revision = n.number AND p.status <> 'failed'))
   ORDER BY n.number DESC LIMIT 1
 ) t ON true
 WHERE a.environment_id = $1

@@ -51,6 +51,7 @@ var frameworks = []struct{ ecosystem, name, tech string }{
 	{"pypi", "django", "django"},
 	{"pypi", "fastapi", "fastapi"},
 	{"pypi", "flask", "flask"},
+	{"maven", "org.keycloak/keycloak-services", "keycloak"}, // Built on Quarkus
 	{"maven", "org.springframework.boot/spring-boot", "spring"},
 	{"maven", "org.springframework/spring-core", "spring"},
 	{"maven", "io.quarkus/quarkus-core", "quarkus"},
@@ -104,7 +105,8 @@ var osSoftware = []struct {
 // (frontend/src/lib/tech.ts).
 //
 // The most specific evidence wins: the app's framework, then the language of its own
-// packages, then the servers and runtimes installed around it.
+// packages, then the servers and runtimes installed around it. A server that is one Go
+// binary comes before Go and Rust, but after every other language.
 func Tech(raw []byte) (string, error) {
 	var bom struct {
 		BOMFormat  string      `json:"bomFormat"`
@@ -156,10 +158,12 @@ func Tech(raw []byte) (string, error) {
 			return f.tech, nil
 		}
 	}
-	if server != "" && !langs["composer"] {
-		return server, nil
-	}
 	for _, l := range languages {
+		// A server's image often has other Go tools beside it, such as Prometheus's promtool,
+		// so the server is told before Go. Any other language is the app the server is for.
+		if l.ecosystem == "golang" && server != "" {
+			return server, nil
+		}
 		if langs[l.ecosystem] {
 			return l.tech, nil
 		}
