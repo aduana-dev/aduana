@@ -131,7 +131,7 @@ It also stops if a migration fails.
 
 ## Running more than one replica
 
-Replicas coordinate through Postgres. Agent events cross replicas with `LISTEN`/`NOTIFY`, audit sealing takes an advisory lock, and builds, scans and PR environment checks are claimed so that only one replica handles each.
+Replicas coordinate through Postgres. Agent events cross replicas with `LISTEN`/`NOTIFY`, migrations and audit sealing each take an advisory lock, and builds, scans and PR environment checks are claimed so that only one replica handles each.
 
 Live logs are forwarded between replicas. An agent streams log lines to the replica holding its connection, and a viewer on another replica gets them through that replica. For this, each replica listens on a second, internal port and tells the others how to reach it:
 

@@ -96,6 +96,7 @@ Every replica runs the same code and the same background loops. They coordinate 
 | Requests | Any replica serves any request. Sessions live in the database. |
 | Agent events | A deploy handled by one replica reaches an agent connected to another through `LISTEN`/`NOTIFY`. Events are sent only when the transaction commits. |
 | Builds, scans, webhook deliveries, PR environment checks | Claimed from queues with `FOR UPDATE SKIP LOCKED`, so one replica takes each item. |
+| Database migrations | One replica at a time, under an advisory lock. Replicas that start together wait up to 5 minutes for their turn. |
 | Audit log sealing | One replica at a time, under an advisory lock. |
 | Live logs | Forwarded. An agent streams log lines to the replica holding its connection, recorded in the `agent_owners` table. A viewer on another replica is served by that replica asking the holder for the lines over the peer port (8091), with requests signed by a key derived from `ADUANA_MASTER_KEY`. |
 
