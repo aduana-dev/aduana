@@ -46,7 +46,7 @@ import { Combobox } from "@/components/ui/combobox"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, type ScanSummary, type AlertFlag as AlertFlagData, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
+import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, type Cluster, type LatestBuild, type RepoSource, type LiveRun, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, type ScanSummary, type AlertFlag as AlertFlagData, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
 import { appKind } from "@/lib/app-kind"
 import { can } from "@/lib/auth"
 import { ProjectSettings } from "@/components/project-settings"
@@ -195,22 +195,20 @@ const edgeColor = (app: App) => {
   return "var(--info)"
 }
 
-// useCleared counts the deploys of an app that went live while you watched: it was deploying or
-// building, and then every instance ran healthy. Each one gets the clearance stamp.
-function useCleared(app: App, busy: boolean) {
+// useCleared counts the deploys of an app that went live while you watched. Each one gets the
+// clearance stamp. The backend says when a deploy succeeded, since an app's own health can still
+// be the previous revision's. A blue/green candidate succeeds before it serves, so it waits for
+// the promotion, and one that was aborted isn't what's deployed any more.
+function useCleared(app: App) {
   const [cleared, setCleared] = useState(0)
-  const shipping = useRef(false)
-  const live = !busy && app.deployStatus === "applied" && !app.stoppedAt && app.status?.phase === "healthy"
-    && (!rolloutActive(app) || app.rollout?.phase === "promoted")
-  const failed = app.deployStatus === "failed" || app.status?.phase === "degraded"
+  const seen = useRef(app.liveRun?.id)
+  const { liveRun, deployedRevision } = app
+  const waiting = rolloutActive(app) && app.rollout?.phase !== "promoted"
   useEffect(() => {
-    if (app.deployStatus === "pending" || buildActive(app)) shipping.current = true
-    else if (failed) shipping.current = false
-    else if (live && shipping.current) {
-      shipping.current = false
-      setCleared((n) => n + 1)
-    }
-  }, [app, live, failed])
+    if (waiting || liveRun?.id === seen.current) return
+    seen.current = liveRun?.id
+    if (liveRun && liveRun.revision === deployedRevision) setCleared((n) => n + 1)
+  }, [waiting, liveRun, deployedRevision])
   return cleared
 }
 
@@ -473,7 +471,7 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
   // A build animates the card like a rollout, from waiting for CI until it's built: the app
   // deploys itself when it ends.
   const busy = rolling || buildActive(app)
-  const cleared = useCleared(app, busy)
+  const cleared = useCleared(app)
   // An app that never landed is an outline on the ground. One that runs stands on it, and it's
   // lifted while it deploys.
   const grounded = app.deployedRevision === null
@@ -726,7 +724,8 @@ function LabeledEdge({ id, source, target, sourceX, sourceY, targetX, targetY, s
   const width = Number(style?.strokeWidth ?? 1.5)
   const edgeStyle = {
     ...style, transition: "opacity 150ms, stroke-width 150ms",
-    ...(lit ? { strokeWidth: width + 1.5 } : role === "other" ? { opacity: 0.15 } : {}),
+    // A solid line needs dashes for its movement to show.
+    ...(lit ? { strokeWidth: width + 1.5, strokeDasharray: style?.strokeDasharray ?? "8 4" } : role === "other" ? { opacity: 0.15 } : {}),
   }
   const lines = data?.lines ?? []
   return (
@@ -966,8 +965,8 @@ function referencesFor(apps: App[], secretNames: Record<string, string[]>, self:
 }
 
 function fetchApps(projectId: string, envId: string) {
-  return api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, RepoSource>; builds?: Record<string, LatestBuild>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; autoDeploy?: Record<string, AutoDeployStatus>; security?: Record<string, ScanSummary>; alerts?: Record<string, AlertFlagData[]>; positions: Positions; templateInstances?: TemplateInstance[]; endpoints?: EndpointNotice[] }>(`/projects/${projectId}/environments/${envId}/apps`)
-      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id], build: r.builds?.[a.id], autoDeploy: r.autoDeploy?.[a.id], security: r.security?.[a.id], alerts: r.alerts?.[a.id], endpointNotices: r.endpoints?.filter((n) => n.appId === a.id) })) }))
+  return api.get<{ apps: App[]; repoApps: string[]; repoSources?: Record<string, RepoSource>; builds?: Record<string, LatestBuild>; liveRuns?: Record<string, LiveRun>; secretNames?: Record<string, string[]>; links: PolicyLink[]; external?: External; autoDeploy?: Record<string, AutoDeployStatus>; security?: Record<string, ScanSummary>; alerts?: Record<string, AlertFlagData[]>; positions: Positions; templateInstances?: TemplateInstance[]; endpoints?: EndpointNotice[] }>(`/projects/${projectId}/environments/${envId}/apps`)
+      .then((r) => ({ ...r, apps: r.apps.map((a) => ({ ...a, fromRepo: r.repoApps.includes(a.id), source: r.repoSources?.[a.id], build: r.builds?.[a.id], liveRun: r.liveRuns?.[a.id], autoDeploy: r.autoDeploy?.[a.id], security: r.security?.[a.id], alerts: r.alerts?.[a.id], endpointNotices: r.endpoints?.filter((n) => n.appId === a.id) })) }))
 }
 
 function useApps(projectId: string, envId: string | undefined) {

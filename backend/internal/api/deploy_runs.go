@@ -84,6 +84,11 @@ func finishRun(ctx context.Context, q *store.Queries, id uuid.UUID, status, mess
 	if err != nil {
 		return err
 	}
+	if status == runSucceeded {
+		if err := notifyAgent(ctx, q, agentEvent{Env: run.EnvironmentID}); err != nil { // Canvases show it went live
+			return err
+		}
+	}
 	return enqueueRunEvent(ctx, q, run.ID, eventPostDeploy)
 }
 

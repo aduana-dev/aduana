@@ -382,6 +382,71 @@ func TestDeployWebhooksWaitForHealth(t *testing.T) {
 	}
 }
 
+// The canvas stamps an app when liveRuns names a new run, so a run shows up there only once
+// its own deploy is healthy, whatever the app reported before.
+func TestLiveRunsWaitForTheDeployToBeHealthy(t *testing.T) {
+	h := newHookHarness(t)
+	app := h.e.createApp(h.admin, h.c, "web", render.AppSpec{Image: "nginx:1"})
+	appPath := h.c.envPath() + "/apps/" + app.ID.String()
+	type liveRun struct {
+		ID       uuid.UUID `json:"id"`
+		Revision *int32    `json:"revision"`
+	}
+	live := func() *liveRun {
+		t.Helper()
+		var got struct {
+			LiveRuns map[string]liveRun `json:"liveRuns"`
+		}
+		h.admin.must(200, "GET", h.c.envPath()+"/apps", nil).json(t, &got)
+		if r, ok := got.LiveRuns[app.ID.String()]; ok {
+			return &r
+		}
+		return nil
+	}
+
+	h.admin.must(202, "POST", appPath+"/deploy", map[string]any{})
+	h.apply(true)
+	h.settle()
+	if got := live(); got != nil {
+		t.Fatalf("live before any instance is healthy: %+v", got)
+	}
+	h.report(app.ID, 1, 1, "healthy")
+	h.settle()
+	first := live()
+	if first == nil || first.Revision == nil || *first.Revision != 1 {
+		t.Fatalf("first deploy: %+v", first)
+	}
+
+	// The next deploy is applied while the last report is still the old revision's.
+	h.admin.must(204, "PUT", appPath, updateAppRequest{Spec: render.AppSpec{Image: "nginx:2"}})
+	h.admin.must(202, "POST", appPath+"/deploy", map[string]any{})
+	h.apply(true)
+	h.settle()
+	if got := live(); got == nil || got.ID != first.ID {
+		t.Fatalf("live on the old revision's health: %+v", got)
+	}
+	events, cancel := h.e.srv.hub.subscribe(h.c.Env.ID)
+	defer cancel()
+	h.report(app.ID, 1, 1, "healthy")
+	h.e.eventually("status event", func() bool { return len(events) > 0 })
+	<-events
+	h.settle()
+	second := live()
+	if second == nil || second.ID == first.ID || second.Revision == nil || *second.Revision != 2 {
+		t.Fatalf("second deploy: %+v", second)
+	}
+	h.e.eventually("canvases told it's live", func() bool { return len(events) > 0 })
+
+	// A restart changes nothing that's live.
+	h.admin.must(202, "POST", appPath+"/restart", nil)
+	h.apply(true)
+	h.report(app.ID, 1, 1, "healthy")
+	h.settle()
+	if got := live(); got == nil || got.ID != second.ID {
+		t.Fatalf("after a restart: %+v", got)
+	}
+}
+
 func TestDeployWebhooksSupersedeFailAndFilter(t *testing.T) {
 	h := newHookHarness(t)
 	app := h.e.createApp(h.admin, h.c, "web", render.AppSpec{Image: "nginx:1"})
