@@ -35,6 +35,10 @@ Every API route is one row in the route table in `backend/internal/api/server.go
 - a route that changes data doesn't write an audit entry (`TestEveryMutatingRouteIsAudited`)
 - a route is opened to MCP clients without being added to the written-out list in the test, or MCP can reach a route that can't be undone (`TestMCPRoutes`)
 
+### Security defaults of the Helm chart
+
+The Helm chart reads secrets only from a Secret the operator creates. `make chart` renders the chart and fails the build when it accepts a secret as a value, prints one in an error, or renders a Secret of its own. See [Install with Helm](/docs/operator/deployment/helm/).
+
 ### Regression tests for fixed findings
 
 Each finding a security review fixes gets a test that fails if the flaw comes back. The tests are listed in each review below.

@@ -39,8 +39,42 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- end }}
 {{- end }}
 
+{{/* The operator's Secret. The chart takes no secret values, and never prints one it was given. */}}
 {{- define "aduana.secretName" -}}
-{{- default (include "aduana.fullname" .) .Values.secrets.existingSecret }}
+{{- $s := .Values.secrets | default dict }}
+{{- range $key, $value := omit $s "existingSecret" }}
+{{- if $value }}
+{{- fail (printf "\n\nsecrets.%s isn't supported: the chart takes no secret values. Put them in a Secret, set secrets.existingSecret to its name, and remove secrets.%s from your values.\nUpgrading an install that has them in its values? Follow \"Move secrets out of your values\" first, to keep your master key:\n  https://docs.aduana.dev/operator/deployment/helm/#move-secrets-out-of-your-values\n" $key $key) }}
+{{- end }}
+{{- end }}
+{{- if not $s.existingSecret }}
+{{- fail (printf "\n\nsecrets.existingSecret is required: the name of a Secret in the namespace %s with the keys ADUANA_MASTER_KEY, ADUANA_DATABASE_URL, ADUANA_MIGRATE_DATABASE_URL%s and, if your identity provider gave you one, ADUANA_OIDC_CLIENT_SECRET.\nTo create it from a file of KEY=value lines:\n  kubectl -n %s create secret generic aduana-secrets --from-env-file=aduana-secrets.env\nSee https://docs.aduana.dev/operator/deployment/helm/#install\n" .Release.Namespace (.Values.config.scanning.enabled | ternary ", ADUANA_TRIVY_SERVER_TOKEN" "") .Release.Namespace) }}
+{{- end }}
+{{- $s.existingSecret }}
+{{- end }}
+
+{{/*
+Checks the Secret in the cluster, when Helm can see it (not in helm template or a client-side
+dry run). Earlier charts created a Secret named after the release. This one doesn't, so Helm
+would delete it during the upgrade, and the master key with it, unless it's marked to be kept.
+*/}}
+{{- define "aduana.checkSecret" -}}
+{{- $name := include "aduana.secretName" . }}
+{{- $ns := .Release.Namespace }}
+{{- /* The old chart's Secret, even when existingSecret names another one: it may hold the only copy of the key. */}}
+{{- range $old := list (include "aduana.fullname" .) $name | uniq }}
+{{- with lookup "v1" "Secret" $ns $old }}
+{{- $notes := .metadata.annotations | default dict }}
+{{- if and (eq (get $notes "meta.helm.sh/release-name") $.Release.Name) (ne (get $notes "helm.sh/resource-policy") "keep") }}
+{{- fail (printf "\n\nThe Secret %s was created by an earlier version of this chart, and Helm would delete it, with your master key, during this upgrade. Tell Helm to keep it, then try again:\n  kubectl -n %s annotate secret %s helm.sh/resource-policy=keep\n" $old $ns $old) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- with lookup "v1" "Secret" $ns $name }}
+{{- if and $.Values.config.scanning.enabled (not (get (.data | default dict) "ADUANA_TRIVY_SERVER_TOKEN")) }}
+{{- fail (printf "\n\nThe Secret %s has no ADUANA_TRIVY_SERVER_TOKEN. Without it, anything in the cluster could use the Trivy server. Add the key, with a value from: openssl rand -hex 32\n" $name) }}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{- define "aduana.publicUrl" -}}

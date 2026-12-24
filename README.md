@@ -57,12 +57,14 @@ The passwords are public and nothing is backed up, so use this only to try aduan
 
 The Helm chart runs aduana on Kubernetes. You bring a PostgreSQL database, an OIDC identity provider, and an Ingress or Gateway.
 
+Your master key, database URLs and client secret go in a Kubernetes Secret that you create first. The chart only takes its name, never the values.
+
 ```bash
 helm install aduana oci://ghcr.io/aduana-dev/charts/aduana \
-  --namespace aduana --create-namespace -f aduana-values.yaml
+  --namespace aduana -f aduana-values.yaml
 ```
 
-1. [Install with Helm](https://docs.aduana.dev/operator/deployment/helm/) covers the values file and upgrades.
+1. [Install with Helm](https://docs.aduana.dev/operator/deployment/helm/) covers the Secret, the values file and upgrades.
 2. [Cluster prerequisites](https://docs.aduana.dev/operator/prerequisites/clusters/) lists what each cluster needs before apps can run on it.
 3. [Register a cluster](https://docs.aduana.dev/operator/deployment/register-a-cluster/) connects it to aduana.
 

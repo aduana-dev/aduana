@@ -22,26 +22,23 @@ serviceAccount:
   # For example, a workload identity binding.
   annotations: {}
 
-# Secret settings, passed to the backend as environment variables.
+# The chart takes no secret values: anything set here would also be kept in plain text in
+# your values file and in Helm's release history. Create a Secret in the release's namespace
+# yourself, or with a tool such as External Secrets, and name it here.
 secrets:
-  # Use a Secret you manage instead. Its keys are the variable names below, such as
-  # ADUANA_MASTER_KEY and ADUANA_DATABASE_URL. Everything else in this block is then ignored.
+  # Required. The name of that Secret. Its keys are environment variables of the backend:
+  #   ADUANA_MASTER_KEY            `openssl rand -base64 32`. Must never change for the life
+  #                                of the install, so back it up.
+  #   ADUANA_DATABASE_URL          The aduana_app role, which serves requests.
+  #   ADUANA_MIGRATE_DATABASE_URL  The aduana_owner role, which runs migrations at startup.
+  #   ADUANA_TRIVY_SERVER_TOKEN    `openssl rand -hex 32`. Shared by the backend and the Trivy
+  #                                server. Required while config.scanning.enabled is true.
+  #   ADUANA_OIDC_CLIENT_SECRET    Optional. Your identity provider's client secret.
+  #   ADUANA_AGENT_PULL_SECRET     Optional. A .dockerconfigjson document. When set, cluster
+  #                                install files carry it, so clusters can pull a private
+  #                                agent image. See agent.image below.
+  # Pods read it when they start: after changing it, restart the backend and Trivy.
   existingSecret: ""
-  # ADUANA_MASTER_KEY: `openssl rand -base64 32`. Must never change for the life of the install.
-  masterKey: ""
-  # ADUANA_DATABASE_URL: the aduana_app role, which serves requests.
-  databaseUrl: ""
-  # ADUANA_MIGRATE_DATABASE_URL: the aduana_owner role, which runs migrations at startup.
-  migrateDatabaseUrl: ""
-  # ADUANA_OIDC_CLIENT_SECRET
-  oidcClientSecret: ""
-  # ADUANA_AGENT_PULL_SECRET: a .dockerconfigjson document. When set, cluster install files
-  # carry it, so clusters can pull a private agent image. See agent.image below.
-  agentPullSecret: ""
-  # ADUANA_TRIVY_SERVER_TOKEN: shared by the backend and the Trivy server. Generated and
-  # kept across upgrades when empty. Optional in an existingSecret; without it the server
-  # accepts any in-cluster client.
-  trivyServerToken: ""
 
 # Plain settings. See the Configuration reference in the docs for each one.
 config:
@@ -89,7 +86,8 @@ config:
     obiImage: otel/ebpf-instrument:v1.0.0
     collectorImage: otel/opentelemetry-collector-contrib:0.166.0
 
-# Any other environment variables for the backend.
+# Any other environment variables for the backend. Don't put secrets in extraEnv values: use
+# valueFrom.secretKeyRef, or a secretRef in extraEnvFrom.
 extraEnv: []
 #  - name: ADUANA_AUDIT_RETENTION_MONTHS
 #    value: "24"

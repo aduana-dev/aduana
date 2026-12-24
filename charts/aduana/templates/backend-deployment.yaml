@@ -1,3 +1,4 @@
+{{- include "aduana.checkSecret" . }}
 {{- $b := .Values.backend }}
 {{- $c := .Values.config }}
 apiVersion: apps/v1
@@ -20,13 +21,10 @@ spec:
         {{- with $b.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+      {{- with $b.podAnnotations }}
       annotations:
-        {{- if not .Values.secrets.existingSecret }}
-        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-        {{- end }}
-        {{- with $b.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-        {{- end }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "aduana.serviceAccountName" . }}
       # The backend doesn't call the Kubernetes API.
