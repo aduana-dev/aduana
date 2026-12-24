@@ -405,6 +405,7 @@
   .react-flow .edge-run { animation: none; }
   .block3d,
   .pressable { transition: none; }
+  .pressable:active:not(:has(button:active)) { translate: none; }
 }
 /* An info-coloured arc that sweeps around an app's border while it deploys. The element sits
    over the card's border box and is masked down to just the border ring. */
