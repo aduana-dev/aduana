@@ -23,7 +23,7 @@ spec:
     metadata:
       labels:
         {{- include "aduana.labels" . | nindent 8 }}
-        {{- include "aduana.selectorLabels" (list . "trivy-server") | nindent 8 }}
+        app.kubernetes.io/component: trivy-server
         {{- with $t.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

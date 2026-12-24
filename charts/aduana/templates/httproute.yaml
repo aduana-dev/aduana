@@ -11,7 +11,7 @@ metadata:
   {{- end }}
 spec:
   parentRefs:
-    {{- required "httpRoute.parentRefs is required" .Values.httpRoute.parentRefs | toYaml | nindent 4 }}
+    {{- required "httpRoute.parentRefs is required" (default "" .Values.httpRoute.parentRefs) | toYaml | nindent 4 }}
   hostnames:
     {{- if .Values.httpRoute.hostnames }}
     {{- toYaml .Values.httpRoute.hostnames | nindent 4 }}
