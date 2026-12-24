@@ -1,0 +1,22 @@
+suite: Install notes
+values: [../ci/default-values.yaml]
+release: {name: aduana, namespace: platform}
+templates: [NOTES.txt]
+tests:
+  - it: gives the redirect URI to register
+    asserts:
+      - matchRegexRaw: {pattern: "https://aduana\\.example\\.com/api/v1/auth/oidc/callback"}
+
+  - it: names the Secret to back up
+    asserts:
+      - matchRegexRaw: {pattern: "Secret aduana-secrets, which Helm doesn't manage"}
+
+  - it: warns when other pods could forge the audit log's address
+    set: {ingress.enabled: true}
+    asserts:
+      - matchRegexRaw: {pattern: "WARNING: anything that reaches the web pods"}
+
+  - it: doesn't warn once only the Ingress reaches the web pods
+    set: {ingress.enabled: true, networkPolicy.web.from: [{podSelector: {}}]}
+    asserts:
+      - notMatchRegexRaw: {pattern: WARNING}

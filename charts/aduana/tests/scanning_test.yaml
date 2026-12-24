@@ -1,0 +1,107 @@
+suite: Image scanning
+values: [../ci/default-values.yaml]
+release: {name: aduana}
+templates: [trivy-server.yaml, trivy-server-pvc.yaml, backend-deployment.yaml]
+tests:
+  - it: points the backend at the Trivy server, whatever it's called
+    template: backend-deployment.yaml
+    set: {fullnameOverride: portal}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_TRIVY_SERVER, value: "http://portal-trivy:4954"}}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_SCANNING}, any: true}
+
+  - it: names the Trivy Service the way the backend calls it
+    template: trivy-server.yaml
+    documentSelector: {path: kind, value: Service}
+    set: {fullnameOverride: portal}
+    asserts:
+      - equal: {path: metadata.name, value: portal-trivy}
+      - equal: {path: "spec.ports[0].port", value: 4954}
+      - equal: {path: spec.type, value: ClusterIP}
+
+  # Not optional: without a token, anything in the cluster could use the server.
+  - it: takes the server's token from the Secret the backend uses
+    template: trivy-server.yaml
+    documentSelector: {path: kind, value: Deployment}
+    set: {secrets.existingSecret: mine}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TRIVY_TOKEN, valueFrom: {secretKeyRef: {name: mine, key: ADUANA_TRIVY_SERVER_TOKEN}}}
+
+  # A server older or newer than the scanner can misread its results.
+  - it: runs the same Trivy version as the clusters
+    template: trivy-server.yaml
+    documentSelector: {path: kind, value: Deployment}
+    set: {config.scanning.trivyImage: "mirror/trivy:9.9.9"}
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].image", value: "mirror/trivy:9.9.9"}
+
+  - it: uses a mirror of the database
+    template: trivy-server.yaml
+    documentSelector: {path: kind, value: Deployment}
+    set: {config.scanning.trivyDbRepository: mirror/trivy-db}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: --db-repository=mirror/trivy-db}
+
+  - it: keeps the database in the pod by default
+    template: trivy-server.yaml
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - contains: {path: spec.template.spec.volumes, content: {name: cache, emptyDir: {sizeLimit: 5Gi}}}
+      - notExists: {path: spec.strategy}
+
+  - it: creates no volume claim by default
+    template: trivy-server-pvc.yaml
+    asserts:
+      - hasDocuments: {count: 0}
+
+  # A rolling update would wait forever for a volume the old pod still holds.
+  - it: replaces the pod rather than rolling it when its volume attaches to one node
+    template: trivy-server.yaml
+    documentSelector: {path: kind, value: Deployment}
+    set: {trivyServer.persistence.enabled: true}
+    asserts:
+      - equal: {path: spec.strategy.type, value: Recreate}
+      - contains: {path: spec.template.spec.volumes, content: {name: cache, persistentVolumeClaim: {claimName: aduana-trivy-cache}}}
+
+  - it: claims the volume the pod mounts
+    template: trivy-server-pvc.yaml
+    set: {trivyServer.persistence: {enabled: true, size: 7Gi, storageClass: fast}}
+    asserts:
+      - equal: {path: metadata.name, value: aduana-trivy-cache}
+      - equal: {path: spec.resources.requests.storage, value: 7Gi}
+      - equal: {path: spec.storageClassName, value: fast}
+
+  - it: rolls normally on a volume that many nodes can mount
+    template: trivy-server.yaml
+    documentSelector: {path: kind, value: Deployment}
+    set: {trivyServer.persistence: {enabled: true, accessMode: ReadWriteMany}}
+    asserts:
+      - notExists: {path: spec.strategy}
+
+  - it: mounts an existing claim
+    template: trivy-server.yaml
+    documentSelector: {path: kind, value: Deployment}
+    set: {trivyServer.persistence: {enabled: true, existingClaim: mine}}
+    asserts:
+      - contains: {path: spec.template.spec.volumes, content: {name: cache, persistentVolumeClaim: {claimName: mine}}}
+
+  - it: creates no claim when there is one
+    template: trivy-server-pvc.yaml
+    set: {trivyServer.persistence: {enabled: true, existingClaim: mine}}
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: runs no Trivy server when scanning is off
+    templates: [trivy-server.yaml, trivy-server-pvc.yaml]
+    set: {config.scanning.enabled: false, trivyServer.persistence.enabled: true}
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: tells the backend that scanning is off
+    template: backend-deployment.yaml
+    set: {config.scanning.enabled: false}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_SCANNING, value: "off"}}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_TRIVY_SERVER}, any: true}

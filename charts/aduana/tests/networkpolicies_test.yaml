@@ -1,0 +1,72 @@
+suite: Network policies
+values: [../ci/default-values.yaml]
+release: {name: aduana}
+templates: [networkpolicies.yaml]
+tests:
+  - it: covers every component's pods
+    asserts:
+      - hasDocuments: {count: 3}
+      - equal: {path: spec.podSelector.matchLabels, value: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: web}}
+        documentSelector: {path: metadata.name, value: aduana-web}
+      - equal: {path: spec.podSelector.matchLabels, value: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: backend}}
+        documentSelector: {path: metadata.name, value: aduana-backend}
+      - equal: {path: spec.podSelector.matchLabels, value: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: trivy-server}}
+        documentSelector: {path: metadata.name, value: aduana-trivy}
+
+  # The backend trusts the client address these pods pass on.
+  - it: lets only the web pods and other replicas reach the backend
+    documentSelector: {path: metadata.name, value: aduana-backend}
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: web}}}]
+              ports: [{port: http}]
+            - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: backend}}}]
+              ports: [{port: peer}]
+      - equal: {path: spec.policyTypes, value: [Ingress]}
+
+  - it: lets only the backend reach Trivy
+    documentSelector: {path: metadata.name, value: aduana-trivy}
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: backend}}}]
+              ports: [{port: http}]
+
+  - it: lets the web pods reach nothing but DNS and the backend
+    documentSelector: {path: metadata.name, value: aduana-web}
+    asserts:
+      - lengthEqual: {path: spec.egress, count: 2}
+      - equal:
+          path: spec.egress[1]
+          value:
+            to: [{podSelector: {matchLabels: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: backend}}}]
+            ports: [{port: 8080}]
+
+  - it: limits who reaches the web pods when asked
+    documentSelector: {path: metadata.name, value: aduana-web}
+    set: {networkPolicy.web.from: [{podSelector: {matchLabels: {app: gw}}}]}
+    asserts:
+      - equal: {path: "spec.ingress[0].from", value: [{podSelector: {matchLabels: {app: gw}}}]}
+
+  # Limiting what the backend reaches mustn't cut it off from Trivy or its replicas.
+  - it: keeps the backend's own connections when its egress is limited
+    documentSelector: {path: metadata.name, value: aduana-backend}
+    set: {networkPolicy.backend.egress: [{ports: [{port: 5432}]}]}
+    asserts:
+      - equal: {path: spec.policyTypes, value: [Ingress, Egress]}
+      - contains: {path: spec.egress, content: {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: backend}}}], ports: [{port: 8091}]}}
+      - contains: {path: spec.egress, content: {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: trivy-server}}}], ports: [{port: 4954}]}}
+      - contains: {path: spec.egress, content: {ports: [{port: 5432}]}}
+
+  - it: has no Trivy policy when scanning is off
+    set: {config.scanning.enabled: false}
+    asserts:
+      - hasDocuments: {count: 2}
+
+  - it: can be turned off
+    set: {networkPolicy.enabled: false}
+    asserts:
+      - hasDocuments: {count: 0}

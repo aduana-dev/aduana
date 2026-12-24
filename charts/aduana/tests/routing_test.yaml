@@ -1,0 +1,95 @@
+suite: Routing
+values: [../ci/default-values.yaml]
+release: {name: aduana}
+templates: [ingress.yaml, httproute.yaml, services.yaml, web-deployment.yaml, backend-deployment.yaml]
+tests:
+  - it: exposes nothing outside the cluster by default
+    templates: [ingress.yaml, httproute.yaml]
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: keeps both Services inside the cluster by default
+    template: services.yaml
+    asserts:
+      - equal: {path: spec.type, value: ClusterIP}
+
+  # The backend trusts X-Forwarded-For because only the web pods reach it.
+  - it: sends an Ingress to the web pods, at the public URL's host
+    template: ingress.yaml
+    set: {ingress.enabled: true, publicUrl: "https://aduana.example.com:8443/"}
+    asserts:
+      - lengthEqual: {path: spec.rules, count: 1}
+      - equal:
+          path: spec.rules[0]
+          value:
+            host: aduana.example.com
+            http:
+              paths:
+                - {path: /, pathType: Prefix, backend: {service: {name: aduana-web, port: {name: http}}}}
+
+  - it: takes the Ingress's own host, class and TLS
+    template: ingress.yaml
+    set:
+      ingress: {enabled: true, host: other.example.com, className: nginx, tls: [{secretName: t, hosts: [other.example.com]}]}
+    asserts:
+      - equal: {path: "spec.rules[0].host", value: other.example.com}
+      - equal: {path: spec.ingressClassName, value: nginx}
+      - equal: {path: spec.tls, value: [{secretName: t, hosts: [other.example.com]}]}
+
+  - it: sends an HTTPRoute to the web pods, at the public URL's host
+    template: httproute.yaml
+    set:
+      publicUrl: "https://aduana.example.com:8443/"
+      web.service.port: 8000
+      httpRoute: {enabled: true, parentRefs: [{name: gw, namespace: gateway-system}]}
+    asserts:
+      - equal: {path: spec.parentRefs, value: [{name: gw, namespace: gateway-system}]}
+      - equal: {path: spec.hostnames, value: [aduana.example.com]}
+      - lengthEqual: {path: spec.rules, count: 1}
+      - equal: {path: "spec.rules[0].backendRefs", value: [{name: aduana-web, port: 8000}]}
+
+  - it: refuses an HTTPRoute without a gateway
+    template: httproute.yaml
+    set: {httpRoute.enabled: true}
+    asserts:
+      - failedTemplate: {errorPattern: httpRoute.parentRefs is required}
+
+  - it: points the backend Service at the backend pods
+    template: services.yaml
+    documentIndex: 0
+    asserts:
+      - equal: {path: metadata.name, value: aduana-backend}
+      - equal: {path: spec.selector, value: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: backend}}
+
+  - it: points the web Service at the web pods
+    template: services.yaml
+    documentIndex: 1
+    asserts:
+      - equal: {path: metadata.name, value: aduana-web}
+      - equal: {path: spec.selector, value: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: web}}
+
+  - it: labels the backend pods the way their Service selects them
+    template: backend-deployment.yaml
+    asserts:
+      - isSubset: {path: spec.template.metadata.labels, content: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: backend}}
+      - equal: {path: spec.selector.matchLabels, value: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: backend}}
+
+  - it: labels the web pods the way their Service selects them
+    template: web-deployment.yaml
+    asserts:
+      - isSubset: {path: spec.template.metadata.labels, content: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: web}}
+      - equal: {path: spec.selector.matchLabels, value: {app.kubernetes.io/name: aduana, app.kubernetes.io/instance: aduana, app.kubernetes.io/component: web}}
+
+  - it: tells the web pods where the backend is, whatever it's called
+    template: web-deployment.yaml
+    set: {fullnameOverride: portal, backend.service.port: 9000}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BACKEND_URL, value: "http://portal-backend:9000"}}
+
+  - it: names the backend Service the way the web pods call it
+    template: services.yaml
+    documentIndex: 0
+    set: {fullnameOverride: portal, backend.service.port: 9000}
+    asserts:
+      - equal: {path: metadata.name, value: portal-backend}
+      - equal: {path: "spec.ports[0].port", value: 9000}

@@ -1,0 +1,49 @@
+suite: Pod security defaults
+values: [../ci/default-values.yaml]
+release: {name: aduana}
+templates: [backend-deployment.yaml, web-deployment.yaml, trivy-server.yaml, serviceaccount.yaml]
+tests:
+  - it: runs every pod without root, privileges or a writable image
+    templates: [backend-deployment.yaml, web-deployment.yaml, trivy-server.yaml]
+    documentSelector: {path: kind, value: Deployment, matchMany: true}
+    asserts:
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+      - equal: {path: spec.template.spec.securityContext.seccompProfile.type, value: RuntimeDefault}
+      - lengthEqual: {path: spec.template.spec.containers, count: 1}
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      # A read-only image needs somewhere to write temporary files.
+      - contains: {path: "spec.template.spec.containers[0].volumeMounts", content: {name: tmp, mountPath: /tmp}}
+      - contains: {path: spec.template.spec.volumes, content: {name: tmp, emptyDir: {}}}
+
+  # Nothing in the chart calls the Kubernetes API.
+  - it: gives no pod a Kubernetes API token
+    templates: [backend-deployment.yaml, web-deployment.yaml, trivy-server.yaml]
+    documentSelector: {path: kind, value: Deployment, matchMany: true}
+    asserts:
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+
+  - it: mounts no token through the service account either
+    template: serviceaccount.yaml
+    asserts:
+      - equal: {path: automountServiceAccountToken, value: false}
+
+  # The Secret is the only place for these. Anyone who can read a Deployment sees its env.
+  - it: never puts secret settings in the backend's env
+    template: backend-deployment.yaml
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_MASTER_KEY}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_DATABASE_URL}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_MIGRATE_DATABASE_URL}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_OIDC_CLIENT_SECRET}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_TRIVY_SERVER_TOKEN}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_AGENT_PULL_SECRET}, any: true}
+
+  - it: keeps internal webhooks off unless asked
+    template: backend-deployment.yaml
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_ALLOW_INTERNAL_WEBHOOKS, value: "false"}}

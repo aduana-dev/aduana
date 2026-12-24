@@ -1,6 +1,7 @@
 #!/bin/sh
 # Lints and renders the Helm chart with each file in its ci/ directory, and checks that it
 # neither accepts secret values nor renders a Secret, and that its network policies are on.
+# Then runs the suites in its tests/ directory with helm-unittest.
 set -eu
 
 chart=charts/aduana
@@ -45,3 +46,29 @@ for key in masterKey databaseUrl migrateDatabaseUrl oidcClientSecret agentPullSe
   refuses "secrets.$key isn't supported" --set "secrets.$key=do-not-print"
 done
 echo "The chart takes no secret values, and its network policies are on"
+
+# helm-unittest runs as its own program, not as a Helm plugin, so it works with any Helm.
+# It's downloaded to bin/ once. To upgrade it, change the version and the checksums, which
+# are in helm-unittest-checksum.sha on its release page.
+version=1.3.0
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) platform=linux-amd64 sum=086174ce86e866266a70d1144764a8eac7dc04b9825141df09df0900773b040a ;;
+  Linux-aarch64 | Linux-arm64) platform=linux-arm64 sum=166bb056a03bd3d06bd7621157c01a3d386b17461a0a0f776311fe2670346e52 ;;
+  Darwin-x86_64) platform=macos-amd64 sum=e2d5c73ee7d09b26676ea4470777ee2aeaa59d12600551a20fef14a1a5d8de08 ;;
+  Darwin-arm64) platform=macos-arm64 sum=8935d30523bcfe29775ea0a42aa2a3947cc409a5a9037a92b2aaaa2430bfd5c4 ;;
+  *) echo "helm-unittest has no build for $(uname -sm)" >&2; exit 1 ;;
+esac
+
+unittest=bin/helm-unittest-$version
+if [ ! -x "$unittest" ]; then
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  curl -fsSL --retry 3 -o "$tmp/archive.tgz" \
+    "https://github.com/helm-unittest/helm-unittest/releases/download/v$version/helm-unittest-$platform-$version.tgz"
+  if command -v sha256sum > /dev/null; then sha="sha256sum"; else sha="shasum -a 256"; fi
+  echo "$sum  $tmp/archive.tgz" | $sha -c - > /dev/null
+  tar -xzf "$tmp/archive.tgz" -C "$tmp" "untt-$platform"
+  mkdir -p bin
+  mv "$tmp/untt-$platform" "$unittest"
+fi
+"$unittest" --strict "$chart"

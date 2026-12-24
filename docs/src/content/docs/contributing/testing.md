@@ -21,7 +21,7 @@ This runs, in order:
 4. The frontend build, `cd frontend && pnpm build`, which type-checks with `tsc -b`.
 5. The docs build, `cd docs && pnpm build`.
 
-It doesn't run `pnpm lint`. Run that in `frontend/` yourself.
+It doesn't run `pnpm lint`. Run that in `frontend/` yourself. It doesn't test the Helm chart either: run `make chart`.
 
 :::caution
 Without `ADUANA_TEST_ADMIN_URL`, every backend test that needs a database calls `t.Skip`. `go test ./...` then passes having tested almost nothing. Use `make test`, or set the variable when you run `go test` yourself:
@@ -99,6 +99,19 @@ cd agent && go test ./...
 ```
 
 They need no cluster; they use fake Kubernetes clients and fixtures such as `agent/internal/build/testdata/scan-alpine-3.18.0.log`. They prove what the agent refuses: forged or replayed bundles, kinds outside the allow-list, and namespaces it doesn't own. [Agent and protocol](/docs/contributing/agent-and-protocol/#what-agent-tests-must-cover) lists what a change must cover.
+
+## Helm chart tests
+
+```bash
+make chart
+```
+
+This needs `helm`, and no cluster. It runs `deploy/ci/chart.sh`, as CI does, which:
+
+1. Lints and renders the chart with each values file in `charts/aduana/ci`, and checks that it takes no secret values.
+2. Runs the suites in `charts/aduana/tests` with [helm-unittest](https://github.com/helm-unittest/helm-unittest). The first run downloads it to `bin/`, at a pinned version and checksum.
+
+Linting shows that the chart renders. The suites check what it renders: an upgrade never deletes the master key, network policies let in only who they should, pods run without root, a missing required setting stops the install, and each component is told the right address of the others. When you change a template or a default, add a test for what must stay true.
 
 ## Frontend and docs
 
