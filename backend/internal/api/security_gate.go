@@ -314,10 +314,13 @@ const (
 )
 
 // gateDeploy refuses a deploy that would bring any app a new image its gate doesn't let
-// through. Images that still need a scan are queued for one. When it lets the deploy
-// through it says, by app ID, what it checked.
+// through. It checks every app before refusing, so all the images that still need a scan
+// are queued at once instead of one per deploy. A blocked image is reported before one
+// being scanned, since waiting won't fix it. When it lets the deploy through it says, by
+// app ID, what it checked.
 func (s *Server) gateDeploy(ctx context.Context, q *store.Queries, env store.Environment, apps []store.App) (map[uuid.UUID]string, error) {
 	out := make(map[uuid.UUID]string, len(apps))
+	var held, blocked error
 	for _, a := range apps {
 		g, err := s.activeGate(ctx, q, a.ID)
 		if err != nil {
@@ -336,9 +339,20 @@ func (s *Server) gateDeploy(ctx context.Context, q *store.Queries, env store.Env
 			continue
 		}
 		if v := s.checkImage(ctx, q, env, g, a.ID, a.Name, image, true); !v.passed() {
-			return nil, v.err(a.ID)
+			if v.state == gateBlock && blocked == nil {
+				blocked = v.err(a.ID)
+			} else if v.state == gateWait && held == nil {
+				held = v.err(a.ID)
+			}
+			continue
 		}
 		out[a.ID] = deployGatePassed
+	}
+	if blocked != nil {
+		return nil, blocked
+	}
+	if held != nil {
+		return nil, held
 	}
 	return out, nil
 }
@@ -496,7 +510,9 @@ func (s *Server) getSecurityGate(w http.ResponseWriter, r *http.Request) {
 }
 
 // appGateCheck says where the security gate stands on the image an app's next deploy would
-// ship, so its drawer can follow a scan that holds the deploy. It queues nothing.
+// ship, so the canvas can follow a scan that holds the deploy. It queues nothing: scan is
+// set only while one is under way or on its way, so an image nobody asked to deploy yet is
+// waiting without one.
 func (s *Server) appGateCheck(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	env, err := s.environmentFrom(r)
@@ -533,10 +549,13 @@ func (s *Server) appGateCheck(w http.ResponseWriter, r *http.Request) {
 	out["state"] = map[gateState]string{gatePass: "passed", gateWait: "waiting", gateBlock: "blocked"}[v.state]
 	out["message"] = v.message
 	if v.state == gateWait {
-		out["scan"] = "queued"
 		if _, digest, err := s.resolveImage(ctx, s.q, env.ClusterID, image); err == nil {
 			if sc, err := s.q.LatestImageScan(ctx, digest); err == nil && busyScan(sc.Status) {
 				out["scan"] = sc.Status
+			} else if errors.Is(err, pgx.ErrNoRows) {
+				if expected, err := s.q.BuildScanExpected(ctx, digest); err == nil && expected {
+					out["scan"] = "queued"
+				}
 			}
 		}
 	}

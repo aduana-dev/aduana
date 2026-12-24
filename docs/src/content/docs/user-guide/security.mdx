@@ -65,7 +65,7 @@ It does **not** check rollbacks, restarts, or changes that only touch settings, 
 
 ### What happens when it blocks
 
-- **You deploy an image that hasn't been scanned yet.** The deploy is refused and a scan is queued. The app panel shows **Scanning the new image before it can deploy**. Deploy again once it finishes; if it passed, the panel tells you so.
+- **You deploy an image that hasn't been scanned yet.** The deploy is refused and a scan is queued. The app panel shows **Scanning the new image before it can deploy**. While it runs, the changes bar on the canvas reads **Scanning … · not deployed yet** and has no **Deploy** button. The deploy doesn't go out by itself: when the bar reads **Scan passed**, choose **Deploy** again. A deploy of several apps scans all their new images at once.
 - **The image has findings the gate blocks.** The deploy is refused, and the panel shows **The security gate blocks this image** with a link to **View the findings**.
 - **A repo build's image.** The build waits for its scan, then deploys on its own, or is refused. The build list says why. A build whose scan doesn't finish within two hours is given up.
 - **A new tag that an image app follows.** A held or refused tag is left as a pending change instead of deploying.
