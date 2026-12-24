@@ -27,7 +27,7 @@ Instructions for coding agents working in this repository. Read [HANDOFF.md](HAN
 
 ## Before you push
 
-CI (`.github/workflows/ci.yml`) runs everything below on every pull request and push to `master`, except when the change only touches `docs/**` or Markdown files at the root. Then CI skips the tests, the builds, the chart and the image scan, and runs only the docs build and its link check. For a docs-only change, run `pnpm build` in `docs/` and skip the rest. For any other change, run the same checks locally so a push doesn't fail there.
+CI (`.github/workflows/ci.yml`) runs everything below on every pull request and push to `master`, except when only docs content changed: `docs/src/content/`, `docs/src/assets/` and the Markdown files at the root. Then it runs only the docs build and its link check, so `pnpm build` in `docs/` is enough locally. The docs' dependencies and configuration count as code, because the web image builds the docs too. For any other change, run the same checks locally so a push doesn't fail there.
 
 ### 1. Tests and builds
 

@@ -1,10 +1,13 @@
 # Tests, and builds and scans the images, on every pull request and push to master. Only
 # v* tags publish: the images to GHCR, the Helm chart and a GitHub release.
 #
-# A change that only touches the docs (docs/** and the Markdown files at the root) skips the
-# jobs that test or build code. The docs site still builds and its link check still runs.
-# This is a job-level skip, not a paths-ignore on the workflow: a skipped job counts as
-# passed for a required check, while a workflow that never starts leaves it pending.
+# A change that only touches docs content (docs/src/content, docs/src/assets and the Markdown
+# files at the root) skips the jobs that test or build code. The docs site still builds and
+# its link check still runs. The docs' dependencies and configuration count as code, because
+# the web image builds the docs too.
+#
+# To require CI before merging, require only the `ci` job. The others can be skipped, and the
+# image jobs don't report at all then.
 name: CI
 
 on:
@@ -23,41 +26,50 @@ permissions:
 jobs:
   changes:
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+      actions: read # To find the last push that passed.
     outputs:
       code: ${{ steps.filter.outputs.code }}
     steps:
       - uses: actions/checkout@v7
         with:
-          # The base commit of a pull request, or the previous head of a push, has to be present.
+          # The commit to compare with has to be present.
           fetch-depth: 0
       - id: filter
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_HEAD: ${{ github.sha }}
         run: |
-          # Tags always run everything: they publish.
-          if [ "$REF_TYPE" = tag ]; then code=true
-          else
-            if [ "$EVENT" = pull_request ]; then base=$PR_BASE; head=$PR_HEAD
-            else base=$PUSH_BEFORE; head=$PUSH_HEAD; fi
-            # Any failure (an unknown base, an empty diff) runs everything: only a diff made
-            # entirely of docs skips the code jobs.
-            code=true
-            if files=$(git diff --name-only "$base...$head" 2>/dev/null) && [ -n "$files" ] \
-              && ! grep -qvE '^(docs/|[^/]+\.md$)' <<<"$files"; then
-              code=false
-            fi
+          # Anything unexpected (no base, a failed or empty diff) runs everything. Tags
+          # always do, since they publish.
+          code=true
+          range=""
+          if [ "$EVENT" = pull_request ]; then
+            range="$PR_BASE...$PR_HEAD"
+          elif [ "$REF_TYPE" = branch ]; then
+            # Compare with the last push that passed, not the previous one: that one may have
+            # failed, or been cancelled while it waited, and its code still needs testing.
+            base=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=$GITHUB_REF_NAME&event=push&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty') || base=""
+            if [ -n "$base" ]; then range="$base..$GITHUB_SHA"; fi
+          fi
+          # --no-renames lists both paths of a moved file, so code moved into docs/ counts.
+          if [ -n "$range" ] && files=$(git diff --no-renames --name-only "$range") && [ -n "$files" ] \
+            && ! grep -qvE '^(docs/src/(content|assets)/|[^/]+\.md$)' <<<"$files"; then
+            code=false
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "Runs the code jobs: $code"
+          echo "Compared ${range:-nothing}. Runs the code jobs: $code"
 
+  # The code jobs run unless `changes` says the change is docs only, so they also run when
+  # `changes` itself fails.
   backend:
     needs: [changes]
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
     services:
       postgres:
@@ -111,7 +123,7 @@ jobs:
 
   agent:
     needs: [changes]
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v7
@@ -124,7 +136,7 @@ jobs:
 
   frontend:
     needs: [changes]
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v7
@@ -144,7 +156,6 @@ jobs:
   # Runs on every change, docs-only ones included. docs.yml publishes the docs at the root of
   # their own domain, and only after a merge, so this build checks the links first.
   docs:
-    needs: [changes]
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v7
@@ -172,7 +183,7 @@ jobs:
 
   chart:
     needs: [changes]
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v7
@@ -188,8 +199,19 @@ jobs:
   # is published, so this doesn't wait for the tests.
   images:
     needs: [changes]
-    if: ${{ !startsWith(github.ref, 'refs/tags/v') && needs.changes.outputs.code == 'true' }}
+    if: ${{ !cancelled() && !startsWith(github.ref, 'refs/tags/v') && needs.changes.outputs.code != 'false' }}
     uses: ./.github/workflows/images.yml
+
+  # One result for the whole run: it always reports, and fails if any job failed.
+  ci:
+    if: always()
+    needs: [changes, backend, agent, frontend, docs, chart, images]
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
+    steps:
+      - name: Fail if a job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+      - run: echo "Every job passed or was skipped"
 
   # A v* tag publishes, so the tests have to pass first.
   publish:

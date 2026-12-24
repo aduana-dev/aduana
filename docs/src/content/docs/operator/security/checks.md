@@ -1,15 +1,17 @@
 ---
 title: Security checks
-description: The security checks that run on every change to aduana, and the security reviews of its code, with what each one found.
+description: The security checks that run on every code change to aduana, and the security reviews of its code, with what each one found.
 sidebar:
   order: 1
 ---
 
-aduana is checked for security in two ways. Automated checks run on every pull request and every push to `master`, and fail the build when they find a problem. Security reviews read the code by hand, look for flaws the automated checks can't see, and are published here with what they found and how it was fixed.
+aduana is checked for security in two ways. Automated checks run on every pull request and every push to `master` that changes more than docs content, and fail the build when they find a problem. Security reviews read the code by hand, look for flaws the automated checks can't see, and are published here with what they found and how it was fixed.
 
-## On every change
+## On every code change
 
 CI (`.github/workflows/ci.yml`) runs these on every pull request, every push to `master`, and every `v*` tag.
+
+The one exception is a pull request or push that only changes docs content: the pages and images of this site, and the Markdown files at the root of the repository. CI then only builds the docs. The docs' dependencies and configuration aren't part of the exception, because they're built into the `aduana-web` image. A push to `master` is compared with the last push that passed CI, so a docs change can't hide code that failed or was never checked. `v*` tags always run every check.
 
 ### Image vulnerability scan
 
