@@ -614,6 +614,20 @@ func (q *Queries) ResolveFindings(ctx context.Context, subject string) error {
 	return err
 }
 
+const setImageTech = `-- name: SetImageTech :exec
+UPDATE sboms SET tech = $1::text WHERE digest = $2
+`
+
+type SetImageTechParams struct {
+	Tech   string `json:"tech"`
+	Digest string `json:"digest"`
+}
+
+func (q *Queries) SetImageTech(ctx context.Context, arg SetImageTechParams) error {
+	_, err := q.db.Exec(ctx, setImageTech, arg.Tech, arg.Digest)
+	return err
+}
+
 const setScanPending = `-- name: SetScanPending :exec
 UPDATE scans SET status = 'pending' WHERE id = $1
 `

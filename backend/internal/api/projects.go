@@ -75,7 +75,7 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 		if row.AppID == nil {
 			continue
 		}
-		app := projectApp{ID: *row.AppID, Name: *row.AppName, Image: row.Image, FromRepo: row.FromRepo, State: appState(row)}
+		app := projectApp{ID: *row.AppID, Name: *row.AppName, Image: row.Image, FromRepo: row.FromRepo, Tech: row.Tech, State: appState(row)}
 		e.Apps = append(e.Apps, app)
 		if app.State == "online" {
 			e.Online++
@@ -123,7 +123,8 @@ type projectApp struct {
 	Name     string    `json:"name"`
 	Image    string    `json:"image"`
 	FromRepo bool      `json:"fromRepo"`
-	State    string    `json:"state"` // online, deploying, failing, or new
+	Tech     string    `json:"tech,omitempty"` // What its image runs, such as laravel, once a scan has told
+	State    string    `json:"state"`          // online, deploying, failing, or new
 }
 
 func appState(row store.ProjectsOverviewRow) string {

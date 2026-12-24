@@ -39,7 +39,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
 import { Slider } from "@/components/ui/slider"
 import { newerVersion, type TemplateInstance, api, type App, type AppPort, type AppSpec, type Build, type Deployment, type DeploymentsResponse, type DeployRun, type PendingBuild, type RunStatus, type Environment, type HealthSpec, type Instance, type Me, type CICheck, type RepoSource, type Route, routeURL, cpuLabel, cpuSteps, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, defaultResources, defaultScaleDownDelay, defaultSurge, defaultTargetCpu, defaultUnavailable, maxInstances, memoryLabel, memorySteps, previewHost } from "@/lib/api"
-import { appKind } from "@/lib/app-kind"
 import { can } from "@/lib/auth"
 import { cn, timeAgo } from "@/lib/utils"
 
@@ -2113,7 +2112,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
         <Tabs value={currentTab} onValueChange={setTab} className="min-h-0 flex-1 gap-0">
           <div className="px-6 pt-16 sm:px-8">{/* Room for the floating Apply bar */}
             <SheetHeader className="flex-row items-center gap-4 p-0">
-              <AppMark kind={appKind({ image: app.spec.image, fromRepo: app.fromRepo })} outline={app.deployedRevision === null}
+              <AppMark app={{ image: app.spec.image, fromRepo: app.fromRepo, tech: app.tech }} outline={app.deployedRevision === null}
                 className="size-11 rounded-xl [&>svg]:size-5" />
               <div className="grid min-w-0 gap-1">
                 <SheetTitle className="truncate text-2xl leading-tight">{app.name}</SheetTitle>

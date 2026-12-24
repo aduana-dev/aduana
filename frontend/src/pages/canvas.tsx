@@ -47,7 +47,6 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectSeparator, Select
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, type Cluster, type LatestBuild, type RepoSource, type LiveRun, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, type ScanSummary, type AlertFlag as AlertFlagData, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
-import { appKind } from "@/lib/app-kind"
 import { can } from "@/lib/auth"
 import { ProjectSettings } from "@/components/project-settings"
 import { ManifestsDialog } from "@/components/manifests-dialog"
@@ -509,7 +508,7 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
         </>
       )}
       <div className="flex items-center gap-2">
-        <AppMark kind={appKind({ image: app.spec.image, fromRepo: app.fromRepo || !!app.source })} outline={grounded} />
+        <AppMark app={{ image: app.spec.image, fromRepo: app.fromRepo || !!app.source, tech: app.tech }} outline={grounded} className="size-7 [&>svg]:size-4" />
         <span className="truncate text-base font-semibold">{app.name}</span>
         {app.rollout && (
           <span className="text-muted-foreground ml-auto flex shrink-0 items-center gap-1 rounded border px-1.5 py-px text-xs" title="Deployed blue/green">

@@ -170,7 +170,7 @@ const projectsOverview = `-- name: ProjectsOverview :many
 SELECT e.project_id, e.id AS environment_id, e.name AS environment_name, (e.name = 'prod')::boolean AS production,
        a.id AS app_id, a.name AS app_name, COALESCE(r.spec->>'image', '')::text AS image,
        (l.app_id IS NOT NULL)::boolean AS from_repo, a.deployed_revision, s.phase,
-       COALESCE(d.status, '')::text AS deploy_status
+       COALESCE(d.status, '')::text AS deploy_status, COALESCE(t.tech, '')::text AS tech
 FROM environments e
 JOIN clusters c ON c.id = e.cluster_id
 LEFT JOIN apps a ON a.environment_id = e.id
@@ -178,6 +178,14 @@ LEFT JOIN app_revisions r ON r.app_id = a.id AND r.number = a.latest_revision
 LEFT JOIN repo_links l ON l.app_id = a.id
 LEFT JOIN workload_status s ON s.app_id = a.id
 LEFT JOIN LATERAL (SELECT status FROM deployments WHERE app_id = a.id ORDER BY created_at DESC LIMIT 1) d ON true
+LEFT JOIN LATERAL (
+  -- The newest deployed image that has been looked into, so an app keeps its icon while a
+  -- new image waits for its scan.
+  SELECT b.tech FROM app_revisions n
+  JOIN sboms b ON b.digest = split_part(coalesce(n.resolved_image, n.spec->>'image'), '@', 2)
+  WHERE n.app_id = a.id AND n.number <= a.deployed_revision AND b.tech IS NOT NULL
+  ORDER BY n.number DESC LIMIT 1
+) t ON true
 ORDER BY e.created_at, a.name
 `
 
@@ -193,6 +201,7 @@ type ProjectsOverviewRow struct {
 	DeployedRevision *int32     `json:"deployedRevision"`
 	Phase            *string    `json:"phase"`
 	DeployStatus     string     `json:"deployStatus"`
+	Tech             string     `json:"tech"`
 }
 
 // Every environment's apps, for the project cards.
@@ -217,6 +226,7 @@ func (q *Queries) ProjectsOverview(ctx context.Context) ([]ProjectsOverviewRow, 
 			&i.DeployedRevision,
 			&i.Phase,
 			&i.DeployStatus,
+			&i.Tech,
 		); err != nil {
 			return nil, err
 		}

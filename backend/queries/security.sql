@@ -22,6 +22,9 @@ RETURNING *;
 -- name: GetSBOM :one
 SELECT sbom FROM sboms WHERE digest = $1;
 
+-- name: SetImageTech :exec
+UPDATE sboms SET tech = @tech::text WHERE digest = @digest;
+
 -- name: FinishScan :exec
 UPDATE scans SET status = @status, message = @message, trivy_version = @trivy_version, finished_at = now() WHERE id = @id;
 

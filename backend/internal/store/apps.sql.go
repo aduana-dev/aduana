@@ -829,11 +829,19 @@ SELECT a.id, a.environment_id, a.name, a.latest_revision, a.deployed_revision, a
        s.cpu_millicores, s.memory_bytes, s.cpu_request_millicores, s.memory_limit_bytes, s.instances, s.volumes,
        -- A deploy applied in place doesn't touch the app's pods, so it never shows as deploying.
        COALESCE(CASE WHEN d.in_place AND d.status = 'pending' THEN 'applied' ELSE d.status END, '')::text AS deploy_status,
-       COALESCE(d.error, '')::text AS deploy_error
+       COALESCE(d.error, '')::text AS deploy_error, COALESCE(t.tech, '')::text AS tech
 FROM apps a
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.latest_revision
 LEFT JOIN workload_status s ON s.app_id = a.id
 LEFT JOIN LATERAL (SELECT status, error, in_place FROM deployments WHERE app_id = a.id ORDER BY created_at DESC LIMIT 1) d ON true
+LEFT JOIN LATERAL (
+  -- The newest deployed image that has been looked into, so an app keeps its icon while a
+  -- new image waits for its scan.
+  SELECT b.tech FROM app_revisions n
+  JOIN sboms b ON b.digest = split_part(coalesce(n.resolved_image, n.spec->>'image'), '@', 2)
+  WHERE n.app_id = a.id AND n.number <= a.deployed_revision AND b.tech IS NOT NULL
+  ORDER BY n.number DESC LIMIT 1
+) t ON true
 WHERE a.environment_id = $1
 ORDER BY a.created_at
 `
@@ -867,6 +875,7 @@ type ListAppsRow struct {
 	Volumes              []byte     `json:"volumes"`
 	DeployStatus         string     `json:"deployStatus"`
 	DeployError          string     `json:"deployError"`
+	Tech                 string     `json:"tech"`
 }
 
 func (q *Queries) ListApps(ctx context.Context, environmentID uuid.UUID) ([]ListAppsRow, error) {
@@ -907,6 +916,7 @@ func (q *Queries) ListApps(ctx context.Context, environmentID uuid.UUID) ([]List
 			&i.Volumes,
 			&i.DeployStatus,
 			&i.DeployError,
+			&i.Tech,
 		); err != nil {
 			return nil, err
 		}

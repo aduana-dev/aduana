@@ -679,6 +679,7 @@ type Sbom struct {
 	Sbom         []byte     `json:"sbom"`
 	PackageCount int32      `json:"packageCount"`
 	CreatedAt    time.Time  `json:"createdAt"`
+	Tech         *string    `json:"tech"`
 }
 
 type Scan struct {

@@ -159,6 +159,7 @@ export interface ProjectApp {
   name: string
   image: string
   fromRepo: boolean
+  tech?: string // What its image runs, such as laravel, once a scan has told
   state: "online" | "deploying" | "failing" | "new"
 }
 
@@ -917,6 +918,7 @@ export interface App {
   // systemVariables are set on the app automatically, from its latest settings.
   systemVariables?: SystemVariable[]
   fromRepo?: boolean
+  tech?: string // What its image runs, such as laravel, once a scan has told
   source?: RepoSource
   // The latest build of a repo app; none until its first Deploy starts one.
   build?: LatestBuild
