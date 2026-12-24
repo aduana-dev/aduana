@@ -72,6 +72,7 @@ TEST_ENV := ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:543
 test: ## Run backend tests against the Compose Postgres and ClickHouse
 	cd backend && $(TEST_ENV) go test ./...
 	cd agent && go test ./...
+	cd frontend && pnpm test
 	cd frontend && pnpm build
 	cd docs && pnpm build
 
