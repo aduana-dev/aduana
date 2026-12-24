@@ -101,7 +101,7 @@ Every replica runs the same code and the same background loops. They coordinate 
 | Live logs | Forwarded. An agent streams log lines to the replica holding its connection, recorded in the `agent_owners` table. A viewer on another replica is served by that replica asking the holder for the lines over the peer port (8091), with requests signed by a key derived from `ADUANA_MASTER_KEY`. |
 
 <Aside>
-Replicas must reach each other's pod IPs on port 8091. If a NetworkPolicy restricts the backend, allow that port between backend pods.
+Replicas must reach each other's pod IPs on port 8091. The Helm chart's NetworkPolicy allows it. If you write your own, allow that port between backend pods.
 </Aside>
 
 Because `LISTEN`/`NOTIFY` and advisory locks need a real session, point the backend straight at PostgreSQL, or at a pooler in session mode, not transaction mode.

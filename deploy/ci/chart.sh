@@ -1,6 +1,6 @@
 #!/bin/sh
 # Lints and renders the Helm chart with each file in its ci/ directory, and checks that it
-# neither accepts secret values nor renders a Secret.
+# neither accepts secret values nor renders a Secret, and that its network policies are on.
 set -eu
 
 chart=charts/aduana
@@ -13,6 +13,14 @@ for f in "$chart"/ci/*.yaml; do
     echo "$f: the chart renders a Secret" >&2; exit 1
   fi
 done
+
+count=$(helm template aduana "$chart" -f "$values" | grep -c '^kind: NetworkPolicy$' || true)
+[ "$count" = 3 ] || { echo "expected a NetworkPolicy for web, backend and trivy, got $count" >&2; exit 1; }
+
+mirrors=$(helm template aduana "$chart" -f "$values" --set networkPolicy=null \
+  --set 'config.scanning.trivyDbRepository=ghcr.io/a/b:2\,reg.local:5000/db:2')
+printf '%s\n' "$mirrors" | grep -q 'port: 5000$' ||
+  { echo "Trivy can't reach a second database mirror's port" >&2; exit 1; }
 
 # refuses <text the error must have> <helm arguments...>
 refuses() {
@@ -31,4 +39,4 @@ refuses "secrets.existingSecret is required" --set secrets.existingSecret=
 for key in masterKey databaseUrl migrateDatabaseUrl oidcClientSecret agentPullSecret trivyServerToken; do
   refuses "secrets.$key isn't supported" --set "secrets.$key=do-not-print"
 done
-echo "The chart takes no secret values"
+echo "The chart takes no secret values, and its network policies are on"

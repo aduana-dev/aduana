@@ -94,3 +94,15 @@ would delete it during the upgrade, and the master key with it, unless it's mark
 {{- with $root.Values.imageRegistry }}{{ $repo = printf "%s/%s" (trimSuffix "/" .) $repo }}{{ end }}
 {{- printf "%s:%s" $repo (default $root.Chart.AppVersion $img.tag) }}
 {{- end }}
+
+{{/*
+Egress rule for DNS. To any address, as it may be a node-local cache rather than a pod.
+OpenShift's DNS pods listen on 5353.
+*/}}
+{{- define "aduana.dnsEgress" -}}
+- ports:
+    - {port: 53, protocol: UDP}
+    - {port: 53, protocol: TCP}
+    - {port: 5353, protocol: UDP}
+    - {port: 5353, protocol: TCP}
+{{- end }}

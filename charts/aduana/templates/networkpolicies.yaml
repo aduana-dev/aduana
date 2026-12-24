@@ -1,0 +1,120 @@
+{{- /* Missing after an upgrade with --reuse-values from a chart without it: use the defaults. */}}
+{{- $np := .Values.networkPolicy | default dict }}
+{{- if dig "enabled" true $np }}
+{{- $backendEgress := dig "backend" "egress" list $np }}
+{{- $scanning := .Values.config.scanning }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aduana.fullname" . }}-web
+  labels:
+    {{- include "aduana.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aduana.selectorLabels" (list . "web") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - port: http
+      {{- with dig "web" "from" list $np }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  egress:
+    {{- include "aduana.dnsEgress" . | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "aduana.selectorLabels" (list . "backend") | nindent 14 }}
+      ports:
+        - port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aduana.fullname" . }}-backend
+  labels:
+    {{- include "aduana.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aduana.selectorLabels" (list . "backend") | nindent 6 }}
+  policyTypes: [Ingress{{ if $backendEgress }}, Egress{{ end }}]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "aduana.selectorLabels" (list . "web") | nindent 14 }}
+        {{- with dig "backend" "extraFrom" list $np }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: http
+    # Replicas forward live logs to each other.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "aduana.selectorLabels" (list . "backend") | nindent 14 }}
+      ports:
+        - port: peer
+  {{- with $backendEgress }}
+  egress:
+    {{- include "aduana.dnsEgress" $ | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "aduana.selectorLabels" (list $ "backend") | nindent 14 }}
+      ports:
+        - port: 8091
+    {{- if $scanning.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "aduana.selectorLabels" (list $ "trivy-server") | nindent 14 }}
+      ports:
+        - port: 4954
+    {{- end }}
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- if $scanning.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aduana.fullname" . }}-trivy
+  labels:
+    {{- include "aduana.labels" . | nindent 4 }}
+    app.kubernetes.io/component: trivy-server
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aduana.selectorLabels" (list . "trivy-server") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "aduana.selectorLabels" (list . "backend") | nindent 14 }}
+      ports:
+        - port: http
+  egress:
+    {{- include "aduana.dnsEgress" . | nindent 4 }}
+    # To download the vulnerability database.
+    - ports:
+        {{- $ports := list "443" }}
+        {{- range splitList "," ($scanning.trivyDbRepository | default "") }}
+        {{- with regexFind "^[^/]+:[0-9]+/" (trim .) }}
+        {{- $ports = append $ports (regexFind "[0-9]+/$" . | trimSuffix "/") }}
+        {{- end }}
+        {{- end }}
+        {{- range uniq $ports }}
+        - port: {{ . }}
+        {{- end }}
+    {{- with dig "trivyServer" "extraEgress" list $np }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}
