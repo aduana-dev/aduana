@@ -16,7 +16,7 @@ import { BuildScan, SecurityFlag, VulnerabilitiesTab } from "@/components/securi
 import { AdvisoryFlag, AppAdvisory, useAdvisory } from "@/components/advisory"
 import { LineProperties, LogSearchBar, addFilter, pickKeys, lineFields, matchesFields, searchText, splitFilters, toggleLevel, type FieldFilter, type Suggestion } from "@/components/log-filters"
 import { useFollowScroll } from "@/hooks/use-follow-scroll"
-import { clearGateNotice, useGateNotice } from "@/components/changes"
+import { clearGateNotice, useGateNotice, type GateCheck } from "@/components/changes"
 import { DeploySteps, type HeaderTone } from "@/components/deploy-steps"
 import { Link } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -2218,8 +2218,6 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
     </Sheet>
   )
 }
-
-type GateCheck = { state: "off" | "unchanged" | "passed" | "waiting" | "blocked"; message?: string; scan?: "queued" | "scanning" | "pending" | "matching" }
 
 const holdStep: Record<NonNullable<GateCheck["scan"]>, string> = {
   queued: "Waiting for the cluster to scan the image",

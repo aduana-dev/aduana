@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Box, Braces, Check, ChevronDown, CircleAlert, CircleCheck, CircleX, KeyRound, MoreVertical, Network, Settings2, TriangleAlert, Undo2, X } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import { useEffect, useState, useSyncExternalStore } from "react"
@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuGroup } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { api, ApiError, type DeployRequest, type Me } from "@/lib/api"
+import { api, ApiError, type App, type DeployRequest, type Me } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 // A platform change comes from an admin, such as the default egress destinations. It can't be discarded.
@@ -40,6 +40,36 @@ export function countChanges(c: Changes | undefined): { total: number; byApp: Re
     total += n
   }
   return { total, byApp }
+}
+
+export type GateCheck = { state: "off" | "unchanged" | "passed" | "waiting" | "blocked"; message?: string; scan?: "queued" | "scanning" | "pending" | "matching" }
+
+// Where the security gate stands on the images the pending changes would ship.
+export type GateProgress = {
+  scanning: { id: string; name: string }[] // Being scanned now: a deploy is refused until these finish
+  passed: boolean // Every new image was scanned and may ship
+}
+
+// useGateProgress asks the server, so a reload or a teammate sees the same scan. Waiting
+// without a scan means nobody deployed yet: Deploy has to stay, as it's what starts the scan.
+export function useGateProgress(base: string | undefined, changes: Changes | undefined, apps: App[] | undefined): GateProgress {
+  const checked = (changes?.apps ?? []).flatMap((c) => {
+    const app = apps?.find((a) => a.id === c.appId)
+    return app && (c.new || c.items.some((i) => i.key === "setting:image")) ? [app] : []
+  })
+  return useQueries({
+    queries: checked.map((app) => ({
+      queryKey: ["gate-check", `${base}/apps/${app.id}`, app.latestRevision],
+      enabled: !!base,
+      queryFn: () => api.get<GateCheck>(`${base}/apps/${app.id}/security/gate`),
+      refetchInterval: (q: { state: { data?: GateCheck } }) => (q.state.data?.scan ? 4000 : false as const),
+    })),
+    combine: (results) => ({
+      scanning: checked.filter((_, i) => results[i]?.data?.scan).map((a) => ({ id: a.id, name: a.name })),
+      passed: results.some((r) => r.data?.state === "passed")
+        && results.every((r) => r.data && r.data.state !== "waiting" && r.data.state !== "blocked"),
+    }),
+  })
 }
 
 // discardable tells whether an app has changes of its own, which Discard can undo. A new
@@ -101,6 +131,7 @@ function appliedText(r: DeployResult) {
 // what the scan found, isn't a failure of the deploy: the bar steps aside and the app's drawer
 // shows the gate's verdict (GateNotice in app-inspector).
 function useDeploy(base: string, onDone: () => unknown, onStart?: () => void, onGated?: (appId: string) => void) {
+  const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (message: string) => api.post<DeployResult>(`${base}/deploy`, message ? { message } : {}),
     onMutate: () => { onStart?.(); setStatus(base, { tone: "busy", text: "Applying…" }) },
@@ -110,6 +141,7 @@ function useDeploy(base: string, onDone: () => unknown, onStart?: () => void, on
       if (gated) {
         setStatus(base, null)
         setGateNotice(gated.appId, gated.notice)
+        void queryClient.invalidateQueries({ queryKey: ["gate-check"] }) // The deploy queued the scans
         onGated?.(gated.appId)
         return
       }
@@ -147,11 +179,12 @@ export function useGateNotice(appId: string) {
 }
 
 // ChangesBar floats at the top of the canvas while there are changes that aren't live.
-export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval, requested, onDetails, onChanged, onAction, onGated, hidden, production }: {
+export function ChangesBar({ base, changes, gate, canDeploy, canWrite, requireApproval, requested, onDetails, onChanged, onAction, onGated, hidden, production }: {
   hidden?: boolean // While a dialog is open, so the bar doesn't float over it
   production?: boolean // Deploying here goes through the review first
   base: string
   changes: Changes | undefined
+  gate: GateProgress
   canDeploy: boolean
   canWrite: boolean
   requireApproval: boolean
@@ -164,6 +197,7 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
   const { total } = countChanges(changes)
   const deploy = useDeploy(base, onChanged, onAction, onGated)
   const status = useStatus(base)
+  const scanning = !requested && gate.scanning.length > 0
   const discardAll = useMutation({
     mutationFn: async () => {
       for (const a of changes?.apps ?? []) if (discardable(a)) await api.post(`${base}/apps/${a.appId}/discard`)
@@ -175,7 +209,7 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
 
   // Shift+Enter deploys from anywhere on the canvas, except while typing.
   useEffect(() => {
-    if (!canDeploy || total === 0 || requested) return
+    if (!canDeploy || total === 0 || requested || scanning) return
     function onKey(e: KeyboardEvent) {
       const t = e.target as HTMLElement
       if (e.key !== "Enter" || !e.shiftKey || t.closest("input, textarea, select, [contenteditable], [role=dialog]")) return
@@ -185,7 +219,7 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [canDeploy, total, requested, deploy, production, onDetails])
+  }, [canDeploy, total, requested, scanning, deploy, production, onDetails])
 
   // The bar outlives the last change for a moment, so the outcome shows where the action happened.
   const visible = !((total === 0 && !status) || hidden)
@@ -200,13 +234,18 @@ export function ChangesBar({ base, changes, canDeploy, canWrite, requireApproval
         total === 0 && "py-2.5 pr-4",
       )}>
       <span role="status" aria-live="polite" className="contents">
-        {status ? <StatusLabel status={status} /> : (
-          <span className="text-sm font-medium whitespace-nowrap text-primary">Apply {plural(total, "change")}</span>
+        {status ? <StatusLabel status={status} /> : scanning ? (
+          <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-primary">
+            <Spinner className="shrink-0" aria-hidden="true" />
+            <span className="truncate">Scanning {names(gate.scanning.map((a) => a.name))} · not deployed yet</span>
+          </span>
+        ) : (
+          <span className="text-sm font-medium whitespace-nowrap text-primary">{gate.passed && !requested ? "Scan passed · apply" : "Apply"} {plural(total, "change")}</span>
         )}
       </span>
       {total > 0 && <>
       <Button variant="outline" size="sm" onClick={onDetails}>Details</Button>
-      {canDeploy && (
+      {canDeploy && !scanning && (
         requested ? (
           <Button size="sm" disabled>Waiting for approval</Button>
         ) : (
@@ -341,12 +380,13 @@ function AppSection({ base, app, canWrite, onChanged }: { base: string; app: App
 }
 
 // ChangesDialog lists every change that isn't live, by app, for one deploy.
-export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy, canWrite, canApprove, requests, onChanged, onAction, onGated, production }: {
+export function ChangesDialog({ open, onOpenChange, base, changes, gate, me, canDeploy, canWrite, canApprove, requests, onChanged, onAction, onGated, production }: {
   open: boolean
   production?: boolean // The environment is prod: say so before anything deploys
   onOpenChange: (v: boolean) => void
   base: string
   changes: Changes | undefined
+  gate: GateProgress
   me: Me
   canDeploy: boolean
   canWrite: boolean
@@ -359,6 +399,7 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
   const queryClient = useQueryClient()
   const [message, setMessage] = useState("")
   const { total } = countChanges(changes)
+  const scanning = !requests?.requested && gate.scanning.length > 0
   const refresh = () => {
     onChanged()
     return queryClient.invalidateQueries({ queryKey: ["requests", base] })
@@ -392,7 +433,7 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
             <Input aria-label="Deploy message" placeholder="Deploy message (optional)" maxLength={500}
               className="border-0 bg-transparent px-0 shadow-none focus-visible:ring-0 dark:bg-transparent" value={message}
               onChange={(e) => setMessage(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && e.shiftKey && !deploy.isPending && !requests?.requested) { e.preventDefault(); deploy.mutate(message) } }} />
+              onKeyDown={(e) => { if (e.key === "Enter" && e.shiftKey && !deploy.isPending && !requests?.requested && !scanning) { e.preventDefault(); deploy.mutate(message) } }} />
           </div>
         )}
         <div className="grid min-h-40 flex-1 content-start gap-3 overflow-y-auto px-6 py-4">
@@ -421,12 +462,14 @@ export function ChangesDialog({ open, onOpenChange, base, changes, me, canDeploy
           <footer className="bg-muted/50 flex flex-col gap-3 rounded-b-xl border-t px-6 py-3 sm:flex-row sm:items-center sm:justify-between">
             <span className="text-muted-foreground flex min-w-0 items-center gap-2 text-sm">
               <CircleAlert className="size-4 shrink-0" />
-              <span className="truncate"><span className="text-foreground font-medium">{redeploy.join(", ")}</span> will redeploy</span>
+              {scanning
+                ? <span>Scanning <span className="text-foreground font-medium">{names(gate.scanning.map((a) => a.name))}</span>. You can deploy once the scan passes, usually within a few minutes.</span>
+                : <span className="truncate"><span className="text-foreground font-medium">{redeploy.join(", ")}</span> will redeploy</span>}
             </span>
             {canDeploy && (
               <Button className={production ? "bg-destructive text-destructive-foreground hover:bg-destructive/80" : undefined}
-                disabled={deploy.isPending || !!requests?.requested} onClick={() => deploy.mutate(message)}>
-                <Check /> {requests?.requested ? "Waiting for approval" : requests?.requireApproval
+                disabled={deploy.isPending || !!requests?.requested || scanning} onClick={() => deploy.mutate(message)}>
+                <Check /> {requests?.requested ? "Waiting for approval" : scanning ? "Waiting for the scan" : requests?.requireApproval
                   ? (production ? "Request production deploy" : "Request deploy")
                   : (production ? "Deploy to production" : "Deploy changes")}
               </Button>

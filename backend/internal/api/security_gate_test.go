@@ -440,3 +440,32 @@ func TestARefusedDeployNamesItsApp(t *testing.T) {
 		t.Fatalf("security: %+v", sec)
 	}
 }
+
+// Until someone deploys, nothing scans the image. The gate check must not claim a scan is
+// under way, or the canvas would hide Deploy and nobody could start one.
+func TestTheGateCheckNamesAScanOnlyOnceOneIsQueued(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	_, _, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("7", 64))
+	var before, after struct{ State, Scan string }
+	admin.must(200, "GET", appPath+"/security/gate", nil).json(t, &before)
+	if before.State != "waiting" || before.Scan != "" {
+		t.Fatalf("before a deploy: %+v", before)
+	}
+	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
+	admin.must(200, "GET", appPath+"/security/gate", nil).json(t, &after)
+	if after.State != "waiting" || after.Scan != "queued" {
+		t.Fatalf("after a deploy: %+v", after)
+	}
+}
+
+func TestDeployingAnEnvironmentQueuesEveryNewImageAtOnce(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	c, _, _ := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("5", 64))
+	e.createApp(admin, c, "web", render.AppSpec{Image: "ghcr.io/acme/web@sha256:" + strings.Repeat("6", 64)})
+	gateError(t, admin.do("POST", c.envPath()+"/deploy", map[string]any{}))
+	if n := e.count("SELECT count(*) FROM scans WHERE status = 'queued'"); n != 2 {
+		t.Fatalf("queued scans: %d, want one per new image", n)
+	}
+}

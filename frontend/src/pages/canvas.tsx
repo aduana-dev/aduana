@@ -14,7 +14,7 @@ import { ActivityPanel, activityKey } from "@/components/activity-panel"
 import { AppInspector } from "@/components/app-inspector"
 import { ProjectObservability } from "@/pages/project-observability"
 import type { FocusTarget, PolicyFocus } from "@/components/network-policies"
-import { ChangesBar, ChangesDialog, countChanges, useChanges } from "@/components/changes"
+import { ChangesBar, ChangesDialog, countChanges, useChanges, useGateProgress } from "@/components/changes"
 import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
 import { DeployTemplateDialog, TemplatePicker } from "@/components/deploy-template-dialog"
 import { TemplateUpgradeDialog, importanceStyle } from "@/components/template-upgrade-dialog"
@@ -52,7 +52,7 @@ import { toYaml } from "@/lib/yaml"
 import { autoLayout, borderPoint, intersects, placeNear, rectOf, spreadAlong, type Direction, type Rect, type Side, type Size } from "@/lib/canvas-layout"
 import { cn } from "@/lib/utils"
 
-type AppNodeData = { app: App; changeCount?: number }
+type AppNodeData = { app: App; changeCount?: number; scanning?: boolean } // scanning: its new image is scanned before it can deploy
 // uses are the apps that call a destination, each with the ports its rules allow (none: all).
 type ExternalNodeData = { node: ExternalNodeInfo; blocked: ExternalLink[]; uses?: { app: string; ports: string }[] }
 type ObservedPolicy = { namespace: string; name: string; spec: unknown }
@@ -433,7 +433,7 @@ const AppMenuContext = createContext<(appId: string, from: HTMLElement) => void>
 const ConfigFileContext = createContext<(appId: string, at: ConfigFileAt) => void>(() => {})
 
 function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
-  const { app, changeCount = 0 } = data
+  const { app, changeCount = 0, scanning = false } = data
   const connectable = useContext(ConnectContext)
   const openVolume = useContext(VolumeContext)
   const openConfigFile = useContext(ConfigFileContext)
@@ -513,7 +513,9 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
       )}
       {/* The footer carries the security flag, so the name above keeps the whole width. */}
       <div className="mt-2 flex items-end gap-2">
-        {changed ? (
+        {changed && scanning ? (
+          <StateBadge state={{ badge: "Scanning", tone: "progress", detail: "not deployed yet" }} />
+        ) : changed ? (
           <p className="flex min-w-0 items-center gap-1.5 text-xs text-primary">
             <CircleAlert className="size-3.5 shrink-0" /> {changeCount} {changeCount === 1 ? "change" : "changes"} to apply
           </p>
@@ -767,14 +769,14 @@ function slotTraffic(app: App): { live: { slot?: string; label: string }; previe
   return { live, preview: Object.assign(list, { slot: other, label: `${slotName(other).toLowerCase()} · preview` }) }
 }
 
-function layoutFor(apps: App[], links: PolicyLink[], external: External, positions: Positions, changeCounts: Record<string, number> = {}) {
+function layoutFor(apps: App[], links: PolicyLink[], external: External, positions: Positions, changeCounts: Record<string, number> = {}, scanning: { id: string }[] = []) {
   const nodes: Node[] = []
   const edges: Edge[] = []
   let world = false
   apps.forEach((app, i) => {
     const saved = positions[app.id]
     const pos = saved ?? { x: 360 + (i % 3) * 300, y: 80 + Math.floor(i / 3) * 200 }
-    nodes.push({ id: app.id, type: "app", position: pos, data: { app, changeCount: changeCounts[app.id] ?? 0 } })
+    nodes.push({ id: app.id, type: "app", position: pos, data: { app, changeCount: changeCounts[app.id] ?? 0, scanning: scanning.some((s) => s.id === app.id) } })
     // Public domains reach the app from the World node: a green edge for the routes that
     // serve, and dashed amber and red edges for routes waiting for a domain approval or
     // rejected, so the lines themselves say whether traffic gets through.
@@ -1093,9 +1095,10 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
   useEffect(() => { directionRef.current = settings.direction }, [settings.direction])
 
   const changes = useChanges(base, data.dataUpdatedAt)
+  const { scanning } = useGateProgress(base, changes.data, data.data?.apps)
   const layout = useMemo(
-    () => layoutFor(data.data?.apps ?? [], data.data?.links ?? [], data.data?.external ?? noExternal, data.data?.positions ?? {}, countChanges(changes.data).byApp),
-    [data.data, changes.data],
+    () => layoutFor(data.data?.apps ?? [], data.data?.links ?? [], data.data?.external ?? noExternal, data.data?.positions ?? {}, countChanges(changes.data).byApp, scanning),
+    [data.data, changes.data, scanning],
   )
 
   // Saving refetches the apps, so edges pick the handles that suit where nodes now are.
@@ -2115,6 +2118,7 @@ export function CanvasPage({ me }: { me: Me }) {
   const openAlerts = (apps.data?.apps ?? []).reduce((n, a) => n + (a.alerts?.length ?? 0), 0)
   const appCount = apps.data?.apps.length
   const changes = useChanges(env ? `/projects/${projectId}/environments/${env.id}` : undefined, apps.dataUpdatedAt)
+  const gate = useGateProgress(env ? `/projects/${projectId}/environments/${env.id}` : undefined, changes.data, apps.data?.apps)
   const changeTotal = countChanges(changes.data).total
   const canDeploy = can(me, "app:deploy", projectId, env?.name)
   const envBase = env ? `/projects/${projectId}/environments/${env.id}` : undefined
@@ -2273,7 +2277,7 @@ export function CanvasPage({ me }: { me: Me }) {
             <Canvas me={me} projectId={projectId} env={env} onCreate={startCreate} onTemplate={(at) => { setTemplateAt(at); setPicking(true) }} freeSpot={freeSpot} onUpgrade={setUpgrading}
               selectedId={selectedId} setSelectedId={setSelectedId} />
           </ReactFlowProvider>
-          <ChangesBar base={`/projects/${projectId}/environments/${env.id}`} changes={changes.data} canDeploy={canDeploy} canWrite={canWrite} production={env.production}
+          <ChangesBar base={`/projects/${projectId}/environments/${env.id}`} changes={changes.data} gate={gate} canDeploy={canDeploy} canWrite={canWrite} production={env.production}
             requireApproval={!!requests.data?.requireApproval} requested={!!requests.data?.requested} onDetails={() => setReviewing(true)}
             hidden={reviewing || creating || palette} onAction={() => setSelectedId(null)} onGated={setSelectedId}
             onChanged={() => Promise.all([
@@ -2311,7 +2315,7 @@ export function CanvasPage({ me }: { me: Me }) {
       )}
       {env && (
         <ChangesDialog
-          open={reviewing} onOpenChange={setReviewing} changes={changes.data} base={`/projects/${projectId}/environments/${env.id}`}
+          open={reviewing} onOpenChange={setReviewing} changes={changes.data} gate={gate} base={`/projects/${projectId}/environments/${env.id}`}
           me={me} canDeploy={canDeploy} canWrite={canWrite} canApprove={can(me, "app:approve", projectId, env?.name)} requests={requests.data} production={env.production}
           onChanged={() => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })}
           onAction={() => setSelectedId(null)} onGated={setSelectedId}
