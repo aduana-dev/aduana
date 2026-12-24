@@ -672,6 +672,16 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	for _, b := range latest {
 		builds[b.AppID.String()] = b
 	}
+	// Each app's last successful deploy, so the canvas can mark the moment one goes live.
+	succeeded, err := s.q.EnvironmentLiveRuns(ctx, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	liveRuns := map[string]store.EnvironmentLiveRunsRow{}
+	for _, run := range succeeded {
+		liveRuns[run.AppID.String()] = run
+	}
 	watched, err := s.q.EnvironmentAutoDeploys(ctx, env.ID)
 	if err != nil {
 		s.internal(w, r, err)
@@ -707,7 +717,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "alerts": alerts, "endpoints": endpoints, "templateInstances": instances, "repoApps": repoApps, "repoSources": sources, "builds": builds, "secretNames": secretNames, "links": links, "external": external, "autoDeploy": autoDeploy, "security": security, "positions": json.RawMessage(positions)})
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "alerts": alerts, "endpoints": endpoints, "templateInstances": instances, "repoApps": repoApps, "repoSources": sources, "builds": builds, "liveRuns": liveRuns, "secretNames": secretNames, "links": links, "external": external, "autoDeploy": autoDeploy, "security": security, "positions": json.RawMessage(positions)})
 }
 
 func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {

@@ -369,6 +369,39 @@ func (q *Queries) EnqueueDelivery(ctx context.Context, arg EnqueueDeliveryParams
 	return id, err
 }
 
+const environmentLiveRuns = `-- name: EnvironmentLiveRuns :many
+SELECT DISTINCT ON (app_id) app_id, id, revision FROM deploy_runs
+WHERE environment_id = $1 AND status = 'succeeded' AND kind IN ('deploy', 'rollback')
+ORDER BY app_id, started_at DESC
+`
+
+type EnvironmentLiveRunsRow struct {
+	AppID    uuid.UUID `json:"appId"`
+	ID       uuid.UUID `json:"id"`
+	Revision *int32    `json:"revision"`
+}
+
+// Each app's last deploy or rollback that succeeded, so the canvas can show when one goes live.
+func (q *Queries) EnvironmentLiveRuns(ctx context.Context, environmentID uuid.UUID) ([]EnvironmentLiveRunsRow, error) {
+	rows, err := q.db.Query(ctx, environmentLiveRuns, environmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EnvironmentLiveRunsRow{}
+	for rows.Next() {
+		var i EnvironmentLiveRunsRow
+		if err := rows.Scan(&i.AppID, &i.ID, &i.Revision); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const finishDelivery = `-- name: FinishDelivery :exec
 UPDATE webhook_deliveries SET status = $1, response_code = $2::integer, last_error = $3,
   next_attempt_at = $4, delivered_at = CASE WHEN $1 = 'delivered' THEN now() END

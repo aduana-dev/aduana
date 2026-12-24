@@ -920,6 +920,9 @@ export interface App {
   source?: RepoSource
   // The latest build of a repo app; none until its first Deploy starts one.
   build?: LatestBuild
+  // Its last deploy or rollback that succeeded: its own instances ran healthy, or its
+  // blue/green candidate was ready to promote.
+  liveRun?: LiveRun
   // How an image app follows newer tags; unset when it doesn't.
   autoDeploy?: AutoDeployStatus
   // What the scan of the deployed image found; unset when that image wasn't scanned.
@@ -1020,6 +1023,11 @@ export interface LatestBuild {
   // How the deploy of what it built went, and why it failed; empty when no deploy started.
   runStatus: RunStatus | ""
   runError: string
+}
+
+export interface LiveRun {
+  id: string
+  revision: number | null
 }
 
 // Rollout is where a blue/green app is. The active slot serves; the other runs the
