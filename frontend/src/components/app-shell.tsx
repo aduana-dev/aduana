@@ -29,12 +29,12 @@ function NavItem({ to, icon: Icon, label, count = 0 }: { to: string; icon: typeo
         <NavLink to={to} className="relative">
           <Icon />
           {/* The badge hides with the labels, so a collapsed sidebar gets a dot instead. */}
-          {count > 0 && <span aria-hidden className="bg-primary absolute top-1 left-5 hidden size-2 rounded-full group-data-[collapsible=icon]:block" />}
+          {count > 0 && <span aria-hidden className="bg-primary in-data-[active=true]:bg-primary-foreground absolute top-1 left-5 hidden size-2 rounded-full group-data-[collapsible=icon]:block" />}
           <span>{label}</span>
           {count > 0 && <span className="sr-only">, {count} to approve</span>}
         </NavLink>
       </SidebarMenuButton>
-      {count > 0 && <SidebarMenuBadge aria-hidden className="bg-primary text-primary-foreground! top-2! rounded-full">{count}</SidebarMenuBadge>}
+      {count > 0 && <SidebarMenuBadge aria-hidden className="bg-primary text-primary-foreground! peer-data-active/menu-button:bg-primary-foreground peer-data-active/menu-button:text-primary! top-2! rounded-full">{count}</SidebarMenuBadge>}
     </SidebarMenuItem>
   )
 }
@@ -139,7 +139,7 @@ function NavGroup({ label, icon: Icon, collapsible = false, paths, subItems, chi
                       <SidebarMenuSubButton asChild isActive={pathname === i.to || pathname.startsWith(`${i.to}/`)}>
                         <NavLink to={i.to}>
                           <span>{i.label}</span>
-                          {!!i.count && <span className="bg-primary text-primary-foreground ml-auto rounded-full px-1.5 text-xs tabular-nums">{i.count}<span className="sr-only"> to approve</span></span>}
+                          {!!i.count && <span className="bg-primary text-primary-foreground in-data-[active=true]:bg-primary-foreground in-data-[active=true]:text-primary ml-auto rounded-full px-1.5 text-xs tabular-nums">{i.count}<span className="sr-only"> to approve</span></span>}
                         </NavLink>
                       </SidebarMenuSubButton>
                     </SidebarMenuSubItem>

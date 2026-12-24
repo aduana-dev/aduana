@@ -4,12 +4,14 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ChartLine, Workflow, Hammer, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Box, Boxes, Braces, ChevronRight, Copy, FileCode, FileText, HardDrive, Activity, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Settings } from "lucide-react"
+import { ChartLine, Workflow, Hammer, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Boxes, Braces, ChevronRight, Copy, FileCode, FileText, HardDrive, Activity, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Settings } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
+import { BrandMark } from "@/components/brand"
+import { AppMark } from "@/components/app-mark"
 import { ActivityPanel, activityKey } from "@/components/activity-panel"
 import { AppInspector } from "@/components/app-inspector"
 import { ProjectObservability } from "@/pages/project-observability"
@@ -45,6 +47,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectSeparator, Select
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, type App, type AutoDeployStatus, type EndpointNotice, type Route, type Cluster, type LatestBuild, type RepoSource, type ExternalLink, type Instance, type Peer, type ExternalNode as ExternalNodeInfo, type Link as PolicyLink, type NetworkDestination, type DeployRequest, type Environment, type Me, type Positions, type Project, type ScanSummary, type AlertFlag as AlertFlagData, type TemplateInstance, type VersionImportance, newerVersion, routeURL, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, previewHost } from "@/lib/api"
+import { appKind } from "@/lib/app-kind"
 import { can } from "@/lib/auth"
 import { ProjectSettings } from "@/components/project-settings"
 import { ManifestsDialog } from "@/components/manifests-dialog"
@@ -183,13 +186,32 @@ const buildActive = (app: App) => !!app.build && ["waiting", "queued", "dispatch
 const firstDeployFailed = (app: App) => app.deployedRevision === null && (app.build?.status === "failed" || app.build?.status === "skipped" || runFailed(app.build))
 const runFailed = (b?: App["build"]) => b?.status === "succeeded" && (b.runStatus === "failed" || b.runStatus === "timed_out")
 
-const ringColor = (app: App) => {
-  if (firstDeployFailed(app)) return "border-dashed border-destructive"
-  if (app.deployedRevision === null) return "border-dashed border-muted-foreground/50"
-  if (app.stoppedAt) return "border-muted-foreground/40"
-  if (app.deployStatus === "failed" || app.status?.phase === "degraded") return "border-destructive"
-  if (app.status?.phase === "healthy") return "border-success"
-  return "border-info/25"
+// edgeColor is the colour of an app's block, which says how the app is doing.
+const edgeColor = (app: App) => {
+  if (firstDeployFailed(app)) return "var(--destructive)"
+  if (app.deployedRevision === null || app.stoppedAt) return "var(--ctp-overlay0)"
+  if (app.deployStatus === "failed" || app.status?.phase === "degraded") return "var(--destructive)"
+  if (app.status?.phase === "healthy") return "var(--success)"
+  return "var(--info)"
+}
+
+// useCleared counts the deploys of an app that went live while you watched: it was deploying or
+// building, and then every instance ran healthy. Each one gets the clearance stamp.
+function useCleared(app: App, busy: boolean) {
+  const [cleared, setCleared] = useState(0)
+  const shipping = useRef(false)
+  const live = !busy && app.deployStatus === "applied" && !app.stoppedAt && app.status?.phase === "healthy"
+    && (!rolloutActive(app) || app.rollout?.phase === "promoted")
+  const failed = app.deployStatus === "failed" || app.status?.phase === "degraded"
+  useEffect(() => {
+    if (app.deployStatus === "pending" || buildActive(app)) shipping.current = true
+    else if (failed) shipping.current = false
+    else if (live && shipping.current) {
+      shipping.current = false
+      setCleared((n) => n + 1)
+    }
+  }, [app, live, failed])
+  return cleared
 }
 
 // replicaDots is one dot per instance. Agents that report pods give each one's real
@@ -451,14 +473,22 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
   // A build animates the card like a rollout, from waiting for CI until it's built: the app
   // deploys itself when it ends.
   const busy = rolling || buildActive(app)
+  const cleared = useCleared(app, busy)
+  // An app that never landed is an outline on the ground. One that runs stands on it, and it's
+  // lifted while it deploys.
+  const grounded = app.deployedRevision === null
+  const edge = busy ? "color-mix(in oklab, var(--info) 45%, var(--ctp-surface1))" : changed ? "var(--primary)"
+    : phase === "failed" ? "var(--destructive)" : phase === "ready" ? "var(--warning)" : edgeColor(app)
   return (
-    <div className={cn(
-      "group bg-card text-card-foreground relative w-72 rounded-xl border-2 p-3 shadow-sm transition-[box-shadow,border-color] duration-200",
-      busy ? "border-info/25" : changed ? "border-primary/70" : phase === "failed" ? "border-destructive" : phase === "ready" ? "border-warning" : ringColor(app), selected && "ring-ring ring-2 ring-offset-2 ring-offset-background",
-      linking === "over" && "ring-2 ring-primary ring-offset-2 ring-offset-background",
-    )}>
+    // The padding is the room the block's side takes, so links end at its foot and not under it.
+    <div className="group w-72 pb-1.5">
+    <div data-selected={selected} data-target={linking === "over"}
+      className={cn("block3d text-card-foreground p-3",
+        busy ? "[--depth:12px]" : grounded ? "[--depth:0px]" : app.stoppedAt ? "[--depth:2px]" : "[--depth:6px] group-hover:[--depth:9px]")}
+      style={{ "--edge": edge, "--edge-style": grounded && !busy ? "dashed" : "solid" } as CSSProperties}>
+      {cleared > 0 && <BrandMark key={cleared} className="stamp-down pointer-events-none absolute top-1/2 right-3 z-30 -mt-9 size-18 rounded-full bg-(--face)" />}
       {changed && (
-        <span className="absolute -top-2.5 right-3 rounded border border-primary/40 bg-card px-1.5 py-px text-xs font-medium text-primary">
+        <span className="bg-primary text-primary-foreground absolute -top-3 right-3 rounded-md px-1.5 py-px text-xs font-semibold">
           {app.deployedRevision === null ? "New" : "Edited"}
         </span>
       )}
@@ -479,8 +509,8 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
         </>
       )}
       <div className="flex items-center gap-2">
-        <Box className="text-muted-foreground size-4 shrink-0" />
-        <span className="truncate font-medium">{app.name}</span>
+        <AppMark kind={appKind({ image: app.spec.image, fromRepo: app.fromRepo || !!app.source })} outline={grounded} />
+        <span className="truncate text-base font-semibold">{app.name}</span>
         {app.rollout && (
           <span className="text-muted-foreground ml-auto flex shrink-0 items-center gap-1 rounded border px-1.5 py-px text-xs" title="Deployed blue/green">
             <span className={cn("size-1.5 rounded-full", slotDot.blue, app.rollout.activeSlot !== "blue" && !rolloutActive(app) && "opacity-30")} />
@@ -543,16 +573,19 @@ function AppNode({ id, data, selected }: NodeProps<Node<AppNodeData>>) {
         </div>
       )}
     </div>
+    </div>
   )
 }
 
 // WorldNode is the internet: its edges are the public domains that reach each app.
 function WorldNode() {
   return (
-    <div className="bg-card text-card-foreground flex items-center gap-2 rounded-full border px-3 py-2 text-xs font-medium shadow-sm" title="Public traffic from the internet">
-      <Handle type="source" position={Position.Right} className="!opacity-0" isConnectable={false} />
-      <Globe className="text-muted-foreground size-4 shrink-0" />
-      World
+    <div className="pb-1.5" title="Public traffic from the internet">
+      <div className="block3d text-card-foreground flex items-center gap-2 px-3 py-1.5 text-sm font-semibold [--depth:6px] [--edge:var(--ctp-overlay0)]">
+        <Handle type="source" position={Position.Right} className="!opacity-0" isConnectable={false} />
+        <Globe className="text-muted-foreground size-4 shrink-0" />
+        World
+      </div>
     </div>
   )
 }
@@ -693,12 +726,12 @@ function LabeledEdge({ id, source, target, sourceX, sourceY, targetX, targetY, s
   const width = Number(style?.strokeWidth ?? 1.5)
   const edgeStyle = {
     ...style, transition: "opacity 150ms, stroke-width 150ms",
-    ...(lit ? { strokeWidth: width + 1.5, filter: "drop-shadow(0 0 3px currentColor)" } : role === "other" ? { opacity: 0.15 } : {}),
+    ...(lit ? { strokeWidth: width + 1.5 } : role === "other" ? { opacity: 0.15 } : {}),
   }
   const lines = data?.lines ?? []
   return (
     <>
-      <BaseEdge id={id} path={path} style={edgeStyle} markerEnd={markerEnd} interactionWidth={interactionWidth} />
+      <BaseEdge id={id} path={path} className={lit ? "edge-run" : undefined} style={edgeStyle} markerEnd={markerEnd} interactionWidth={interactionWidth} />
       {(lines.length > 0 || lit) && (
         <EdgeLabelRenderer>
           <div data-edge-label={id} className={cn("bg-card pointer-events-none absolute grid max-w-72 rounded border px-1.5 py-0.5 text-xs leading-snug shadow-sm transition-opacity",
@@ -1670,7 +1703,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
         colorMode={dark ? "dark" : "light"} proOptions={{ hideAttribution: true }} minZoom={0.3} maxZoom={1.5}
         aria-label="Apps in this environment"
       >
-        <Background gap={24} />
+        <Background gap={28} size={2} />
         <Controls showInteractive={false}>
           {apps.length > 0 && (
             <>
@@ -2243,7 +2276,7 @@ export function CanvasPage({ me }: { me: Me }) {
         </div>
       </header>
       <div className="flex min-h-0 flex-1 gap-2 px-2 pb-2">
-      <main className="bg-background relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border">
+      <main className="bg-background relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border-2 border-ctp-surface0">
       {!settingsView && envs.isPending && <div className="p-6"><Skeleton className="h-64" /></div>}
       {!settingsView && envs.isError && <div className="p-6"><ErrorNotice error={envs.error} /></div>}
       {!settingsView && envs.data?.length === 0 && (

@@ -88,7 +88,7 @@ function Panel({ templateId, doc, service: s, problems, onChange, onRename, onDe
             <SheetTitle className="sr-only">{s.name}</SheetTitle>
             <Input value={name} onChange={(e) => setName(e.target.value)} onBlur={commitName} aria-label="Service name"
               onKeyDown={(e) => e.key === "Enter" && commitName()}
-              className="h-9 max-w-sm border-transparent px-1 text-xl font-semibold shadow-none hover:border-input focus-visible:border-input" />
+              className="h-9 max-w-sm border-transparent display px-1 text-2xl shadow-none md:text-2xl hover:border-input focus-visible:border-input" />
             <SheetDescription className="text-xs">
               {nameProblem ? <span className="text-destructive">{nameProblem}</span> : "The app's name when the template is deployed. People can change it then."}
             </SheetDescription>

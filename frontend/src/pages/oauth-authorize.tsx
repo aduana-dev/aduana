@@ -60,7 +60,7 @@ export function OAuthAuthorizePage({ me }: { me: Me }) {
   const v = view.data
 
   return (
-    <main className="bg-muted/40 flex min-h-svh flex-col items-center justify-center gap-6 p-4">
+    <main className="yard flex min-h-svh flex-col items-center justify-center gap-6 p-4">
       <Brand />
       <Card className="w-full max-w-md">
         {view.isPending && <CardContent><Skeleton className="h-48" /></CardContent>}

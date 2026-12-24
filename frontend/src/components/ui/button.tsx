@@ -8,7 +8,11 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/80",
+        // The two solid buttons stand on an edge and press into it. Disabled, they stay down.
+        default:
+          "bg-primary font-semibold text-primary-foreground shadow-[0_3px_var(--primary-edge)] hover:bg-primary-hover active:not-aria-[haspopup]:translate-y-0.5 active:shadow-[0_1px_var(--primary-edge)] disabled:translate-y-0.5 disabled:shadow-none",
+        critical:
+          "bg-destructive font-semibold text-destructive-foreground shadow-[0_3px_var(--destructive-edge)] hover:bg-destructive/90 active:not-aria-[haspopup]:translate-y-0.5 active:shadow-[0_1px_var(--destructive-edge)] disabled:translate-y-0.5 disabled:shadow-none",
         outline:
           "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
         secondary:
@@ -25,6 +29,8 @@ const buttonVariants = cva(
         xs: "h-6 gap-1 rounded-[min(var(--radius-md),10px)] px-2 text-xs in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
         sm: "h-7 gap-1 rounded-[min(var(--radius-md),12px)] px-2.5 text-[0.8rem] in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
+        // For a page with a single thing to do, such as sign-in.
+        xl: "h-13 gap-2 rounded-xl px-6 text-base shadow-[0_5px_var(--primary-edge)] active:not-aria-[haspopup]:translate-y-1",
         icon: "size-8",
         "icon-xs":
           "size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&_svg:not([class*='size-'])]:size-3",

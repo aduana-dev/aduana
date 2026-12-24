@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { LayoutTemplate, ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldBan, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
+import { AppMark } from "@/components/app-mark"
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
@@ -38,6 +39,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
 import { Slider } from "@/components/ui/slider"
 import { newerVersion, type TemplateInstance, api, type App, type AppPort, type AppSpec, type Build, type Deployment, type DeploymentsResponse, type DeployRun, type PendingBuild, type RunStatus, type Environment, type HealthSpec, type Instance, type Me, type CICheck, type RepoSource, type Route, routeURL, cpuLabel, cpuSteps, defaultPreviewHeader, defaultPreviewSuffix, defaultPreviewValue, defaultResources, defaultScaleDownDelay, defaultSurge, defaultTargetCpu, defaultUnavailable, maxInstances, memoryLabel, memorySteps, previewHost } from "@/lib/api"
+import { appKind } from "@/lib/app-kind"
 import { can } from "@/lib/auth"
 import { cn, timeAgo } from "@/lib/utils"
 
@@ -2111,11 +2113,10 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
         <Tabs value={currentTab} onValueChange={setTab} className="min-h-0 flex-1 gap-0">
           <div className="px-6 pt-16 sm:px-8">{/* Room for the floating Apply bar */}
             <SheetHeader className="flex-row items-center gap-4 p-0">
-              <span className="bg-muted flex size-11 shrink-0 items-center justify-center rounded-xl border">
-                {app.fromRepo ? <GitBranch className="size-5" /> : <Package className="size-5" />}
-              </span>
+              <AppMark kind={appKind({ image: app.spec.image, fromRepo: app.fromRepo })} outline={app.deployedRevision === null}
+                className="size-11 rounded-xl [&>svg]:size-5" />
               <div className="grid min-w-0 gap-1">
-                <SheetTitle className="truncate text-xl font-semibold">{app.name}</SheetTitle>
+                <SheetTitle className="truncate text-2xl leading-tight">{app.name}</SheetTitle>
                 <SheetDescription className="flex items-center gap-2 text-xs">
                   <span className={cn("size-2 rounded-full", state.dot)} />{state.text}
                   {template && (
@@ -2294,7 +2295,7 @@ function BuildsDrawer({ open, onOpenChange, app, children }: { open: boolean; on
           <SheetHeader className="flex-row items-center gap-4 p-0">
             <span className="bg-muted flex size-11 shrink-0 items-center justify-center rounded-xl border"><Hammer className="size-5" /></span>
             <div className="grid min-w-0 gap-1">
-              <SheetTitle className="truncate text-xl font-semibold">Builds</SheetTitle>
+              <SheetTitle className="truncate text-2xl leading-tight">Builds</SheetTitle>
               <SheetDescription className="truncate text-xs">{app.name}</SheetDescription>
             </div>
             <SheetClose asChild>
@@ -2323,7 +2324,7 @@ function LogsDrawer({ open, onOpenChange, base, app, filter }: { open: boolean; 
               <ScrollText className="size-5" />
             </span>
             <div className="grid min-w-0 gap-1">
-              <SheetTitle className="truncate text-xl font-semibold">Logs</SheetTitle>
+              <SheetTitle className="truncate text-2xl leading-tight">Logs</SheetTitle>
               <SheetDescription className="truncate text-xs">
                 {app.name} · {instances.length || app.status?.desired || 0} {(instances.length || app.status?.desired) === 1 ? "instance" : "instances"}
               </SheetDescription>

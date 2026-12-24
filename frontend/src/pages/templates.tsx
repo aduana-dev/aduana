@@ -4,6 +4,7 @@ import { useMemo, useState, type FormEvent } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
+import { AppMark } from "@/components/app-mark"
 import { EmptyState, ErrorNotice, Page } from "@/components/page"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -13,6 +14,7 @@ import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { api, type Me, type Template } from "@/lib/api"
+import { appKind } from "@/lib/app-kind"
 import { can } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
@@ -24,6 +26,18 @@ export function TemplateIcon({ template, className }: { template: Pick<Template,
       {template.iconUrl && !broken
         ? <img src={template.iconUrl} alt="" className="size-3/5 object-contain" onError={() => setBroken(true)} />
         : <LayoutTemplate className="text-muted-foreground size-1/2" />}
+    </span>
+  )
+}
+
+// TemplateYard shows the apps a template sets down: its services, told apart by name since
+// the list doesn't carry their images.
+function TemplateYard({ services }: { services: string[] }) {
+  return (
+    <span aria-hidden className="yard flex h-24 items-center justify-center gap-3 rounded-lg">
+      {services.slice(0, 5).map((s) => (
+        <AppMark key={s} kind={appKind({ image: s })} className="size-10 rounded-lg [&>svg]:size-4.5" />
+      ))}
     </span>
   )
 }
@@ -67,19 +81,20 @@ export function TemplatesPage({ me }: { me: Me }) {
           action={can(me, "template:create") ? <Button onClick={() => setCreating(true)}><Plus /> New template</Button> : undefined} />
       )}
       {all.length > 0 && shown.length === 0 && <p className="text-muted-foreground text-sm">No template matches.</p>}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-x-5 gap-y-6 sm:grid-cols-2 lg:grid-cols-3">
         {shown.map((t) => (
           <Link key={t.id} to={`/templates/${t.id}`}
-            className="bg-card hover:border-foreground/20 grid content-start gap-3 rounded-xl border p-4 transition-colors">
-            <div className="flex items-start gap-3">
-              <TemplateIcon template={t} />
+            className="pressable grid content-start gap-3 rounded-xl p-2">
+            <TemplateYard services={t.services} />
+            <div className="flex items-start gap-3 px-2">
+              {t.iconUrl && <TemplateIcon template={t} />}
               <div className="grid min-w-0 gap-0.5">
-                <span className="truncate font-medium">{t.name}</span>
+                <span className="truncate text-base font-semibold">{t.name}</span>
                 <span className="text-muted-foreground truncate text-xs">{t.services.join(", ") || "No services yet"}</span>
               </div>
             </div>
-            <p className="text-muted-foreground line-clamp-2 min-h-10 text-sm">{t.description || "No description."}</p>
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <p className="text-muted-foreground mx-2 line-clamp-2 min-h-10 text-sm">{t.description || "No description."}</p>
+            <div className="flex flex-wrap items-center gap-1.5 px-2 pb-1.5 text-xs">
               {t.category && <Badge variant="secondary">{t.category}</Badge>}
               {t.latestVersion === 0 && <Badge variant="outline">Draft</Badge>}
               {t.archivedAt && <Badge variant="outline"><Archive /> Archived</Badge>}

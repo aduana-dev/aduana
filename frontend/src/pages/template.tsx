@@ -144,11 +144,11 @@ export function TemplatePage({ me }: { me: Me }) {
             <div className="flex items-start gap-4">
               <TemplateIcon template={t} className="size-16" />
               <div className="grid min-w-0 gap-1">
-                <h1 className="text-3xl font-semibold tracking-tight">{t.name}</h1>
+                <h1 className="display text-4xl leading-none text-balance">{t.name}</h1>
                 <p className="text-muted-foreground">{t.description || "No description."}</p>
               </div>
             </div>
-            <div className="bg-muted/30 h-[26rem] overflow-hidden rounded-xl border">
+            <div className="yard h-[26rem] overflow-hidden rounded-xl border">
               {doc && doc.services.length > 0 ? (
                 <ReactFlowProvider><TemplateCanvas doc={doc} /></ReactFlowProvider>
               ) : (
