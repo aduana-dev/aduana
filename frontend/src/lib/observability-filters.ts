@@ -49,7 +49,7 @@ export function recall({ storageKey, keys, place }: Memory): [string, string][] 
   }
 }
 
-function remember({ storageKey, keys, place }: Memory, entries: [string, string][]) {
+export function remember({ storageKey, keys, place }: Memory, entries: [string, string][]) {
   const kept = entries.filter(([k, v]) => keys.includes(k) && !(k === "pill" && traceIdKeys.has(pillKey(v))))
   if (place) kept.push([placeKey, place])
   try {
