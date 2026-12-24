@@ -10,7 +10,7 @@ An internal developer platform. Developers ship apps from a visual canvas withou
 
 ## Try it
 
-With [microsandbox](https://microsandbox.dev/) installed, this sets up a release of aduana and a cluster for it to deploy to, in two microVMs that leave your machine untouched:
+With [Lima](https://lima-vm.io/) installed (`brew install lima`), this sets up a release of aduana and a cluster for it to deploy to, in two virtual machines that leave your machine untouched:
 
 ```bash
 curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --version 0.12.1

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tries out aduana on your own machine, in two microsandbox microVMs:
+# Tries out aduana on your own machine, in two Lima virtual machines:
 #
 #   aduana-platform  k3s with aduana, PostgreSQL, ClickHouse and Dex (sign-in)
 #   aduana-apps      k3s with Envoy Gateway, cert-manager and the aduana agent
 #
 #   curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --version 0.12.1
 #
-# Everything runs inside the microVMs: nothing is installed on the host, and `uninstall`
+# Everything runs inside the VMs: nothing is installed on the host, and `uninstall`
 # removes it all. For evaluation only. Docs: https://docs.aduana.dev/operator/deployment/quick-install/
 set -euo pipefail
 
@@ -14,7 +14,8 @@ PLATFORM=aduana-platform
 APPS=aduana-apps
 CLUSTER_NAME=quick-install
 
-K3S_IMAGE=rancher/k3s:v1.35.12-k3s1
+MIN_LIMA=2.0.0
+K3S_VERSION=v1.35.12+k3s1
 ENVOY_GATEWAY_VERSION=v1.10.0
 CERT_MANAGER_VERSION=v1.21.3
 POSTGRES_IMAGE=postgres:18-alpine
@@ -31,8 +32,8 @@ MIN_VERSION=0.12.0
 LOOPBACK_DOMAIN=127-0-0-1.sslip.io
 APPS_DOMAIN="apps.$LOOPBACK_DOMAIN"
 DEX_HOST="dex.$LOOPBACK_DOMAIN"
-# The host, as the microVMs see it.
-HOST_ALIAS=host.microsandbox.internal
+# The host, as the VMs see it.
+HOST_ALIAS=host.lima.internal
 
 VERSION=""
 # Where releases are published: the chart, and the images it runs.
@@ -51,7 +52,7 @@ usage() {
 Usage: quick-install.sh [command] [options]
 
 Commands:
-  install      Create both microVMs and connect them (default)
+  install      Create both VMs and connect them (default)
   start        Start them again, after a stop or a reboot
   stop         Stop them and keep their data
   uninstall    Remove them and all their data
@@ -63,8 +64,8 @@ Options for install:
   --dex-port <port>          Port for the sign-in page (default: $DEX_PORT)
   --clickhouse-port <port>   Port for ClickHouse (default: $CLICKHOUSE_PORT)
   --gateway-port <port>      Port for your apps (default: 443, or 8443 where 443 needs root)
-  --cpus <n>                 CPUs of each microVM (default: $CPUS)
-  --memory <size>            Memory of each microVM (default: $MEMORY)
+  --cpus <n>                 CPUs of each VM (default: $CPUS)
+  --memory <size>            Memory of each VM (default: $MEMORY)
   -h, --help                 Show this help
 EOF
 }
@@ -73,11 +74,13 @@ say() { printf '==> %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# vm_sh <vm> <command...>: runs as root in the VM, with this shell's stdin.
+vm_sh() { local vm=$1; shift; limactl shell --workdir / "$vm" sudo "$@"; }
 # in_vm <vm> <command...>: no stdin, which holds this script under `curl | bash`.
-in_vm() { local vm=$1; shift; msb exec "$vm" --no-stdin -q -- "$@"; }
-k() { local vm=$1; shift; in_vm "$vm" kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml "$@"; }
+in_vm() { vm_sh "$@" </dev/null; }
+k() { local vm=$1; shift; in_vm "$vm" k3s kubectl "$@"; }
 # apply <vm>: applies the manifest on stdin.
-apply() { msb exec "$1" --stream -q -- kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml apply -f - >/dev/null; }
+apply() { vm_sh "$1" k3s kubectl apply -f - >/dev/null; }
 
 # retry <seconds> <command...>: until it succeeds.
 retry() {
@@ -88,17 +91,20 @@ retry() {
   done
 }
 
-vm_exists() { msb inspect "$1" >/dev/null 2>&1; }
+vm_exists() { limactl list -q 2>/dev/null | grep -qxF "$1"; }
 hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 
 # at_least <a> <b>: a >= b, for plain x.y.z versions.
 at_least() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = "$2" ]; }
 
-require_msb() {
+require_lima() {
+  local version
   command -v curl >/dev/null || die "curl is required"
-  command -v msb >/dev/null || die "microsandbox is required. Install it from https://microsandbox.dev, then run this again:
-  curl -fsSL https://install.microsandbox.dev | sh"
+  command -v limactl >/dev/null || die "Lima is required. Install it (on macOS: brew install lima), then run this again.
+  Other systems: https://lima-vm.io/docs/installation/"
+  version=$(limactl --version | sed -nE 's/.* v?([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')
+  [ -z "$version" ] || at_least "$version" "$MIN_LIMA" || die "Lima $MIN_LIMA or later is required, and this is $version"
 }
 
 # --- Release ----------------------------------------------------------------------------
@@ -123,7 +129,7 @@ resolve_release() {
   printf '%s\n' "$found" | grep -qxF "$VERSION" || die "aduana $VERSION isn't published at $REGISTRY"
 }
 
-# --- MicroVMs ---------------------------------------------------------------------------
+# --- VMs --------------------------------------------------------------------------------
 
 # Port 443 keeps the links aduana shows for apps working, as they carry no port.
 choose_gateway_port() {
@@ -136,61 +142,116 @@ choose_gateway_port() {
   if [ "$first" -gt 443 ] || port_in_use 443; then GATEWAY_PORT=8443; fi
 }
 
-# create_vm <name> <port mapping...>
+# host_cas: the CAs this machine trusts beyond the usual ones, in PEM. Without them,
+# downloads in the VMs fail behind a proxy that inspects TLS.
+host_cas() {
+  local pem
+  if [ "$(uname -s)" = Darwin ]; then
+    mkdir -p "$TMP/cas"
+    security find-certificate -a -p /Library/Keychains/System.keychain 2>/dev/null |
+      awk -v dir="$TMP/cas" '/BEGIN CERT/ {n++} n {print > (dir "/" n ".pem")}'
+    for pem in "$TMP"/cas/*.pem; do
+      # The keychain also holds certificates that aren't CAs, or that macOS doesn't trust.
+      if openssl x509 -in "$pem" -noout -text 2>/dev/null | grep -q 'CA:TRUE' &&
+        security verify-cert -c "$pem" >/dev/null 2>&1; then cat "$pem"; fi
+    done
+  else
+    cat /usr/local/share/ca-certificates/*.crt /etc/pki/ca-trust/source/anchors/* 2>/dev/null || true
+  fi
+}
+
+# create_vm <name> <host port:guest port...>
 create_vm() {
-  local vm=$1 args=() p; shift
-  for p in "$@"; do args+=(-p "$p"); done
-  # Only the host itself gets in, whatever address a port is bound to. The microVM trusts
-  # the CAs the host trusts, or downloads fail behind a proxy that inspects TLS.
-  # KUBECONFIG is for k9s: k3s's own kubectl finds the file by itself.
-  msb create "$K3S_IMAGE" --name "$vm" -q -e KUBECONFIG=/etc/rancher/k3s/k3s.yaml -c "$CPUS" -m "$MEMORY" --root-disk "flat:$DISK" \
-    --net-rule allow@public --net-rule allow@dns --net-rule allow@host \
-    --net-default-ingress deny --net-rule allow:ingress@127.0.0.0/8 --trust-host-cas \
-    "${args[@]}" </dev/null >/dev/null
-  msb exec "$vm" --stream -q -- sh -c 'mkdir -p /usr/local/bin && cat > /usr/local/bin/start-k3s' <<'EOF'
-#!/bin/sh
-# Runs k3s in a microVM, which boots without an init system.
-mkdir -p /var/log
-[ -s /etc/machine-id ] || tr -d - </proc/sys/kernel/random/uuid >/etc/machine-id
-mount --make-rshared /
+  local vm=$1 p; shift
+  {
+    cat <<EOF
+minimumLimaVersion: $MIN_LIMA
+base: ["template:_images/ubuntu-24.04"]
+cpus: $CPUS
+memory: "$MEMORY"
+disk: "$DISK"
+mounts: []
+containerd: {system: false, user: false}
+EOF
+    # Written into the VM's configuration, as Lima reads it again at every start.
+    if [ -s "$TMP/cas.pem" ]; then
+      printf 'caCerts:\n  certs:\n'
+      awk '/BEGIN CERT/ {print "    - |"; on = 1} on {print "      " $0} /END CERT/ {on = 0}' "$TMP/cas.pem"
+    fi
+    # Lima listens on 127.0.0.1. For ports below 1024 on macOS it has to listen on every
+    # address, and refuses everyone but this machine. The last rule keeps the VM's other
+    # ports, such as the Kubernetes API's, off the host.
+    echo 'portForwards:'
+    for p in "$@"; do echo "  - {hostPort: ${p%%:*}, guestPort: ${p##*:}, static: true}"; done
+    echo '  - {guestIP: 0.0.0.0, guestIPMustBeZero: false, guestPortRange: [1, 65535], ignore: true}'
+  } >"$TMP/$vm.yaml"
+  # Lima waits forever on a download that stops halfway, so try again when it does.
+  local try
+  for try in 1 2 3; do
+    if create_or_stall "$vm"; then return; fi
+    limactl delete --force "$vm" </dev/null >/dev/null 2>&1 || true
+    [ "$try" = 3 ] || warn "creating $vm failed or stopped halfway. Trying again"
+  done
+  tail -5 "$TMP/$vm.log" >&2
+  die "the VM $vm couldn't be created"
+}
 
-# microsandbox's kernel lacks three iptables extensions, and one unknown rule makes
-# iptables-restore reject the whole set. Without this, NetworkPolicies aren't enforced and
-# Services with several pods don't work. Dropped are the logging of refused packets
-# (NFLOG), a second match for bridged packets that the plain rule already covers
-# (physdev), and the random choice between a Service's pods (statistic): the first gets
-# the traffic.
-# It goes in /usr/local/bin, first in PATH: k3s replaces the names in /bin/aux itself.
-cat > /usr/local/bin/iptables-restore <<'X'
-#!/bin/sh
-sed -E -e '/-j NFLOG|-m physdev/d' -e 's/-m statistic --mode random --probability [0-9.]+ //' |
-  exec /bin/aux/iptables-nft-restore "$@"
-X
-chmod +x /usr/local/bin/iptables-restore
+# create_or_stall <vm>: gives up when Lima's cache hasn't grown for two minutes.
+create_or_stall() {
+  local pid size last="" since=$SECONDS cache="${XDG_CACHE_HOME:-$HOME/.cache}/lima"
+  [ "$(uname -s)" != Darwin ] || cache="$HOME/Library/Caches/lima"
+  limactl create --tty=false --name="$1" "$TMP/$1.yaml" </dev/null >"$TMP/$1.log" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    size=$(du -sk "$cache" 2>/dev/null | cut -f1)
+    if [ "$size" != "$last" ]; then last=$size since=$SECONDS; fi
+    if [ $((SECONDS - since)) -gt 120 ]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 1
+    fi
+    sleep 1
+  done
+  wait "$pid"
+}
 
-exec k3s server --disable traefik >>/var/log/k3s.log 2>&1
+# start_vms: both at once.
+start_vms() {
+  local vm pids="" pid failed=0
+  for vm in "$PLATFORM" "$APPS"; do
+    limactl start --tty=false "$vm" </dev/null >"$TMP/$vm.log" 2>&1 &
+    pids="$pids $!"
+  done
+  for pid in $pids; do wait "$pid" || failed=1; done
+  [ "$failed" = 0 ] || { tail -n 5 "$TMP/$PLATFORM.log" "$TMP/$APPS.log" >&2; die "the VMs didn't start"; }
+}
+
+# k3s runs as a systemd service, so it starts with the VM.
+install_k3s() { # <vm>
+  vm_sh "$1" sh -s >"$TMP/$1.log" 2>&1 <<EOF || { tail -5 "$TMP/$1.log" >&2; die "Kubernetes couldn't be installed in $1"; }
+set -e
+# For kubectl and k9s in a login shell, without sudo. Only this VM's own user is in here.
+echo 'export KUBECONFIG=/etc/rancher/k3s/k3s.yaml' >/etc/profile.d/kubeconfig.sh
+curl -sfL https://get.k3s.io -o /tmp/install-k3s.sh
+INSTALL_K3S_VERSION='$K3S_VERSION' INSTALL_K3S_EXEC='server --disable traefik --write-kubeconfig-mode 644' sh /tmp/install-k3s.sh
 EOF
 }
 
-boot_k3s() { # <vm>
-  msb exec "$1" -d -q -- sh /usr/local/bin/start-k3s </dev/null >/dev/null
-}
-
-# k9s, to look around each cluster. The microVM checks it, as hosts differ in sha256 tools.
+# k9s, to look around each cluster. The VM checks it, as hosts differ in sha256 tools.
 install_k9s() {
   local arch=amd64 sum=$K9S_SHA256_AMD64 vm
   case $(uname -m) in arm64 | aarch64) arch=arm64 sum=$K9S_SHA256_ARM64 ;; esac
   curl -fsSL -m 300 -o "$TMP/k9s.tar.gz" \
     "https://github.com/derailed/k9s/releases/download/$K9S_VERSION/k9s_Linux_$arch.tar.gz" || return 1
   for vm in "$PLATFORM" "$APPS"; do
-    msb exec "$vm" --stream -q -- sh -c "cat > /tmp/k9s.tar.gz && echo '$sum  /tmp/k9s.tar.gz' | sha256sum -c - &&
+    vm_sh "$vm" sh -c "cat > /tmp/k9s.tar.gz && echo '$sum  /tmp/k9s.tar.gz' | sha256sum -c - &&
       tar -xzf /tmp/k9s.tar.gz -C /usr/local/bin k9s && rm /tmp/k9s.tar.gz" <"$TMP/k9s.tar.gz" >/dev/null || return 1
   done
 }
 
-# Helm runs in a pod, which has a CA bundle of its own: give it the microVM's.
+# Helm runs in a pod, which has a CA bundle of its own: give it the VM's.
 share_cas() { # <vm>
-  in_vm "$1" sh -c 'kubectl -n kube-system create configmap host-cas \
+  in_vm "$1" sh -c 'k3s kubectl -n kube-system create configmap host-cas \
     --from-file=ca-bundle.crt=/etc/ssl/certs/ca-certificates.crt' >/dev/null
 }
 
@@ -459,14 +520,11 @@ EOF
   # kubectl decodes the JSON string, so the host needs no JSON tool.
   printf '%s' "$out" |
     sed -nE 's/.*"installManifest":("([^"\\]|\\.)*").*/{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"},"data":{"m":\1}}/p' |
-    msb exec "$APPS" --stream -q -- kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml create --dry-run=client -f - -o 'jsonpath={.data.m}' >"$TMP/agent.yaml"
+    vm_sh "$APPS" k3s kubectl create --dry-run=client -f - -o 'jsonpath={.data.m}' >"$TMP/agent.yaml"
   [ -s "$TMP/agent.yaml" ] || die "aduana's answer had no install manifest"
   apply "$APPS" <"$TMP/agent.yaml"
 }
 
-# Logs, and each app's CPU and memory. Request metrics and traces come from an eBPF engine
-# that needs kprobes, which microsandbox's kernel is built without, so that container of the
-# telemetry pod never starts.
 enable_observability() {
   local write_pw read_pw db=aduana_quick_install out sql
   write_pw=$(hex 16) read_pw=$(hex 16)
@@ -482,7 +540,7 @@ enable_observability() {
 {"enabled":true,
  "store":{"address":"http://$HOST_ALIAS:$CLICKHOUSE_PORT","database":"$db","writeUser":"${db}_writer","readUser":"${db}_reader"},
  "writePassword":"$write_pw","readPassword":"$read_pw",
- "traces":{"on":false,"percent":100,"retentionDays":7},
+ "traces":{"on":true,"percent":100,"retentionDays":7},
  "logs":{"on":true,"minLevel":"","exclude":[],"retentionDays":7},
  "metrics":{"on":true,"retentionDays":7},
  "destinations":[]}
@@ -497,9 +555,9 @@ on_exit() {
   [ -z "$TMP" ] || rm -rf "$TMP"
   [ "$code" = 0 ] || [ "${CREATED:-}" != 1 ] || cat >&2 <<EOF
 
-The install didn't finish. The microVMs are still there, so you can look at them:
-  msb exec $PLATFORM -- kubectl get pods -A
-  msb exec $APPS -- kubectl get pods -A
+The install didn't finish. The VMs are still there, so you can look at them:
+  limactl shell --workdir / $PLATFORM kubectl get pods -A
+  limactl shell --workdir / $APPS kubectl get pods -A
 Remove them before trying again:
   curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- uninstall
 EOF
@@ -508,7 +566,7 @@ EOF
 cmd_install() {
   local vm p url
   for vm in "$PLATFORM" "$APPS"; do
-    ! vm_exists "$vm" || die "the microVM $vm already exists. Run this script with start to start it, or uninstall to remove it"
+    ! vm_exists "$vm" || die "the VM $vm already exists. Run this script with start to start it, or uninstall to remove it"
   done
   choose_gateway_port
   for p in "$UI_PORT" "$DEX_PORT" "$CLICKHOUSE_PORT" "$GATEWAY_PORT"; do
@@ -519,21 +577,19 @@ cmd_install() {
   TMP=$(mktemp -d)
   CLICKHOUSE_PW=$(hex 16)
 
-  say "Creating two microVMs for aduana $VERSION ($REGISTRY)"
+  say "Creating two VMs for aduana $VERSION ($REGISTRY). The first time, this downloads Ubuntu (600 MB)"
   CREATED=1
-  create_vm "$PLATFORM" "127.0.0.1:$UI_PORT:80" "127.0.0.1:$DEX_PORT:$DEX_PORT" "127.0.0.1:$CLICKHOUSE_PORT:8123"
-  # macOS lets everyone bind a port below 1024, but only on all addresses. The microVM's
-  # ingress rule still refuses everyone but this machine.
-  if [ "$GATEWAY_PORT" -lt 1024 ] && [ "$(uname -s)" = Darwin ]; then
-    create_vm "$APPS" "0.0.0.0:$GATEWAY_PORT:443"
-  else
-    create_vm "$APPS" "127.0.0.1:$GATEWAY_PORT:443"
-  fi
+  host_cas >"$TMP/cas.pem"
+  create_vm "$PLATFORM" "$UI_PORT:80" "$DEX_PORT:$DEX_PORT" "$CLICKHOUSE_PORT:8123"
+  create_vm "$APPS" "$GATEWAY_PORT:443"
+  start_vms
 
   say "Starting Kubernetes in both"
-  for vm in "$PLATFORM" "$APPS"; do boot_k3s "$vm"; done
+  install_k3s "$PLATFORM" & p=$!
+  install_k3s "$APPS"
+  wait "$p" || exit 1
   for vm in "$PLATFORM" "$APPS"; do
-    retry 120 k "$vm" get crd helmcharts.helm.cattle.io || die "Kubernetes didn't start in $vm. See: msb exec $vm -- tail /var/log/k3s.log"
+    retry 120 k "$vm" get crd helmcharts.helm.cattle.io || die "Kubernetes didn't start in $vm. See: limactl shell --workdir / $vm sudo journalctl -u k3s"
   done
   for vm in "$PLATFORM" "$APPS"; do share_cas "$vm"; done
   install_k9s || warn "k9s couldn't be installed. Everything else works without it"
@@ -552,7 +608,7 @@ cmd_install() {
 
   say "Connecting the apps cluster to aduana"
   register_cluster
-  retry 300 agent_connected || die "the agent didn't connect in 5 minutes. See: msb exec $APPS -- kubectl -n aduana-system logs deploy/aduana-agent"
+  retry 300 agent_connected || die "the agent didn't connect in 5 minutes. See: limactl shell --workdir / $APPS kubectl -n aduana-system logs deploy/aduana-agent"
   retry 300 clickhouse_sql <<<"SELECT 1" || die "ClickHouse didn't start in 5 minutes"
   enable_observability
   say "Waiting for the gateway"
@@ -569,10 +625,10 @@ aduana $VERSION is ready.
               user / user     (User role)
   Your apps   $url   (self-signed certificate)
 
-  kubectl     msb exec $PLATFORM -- kubectl get pods -A
-              msb exec $APPS -- kubectl get pods -A
-  k9s         msb exec -t $PLATFORM -- k9s
-              msb exec -t $APPS -- k9s
+  kubectl     limactl shell --workdir / $PLATFORM kubectl get pods -A
+              limactl shell --workdir / $APPS kubectl get pods -A
+  k9s         limactl shell --workdir / $PLATFORM k9s
+              limactl shell --workdir / $APPS k9s
 
 This is for trying aduana out. Don't put real data or secrets in it.
 EOF
@@ -584,30 +640,30 @@ EOF
 cmd_start() {
   local vm
   for vm in "$PLATFORM" "$APPS"; do
-    vm_exists "$vm" || die "there is no microVM $vm. Run the install first"
-    if in_vm "$vm" pidof k3s >/dev/null 2>&1; then continue; fi
-    msb start "$vm" -q </dev/null >/dev/null 2>&1 || true
-    boot_k3s "$vm"
+    vm_exists "$vm" || die "there is no VM $vm. Run the install first"
   done
+  TMP=$(mktemp -d)
+  start_vms
   for vm in "$PLATFORM" "$APPS"; do
-    retry 120 k "$vm" get --raw /readyz || die "Kubernetes didn't start in $vm. See: msb exec $vm -- tail /var/log/k3s.log"
+    retry 120 k "$vm" get --raw /readyz || die "Kubernetes didn't start in $vm. See: limactl shell --workdir / $vm sudo journalctl -u k3s"
   done
-  say "Started. aduana takes a minute or so to answer."
+  say "Started. aduana takes a minute or two to answer."
 }
 
 cmd_stop() {
   local vm
   for vm in "$APPS" "$PLATFORM"; do
-    if vm_exists "$vm"; then msb stop "$vm" </dev/null; fi
+    if vm_exists "$vm"; then limactl stop "$vm" </dev/null 2>/dev/null || true; fi
   done
+  say "Stopped"
 }
 
 cmd_uninstall() {
   local vm
   for vm in "$APPS" "$PLATFORM"; do
-    if vm_exists "$vm"; then msb rm --force "$vm" </dev/null; fi
+    if vm_exists "$vm"; then limactl delete --force "$vm" </dev/null 2>/dev/null || die "$vm couldn't be removed. Try: limactl delete --force $vm"; fi
   done
-  say "Removed. The k3s image stays in microsandbox's cache; msb image prune removes unused images."
+  say "Removed. Lima keeps the Ubuntu image it downloaded; limactl prune removes it."
 }
 
 main() {
@@ -633,7 +689,7 @@ main() {
     esac
     shift 2
   done
-  require_msb
+  require_lima
   trap on_exit EXIT
   "cmd_$command"
 }
