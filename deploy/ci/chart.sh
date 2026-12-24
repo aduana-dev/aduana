@@ -22,6 +22,11 @@ mirrors=$(helm template aduana "$chart" -f "$values" --set networkPolicy=null \
 printf '%s\n' "$mirrors" | grep -q 'port: 5000$' ||
   { echo "Trivy can't reach a second database mirror's port" >&2; exit 1; }
 
+# Behind an Ingress, the audit log must record the person's address, not the controller's.
+helm template aduana "$chart" -f "$values" --set ingress.enabled=true |
+  grep -A1 'name: ADUANA_TRUSTED_PROXY_COUNT' | grep -q 'value: "2"' ||
+  { echo "the chart doesn't count the Ingress as a proxy" >&2; exit 1; }
+
 # refuses <text the error must have> <helm arguments...>
 refuses() {
   want=$1; shift

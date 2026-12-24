@@ -46,6 +46,11 @@ config:
   # networkPolicy keeps everything but the web pods from reaching the backend. Without it,
   # any pod in the cluster can forge the address the audit log records.
   trustProxyHeaders: true
+  # ADUANA_TRUSTED_PROXY_COUNT: how many proxies add to X-Forwarded-For, counting the web
+  # pods. Empty means 2 with ingress or httpRoute enabled, and 1 without. Set it when you
+  # route to the web Service some other way, or have another proxy in front that adds to the
+  # header. Google Cloud's load balancers, GKE's own Ingress included, add two entries: use 3. Too high, and people can forge the address the audit log records.
+  trustedProxyCount: ""
   # ADUANA_ALLOW_INTERNAL_WEBHOOKS: let deploy webhooks call loopback and private addresses.
   # Off by default, so webhooks can't reach the backend's host or the cluster's own services.
   # Link-local addresses, where clouds serve instance credentials, stay blocked either way.
@@ -220,7 +225,8 @@ networkPolicy:
   enabled: true
   web:
     # Who may reach the web pods, as NetworkPolicy peers. Empty allows anyone. Set it to your
-    # Ingress or Gateway's pods to keep other apps in the cluster out.
+    # Ingress or Gateway's pods to keep other apps in the cluster out. Behind an Ingress or
+    # Gateway, those apps could otherwise forge the client address in the audit log.
     from: []
     #  - namespaceSelector:
     #      matchLabels: {kubernetes.io/metadata.name: ingress-nginx}

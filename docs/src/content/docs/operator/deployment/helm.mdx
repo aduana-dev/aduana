@@ -224,7 +224,7 @@ The chart adds a NetworkPolicy for each of its Deployments, so other apps in the
 | **backend** | The web pods on 8080, and other backend replicas on 8091 | Anything |
 | **trivy** | The backend | DNS and HTTPS, to download its database |
 
-They also protect the audit log. The backend takes each person's address from a header that the web pods set, so a pod that could reach it directly could forge that address.
+They also protect the audit log. The backend takes each person's address from a header that your Ingress and the web pods add to, so a pod that skips them can forge it. The default stops pods from skipping the web pods. To stop them from skipping the Ingress too, set `web.from` as below.
 
 They only work if the cluster's network plugin enforces NetworkPolicy, as Calico and Cilium do. Other plugins ignore them.
 
@@ -253,6 +253,14 @@ You need to change the defaults when:
 - **Trivy downloads its database from a mirror inside the cluster** whose pods don't listen on 443. Add it to `networkPolicy.trivyServer.extraEgress`. A port in `config.scanning.trivyDbRepository` is allowed already.
 
 To turn them all off, set `networkPolicy.enabled` to `false`.
+
+## Client addresses
+
+The audit log records the address each person connects from. With `ingress` or `httpRoute` enabled, the chart expects one proxy in front of the web pods. Set `config.trustedProxyCount` if you route to the web Service some other way, or if a load balancer in front also adds to `X-Forwarded-For`. GKE's own Ingress needs `3`. See [Client addresses](/docs/operator/deployment/frontend-and-docs/#client-addresses).
+
+After installing, sign in and check the address in the audit log. If it belongs to a cluster node, the Ingress controller itself doesn't see the real one. Setting `externalTrafficPolicy: Local` on its Service often fixes that.
+
+Up to 0.14.0, entries made behind an Ingress or Gateway hold the proxy's address. They can't be corrected.
 
 ## Long-lived connections
 

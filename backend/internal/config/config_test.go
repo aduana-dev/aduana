@@ -126,3 +126,26 @@ func TestAlternateURLs(t *testing.T) {
 		}
 	}
 }
+
+func TestTrustedProxyCount(t *testing.T) {
+	t.Setenv("ADUANA_DATABASE_URL", "postgres://x")
+	t.Setenv("ADUANA_MIGRATE_DATABASE_URL", "postgres://x")
+	t.Setenv("ADUANA_PUBLIC_URL", "https://aduana.example")
+	t.Setenv("ADUANA_MASTER_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	t.Setenv("ADUANA_OIDC_ISSUER", "https://idp.example")
+	t.Setenv("ADUANA_OIDC_CLIENT_ID", "aduana")
+	t.Setenv("ADUANA_ROLE_ADMIN_SG", "SG-Aduana-Admin")
+	t.Setenv("ADUANA_SCANNING", "off")
+	for v, want := range map[string]int{"": 1, "2": 2} {
+		t.Setenv("ADUANA_TRUSTED_PROXY_COUNT", v)
+		if c, err := Load(); err != nil || c.TrustedProxyCount != want {
+			t.Errorf("%q: got %d, %v; want %d", v, c.TrustedProxyCount, err, want)
+		}
+	}
+	for _, v := range []string{"0", "-1", "two"} {
+		t.Setenv("ADUANA_TRUSTED_PROXY_COUNT", v)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ADUANA_TRUSTED_PROXY_COUNT") {
+			t.Errorf("%q was accepted: %v", v, err)
+		}
+	}
+}

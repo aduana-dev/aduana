@@ -61,6 +61,9 @@ spec:
               value: {{ include "aduana.image" (list . .Values.agent.image) | quote }}
             - name: ADUANA_TRUST_PROXY_HEADERS
               value: {{ $c.trustProxyHeaders | quote }}
+            # The web pods, and the Ingress or Gateway in front of them.
+            - name: ADUANA_TRUSTED_PROXY_COUNT
+              value: {{ include "aduana.trustedProxyCount" . | quote }}
             - name: ADUANA_ALLOW_INTERNAL_WEBHOOKS
               value: {{ $c.allowInternalWebhooks | quote }}
             - name: ADUANA_OIDC_ISSUER

@@ -193,9 +193,22 @@ server {
 
 ## Client addresses
 
-The audit log records each request's client address. By default the backend uses the address of whoever connected to it, which behind a proxy is the proxy.
+The audit log records each request's client address, and the rate limits on MCP and OAuth count by it. By default the backend uses the address of whoever connected to it, which behind a proxy is the proxy.
 
-Set `ADUANA_TRUST_PROXY_HEADERS=true` to use `X-Forwarded-For` instead. The backend takes the rightmost entry, the one your own proxy added. Turn it on only when clients can't reach the backend except through the proxy. Otherwise anyone can write their own address into the audit log.
+Set `ADUANA_TRUST_PROXY_HEADERS=true` to use `X-Forwarded-For` instead. Each proxy adds the address of whoever connected to it on the right, so the backend counts from there. Entries further left come from the client, and can be forged.
+
+`ADUANA_TRUSTED_PROXY_COUNT` says how many of your proxies add an entry:
+
+| In front of the backend | Count |
+| --- | --- |
+| One proxy, as in the examples above | `1`, the default |
+| An Ingress or Gateway, then the `aduana-web` image | `2`. The Helm chart sets it. |
+| A load balancer that adds to the header, a Gateway that adds to it too, then `aduana-web` | `3` |
+| A Google Cloud load balancer, such as GKE's own Ingress, then `aduana-web` | `3`. It adds two entries: the client's address and its own. |
+
+Too low, and the log shows one of your proxies instead of the person. Too high, and people can forge their address. A proxy that replaces the header instead of adding to it, as ingress-nginx does by default, hides the ones before it, so don't count those.
+
+Turn on `ADUANA_TRUST_PROXY_HEADERS` only when clients can't reach the backend except through the proxy. Otherwise anyone can write their own address into the audit log.
 
 ## A separate address for agents
 
