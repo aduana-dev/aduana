@@ -10,9 +10,9 @@ const buttonVariants = cva(
       variant: {
         // The two solid buttons stand on an edge and press into it. Disabled, they stay down.
         default:
-          "bg-primary font-semibold text-primary-foreground shadow-[0_3px_var(--primary-edge)] hover:bg-primary-hover active:not-aria-[haspopup]:translate-y-0.5 active:shadow-[0_1px_var(--primary-edge)] disabled:translate-y-0.5 disabled:shadow-none",
+          "bg-primary bg-clip-border font-semibold text-primary-foreground shadow-[0_3px_var(--primary-edge)] hover:bg-primary-hover active:not-aria-[haspopup]:translate-y-0.5 active:shadow-[0_1px_var(--primary-edge)] disabled:translate-y-0.5 disabled:shadow-none",
         critical:
-          "bg-destructive font-semibold text-destructive-foreground shadow-[0_3px_var(--destructive-edge)] hover:bg-destructive/90 active:not-aria-[haspopup]:translate-y-0.5 active:shadow-[0_1px_var(--destructive-edge)] disabled:translate-y-0.5 disabled:shadow-none",
+          "bg-destructive bg-clip-border font-semibold text-destructive-foreground shadow-[0_3px_var(--destructive-edge)] hover:bg-destructive/90 active:not-aria-[haspopup]:translate-y-0.5 active:shadow-[0_1px_var(--destructive-edge)] disabled:translate-y-0.5 disabled:shadow-none",
         outline:
           "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
         secondary:
