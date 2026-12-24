@@ -12,6 +12,31 @@ import (
 	"github.com/google/uuid"
 )
 
+const appSecretIDs = `-- name: AppSecretIDs :many
+SELECT id FROM secrets WHERE app_id = $1
+`
+
+// Every secret of an app, deleted ones included.
+func (q *Queries) AppSecretIDs(ctx context.Context, appID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, appSecretIDs, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const clusterRouteSpecs = `-- name: ClusterRouteSpecs :many
 SELECT a.id, a.name AS app_name, e.name AS environment_name, p.name AS project_name,
        e.cluster_id, c.name AS cluster_name, r.spec
@@ -285,7 +310,7 @@ func (q *Queries) DeleteEnvironment(ctx context.Context, id uuid.UUID) error {
 }
 
 const deleteSecret = `-- name: DeleteSecret :execrows
-DELETE FROM secrets WHERE app_id = $1 AND name = $2
+UPDATE secrets SET deleted_at = now() WHERE app_id = $1 AND name = $2 AND deleted_at IS NULL
 `
 
 type DeleteSecretParams struct {
@@ -293,6 +318,8 @@ type DeleteSecretParams struct {
 	Name  string    `json:"name"`
 }
 
+// Hides a secret from the app and its next revisions. The values stay for the revisions
+// that pin them: EraseUnusedSecrets removes them.
 func (q *Queries) DeleteSecret(ctx context.Context, arg DeleteSecretParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteSecret, arg.AppID, arg.Name)
 	if err != nil {
@@ -364,7 +391,7 @@ func (q *Queries) DropRevisionsAfter(ctx context.Context, arg DropRevisionsAfter
 }
 
 const environmentSecretNames = `-- name: EnvironmentSecretNames :many
-SELECT s.app_id, s.name FROM secrets s JOIN apps a ON a.id = s.app_id WHERE a.environment_id = $1 ORDER BY s.name
+SELECT s.app_id, s.name FROM secrets s JOIN apps a ON a.id = s.app_id WHERE a.environment_id = $1 AND s.deleted_at IS NULL ORDER BY s.name
 `
 
 type EnvironmentSecretNamesRow struct {
@@ -385,6 +412,36 @@ func (q *Queries) EnvironmentSecretNames(ctx context.Context, environmentID uuid
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const eraseUnusedSecrets = `-- name: EraseUnusedSecrets :many
+DELETE FROM secrets s
+WHERE s.app_id = $1 AND s.deleted_at IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM app_revisions r
+  WHERE r.app_id = s.app_id AND r.secrets @> jsonb_build_array(jsonb_build_object('id', s.id::text))
+)
+RETURNING s.id
+`
+
+// Deleted secrets that no revision pins anymore, so nothing can run with them again.
+func (q *Queries) EraseUnusedSecrets(ctx context.Context, appID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, eraseUnusedSecrets, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -786,7 +843,7 @@ func (q *Queries) LatestBundles(ctx context.Context, clusterID uuid.UUID) ([]Lat
 const listAppSecrets = `-- name: ListAppSecrets :many
 SELECT s.id, s.name, s.current_version, s.updated_at, u.email AS updated_by_email
 FROM secrets s LEFT JOIN users u ON u.id = s.updated_by
-WHERE s.app_id = $1 ORDER BY s.name
+WHERE s.app_id = $1 AND s.deleted_at IS NULL ORDER BY s.name
 `
 
 type ListAppSecretsRow struct {
@@ -1260,6 +1317,34 @@ func (q *Queries) RevisionSpec(ctx context.Context, arg RevisionSpecParams) ([]b
 	return spec, err
 }
 
+const reviveSecret = `-- name: ReviveSecret :execrows
+UPDATE secrets s SET deleted_at = NULL, current_version = $1, updated_at = now(), updated_by = $2
+WHERE s.id = $3 AND s.app_id = $4 AND s.deleted_at IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM secrets o WHERE o.app_id = s.app_id AND o.name = s.name AND o.deleted_at IS NULL)
+`
+
+type ReviveSecretParams struct {
+	Version   int32      `json:"version"`
+	UpdatedBy *uuid.UUID `json:"updatedBy"`
+	ID        uuid.UUID  `json:"id"`
+	AppID     uuid.UUID  `json:"appId"`
+}
+
+// Brings back a deleted secret at the version a revision pins, unless another secret took
+// its name since.
+func (q *Queries) ReviveSecret(ctx context.Context, arg ReviveSecretParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reviveSecret,
+		arg.Version,
+		arg.UpdatedBy,
+		arg.ID,
+		arg.AppID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const saveCanvasLayout = `-- name: SaveCanvasLayout :exec
 INSERT INTO canvas_layouts (environment_id, positions) VALUES ($1, $2)
 ON CONFLICT (environment_id) DO UPDATE SET positions = EXCLUDED.positions, updated_at = now()
@@ -1343,10 +1428,10 @@ func (q *Queries) SetSecretVersion(ctx context.Context, arg SetSecretVersionPara
 
 const upsertSecret = `-- name: UpsertSecret :one
 INSERT INTO secrets (app_id, name, updated_by) VALUES ($1, $2, $3)
-ON CONFLICT (app_id, name) DO UPDATE
+ON CONFLICT (app_id, name) WHERE deleted_at IS NULL DO UPDATE
   SET current_version = (SELECT COALESCE(max(v.version), secrets.current_version) FROM secret_versions v WHERE v.secret_id = secrets.id) + 1,
       updated_at = now(), updated_by = EXCLUDED.updated_by
-RETURNING id, app_id, name, current_version, updated_at, updated_by
+RETURNING id, app_id, name, current_version, updated_at, updated_by, deleted_at
 `
 
 type UpsertSecretParams struct {
@@ -1365,6 +1450,7 @@ func (q *Queries) UpsertSecret(ctx context.Context, arg UpsertSecretParams) (Sec
 		&i.CurrentVersion,
 		&i.UpdatedAt,
 		&i.UpdatedBy,
+		&i.DeletedAt,
 	)
 	return i, err
 }

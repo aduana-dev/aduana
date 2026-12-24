@@ -724,6 +724,7 @@ type Secret struct {
 	CurrentVersion int32      `json:"currentVersion"`
 	UpdatedAt      time.Time  `json:"updatedAt"`
 	UpdatedBy      *uuid.UUID `json:"updatedBy"`
+	DeletedAt      *time.Time `json:"deletedAt"`
 }
 
 type SecretVersion struct {

@@ -268,7 +268,7 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	by := sessionFrom(ctx).UserID
-	var removed []uuid.UUID
+	var erased []uuid.UUID
 	ev := audit.Event{Action: "app.discard", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID,
 		Changes: map[string]any{"keys": req.Keys}}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
@@ -285,12 +285,8 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 			if err := checkNotReferenced(ctx, q, env.ID, locked); err != nil {
 				return err
 			}
-			rows, err := q.ListAppSecrets(ctx, app.ID)
-			if err != nil {
+			if erased, err = q.AppSecretIDs(ctx, app.ID); err != nil {
 				return err
-			}
-			for _, sec := range rows {
-				removed = append(removed, sec.ID)
 			}
 			ev.Changes = map[string]any{"app": locked.Name, "removedApp": true}
 			return q.DeleteApp(ctx, app.ID)
@@ -334,7 +330,9 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 		}
 		items := diffRevisions(deployed, latest)
 		for _, item := range items {
-			if item.Kind == "secret" && pick(item.Key) {
+			_, wasSecret := deployed.secrets[item.Name]
+			touchesSecret := item.Kind == "secret" || item.Kind == "variable" && wasSecret
+			if touchesSecret && pick(item.Key) {
 				perms, err := authz.Load(ctx, q, by)
 				if err != nil {
 					return err
@@ -353,8 +351,17 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 			case "variable":
 				if v, ok := deployed.spec.Variables[item.Name]; ok {
 					vars[item.Name] = v
-				} else {
-					delete(vars, item.Name)
+					continue
+				}
+				delete(vars, item.Name)
+				if pin, ok := deployed.secrets[item.Name]; ok { // It was a secret before
+					revived, err := reviveSecret(ctx, q, app.ID, pin, by)
+					if err != nil {
+						return err
+					}
+					if !revived {
+						return errSecretGone(item.Name)
+					}
 				}
 			case "secret":
 				pin, wasSecret := deployed.secrets[item.Name]
@@ -365,12 +372,23 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 						return err
 					}
 				case wasSecret:
-					return conflict(item.Name + " was deleted or recreated after the last deploy, so its old value can't be restored. Set it again instead")
+					// Deleted since, and maybe set again as another secret, which goes.
+					if isSecret {
+						if _, err := q.DeleteSecret(ctx, store.DeleteSecretParams{AppID: app.ID, Name: item.Name}); err != nil {
+							return err
+						}
+					}
+					revived, err := reviveSecret(ctx, q, app.ID, pin, by)
+					if err != nil {
+						return err
+					}
+					if !revived {
+						return errSecretGone(item.Name)
+					}
 				case isSecret:
 					if _, err := q.DeleteSecret(ctx, store.DeleteSecretParams{AppID: app.ID, Name: item.Name}); err != nil {
 						return err
 					}
-					removed = append(removed, row.ID)
 					if v, ok := deployed.spec.Variables[item.Name]; ok {
 						vars[item.Name] = v // It was a plain variable before
 					}
@@ -398,6 +416,10 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 			if err := q.SetLatestRevision(ctx, store.SetLatestRevisionParams{ID: app.ID, LatestRevision: *locked.DeployedRevision}); err != nil {
 				return err
 			}
+			// Secrets that only the discarded revisions had are gone for good.
+			if erased, err = q.EraseUnusedSecrets(ctx, app.ID); err != nil {
+				return err
+			}
 			return reconcileApp(ctx, q, app.ID, &by)
 		}
 		return nil
@@ -406,12 +428,28 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	for _, id := range removed {
+	for _, id := range erased {
 		if err := s.secrets.Delete(ctx, id); err != nil {
 			slog.Error("secrets: removing from the store", "secret", id, "error", err)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// errSecretGone is for secrets deleted by versions of aduana that didn't keep the value.
+func errSecretGone(name string) error {
+	return conflict(name + "'s old value is gone, so it can't be restored. Set it again instead")
+}
+
+// reviveSecret brings back a deleted secret as a revision pins it. It reports false if
+// there was nothing to bring back.
+func reviveSecret(ctx context.Context, q *store.Queries, appID uuid.UUID, pin revisionSecret, by uuid.UUID) (bool, error) {
+	id, err := uuid.Parse(pin.ID)
+	if err != nil {
+		return false, err
+	}
+	n, err := q.ReviveSecret(ctx, store.ReviveSecretParams{ID: id, AppID: appID, Version: pin.Version, UpdatedBy: &by})
+	return n > 0, err
 }
 
 func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
