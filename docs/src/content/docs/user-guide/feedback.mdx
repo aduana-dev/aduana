@@ -1,0 +1,69 @@
+---
+title: Feedback
+description: Suggest features and report problems with aduana, vote on what others sent, and see what happens with it.
+sidebar:
+  order: 18
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+Use feedback to say what aduana should do, or what doesn't work in it. Choose **Feedback** at the bottom of the sidebar. Everyone signed in sees all of it, with who sent it.
+
+Feedback is about aduana itself. For problems in your own apps, start with [Logs and metrics](/docs/user-guide/logs-and-metrics/).
+
+## Send feedback
+
+<Steps>
+
+1. Choose **Send feedback**.
+
+2. Pick **Idea** for something you'd like, or **Problem** for something that doesn't work.
+
+3. Enter a **Title**. While you type, aduana shows similar feedback. If one of them says the same, add your +1 to it instead.
+
+4. Optionally add **Details**: what you need it for, or what you did and what happened.
+
+5. Choose **Send feedback**.
+
+</Steps>
+
+Your own +1 is added for you.
+
+<Aside type="caution">
+Everyone who uses aduana can read feedback, and you can't edit or delete it once it's sent. Leave out passwords and customer data. aduana masks secrets it recognises, as it does in logs, but it can't recognise all of them. If something private got through, ask an admin to delete it.
+</Aside>
+
+## Add a +1
+
+The button with the thumb shows how many people want something. Choose it to add your +1, and again to take it back. Each person counts once. Open and planned feedback with the most votes comes first.
+
+## Follow what happens
+
+| Status | What it means |
+| --- | --- |
+| **Open** | Nobody has decided yet. |
+| **Planned** | It will be done. |
+| **Done** | It's in aduana. |
+| **Declined** | It won't be done. The reason is shown with it. |
+
+Declined feedback isn't on the board. Choose **Declined** to see it. Done and declined feedback takes no more votes.
+
+## From Claude Code
+
+Once you [connect Claude Code](/docs/user-guide/connect-claude-code/), you can say things like:
+
+- "Tell the aduana team I'd like to run jobs on a schedule."
+- "Report this error to aduana."
+- "What have people suggested for aduana?"
+
+Claude looks for feedback that already says the same. Then it shows you what it would send, or which one it would add your +1 to. Nothing goes out until you agree. It's sent under your name, marked as coming through Claude Code. This works on **Read only** connections too.
+
+## Move feedback along
+
+You need the `feedback:manage` permission. Admins have it, and can give it to other roles.
+
+Drag a card to **Open**, **Planned** or **Done**. You can also use the card's menu, which has **Decline…** too. Declining asks for a reason. To bring declined feedback back, choose **Declined** and move it with the card's menu.
+
+To remove feedback for good, such as one with something private in it, choose **Delete…** in the card's menu. Its votes go too. The title it was sent with stays in the audit log. To say no to an idea, decline it instead, so people can see why.
+
+Each change is recorded in the audit log.

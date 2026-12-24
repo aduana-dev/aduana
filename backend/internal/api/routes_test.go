@@ -172,6 +172,12 @@ var mcpRoutes = map[string]mcpAccess{
 	"POST /projects":                          mcpWrite,
 	"GET /projects/{projectID}/clusters":      mcpRead,
 	"POST /projects/{projectID}/environments": mcpWrite,
+	// Feedback about aduana, asked for on 2026-12-24. Read-only connections send it too.
+	// Moving it along is for admins, in the web app.
+	"GET /feedback":                   mcpRead,
+	"GET /feedback/{feedbackID}":      mcpRead,
+	"POST /feedback":                  mcpFeedback,
+	"PUT /feedback/{feedbackID}/vote": mcpFeedback,
 }
 
 // Role permissions (not per project) that MCP may use. Everything else a role grants is
@@ -185,6 +191,7 @@ var neverMCP = []string{
 	"DELETE " + appPath,
 	"POST " + envPath + "/deleted-apps/{appID}/restore",
 	"DELETE /projects/{projectID}",
+	"DELETE /feedback/{feedbackID}",
 	"DELETE " + envPath,
 }
 
@@ -203,6 +210,8 @@ func TestMCPRoutes(t *testing.T) {
 			t.Errorf("%s needs %s, which isn't a project permission: admin routes stay off MCP", key, rt.Perm)
 		case rt.MCP == mcpRead && rt.Method != "GET":
 			t.Errorf("%s changes something but is marked read", key)
+		case rt.MCP == mcpFeedback && !strings.HasPrefix(rt.Path, "/feedback"):
+			t.Errorf("%s isn't feedback, so a read-only connection must not change it", key)
 		case slices.Contains(neverMCP, key):
 			t.Errorf("%s can't be undone and must stay off MCP", key)
 		}
@@ -231,7 +240,7 @@ func TestMCPRoutes(t *testing.T) {
 		case !ok:
 			t.Errorf("a tool calls %s, which isn't marked for MCP", key)
 		case !write && access == mcpWrite:
-			t.Errorf("a read-only tool calls %s, which changes something", key)
+			t.Errorf("a tool every connection gets calls %s, which changes something", key)
 		}
 	}
 	for key := range marked {
