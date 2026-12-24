@@ -100,9 +100,11 @@ RETURNING *;
 
 -- name: EnvironmentLiveRuns :many
 -- Each app's last deploy or rollback that succeeded, so the canvas can show when one goes live.
+-- The last to finish, not to start: a run starts with its build, and a rollback can come and
+-- go while that builds.
 SELECT DISTINCT ON (app_id) app_id, id, revision FROM deploy_runs
 WHERE environment_id = $1 AND status = 'succeeded' AND kind IN ('deploy', 'rollback')
-ORDER BY app_id, started_at DESC;
+ORDER BY app_id, finished_at DESC;
 
 -- name: OpenRuns :many
 SELECT * FROM deploy_runs WHERE status IN ('building', 'awaiting_approval', 'deploying') ORDER BY started_at;

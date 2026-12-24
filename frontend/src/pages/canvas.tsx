@@ -201,9 +201,11 @@ const edgeColor = (app: App) => {
 // the promotion, and one that was aborted isn't what's deployed any more.
 function useCleared(app: App) {
   const [cleared, setCleared] = useState(0)
-  const seen = useRef(app.liveRun?.id)
   const { liveRun, deployedRevision } = app
   const waiting = rolloutActive(app) && app.rollout?.phase !== "promoted"
+  // What was live already when the canvas opened isn't news. A candidate still waiting for its
+  // promotion is, once it's promoted.
+  const seen = useRef(waiting && liveRun?.revision === app.rollout?.candidateRevision ? undefined : liveRun?.id)
   useEffect(() => {
     if (waiting || liveRun?.id === seen.current) return
     seen.current = liveRun?.id
