@@ -106,7 +106,7 @@ export function OAuthAuthorizePage({ me }: { me: Me }) {
                 </Alert>
               )}
               <RadioCards label="What it may do" value={scope} onChange={setScope} options={[
-                { value: "read", title: "Read only", description: "See your projects, apps, settings, deploys, logs and metrics. It can't change anything." },
+                { value: "read", title: "Read only", description: "See your projects, apps, settings, deploys, logs and metrics. It can't change anything, except send feedback about aduana once you agree." },
                 {
                   value: "write", title: "Read and change", disabled: !v.allowWrite,
                   description: v.allowWrite

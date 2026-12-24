@@ -34,6 +34,7 @@ Every API route is one row in the route table in `backend/internal/api/server.go
 - a route doesn't declare who may reach it, or names a permission that doesn't exist (`TestEveryRouteIsProtected`)
 - a route that changes data doesn't write an audit entry (`TestEveryMutatingRouteIsAudited`)
 - a route is opened to MCP clients without being added to the written-out list in the test, or MCP can reach a route that can't be undone (`TestMCPRoutes`)
+- a read-only MCP connection can change anything other than feedback (`TestMCPRoutes`)
 
 ### Regression tests for fixed findings
 

@@ -54,6 +54,25 @@ export const api = {
 }
 
 
+export type FeedbackKind = "idea" | "problem"
+export type FeedbackStatus = "open" | "planned" | "done" | "declined"
+
+// Something a person said about aduana itself. Everyone signed in sees all of it.
+export interface Feedback {
+  id: number // Shown as #12
+  kind: FeedbackKind
+  title: string
+  details: string
+  status: FeedbackStatus
+  reason: string // Why it was declined
+  via: string // The MCP client it came through; empty from the web app
+  author: string // Empty once their account is deleted
+  votes: number
+  voted: boolean // By the signed-in person
+  createdAt: string
+  statusChangedAt: string
+}
+
 // A role's name. Admins define roles; "admin" and "user" always exist.
 export type Role = string
 

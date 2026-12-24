@@ -18,6 +18,7 @@ import { AuditPage } from "@/pages/audit"
 import { CanvasPage } from "@/pages/canvas"
 import { ClusterPage, ClustersPage, NewClusterPage } from "@/pages/clusters"
 import { DomainsPage } from "@/pages/domains"
+import { FeedbackPage } from "@/pages/feedback"
 import { GitPage } from "@/pages/git"
 import { RegistriesPage } from "@/pages/registries"
 import { LoginPage } from "@/pages/login"
@@ -60,6 +61,7 @@ export default function App() {
         <Route path="/projects" element={<ProjectsPage me={user} />} />
         <Route path="/projects/:projectId" element={<CanvasPage me={user} />} />
         <Route path="/profile" element={<ProfilePage />} />
+        <Route path="/feedback" element={<FeedbackPage me={user} />} />
         {can(user, "app:observability") && <Route path="/observability" element={<ObservabilityPage />} />}
         <Route path="/analytics" element={<AnalyticsIndexPage />} />
         {can(user, "analytics:security") && <Route path="/analytics/security" element={<AnalyticsSecurityPage />} />}

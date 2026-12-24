@@ -419,8 +419,8 @@ func TestMCPReadTools(t *testing.T) {
 	var names []string
 	for _, tl := range tools.Tools {
 		names = append(names, tl.Name)
-		if !tl.Annotations.ReadOnlyHint {
-			t.Errorf("%s is listed to a read-only connection but isn't read-only", tl.Name)
+		if feedback := tl.Name == "send_feedback" || tl.Name == "vote_feedback"; tl.Annotations.ReadOnlyHint == feedback {
+			t.Errorf("%s is listed to a read-only connection with ReadOnlyHint %v", tl.Name, tl.Annotations.ReadOnlyHint)
 		}
 	}
 	slices.Sort(names)
@@ -483,10 +483,11 @@ func TestMCPGuard(t *testing.T) {
 	}
 	p := &mcpPrincipal{user: user, grantID: uuid.New(), client: "Claude Code", write: true,
 		meta: audit.Meta{RequestID: "r1", UserAgent: "mcp/Claude Code grant=12345678"}}
-	params := map[string]string{"projectID": c.Project.ID.String(), "environmentID": c.Env.ID.String(), "appID": a.ID.String()}
+	params := map[string]string{"projectID": c.Project.ID.String(), "environmentID": c.Env.ID.String(), "appID": a.ID.String(), "feedbackID": "1"}
 	ctx := context.Background()
 
-	for _, route := range []string{"DELETE " + appPath, "GET /auth/me", "POST /oauth/register", "GET /clusters"} {
+	for _, route := range []string{"DELETE " + appPath, "GET /auth/me", "POST /oauth/register", "GET /clusters",
+		"PUT /feedback/{feedbackID}/status", "DELETE /feedback/{feedbackID}/vote", "DELETE /feedback/{feedbackID}"} {
 		if res := e.srv.dispatch(ctx, p, mcpsrv.Request{Route: route, Params: params}); res.Status != 403 {
 			t.Errorf("%s: %d %s", route, res.Status, res.Body)
 		}

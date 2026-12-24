@@ -420,6 +420,25 @@ type EnvironmentAccess struct {
 	UpdatedAt     time.Time  `json:"updatedAt"`
 }
 
+type Feedback struct {
+	ID              int64      `json:"id"`
+	Kind            string     `json:"kind"`
+	Title           string     `json:"title"`
+	Details         string     `json:"details"`
+	Status          string     `json:"status"`
+	Reason          string     `json:"reason"`
+	Via             string     `json:"via"`
+	CreatedBy       *uuid.UUID `json:"createdBy"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	StatusChangedAt time.Time  `json:"statusChangedAt"`
+}
+
+type FeedbackVote struct {
+	FeedbackID int64     `json:"feedbackId"`
+	UserID     uuid.UUID `json:"userId"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
 type Finding struct {
 	Subject    string     `json:"subject"`
 	Kind       string     `json:"kind"`

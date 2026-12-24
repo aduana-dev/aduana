@@ -288,6 +288,12 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - Rules: table `log_mask_rules`, permission `logs:masking` (given to roles holding `cluster:manage`), API `/log-masking` (anyone signed in may read it), `/log-masking/rules`, `/log-masking/preview`. A change rebuilds the cluster bundle of every cluster that stores logs. UI: Platform → Log masking (`pages/log-masking.tsx`). Docs: `operator/architecture/log-masking.mdx`.
 - Gap: lines stored in ClickHouse before a rule existed stay unmasked there; they are masked when shown, but Observability's text search still runs on the stored text.
 
+**Feedback (migration 00080, 2026-12-24).** People and their agents say what aduana should do or what doesn't work in it. Decided with the user: a sidebar footer entry rather than a new top bar; read-only MCP connections may send feedback; an agent always shows the person first; declining takes a reason everyone sees; admins can delete an item, for text that shouldn't be there.
+- Tables `feedback` (its `id` is the number people see) and `feedback_votes` (one per person; the author's is added on send). Statuses `open`, `planned`, `done`, `declined`; `reason` is set only when declined. Title and details go through the log masking before they're stored. Search (`ListFeedback`) matches any word, stemmed as English, closest first, so near-duplicates turn up.
+- API `/feedback` (`api/feedback.go`): anyone signed in lists, sends and votes; `PUT /feedback/{id}/status` and `DELETE /feedback/{id}` need `feedback:manage` (admins; assignable to roles) and stay off MCP. Audited as `feedback.create`, `feedback.vote`, `feedback.unvote`, `feedback.status`, `feedback.delete` (without the text; the title stays in the earlier records).
+- MCP (`mcpsrv/tools_feedback.go`): `list_feedback`, `vote_feedback`, `send_feedback`. The last two return a confirmation code first, like `deploy`. Routes marked `mcpFeedback` are open to read-only connections; `TestMCPRoutes` allows that only under `/feedback`.
+- UI: `pages/feedback.tsx`: the board (native drag and drop, plus a menu on each card for keyboards and touch), Declined, `?item=<number>` links. Docs: `user-guide/feedback.mdx`.
+
 **Tests:** the whole backend suite passes (2026-11-25). Run it with `ADUANA_TEST_ADMIN_URL` set (see Makefile); without it the database tests skip and the suite only looks green.
 
 ## Known gaps

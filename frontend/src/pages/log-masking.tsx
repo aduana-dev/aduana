@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Pencil, Plus, Trash2 } from "lucide-react"
-import { useEffect, useState, type FormEvent, type ReactNode } from "react"
+import { useState, type FormEvent, type ReactNode } from "react"
 
 import { ConfirmDialog } from "@/components/name-dialog"
 import { EmptyState, ErrorNotice, Page } from "@/components/page"
@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
+import { useDebounced } from "@/hooks/use-debounced"
 import { api } from "@/lib/api"
 
 type LogMaskRule = { id: string; name: string; pattern: string; createdAt: string; updatedAt: string }
@@ -20,17 +21,6 @@ type BuiltinRule = { name: string; pattern: string; example: string; masked: str
 type LogMasking = { builtins: BuiltinRule[]; rules: LogMaskRule[]; maxRules: number }
 
 const queryKey = ["log-masking"]
-
-// useDebounced is value once it has stopped changing for a moment, so typing in the try-it
-// box doesn't send a request per key.
-function useDebounced<T>(value: T, ms = 300): T {
-  const [settled, setSettled] = useState(value)
-  useEffect(() => {
-    const t = setTimeout(() => setSettled(value), ms)
-    return () => clearTimeout(t)
-  }, [value, ms])
-  return settled
-}
 
 function RuleDialog({ existing, trigger }: { existing?: LogMaskRule; trigger: ReactNode }) {
   const queryClient = useQueryClient()

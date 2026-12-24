@@ -13,7 +13,7 @@ aduana has an MCP server, so you can work with your apps from Claude Code: ask w
 
 <Steps>
 
-1. In aduana, choose **Connect Claude Code** at the bottom of the sidebar, above **Documentation**. Copy the command it shows. It looks like this:
+1. In aduana, choose **Connect Claude Code** at the bottom of the sidebar, above **Feedback**. Copy the command it shows. It looks like this:
 
    ```sh
    claude mcp add --transport http aduana https://aduana.example.com/mcp
@@ -24,7 +24,7 @@ aduana has an MCP server, so you can work with your apps from Claude Code: ask w
 3. In Claude Code, run `/mcp`, pick **aduana** and choose **Authenticate**. Your browser opens aduana. Sign in if you aren't already.
 
 4. aduana asks whether to allow Claude Code, and what it may do:
-   - **Read only**: it can see your projects, apps, settings, deploys, logs, metrics and traces. It can't change anything.
+   - **Read only**: it can see your projects, apps, settings, deploys, logs, metrics and traces. It can't change anything, except send [feedback](/docs/user-guide/feedback/) about aduana once you agree.
    - **Read and change**: it can also create projects, environments and apps, change settings and variables, connect apps, and deploy, as far as your permissions allow.
 
    Choose one and **Allow**. The page shows where it sends you back. For Claude Code that's a program on your own computer, such as `127.0.0.1` with a port.
@@ -38,6 +38,7 @@ Then ask Claude things like:
 - "Deploy api in staging."
 - "Create a project called Billing for my team, with dev and staging environments."
 - "Turn db and api into a template called Shop stack and publish it." (Only if your role lets you create templates.)
+- "Tell the aduana team I'd like to run jobs on a schedule."
 
 ## Deploys show their plan first
 
@@ -53,7 +54,7 @@ Some things are only done in the web app, on purpose:
 - deleting or restoring apps;
 - detaching volumes;
 - approving deploys;
-- anything an admin does: clusters, registries, Git servers, teams, roles, domains.
+- anything an admin does: clusters, registries, Git servers, teams, roles, domains, and moving or deleting feedback.
 
 Secrets can be written but never read back. For passwords and keys, ask Claude for a generated value (`${{ secret(32) }}`): aduana makes it, and nobody sees it, Claude included.
 
@@ -62,5 +63,5 @@ Secrets can be written but never read back. For passwords and keys, ask Claude f
 A connection lasts 7 days, unless your platform team set a different length. Then Claude Code asks you to sign in again. You can see and end your connections at any time under **Profile** → **Connected apps**. Admins can end anyone's from the **Users** page. Disabling someone ends their connections at once.
 
 <Aside type="caution">
-Claude reads things other people wrote: logs, commit messages, template text. Text there can try to steer it. Prefer **Read only** for looking into problems, and read each plan before you agree to it.
+Claude reads things other people wrote: logs, commit messages, template text, feedback. Text there can try to steer it. Prefer **Read only** for looking into problems, and read each plan before you agree to it.
 </Aside>

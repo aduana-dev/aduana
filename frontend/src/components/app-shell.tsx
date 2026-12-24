@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Blocks, Building2, BookOpen, Boxes, ChartLine, ChevronRight, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, ExternalLink, EyeOff, KeyRound, LogOut, Moon, UserRound, ScrollText, Network, Server, Sun, Telescope, UserCog, Users } from "lucide-react"
+import { Blocks, Building2, BookOpen, Boxes, ChartLine, ChevronRight, LayoutTemplate, ChevronsUpDown, FolderKanban, GitBranch, Globe, ExternalLink, EyeOff, KeyRound, LogOut, MessageSquarePlus, Moon, UserRound, ScrollText, Network, Server, Sun, Telescope, UserCog, Users } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import { useState } from "react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
@@ -260,6 +260,7 @@ export function AppShell({ me }: { me: Me }) {
               </SidebarMenuButton>
               <ConnectClaudeDialog open={connectOpen} onOpenChange={setConnectOpen} />
             </SidebarMenuItem>
+            <NavItem to="/feedback" icon={MessageSquarePlus} label="Feedback" />
             <SidebarMenuItem>
               <SidebarMenuButton asChild className="h-9 gap-3 px-2.5" tooltip="Documentation">
                 <a href="/docs/" target="_blank" rel="noreferrer">
