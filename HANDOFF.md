@@ -296,7 +296,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - Build network access isn't restricted.
 - The agent can read Secrets across the whole cluster.
 - Live logs are forwarded between backend replicas over the peer port 8091 (`agent_owners`, `backend/internal/api/peer.go`).
-- Backend replicas that start at the same moment can deadlock running migrations (seen on 2026-11-27: `deadlock detected` on migration 50). Migrations need a lock, such as a Postgres advisory lock, before rolling out several replicas at once.
+- Backend replicas that start at the same moment take turns running migrations, under goose's Postgres advisory lock (`migrate` in `backend/cmd/aduana-backend/main.go`, tested by `TestReplicasMigrateTogether`). A replica waits up to 5 minutes for its turn, the same as the chart's startup probe; raise both if a migration ever needs longer.
 - An agent's first connection is sometimes refused with "expected hello": a status update can be written to the WebSocket before the Hello. It retries and connects within a second.
 - Canvas features not built yet: ⌘Z undo, automatic layout (ELK), and nodes for external services.
 - A new app isn't placed where you right-clicked; it lands in the default layout spot.
