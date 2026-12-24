@@ -34,7 +34,7 @@ export function TemplateIcon({ template, className }: { template: Pick<Template,
 // the list doesn't carry their images.
 function TemplateYard({ services }: { services: string[] }) {
   return (
-    <span aria-hidden className="yard flex h-24 items-center justify-center gap-3 rounded-lg">
+    <span aria-hidden className="yard flex h-24 flex-wrap content-center items-center justify-center gap-2 rounded-lg">
       {services.slice(0, 5).map((s) => (
         <AppMark key={s} kind={appKind({ image: s })} className="size-10 rounded-lg [&>svg]:size-4.5" />
       ))}
@@ -84,7 +84,7 @@ export function TemplatesPage({ me }: { me: Me }) {
       <div className="grid gap-x-5 gap-y-6 sm:grid-cols-2 lg:grid-cols-3">
         {shown.map((t) => (
           <Link key={t.id} to={`/templates/${t.id}`}
-            className="pressable grid content-start gap-3 rounded-xl p-2">
+            className="pressable grid grid-cols-[minmax(0,1fr)] content-start gap-3 rounded-xl p-2">
             <TemplateYard services={t.services} />
             <div className="flex items-start gap-3 px-2">
               {t.iconUrl && <TemplateIcon template={t} />}
