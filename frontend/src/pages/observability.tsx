@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query"
 import { BellRing, Check } from "lucide-react"
-import { useCallback, useEffect, useMemo } from "react"
-import { Link, useSearchParams } from "react-router-dom"
+import { useEffect, useMemo } from "react"
+import { Link } from "react-router-dom"
 
 import { alertName, alertReading, worst } from "@/components/alerts"
 import { Notice, ObservabilityView, type Section, type Source } from "@/components/observability"
 import { ErrorNotice } from "@/components/page"
+import { RememberFilters } from "@/components/remember-filters"
 import { Button } from "@/components/ui/button"
 import { Combobox } from "@/components/ui/combobox"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty"
@@ -13,13 +14,14 @@ import { MultiCombobox } from "@/components/ui/multi-combobox"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, type GlobalAlert, type ObservabilityScope } from "@/lib/api"
+import { defaultEnvs, globalKeys, useFilterParams } from "@/lib/observability-filters"
 import { timeAgo } from "@/lib/utils"
 
 type ScopeEnv = ObservabilityScope["projects"][number]["environments"][number]
 
 // The environments picker: production by default, every environment, every one with the
 // pull requests' copies too, or one environment by name. Names never start with @.
-const production = "@production"
+const production = defaultEnvs
 const everyEnv = "@all"
 const withPullRequests = "@pr"
 
@@ -73,14 +75,11 @@ function GlobalAlerts({ alerts, app }: { alerts: { data?: GlobalAlert[]; error: 
 // traces of every environment the person may read, together, so a request can be followed
 // from one project into another.
 export function ObservabilityPage() {
-  const [params, setParams] = useSearchParams()
-  const setParam = useCallback((changes: Record<string, string | null>) => setParams((p) => {
-    for (const [k, v] of Object.entries(changes)) {
-      if (v === null || v === "") p.delete(k)
-      else p.set(k, v)
-    }
-    return p
-  }, { replace: true }), [setParams])
+  return <RememberFilters scope="all" keys={globalKeys}><AcrossProjects /></RememberFilters>
+}
+
+function AcrossProjects() {
+  const { params, set: setParam } = useFilterParams()
   const scope = useQuery({ queryKey: ["observability", "scope"], queryFn: () => api.get<ObservabilityScope>("/observability/scope"), refetchInterval: 60_000 })
   const allProjects = useMemo(() => scope.data?.projects ?? [], [scope.data])
   const picked = useMemo(() => (params.get("project") ?? "").split(",").filter(Boolean), [params])
@@ -137,7 +136,7 @@ export function ObservabilityPage() {
       <MultiCombobox value={known} onValueChange={(v) => setParam({ project: v.join(","), oapp: null })} size="sm" align="end"
         options={allProjects.map((p) => ({ value: p.id, label: p.name }))} disabled={!scope.data}
         placeholder="All projects" aria-label="Projects" searchPlaceholder="Search projects" emptyText="No project matches." />
-      <Combobox value={envs} onValueChange={(v) => setParam({ env: v === production ? null : v, oapp: null })} size="sm" align="end" aria-label="Environments" className="w-auto max-w-56"
+      <Combobox value={envs} onValueChange={(v) => setParam({ env: v, oapp: null })} size="sm" align="end" aria-label="Environments" className="w-auto max-w-56"
         searchPlaceholder="Search environments" emptyText="No environment matches." disabled={!scope.data}
         groups={[
           { options: [{ value: production, label: "Production" }, { value: everyEnv, label: "All environments" }, { value: withPullRequests, label: "All, with pull requests" }] },
