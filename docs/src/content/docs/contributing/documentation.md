@@ -107,6 +107,14 @@ import { Steps, FileTree, Tabs, TabItem } from '@astrojs/starlight/components';
 
 Wrap numbered procedures in `<Steps>`. In `.mdx`, curly braces in prose are JavaScript, so put text such as `${{ app.NAME }}` inside backticks or a code block.
 
+Take UI screenshots in both themes, with sample data. Save them in `docs/src/assets/` as `name.png` and `name-dark.png`, at the same size, and show them with the `Screenshot` component, which picks the one that matches the reader's theme:
+
+```mdx
+import Screenshot from "../../../components/Screenshot.astro"
+
+<Screenshot name="canvas/canvas-overview" alt="What the screenshot shows." />
+```
+
 Link to other pages with the base path and a trailing slash: `/docs/user-guide/canvas/`. The build doesn't check links, so follow each one you add.
 
 ## Style

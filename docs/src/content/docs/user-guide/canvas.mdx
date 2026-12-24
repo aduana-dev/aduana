@@ -6,10 +6,11 @@ sidebar:
 ---
 
 import { Aside, Steps } from "@astrojs/starlight/components"
+import Screenshot from "../../../components/Screenshot.astro"
 
 The canvas is where you work on a project. It shows one environment at a time: its apps, how they connect, and what is waiting to deploy.
 
-![The canvas of the shop project's staging environment: World reaches web at shop.apps.example.com, web calls api, and worker calls api. api and worker have one change each to apply.](../../../assets/canvas/canvas-overview.png)
+<Screenshot name="canvas/canvas-overview" alt="The canvas of the shop project's staging environment: World reaches web at shop.apps.example.com, web calls api, and worker calls api. api and worker have one change each to apply." />
 
 Here the `staging` environment of a project called `shop` has three apps:
 
@@ -34,7 +35,7 @@ Each card shows, from top to bottom:
 
 Click a card to open its panel.
 
-![The panel for web: Live, with the tabs Deployments, Variables, Vulnerabilities, Advisory, Metrics and Settings, its public address, size, and its active deployment.](../../../assets/canvas/canvas-app-panel.png)
+<Screenshot name="canvas/canvas-app-panel" alt="The panel for web: Live, with the tabs Deployments, Variables, Vulnerabilities, Advisory, Metrics and Settings, its public address, size, and its active deployment." />
 
 | Tab | What's in it |
 | --- | --- |
@@ -63,11 +64,11 @@ See [Networking](/docs/user-guide/networking/) for the details, including outsid
 
 Right-click the empty canvas to add an app. **Recently deleted** appears there too when there is something to restore (apps can be restored for 7 days).
 
-![The canvas menu: New app, From a repo, From an image, From a template.](../../../assets/canvas/canvas-new-menu.png)
+<Screenshot name="canvas/canvas-new-menu" alt="The canvas menu: New app, From a repo, From an image, From a template." />
 
 Right-click an app for everything you can do with it:
 
-![The app menu for api: Logs, Settings, Variables, Manifests, Network, Attach volume, Add config file, Duplicate, Redeploy, Shut down, Delete app.](../../../assets/canvas/canvas-app-menu.png)
+<Screenshot name="canvas/canvas-app-menu" alt="The app menu for api: Logs, Settings, Variables, Manifests, Network, Attach volume, Add config file, Duplicate, Redeploy, Shut down, Delete app." />
 
 | Item | What it does |
 | --- | --- |
@@ -89,7 +90,7 @@ Apps from a template are grouped. Right-click the group to **Upgrade to vN**, **
 
 Every edit saves on its own, about a second after you stop, as a new revision. It isn't live yet. A bar at the top of the canvas collects every pending change in the environment:
 
-![The changes bar: Apply 2 changes, Details, and Deploy with the Shift+Enter shortcut.](../../../assets/canvas/canvas-changes.png)
+<Screenshot name="canvas/canvas-changes" alt="The changes bar: Apply 2 changes, Details, and Deploy with the Shift+Enter shortcut." />
 
 ```mermaid
 flowchart LR
