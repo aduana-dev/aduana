@@ -26,3 +26,8 @@ it can't be replaced. After changing the Secret, restart the pods that read it:
 WARNING: the backend's Service is a {{ .Values.backend.service.type }}, but its network policy only lets the web pods in.
 Add whoever connects to it to networkPolicy.backend.extraFrom, or point them at the web Service.
 {{- end }}
+{{- if and (gt (include "aduana.trustedProxyCount" . | int) 1) (not (and (dig "enabled" true $np) (dig "web" "from" list $np))) }}
+
+WARNING: anything that reaches the web pods without passing your Ingress or Gateway can forge the address the
+audit log records. Set networkPolicy.web.from to your Ingress or Gateway's pods to prevent it.
+{{- end }}

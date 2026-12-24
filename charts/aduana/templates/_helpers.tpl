@@ -95,6 +95,15 @@ would delete it during the upgrade, and the master key with it, unless it's mark
 {{- printf "%s:%s" $repo (default $root.Chart.AppVersion $img.tag) }}
 {{- end }}
 
+{{/* How many proxies add to X-Forwarded-For: the web pods, and the Ingress or Gateway in front. */}}
+{{- define "aduana.trustedProxyCount" -}}
+{{- $count := .Values.config.trustedProxyCount }}
+{{- if or (kindIs "invalid" $count) (eq (toString $count) "") }}
+{{- $count = or .Values.ingress.enabled .Values.httpRoute.enabled | ternary 2 1 }}
+{{- end }}
+{{- $count }}
+{{- end }}
+
 {{/*
 Egress rule for DNS. To any address, as it may be a node-local cache rather than a pod.
 OpenShift's DNS pods listen on 5353.

@@ -118,6 +118,9 @@ type Config struct {
 	AgentVersion      string // What agents should be running
 	OIDC              OIDC
 	TrustProxyHeaders bool
+	// TrustedProxyCount is how many proxies in a row each add the address of whoever
+	// connected to them to X-Forwarded-For, before a request gets here.
+	TrustedProxyCount int
 	// AllowInternalWebhooks lets deploy webhooks call loopback and private addresses, for
 	// a self-hosted install whose notification targets sit on the same network. Off by
 	// default: webhooks can't reach the backend's own host or the cluster's services.
@@ -256,6 +259,11 @@ func Load() (Config, error) {
 		errs = append(errs, fmt.Errorf("ADUANA_AUDIT_RETENTION_MONTHS must be a positive number"))
 	}
 	c.AuditRetentionMonths = months
+	proxies, err := strconv.Atoi(env("ADUANA_TRUSTED_PROXY_COUNT", "1"))
+	if err != nil || proxies < 1 {
+		errs = append(errs, errors.New("ADUANA_TRUSTED_PROXY_COUNT must be a positive number"))
+	}
+	c.TrustedProxyCount = proxies
 	c.MCP.Enabled = os.Getenv("ADUANA_MCP") != "off"
 	days, err := strconv.Atoi(env("ADUANA_MCP_CONNECTION_DAYS", "7"))
 	if err != nil || days < 1 || days > 90 {

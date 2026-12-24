@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -429,11 +430,34 @@ func (s *Server) requestContext(next http.Handler) http.Handler {
 	})
 }
 
+// parseIP reads an X-Forwarded-For entry, which some proxies write with a port. It returns
+// "" when the entry isn't an address.
+func parseIP(s string) string {
+	s = strings.TrimSpace(s)
+	if a, err := netip.ParseAddr(s); err == nil {
+		return a.WithZone("").String()
+	}
+	if a, err := netip.ParseAddrPort(s); err == nil {
+		return a.Addr().WithZone("").String()
+	}
+	return ""
+}
+
+// clientIP is the address the outermost trusted proxy saw. Each of our proxies adds one
+// entry on the right, so with two of them it's the second from the right. Anything further
+// left came from the client, who can write what they like there. A request with fewer
+// entries skipped a proxy, and its first entry was still added by one of ours.
 func (s *Server) clientIP(r *http.Request) string {
 	if s.cfg.TrustProxyHeaders {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if xff := strings.Join(r.Header.Values("X-Forwarded-For"), ","); xff != "" {
 			parts := strings.Split(xff, ",")
-			return strings.TrimSpace(parts[len(parts)-1]) // Rightmost is set by our own proxy
+			// Whoever skipped the outer proxy wrote this entry, so it may not be an address.
+			// The last one always is: the proxy next to us added it.
+			for _, i := range []int{max(0, len(parts)-max(1, s.cfg.TrustedProxyCount)), len(parts) - 1} {
+				if ip := parseIP(parts[i]); ip != "" {
+					return ip
+				}
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
