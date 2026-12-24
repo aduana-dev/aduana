@@ -1,44 +1,127 @@
-<div style="display: flex; justify-content: center; align-items: center; gap: 12px;">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/src/assets/brand/logo-dark.svg">
-    <img alt="aduana" src="docs/src/assets/brand/logo-light.svg" height="64">
-  </picture>
-  <h1 style="border: none; padding-top: 10px">Aduana</h1>
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/src/assets/brand/logo-dark.svg">
+  <img alt="aduana logo" src="docs/src/assets/brand/logo-light.svg" width="88">
+</picture>
+
+# aduana
+
+**A self-hosted platform for shipping apps from a visual canvas.**<br>
+Your developers draw the system and press Deploy. It runs on your own Kubernetes clusters, and they never have to know.
+
+[![CI](https://github.com/aduana-dev/aduana/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/aduana-dev/aduana/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/aduana-dev/aduana)](https://github.com/aduana-dev/aduana/releases/latest)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+
+[Documentation](https://docs.aduana.dev) · [Quick start](#quick-start) · [Install with Helm](https://docs.aduana.dev/operator/deployment/helm/) · [Contributing](#development)
+
+<img alt="The canvas: a public address leads to the web app, and web and worker are both allowed to call api. Two apps have a change waiting to be deployed." src="docs/src/assets/canvas/canvas-overview-dark.png" width="860">
+
 </div>
 
-An internal developer platform. Developers ship apps from a visual canvas without needing to know Kubernetes runs them. Teams can ship from an image or a Git push, connect apps on a live canvas, read logs, roll back, and require deploy approval.
+Each card is an app. Each line is traffic one app is allowed to send to another. Edits wait as pending changes until someone reviews and deploys them.
 
-## Try it
+## What you get
 
-With [Lima](https://lima-vm.io/) installed (`brew install lima` on macOS), this sets up a release of aduana and a cluster for it to deploy to, in two virtual machines that leave your machine untouched:
+- **Deploys from an image or a repo.** Run an image you already have, or build a Dockerfile from GitHub or Bitbucket Data Center on every push.
+- **A canvas that is the network policy.** Apps are closed by default. Drawing a line opens a path, and removing it closes the path again.
+- **Safe changes.** Review pending changes together, require approval, deploy blue/green, and roll back to any earlier revision.
+- **An environment per pull request**, each with its own URLs.
+- **Security checks on every image.** Images are scanned for vulnerabilities and leaked secrets, and a gate can block the risky ones.
+- **Logs, metrics and traces** next to the app they belong to.
+- **Claude Code support.** [Connect it over MCP](https://docs.aduana.dev/user-guide/connect-claude-code/) to inspect, change and deploy apps with your own permissions.
+- **Single sign-on and an audit log** of every action, allowed or denied.
+
+## Quick start
+
+Try aduana on your own machine. You need about 20 GB of free disk and [Lima](https://lima-vm.io/) 2.0 or later, which you can [install on macOS, Linux or Windows](https://docs.aduana.dev/operator/deployment/quick-install/#install-lima).
 
 ```bash
 curl -fsSL https://docs.aduana.dev/quick-install.sh | bash
 ```
 
-See [Quick install](docs/src/content/docs/operator/deployment/quick-install.mdx) for what it creates and how to remove it.
+This installs the latest release and a cluster for it to deploy to, in two virtual machines. Then open http://localhost:9080, sign in as `admin` / `admin`, and [ship your first app](https://docs.aduana.dev/user-guide/getting-started/).
 
-## Run it locally
+To remove everything:
 
-You need Docker.
+```bash
+curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- uninstall
+```
+
+On Windows, run it inside WSL2. The quick install is tested on macOS with Apple silicon, and not yet on Linux or Windows.
+
+The passwords are public and nothing is backed up, so use this only to try aduana out. Ports, options and fixes are in the [quick install guide](https://docs.aduana.dev/operator/deployment/quick-install/).
+
+## Run it for your team
+
+The Helm chart runs aduana on Kubernetes. You bring a PostgreSQL database, an OIDC identity provider, and an Ingress or Gateway.
+
+```bash
+helm install aduana oci://ghcr.io/aduana-dev/charts/aduana \
+  --namespace aduana --create-namespace -f aduana-values.yaml
+```
+
+1. [Install with Helm](https://docs.aduana.dev/operator/deployment/helm/) covers the values file and upgrades.
+2. [Cluster prerequisites](https://docs.aduana.dev/operator/prerequisites/clusters/) lists what each cluster needs before apps can run on it.
+3. [Register a cluster](https://docs.aduana.dev/operator/deployment/register-a-cluster/) connects it to aduana.
+
+## How it works
+
+```mermaid
+flowchart LR
+  people(["Browser or Claude Code"]) --> aduana["aduana<br/>UI and backend"]
+  aduana --- db[("PostgreSQL")]
+  subgraph a ["Your cluster"]
+    agentA["Agent"] --> appsA["Apps"]
+  end
+  subgraph b ["Another cluster"]
+    agentB["Agent"] --> appsB["Apps"]
+  end
+  agentA -- "dials out" --> aduana
+  agentB -- "dials out" --> aduana
+```
+
+An agent in each cluster opens the connection to aduana, so clusters need no inbound ports. Every deploy is signed, and the agent refuses anything forged, replayed or meant for another cluster. Secrets are encrypted at rest and sealed so that only the target cluster can open them.
+
+Read more in [How it works](https://docs.aduana.dev/overview/how-it-works/), [Components](https://docs.aduana.dev/operator/architecture/components/) and the published [security checks and reviews](https://docs.aduana.dev/operator/security/checks/).
+
+## Development
+
+With Docker running:
 
 ```bash
 make watch
 ```
 
-This creates `.env` on first run, starts Postgres, Dex, the backend, and the frontend, and reloads on save. Open http://localhost:5173 and choose **Continue with Dev SSO**. Sign in to Dex as `user` / `user` or `admin` / `admin`.
+This starts the whole stack and reloads on save. The first run also downloads a vulnerability database of about 2 GB. The UI is at http://localhost:5173 and the docs are at http://localhost:5173/docs/.
 
-For webhooks, GitHub App callbacks or MCP clients that must reach aduana from outside, run a tunnel: the `cloudflared` service connects with `TUNNEL_TOKEN` from `.env`, and the tunnel should point at `http://frontend:5173`. Set `ADUANA_PUBLIC_URL` to the tunnel's address and `ADUANA_ALTERNATE_URLS=http://localhost:5173`, so both addresses sign in, and add the tunnel's callback URL to `deploy/dev/dex.yaml`. The UI and docs dev servers accept any host, so the tunnel needs no other change. Dex is exposed through the same tunnel at `https://aduana-oidc.brunocasc.io/dex`: add a public hostname `aduana-oidc.brunocasc.io` → `http://dex:5556` in the Cloudflare dashboard. That address is the OIDC issuer in `.env` and `deploy/dev/dex.yaml`, so the browser and the backend both use it, and local sign-in at `localhost:5173` also needs the tunnel to be up. Dex's dev passwords are public with this setup.
+Sign in as `admin` / `admin` or `user` / `user`. To receive webhooks from outside, you can [add a tunnel](docs/src/content/docs/contributing/development-setup.mdx#use-a-tunnel).
 
-To run the apps on your machine instead, you need Go 1.27, Node 26, and pnpm. Run `make deps`, then `make backend` and `make frontend` in two terminals, after `pnpm install` in `frontend/`.
+> [!CAUTION]
+> Never run `docker compose down -v`. It deletes your local database.
 
-To attach a local cluster, run `make cluster` and `make agent-image`, then register it on the Clusters page. See the docs for the full walkthrough.
+| Command | What it does |
+| --- | --- |
+| `make deps` | Starts only the databases and the sign-in server, to run the apps on your machine |
+| `make test` | Runs the backend and agent tests, and builds the frontend and docs. Run `make deps` first |
+| `make cluster` | Creates a local minikube cluster to deploy to |
+| `make agent-image` | Builds the agent and loads it into your local clusters |
+| `make generate` | Regenerates code after a change to SQL queries or the agent protocol |
+| `make scan` | Builds the images and scans them, as CI does |
 
-## Deploy
+| Directory | What's in it |
+| --- | --- |
+| [`backend/`](backend) | API server, in Go |
+| [`agent/`](agent) | The agent that runs in each cluster, in Go |
+| [`proto/`](proto) | The protocol between them |
+| [`frontend/`](frontend) | UI, in React and TypeScript |
+| [`docs/`](docs) | Documentation site, in Astro Starlight |
+| [`charts/aduana/`](charts/aduana) | Helm chart |
+| [`deploy/`](deploy) | Local development setup and the web image |
 
-The Helm chart in `charts/aduana` runs the backend, the web UI and the docs on Kubernetes. See the docs' [Install with Helm](docs/src/content/docs/operator/deployment/helm.mdx) page for the prerequisites, values and upgrades.
+Before opening a pull request, read the [development setup](https://docs.aduana.dev/contributing/development-setup/), [conventions](https://docs.aduana.dev/contributing/conventions/) and [testing](https://docs.aduana.dev/contributing/testing/) guides. [AGENTS.md](AGENTS.md) lists every check CI runs.
 
-```bash
-helm install aduana oci://ghcr.io/<owner>/charts/aduana \
-  --namespace aduana --create-namespace -f aduana-values.yaml
-```
+## License
+
+Copyright 2026 Bruno Cascio. Licensed under the [Apache License 2.0](LICENSE).
