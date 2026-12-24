@@ -8,11 +8,10 @@
   var style = document.createElement("style");
   style.textContent = [
     ".ask-claude { display: inline-flex; align-items: center; gap: 0.4rem; align-self: center;",
-    "  padding: 0.3rem 0.7rem; border: 1px solid var(--sl-color-gray-5, currentColor);",
-    "  border-radius: 0.375rem; color: var(--sl-color-text, inherit); font: inherit; font-size: 0.875rem;",
+    "  padding: 0.55rem 0.9rem; border-radius: 9px; background: var(--surface0, transparent);",
+    "  color: var(--text, inherit); font: inherit; font-size: 0.875rem; font-weight: 600; line-height: 1.1;",
     "  text-decoration: none; white-space: nowrap; }",
-    ".ask-claude:hover, .ask-claude:focus-visible {",
-    "  border-color: var(--sl-color-accent, currentColor); color: var(--sl-color-white, inherit); outline: none; }",
+    ".ask-claude:hover { background: var(--surface1, transparent); }",
     ".ask-claude svg { width: 1em; height: 1em; flex: none; }",
     "@media (max-width: 40rem) { .ask-claude .ask-claude-label { display: none; } }",
     "@media print { .ask-claude { display: none !important; } }",

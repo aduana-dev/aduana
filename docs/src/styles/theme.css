@@ -1,0 +1,481 @@
+/* The look of the landing page (https://aduana.dev), applied to Starlight: its fonts, Catppuccin
+   surfaces, solid "pressed" edges and dark command slabs. Starlight's and Catppuccin's own styles
+   sit in cascade layers, so these unlayered rules win without extra specificity. Avoid setting
+   `display` on anything that uses Starlight's sl-hidden classes, for the same reason. */
+
+/* The landing page's cut of Archivo: one width, and only ASCII and typographic punctuation. Other
+   characters fall back to Geist. */
+@font-face {
+  font-family: "Archivo Aduana";
+  src: url("../assets/fonts/archivo-aduana.woff2") format("woff2");
+  font-weight: 500 800;
+  font-display: swap;
+}
+
+:root {
+  --sl-font: "Geist Variable";
+  --sl-font-mono: "Geist Mono Variable";
+  --display: "Archivo Aduana", "Geist Variable", system-ui, sans-serif;
+  --gutter: clamp(1.25rem, 5vw, 5.5rem);
+
+  /* Catppuccin Mocha */
+  --crust: #11111b;
+  --mantle: #181825;
+  --base: #1e1e2e;
+  --surface0: #313244;
+  --surface1: #45475a;
+  --overlay0: #6c7086;
+  --subtext: #bac2de;
+  --text: #cdd6f4;
+  --blue: #89b4fa;
+  --sapphire: #74c7ec;
+  --green: #a6e3a1;
+  --peach: #fab387;
+  --mauve: #cba6f7;
+  --red: #f38ba8;
+
+  --button: #89b4fa;
+  --button-hover: #a3c5fb;
+  --button-ink: #11111b;
+  --button-edge: #4a6ea9;
+
+  --sl-color-text: var(--subtext);
+  --sl-color-bg-nav: var(--base);
+  --sl-color-bg-sidebar: var(--mantle);
+  --sl-color-bg-inline-code: var(--surface0);
+  --sl-color-hairline: transparent;
+  --sl-color-hairline-light: var(--surface0);
+  --sl-color-hairline-shade: var(--surface0);
+  --sl-line-height: 1.7;
+  --sl-text-h1: clamp(2.6rem, 1.9rem + 2.4vw, 3.6rem);
+  --sl-text-h2: 2.1rem;
+  --sl-text-h3: 1.5rem;
+  --sl-text-h4: 1.15rem;
+}
+
+/* Catppuccin Latte. Inks are a step darker than the flavour's own where small text needs it. */
+:root[data-theme="light"] {
+  --crust: #dce0e8;
+  --mantle: #e6e9ef;
+  --base: #eff1f5;
+  --surface0: #ccd0da;
+  --surface1: #bcc0cc;
+  --overlay0: #9ca0b0;
+  --subtext: #5c5f77;
+  --text: #4c4f69;
+  --blue: #1e66f5;
+  --sapphire: #12708a;
+  --green: #2c7a1d;
+  --peach: #b8470a;
+  --mauve: #8839ef;
+  --red: #d20f39;
+
+  --button: #1e66f5;
+  --button-hover: #1553d6;
+  --button-ink: #fff;
+  --button-edge: #14469f;
+
+  /* Long pages of text need more contrast on a light page. */
+  --sl-color-text: var(--text);
+  --sl-color-text-accent: #1553d6;
+  --sl-color-gray-2: var(--subtext);
+  --sl-color-gray-3: var(--subtext);
+  --sl-color-blue-high: #1553d6;
+  --sl-color-green-high: #246418;
+  --sl-color-green-low: #d3ead0;
+  --sl-color-orange-high: #963a08;
+  --sl-color-red-high: #b20d31;
+}
+
+::selection {
+  color: #fff;
+  background: #1e66f5;
+}
+
+:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 3px;
+}
+
+/* Headings */
+h1,
+.sl-markdown-content :is(h2, h3):not(:where(.not-content *)) {
+  font-family: var(--display);
+  font-weight: 700;
+  letter-spacing: -0.018em;
+  /* The tight letter spacing also narrows the gaps between words, so give those back. */
+  word-spacing: 0.06em;
+  text-wrap: balance;
+}
+
+h1#_top {
+  line-height: 1;
+  letter-spacing: -0.022em;
+}
+
+.sl-markdown-content h2:not(:where(.not-content *)) {
+  line-height: 1.05;
+}
+
+.sl-markdown-content :not(h1, h2, h3, h4, h5, h6) + h2:not(:where(.not-content *)) {
+  margin-top: 3.25rem;
+}
+
+/* The title and the text are one piece, not two panels, and the sidebars need no rules. */
+.content-panel + .content-panel {
+  border-top: 0;
+  padding-top: 0.5rem;
+}
+
+.right-sidebar,
+.sidebar-pane {
+  border: 0;
+}
+
+/* Header */
+.site-title {
+  gap: 0.6rem;
+  color: var(--text);
+  font-size: 1.35rem;
+  letter-spacing: -0.025em;
+}
+
+.site-title img {
+  height: 2.35rem;
+  translate: 0 0.05em;
+}
+
+site-search button[data-open-modal] {
+  border-radius: 10px;
+}
+
+@media (min-width: 50rem) {
+  site-search button[data-open-modal] {
+    border-color: transparent;
+    background: var(--mantle);
+  }
+
+  site-search button[data-open-modal]:hover {
+    border-color: var(--overlay0);
+  }
+}
+
+site-search button > kbd {
+  background: var(--surface0);
+  color: var(--text);
+}
+
+.social-icons::after {
+  border-color: var(--surface0);
+}
+
+@media (min-width: 50rem) {
+  site-search dialog {
+    border-radius: 16px;
+  }
+}
+
+/* The field's own border turns blue on focus, so the ring sits on it instead of outside it. */
+#starlight__search input:focus-visible {
+  outline-offset: -1px;
+}
+
+/* Sidebar */
+.sidebar-content a {
+  border-radius: 8px;
+}
+
+.sidebar-content a:hover {
+  background: color-mix(in srgb, var(--surface0) 55%, transparent);
+}
+
+.sidebar-content [aria-current="page"],
+.sidebar-content [aria-current="page"]:hover,
+.sidebar-content [aria-current="page"]:focus {
+  background: var(--button);
+  color: var(--button-ink);
+}
+
+/* Links in text: the text's own colour over a blue line. */
+.sl-markdown-content a:not(:where(.not-content *)) {
+  color: var(--text);
+  font-weight: 500;
+  text-decoration-color: color-mix(in srgb, var(--blue) 75%, transparent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.25em;
+}
+
+.sl-markdown-content a:hover:not(:where(.not-content *)) {
+  color: var(--text);
+  text-decoration-color: currentColor;
+}
+
+.sl-markdown-content strong:not(:where(.not-content *)) {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.sl-markdown-content code:not(:where(.not-content *)) {
+  border-radius: 5px;
+  color: var(--text);
+}
+
+.sl-markdown-content :is(h1, h2, h3, h4) code:not(:where(.not-content *)) {
+  font-size: 0.82em;
+  letter-spacing: -0.03em;
+}
+
+/* Tables */
+.sl-markdown-content :is(th, td):not(:where(.not-content *)) {
+  border-bottom-color: var(--surface0);
+  padding-block: 0.65rem;
+}
+
+.sl-markdown-content th:not(:where(.not-content *)) {
+  color: var(--subtext);
+  font-size: var(--sl-text-sm);
+  font-weight: 500;
+}
+
+/* Asides */
+.starlight-aside {
+  border: 0;
+  border-radius: 12px;
+  padding: 1.1rem 1.25rem;
+}
+
+.starlight-aside__title {
+  font-size: 1rem;
+}
+
+/* Buttons sit on a solid edge and press into it. */
+.sl-link-button {
+  border: 0;
+  border-radius: 10px;
+  padding: 0.95rem 1.4rem;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.sl-link-button.primary {
+  background: var(--button);
+  box-shadow: 0 5px var(--button-edge);
+  color: var(--button-ink);
+  transition:
+    translate 0.12s,
+    box-shadow 0.12s,
+    background 0.12s;
+}
+
+.sl-link-button.primary:hover {
+  background: var(--button-hover);
+  color: var(--button-ink);
+}
+
+.sl-link-button.primary:active {
+  translate: 0 4px;
+  box-shadow: 0 1px var(--button-edge);
+}
+
+.sl-link-button.minimal {
+  padding: 0.3rem 0;
+  color: var(--text);
+  font-weight: 550;
+  text-decoration: underline 2px color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 0.35em;
+}
+
+.sl-link-button.minimal:hover {
+  text-decoration-color: currentColor;
+}
+
+/* Link cards and the previous and next links have the same edge. */
+.sl-link-card,
+.pagination-links a {
+  border: 2px solid var(--surface0);
+  border-radius: 12px;
+  background: var(--base);
+  box-shadow: 0 5px var(--surface0);
+  transition:
+    translate 0.12s,
+    box-shadow 0.12s,
+    border-color 0.12s;
+}
+
+.sl-link-card:hover,
+.pagination-links a:hover {
+  border-color: var(--blue);
+  background: var(--base);
+  box-shadow: 0 5px color-mix(in oklab, var(--blue) 55%, var(--base));
+}
+
+.sl-link-card:active,
+.pagination-links a:active {
+  translate: 0 4px;
+  box-shadow: 0 1px color-mix(in oklab, var(--blue) 55%, var(--base));
+}
+
+/* The card's link covers the whole card, so the card shows its focus. */
+.sl-link-card a:focus-visible {
+  outline: none;
+}
+
+.sl-link-card:has(a:focus-visible) {
+  outline: 3px solid var(--blue);
+  outline-offset: 3px;
+}
+
+.sl-link-card a {
+  text-decoration: none;
+}
+
+.pagination-links .link-title {
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+/* Plain cards list features, which don't need a box each. */
+.card {
+  gap: 0.4rem;
+  border: 0;
+  background: none;
+  padding: 0.75rem 0;
+}
+
+.card .title {
+  align-items: flex-start;
+  gap: 0.6rem;
+  font-size: 1.1rem;
+}
+
+.card .icon {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--sl-card-border);
+}
+
+/* Tabs */
+/* The list scrolls sideways when it's too wide, so leave room inside it for the focus ring. */
+starlight-tabs .tablist-wrapper {
+  margin: -6px;
+  padding: 6px;
+}
+
+starlight-tabs [role="tablist"] {
+  gap: 0.4rem;
+  border: 0;
+}
+
+starlight-tabs .tab > [role="tab"] {
+  border-radius: 9px;
+  background: var(--surface0);
+  box-shadow: none;
+  color: var(--text);
+  padding: 0.5rem 1rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+starlight-tabs .tab > [role="tab"]:hover {
+  background: var(--surface1);
+}
+
+starlight-tabs .tab [role="tab"][aria-selected="true"] {
+  background: var(--button);
+  color: var(--button-ink);
+}
+
+/* Steps: each number is a small stamp. */
+.sl-steps > li::before {
+  border: 2px solid var(--blue);
+  background: none;
+  box-shadow: none;
+  color: var(--text);
+  line-height: calc(var(--bullet-size) - 4px);
+}
+
+.sl-steps > li::after {
+  --guide-width: 2px;
+}
+
+/* Screenshots */
+.sl-markdown-content img:not(:where(.not-content *)) {
+  border-radius: 12px;
+}
+
+/* Diagrams. Mermaid draws its own stylesheet into each SVG, scoped by ID, so !important is the
+   only way to give both themes the page's colours without drawing the diagram again. */
+.sl-markdown-content pre.mermaid {
+  border: 0;
+  border-radius: 14px;
+  background: radial-gradient(circle, var(--surface0) 1.2px, transparent 1.5px) 0 0 / 22px 22px var(--mantle) !important;
+  padding: 1.5rem;
+}
+
+pre.mermaid svg :is(.node, .actor-top, .actor-bottom) :is(rect, circle, ellipse, polygon, path),
+pre.mermaid svg rect.actor {
+  fill: var(--base) !important;
+  stroke: var(--blue) !important;
+  stroke-width: 1.75px !important;
+}
+
+pre.mermaid svg :is(.node, .node *) {
+  filter: none !important;
+}
+
+pre.mermaid svg .cluster rect {
+  fill: color-mix(in srgb, var(--surface0) 45%, transparent) !important;
+  stroke: var(--surface1) !important;
+  filter: none !important;
+}
+
+pre.mermaid svg :is(.nodeLabel, .edgeLabel, .cluster-label, .label, .label span, .messageText, .loopText, .loopText tspan, .labelText, .labelText tspan, .noteText, .noteText tspan, text.actor, text.actor tspan) {
+  fill: var(--text) !important;
+  color: var(--text) !important;
+}
+
+pre.mermaid svg :is(.edgeLabel, .edgeLabel p, .labelBkg) {
+  background: var(--mantle) !important;
+}
+
+pre.mermaid svg :is(.flowchart-link, .messageLine0, .messageLine1, .edgePath path) {
+  stroke: var(--green) !important;
+}
+
+pre.mermaid svg :is(.marker, marker path, marker circle) {
+  fill: var(--green) !important;
+  stroke: var(--green) !important;
+}
+
+pre.mermaid svg .actor-line {
+  stroke: var(--surface1) !important;
+}
+
+pre.mermaid svg .actor-man :is(line, circle) {
+  fill: var(--base) !important;
+  stroke: var(--blue) !important;
+}
+
+pre.mermaid svg :is(.loopLine, .labelBox) {
+  fill: var(--mantle) !important;
+  stroke: var(--overlay0) !important;
+}
+
+pre.mermaid svg .note {
+  fill: var(--surface0) !important;
+  stroke: var(--overlay0) !important;
+}
+
+pre.mermaid svg foreignObject {
+  overflow: visible;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    transition-duration: 0.01ms !important;
+  }
+}

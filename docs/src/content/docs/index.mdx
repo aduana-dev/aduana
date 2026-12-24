@@ -3,48 +3,79 @@ title: aduana
 description: An internal developer platform. Ship apps from a visual canvas, with every step verified rather than trusted.
 template: splash
 hero:
-  tagline: Ship apps from a visual canvas. Connect them, set their variables and secrets, and deploy, without needing to know the infrastructure that runs them.
+  # No-break spaces keep "Run the platform." on one line. A <br> would end up in llms.txt.
+  title: Ship apps. Run the platform.
+  tagline: The aduana docs, for the teams who ship apps from the canvas and the engineers who run the platform for them.
   actions:
-    - text: What is aduana?
-      link: /docs/overview/what-is-aduana/
-      icon: right-arrow
     - text: Ship your first app
       link: /docs/user-guide/getting-started/
-      icon: rocket
+    - text: What is aduana?
+      link: /docs/overview/what-is-aduana/
       variant: minimal
 ---
 
-import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components"
+import Board from "../../components/Board.astro"
+import Install from "../../components/Install.astro"
+import Section from "../../components/Section.astro"
 
 ## Find your way
 
-<CardGrid>
-  <Card title="Overview" icon="open-book">
-    What aduana is, its zero-trust approach, and the ideas it's built on.
-    <LinkCard title="Concepts" href="/docs/overview/concepts/" />
-  </Card>
-  <Card title="User guides" icon="laptop">
+<Board>
+  <Section title="User guides" edge="green" large>
     For developers: add apps from an image or a repo, connect them on the canvas, deploy, roll back and read logs.
-    <LinkCard title="Getting started" href="/docs/user-guide/getting-started/" />
-  </Card>
-  <Card title="Operator guides" icon="setting">
+
+    - [Getting started](/docs/user-guide/getting-started/)
+    - [The canvas](/docs/user-guide/canvas/)
+    - [Apps from repos](/docs/user-guide/apps-from-repos/)
+    - [Deployments and rollbacks](/docs/user-guide/deployments/)
+    - [Variables and secrets](/docs/user-guide/variables-and-secrets/)
+    - [Logs and metrics](/docs/user-guide/logs-and-metrics/)
+  </Section>
+  <Section title="Operator guides" edge="blue" large>
     For platform engineers: prerequisites, architecture, deploying the platform and attaching clusters.
-    <LinkCard title="Prerequisites" href="/docs/operator/prerequisites/platform/" />
-  </Card>
-  <Card title="Contributing" icon="github">
-    For people changing aduana itself: local setup, layout, and the rules every change follows.
-    <LinkCard title="Development setup" href="/docs/contributing/development-setup/" />
-  </Card>
-  <Card title="FAQ" icon="information">
-    Short answers to the questions people ask first.
-    <LinkCard title="Read the FAQ" href="/docs/faq/" />
-  </Card>
-  <Card title="Troubleshooting" icon="warning">
+
+    - [Prerequisites](/docs/operator/prerequisites/platform/)
+    - [Install with Helm](/docs/operator/deployment/helm/)
+    - [Set up sign-in](/docs/operator/deployment/identity/)
+    - [Register a cluster](/docs/operator/deployment/register-a-cluster/)
+    - [Configuration](/docs/operator/configuration/)
+    - [Security checks](/docs/operator/security/checks/)
+  </Section>
+  <Section title="Overview" edge="peach">
+    What aduana is, its zero-trust approach, and the ideas it's built on.
+
+    - [Concepts](/docs/overview/concepts/)
+    - [How it works](/docs/overview/how-it-works/)
+  </Section>
+  <Section title="Troubleshooting" edge="red">
     Symptoms, causes and fixes, with the messages aduana shows.
-    <LinkCard title="For users" href="/docs/troubleshooting/users/" />
-    <LinkCard title="For operators" href="/docs/troubleshooting/operators/" />
-  </Card>
-</CardGrid>
+
+    - [For users](/docs/troubleshooting/users/)
+    - [For operators](/docs/troubleshooting/operators/)
+  </Section>
+  <Section title="FAQ" edge="sapphire">
+    Short answers to the questions people ask first.
+
+    - [Read the FAQ](/docs/faq/)
+  </Section>
+  <Section title="Contributing" edge="mauve">
+    For people changing aduana itself: local setup, layout, and the rules every change follows.
+
+    - [Development setup](/docs/contributing/development-setup/)
+  </Section>
+</Board>
+
+<Install>
+## Try it on your machine
+
+One script sets up aduana and a cluster for it to deploy to, each in its own [Lima](https://lima-vm.io/) virtual machine. Nothing is installed on your machine, and one command removes it all.
+
+```bash
+curl -fsSL https://docs.aduana.dev/quick-install.sh | bash
+```
+
+You need Lima first. The [quick install guide](/docs/operator/deployment/quick-install/) covers that, signing in, and removing it.
+</Install>
 
 ## For AI tools
 

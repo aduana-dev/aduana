@@ -1,0 +1,67 @@
+---
+// One section of the docs on the homepage's Board. The slot holds a sentence and a list of links.
+interface Props {
+  title: string
+  /** The card's edge, as a colour from styles/theme.css. */
+  edge: "green" | "blue" | "peach" | "mauve" | "sapphire" | "red"
+  /** Takes half the board instead of a quarter. */
+  large?: boolean
+}
+
+const { title, edge, large } = Astro.props
+---
+
+<section class="section" style={`--edge: var(--${edge})`} data-large={large || undefined}>
+  <h3>{title}</h3>
+  <slot />
+</section>
+
+<style>
+  .section {
+    border: 2px solid var(--edge);
+    background: var(--base);
+    box-shadow: 0 10px 0 color-mix(in oklab, var(--edge) 55%, var(--crust));
+    padding: 1.25rem 1.4rem 1.4rem;
+  }
+
+  .section[data-large] {
+    padding: clamp(1.4rem, 2.4vw, 2.2rem);
+  }
+
+  .section > h3:not(:where(.not-content *)) {
+    font-size: 1.6rem;
+    line-height: 1.05;
+  }
+
+  .section[data-large] > h3:not(:where(.not-content *)) {
+    font-size: clamp(2rem, 2.8vw, 2.7rem);
+  }
+
+  .section > :global(p) {
+    max-width: 32rem;
+    margin-top: 0.6rem !important;
+    color: var(--subtext);
+    line-height: 1.55;
+  }
+
+  .section > :global(ul) {
+    list-style: none;
+    margin-top: 1rem !important;
+    padding: 0;
+  }
+
+  .section[data-large] > :global(ul) {
+    columns: 2 11rem;
+    margin-top: 1.4rem !important;
+  }
+
+  .section :global(li) {
+    break-inside: avoid;
+    margin: 0 !important;
+    padding-block: 0.25rem;
+  }
+
+  .section :global(li a) {
+    text-decoration-color: var(--edge) !important;
+  }
+</style>

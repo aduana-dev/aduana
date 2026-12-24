@@ -1,0 +1,39 @@
+---
+// The homepage's map of the docs, drawn like the canvas: a dotted board with a card per section.
+---
+
+<div class="board"><slot /></div>
+
+<style>
+  .board {
+    display: grid;
+    grid-template-columns: repeat(12, 1fr);
+    gap: clamp(1.5rem, 2.6vw, 2.4rem);
+    border-radius: 28px;
+    background: radial-gradient(circle, var(--surface1) 1.3px, transparent 1.6px) 0 0 / 28px 28px var(--mantle);
+    box-shadow: 0 14px 0 var(--crust);
+    padding: clamp(1.25rem, 3.6vw, 3.5rem);
+  }
+
+  .board > :global(*) {
+    grid-column: span 3;
+    margin: 0 !important;
+  }
+
+  .board > :global([data-large]) {
+    grid-column: span 6;
+  }
+
+  @media (max-width: 72rem) {
+    .board > :global(*) {
+      grid-column: span 6;
+    }
+  }
+
+  @media (max-width: 50rem) {
+    .board > :global(*),
+    .board > :global([data-large]) {
+      grid-column: 1 / -1;
+    }
+  }
+</style>

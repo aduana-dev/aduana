@@ -29,13 +29,47 @@ export default defineConfig({
   vite: { server: { hmr: { path: `${base}/__vite_hmr` } } },
   integrations: [
     // Must come before Starlight so it sees ```mermaid blocks first.
-    mermaid({ autoTheme: true, enableLog: false }),
+    // Colours come from styles/theme.css. The font is set here because Mermaid sizes its boxes from it.
+    mermaid({ autoTheme: true, enableLog: false, mermaidConfig: { fontFamily: '"Geist Variable", system-ui, sans-serif' } }),
     rebaseLinks(base),
     starlight({
       title: "aduana",
       description,
       logo: { light: "./src/assets/brand/logo-light.svg", dark: "./src/assets/brand/logo-dark.svg" },
-      customCss: ["./src/styles/brand.css"],
+      // The landing page's look. See "How the site is set up" in contributing/documentation.md.
+      customCss: [
+        "@fontsource-variable/geist",
+        "@fontsource-variable/geist-mono",
+        "./src/styles/theme.css",
+        "./src/styles/home.css",
+      ],
+      components: { Head: "./src/components/Head.astro" },
+      expressiveCode: {
+        themes: ["catppuccin-mocha", "catppuccin-latte"],
+        // Set on the theme rather than in CSS, so syntax colours are checked for contrast against it.
+        customizeTheme: (theme) => {
+          theme.bg = theme.type === "dark" ? "#11111b" : "#e6e9ef"
+          theme.colors["editor.background"] = theme.bg
+          return theme
+        },
+        // Commands are plain slabs with a copy button, without a terminal window around them.
+        defaultProps: { overridesByLang: { "bash,sh,powershell": { frame: "none" } } },
+        styleOverrides: {
+          borderRadius: "10px",
+          borderWidth: "0px",
+          codePaddingBlock: "1.1rem",
+          codePaddingInline: "1.25rem",
+          frames: {
+            editorBackground: ({ theme }) => theme.bg,
+            editorTabBarBackground: ({ theme }) => theme.bg,
+            editorActiveTabBackground: ({ theme }) => theme.bg,
+            editorActiveTabIndicatorTopColor: "transparent",
+            editorActiveTabIndicatorBottomColor: "var(--blue)",
+            editorTabBarBorderBottomColor: "var(--surface0)",
+            frameBoxShadowCssValue: "none",
+          },
+        },
+      },
       // Click a diagram or screenshot to open it full screen and zoom. Served from public/ under the docs base.
       head: [
         { tag: "script", attrs: { src: `${base}/diagram-zoom.js`, defer: true } },

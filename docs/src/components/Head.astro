@@ -1,0 +1,9 @@
+---
+// Starlight's head, plus preloads for the fonts every page shows first, so text doesn't reflow.
+import Default from "@astrojs/starlight/components/Head.astro"
+import geist from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url"
+import archivo from "../assets/fonts/archivo-aduana.woff2?url"
+---
+
+<Default />
+{[archivo, geist].map((href) => <link rel="preload" href={href} as="font" type="font/woff2" crossorigin />)}
