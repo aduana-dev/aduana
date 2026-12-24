@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -284,5 +285,53 @@ func TestRestoringASecretByDiscardingNeedsPermission(t *testing.T) {
 	}
 	if v := e.secretValues(app); len(v) != 0 {
 		t.Fatalf("secrets after a refused discard: %v", v)
+	}
+}
+
+// Before deleted secrets were kept, deleting one erased its values. A rollback that needs
+// them is refused, and changes nothing.
+func TestARollbackIsRefusedWhenItsSecretsAreGone(t *testing.T) {
+	e, admin, _, app, path, delivered := deletedSecretSetup(t)
+	withOne := *e.deployedRevision(app)
+	admin.must(204, "PUT", path+"/secrets/ANOTHER", secretRequest{"another"})
+	admin.must(204, "PUT", path+"/secrets/KEPT", secretRequest{"kept"})
+	admin.must(202, "POST", path+"/deploy", map[string]any{})
+	delivered()
+	withAll := *e.deployedRevision(app)
+	if _, err := e.app.Exec(context.Background(), "DELETE FROM secrets WHERE app_id = $1 AND name <> 'KEPT'", app); err != nil {
+		t.Fatal(err)
+	}
+	admin.must(204, "DELETE", path+"/secrets/KEPT", nil)
+	admin.must(202, "POST", path+"/deploy", map[string]any{})
+	delivered()
+	current := *e.deployedRevision(app)
+	bundles := e.count("SELECT count(*) FROM bundles")
+
+	refused := func(revision int32, names string) {
+		t.Helper()
+		r := admin.do("POST", path+"/rollback", rollbackRequest{Revision: revision})
+		if r.Status != 409 || !strings.Contains(string(r.Body), "are gone ("+names+")") {
+			t.Fatalf("rollback to %d: %d %s", revision, r.Status, r.Body)
+		}
+	}
+	refused(withAll, "ANOTHER, KEY")
+	refused(withOne, "KEY")
+	// A new secret with the same name doesn't stand in for the old one.
+	admin.must(204, "PUT", path+"/secrets/KEY", secretRequest{"new"})
+	refused(withOne, "KEY")
+	admin.must(204, "PUT", strings.TrimSuffix(path, "/apps/"+app.String())+"/approval", approvalSettings{RequireApproval: true})
+	refused(withOne, "KEY")
+
+	if *e.deployedRevision(app) != current || e.count("SELECT count(*) FROM bundles") != bundles {
+		t.Fatal("a refused rollback deployed something")
+	}
+	if v := e.secretValues(app); len(v) != 1 || v["KEY"] != "new" {
+		t.Fatalf("a refused rollback changed the secrets: %v", v)
+	}
+	if n := e.count("SELECT count(*) FROM deploy_requests"); n != 0 {
+		t.Fatal("a refused rollback asked for approval")
+	}
+	if !hasEvent(admin.audit("&action=app.rollback"), "app.rollback", "failed") {
+		t.Fatal("the refusal was not audited")
 	}
 }
