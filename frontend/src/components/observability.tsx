@@ -22,7 +22,7 @@ import {
   api, ApiError, type DeployMarker, type ObservabilityLogs, type ObservabilityRed,
   type ObservabilityTrace, type ObservabilityTraces, type ObservabilityUsage, type RedStats, type TraceSpan, type TraceSummary, type UnavailableEnvironment,
 } from "@/lib/api"
-import { defaultRange, traceIdKeys, useFilterParams, type FilterChanges } from "@/lib/observability-filters"
+import { defaultRange, dropInstance, traceIdKeys, useFilterParams, withChanges, type FilterChanges } from "@/lib/observability-filters"
 import { cn } from "@/lib/utils"
 
 const ranges = [
@@ -54,7 +54,7 @@ function observabilityUrl(source: Source, path: string, params = "", scoped = tr
 
 // The view's state lives in the URL, so a link opens the same app, range, section and trace.
 function useView() {
-  const { params, set, reset, dropApp, filtered } = useFilterParams()
+  const { params, set, edit, draft, reset, dropApp, filtered } = useFilterParams()
   const section = params.get("section")
   return {
     section: (section === "logs" || section === "traces" || section === "alerts" ? section : "metrics") as Section,
@@ -64,7 +64,7 @@ function useView() {
     traceAt: params.get("at"),
     traceLogs: params.get("tlog"), // Logs and Traces narrowed to one trace
     sort: (traceSorts.some((t) => t === params.get("sort")) ? params.get("sort") : "newest") as TraceSort,
-    params, set, reset, dropApp, filtered,
+    params, set, edit, draft, reset, dropApp, filtered,
   }
 }
 
@@ -106,29 +106,51 @@ const writeSearches = (s: Searches): FilterChanges => ({
   pill: s.shared.map(writePill),
 })
 
-// useSearches keeps the search bars and the URL the same. Typing goes to the URL a moment
-// after it stops, since browsers limit how often a page may change its address.
-function useSearches(params: URLSearchParams, set: (changes: FilterChanges) => void) {
-  const [searches, setSearches] = useState(() => readSearches(params))
+// useSearches keeps the search bars and the URL the same. An edit is remembered at once, and
+// goes to the URL a moment after typing stops, since browsers limit how often a page may
+// change its address.
+function useSearches({ params, set, edit, draft }: ReturnType<typeof useView>) {
+  // An edit still on its way to the URL survives switching environments. Its instance
+  // doesn't: that belongs to the environment left.
+  const [searches, setSearches] = useState(() => {
+    const p = withChanges(params, draft?.current ?? {})
+    if (draft?.current) dropInstance(p)
+    return readSearches(p)
+  })
+  useEffect(() => {
+    if (!draft?.current?.pill) return
+    const p = withChanges(new URLSearchParams(), draft.current)
+    dropInstance(p)
+    draft.current = { ...draft.current, pill: p.getAll("pill") }
+  }, [draft])
+
+  // The URL changed by other means, such as another app or going back: the bars follow it,
+  // unless they hold a newer edit.
   const inUrl = JSON.stringify(writeSearches(readSearches(params)))
-  const synced = useRef(inUrl) // The searches the URL and the bars last agreed on
-  // The URL changed by other means, such as a reset or another app: the bars follow it.
+  const seen = useRef(inUrl)
   useEffect(() => {
-    if (inUrl === synced.current) return
-    synced.current = inUrl
-    setSearches(readSearches(new URLSearchParams(params)))
-  }, [inUrl, params])
+    if (inUrl === seen.current) return
+    seen.current = inUrl
+    if (!draft?.current) setSearches(readSearches(params))
+  }, [inUrl, params, draft])
   useEffect(() => {
-    const changes = writeSearches(searches)
-    const next = JSON.stringify(changes)
-    if (next === synced.current) return
-    const t = setTimeout(() => {
-      synced.current = next
-      set(changes)
-    }, 300)
+    const t = setTimeout(() => { if (draft?.current) set({}) }, 300)
     return () => clearTimeout(t)
-  }, [searches, set])
-  return [searches, setSearches] as const
+  }, [searches, set, draft])
+
+  return {
+    searches,
+    setTyped: (sec: "logs" | "traces", typed: string) => {
+      edit({ [sec === "logs" ? "lq" : "tq"]: typed })
+      setSearches((cur) => ({ ...cur, [sec]: { ...cur[sec], typed } }))
+    },
+    setPills: (sec: "logs" | "traces", filters: FieldFilter[], shared: FieldFilter[]) => {
+      edit({ [sec === "logs" ? "lf" : "tf"]: filters.map(writePill), pill: shared.map(writePill) })
+      setSearches((cur) => ({ ...cur, shared, [sec]: { ...cur[sec], filters } }))
+    },
+    // Clears the bars, for when the URL is reset: an edit it never got would stay in them.
+    clear: () => setSearches(readSearches(new URLSearchParams())),
+  }
 }
 
 // useDebouncedText is the text a search bar's words search for, read a moment after typing stops.
@@ -1125,9 +1147,10 @@ function TraceDrawer({ source, traceId, at, names, onClose, onLogs }: {
 // sections and their picker, for the app's Metrics tab.
 const everyApp = { value: allApps, label: "All apps" }
 
-export function ObservabilityView({ source, appOptions, names, openAlerts, alerts, blocked, filters, appId, metricsOnly }: {
+export function ObservabilityView({ source, appOptions, appsLoaded, names, openAlerts, alerts, blocked, filters, appId, metricsOnly }: {
   source: Source
   appOptions: ComboboxGroup[] // The app picker's choices, "All apps" aside
+  appsLoaded: boolean // Whether appOptions was read, so an app missing from it is gone
   names: Map<string, string> // Each app's name as the view shows it, by ID, including apps a trace reaches outside the picker's
   openAlerts: number
   alerts: (app: string | null, paused: boolean) => ReactNode
@@ -1142,25 +1165,25 @@ export function ObservabilityView({ source, appOptions, names, openAlerts, alert
   const app = appId ?? (appOptions.some((g) => g.options.some((o) => o.value === view.app)) ? view.app : allApps)
   // An app that's deleted, or of another environment, drops out of the filter.
   const { dropApp } = view
-  const gone = !appId && view.app !== allApps && app === allApps && appOptions.some((g) => g.options.length > 0)
+  const gone = !appId && view.app !== allApps && app === allApps && appsLoaded
   useEffect(() => { if (gone) dropApp() }, [gone, dropApp])
   const sections: [Section, string][] = [["metrics", "Metrics"], ["logs", "Logs"], ["traces", "Traces"], ["alerts", "Alerts"]]
   const openTrace = (traceId: string, at: string | null) => view.set({ trace: traceId, at })
 
   // Each section's search stays as it was when switching between them, and the pills that
   // mean the same in both (sharedPill, and the trace in the URL) show in both.
-  const [searches, setSearches] = useSearches(view.params, view.set)
+  const { searches, setTyped, setPills, clear } = useSearches(view)
   const traceId = view.traceLogs && isTraceId(view.traceLogs) ? view.traceLogs.toLowerCase() : null
   const searchBox = (sec: "logs" | "traces"): SearchBox => ({
     typed: searches[sec].typed,
     filters: [...searches[sec].filters, ...searches.shared, ...(traceId ? [{ key: "trace", value: traceId, not: false }] : [])],
-    setTyped: (typed) => setSearches((cur) => ({ ...cur, [sec]: { ...cur[sec], typed } })),
+    setTyped: (typed) => setTyped(sec, typed),
     setFilters: (next) => {
       // The search bar only lets through a trace pill with a whole trace ID.
       const trace = next.find((f) => f.key === "trace" && !f.not)
       const id = trace ? trace.value.toLowerCase() : null
+      setPills(sec, next.filter((f) => f !== trace && !sharedPill(f)), next.filter(sharedPill))
       if (id !== traceId) view.set({ tlog: id })
-      setSearches((cur) => ({ ...cur, shared: next.filter(sharedPill), [sec]: { ...cur[sec], filters: next.filter((f) => f !== trace && !sharedPill(f)) } }))
     },
   })
   const notice = blocked?.(section)
@@ -1180,7 +1203,7 @@ export function ObservabilityView({ source, appOptions, names, openAlerts, alert
         </nav>}
         <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           {view.filtered && !appId && (
-            <Button variant="ghost" size="sm" onClick={view.reset}><RotateCcw /> Reset filters</Button>
+            <Button variant="ghost" size="sm" onClick={() => { clear(); view.reset() }}><RotateCcw /> Reset filters</Button>
           )}
           {filters}
           {!appId && (

@@ -2302,8 +2302,8 @@ export function CanvasPage({ me }: { me: Me }) {
         <ProjectSettings me={me} projectId={projectId} env={env} approval={requests.data} appCount={appCount} onDeleteEnvironment={deleteEnvironment} />
       )}
       {env && observing && (
-        <RememberFilters scope={projectId} keys={viewKeys}>
-          <ProjectObservability key={env.id} projectId={projectId} env={env} apps={apps.data?.apps ?? []} canAlert={can(me, "app:alerts-write", projectId, env.name)} />
+        <RememberFilters scope={projectId} place={env.id} keys={viewKeys}>
+          <ProjectObservability key={env.id} projectId={projectId} env={env} apps={apps.data?.apps ?? []} appsLoaded={apps.isSuccess} canAlert={can(me, "app:alerts-write", projectId, env.name)} />
         </RememberFilters>
       )}
       {env && onCanvas && (
