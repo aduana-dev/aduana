@@ -1,5 +1,10 @@
 # Tests, and builds and scans the images, on every pull request and push to master. Only
 # v* tags publish: the images to GHCR, the Helm chart and a GitHub release.
+#
+# A change that only touches the docs (docs/** and the Markdown files at the root) skips the
+# jobs that test or build code. The docs site still builds and its link check still runs.
+# This is a job-level skip, not a paths-ignore on the workflow: a skipped job counts as
+# passed for a required check, while a workflow that never starts leaves it pending.
 name: CI
 
 on:
@@ -16,7 +21,43 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The base commit of a pull request, or the previous head of a push, has to be present.
+          fetch-depth: 0
+      - id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_HEAD: ${{ github.sha }}
+        run: |
+          # Tags always run everything: they publish.
+          if [ "$REF_TYPE" = tag ]; then code=true
+          else
+            if [ "$EVENT" = pull_request ]; then base=$PR_BASE; head=$PR_HEAD
+            else base=$PUSH_BEFORE; head=$PUSH_HEAD; fi
+            # Any failure (an unknown base, an empty diff) runs everything: only a diff made
+            # entirely of docs skips the code jobs.
+            code=true
+            if files=$(git diff --name-only "$base...$head" 2>/dev/null) && [ -n "$files" ] \
+              && ! grep -qvE '^(docs/|[^/]+\.md$)' <<<"$files"; then
+              code=false
+            fi
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Runs the code jobs: $code"
+
   backend:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
     services:
       postgres:
@@ -69,6 +110,8 @@ jobs:
           ADUANA_TEST_CLICKHOUSE_URL: http://aduana:aduana_dev@127.0.0.1:8123
 
   agent:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v7
@@ -79,11 +122,10 @@ jobs:
       - run: go vet ./... && go test ./...
         working-directory: agent
 
-  web:
+  frontend:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
-    strategy:
-      matrix:
-        dir: [frontend, docs]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -93,15 +135,32 @@ jobs:
         with:
           node-version: 26
           cache: pnpm
-          cache-dependency-path: ${{ matrix.dir }}/pnpm-lock.yaml
+          cache-dependency-path: frontend/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-        working-directory: ${{ matrix.dir }}
+        working-directory: frontend
       - run: pnpm build
-        working-directory: ${{ matrix.dir }}
-      # docs.yml publishes the docs at the root of their own domain, and only after a merge.
-      - name: Build the public docs site
-        if: matrix.dir == 'docs'
+        working-directory: frontend
+
+  # Runs on every change, docs-only ones included. docs.yml publishes the docs at the root of
+  # their own domain, and only after a merge, so this build checks the links first.
+  docs:
+    needs: [changes]
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.23.0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: docs/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
         working-directory: docs
+      - run: pnpm build
+        working-directory: docs
+      - name: Build the public docs site
         env:
           ADUANA_DOCS_BASE: /
         run: |
@@ -109,8 +168,11 @@ jobs:
           if grep -rnoE --include='*.html' '(href|src)="/docs[/"#?][^"]*' dist; then
             echo "These links still point at /docs"; exit 1
           fi
+        working-directory: docs
 
   chart:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v7
@@ -125,13 +187,14 @@ jobs:
   # Pull requests and master only check that each image builds and passes the scan. Nothing
   # is published, so this doesn't wait for the tests.
   images:
-    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    needs: [changes]
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') && needs.changes.outputs.code == 'true' }}
     uses: ./.github/workflows/images.yml
 
   # A v* tag publishes, so the tests have to pass first.
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [backend, agent, web, chart]
+    needs: [backend, agent, frontend, docs, chart]
     permissions:
       contents: read
       packages: write
