@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aduana/backend/internal/audit"
+	"aduana/backend/internal/scan"
 	"aduana/backend/internal/store"
 )
 
@@ -43,6 +44,15 @@ type findingView struct {
 	URL       string              `json:"url"`
 	FirstSeen time.Time           `json:"firstSeen"`
 	Ignore    *findingIgnoreBrief `json:"ignore,omitempty"`
+	// FixedBy is what fixes it, in an image buildpacks made: base_update, base, rebuild or
+	// app. Empty when nothing does yet, and for other images.
+	FixedBy string `json:"fixedBy,omitempty"`
+	// NotBlocking says why the app's security gate passes over it although it's severe
+	// enough: no_fix or helper.
+	NotBlocking string `json:"notBlocking,omitempty"`
+
+	origin  string // os, library or helper
+	runtime bool   // Came with the language's runtime rather than with the app
 }
 
 type findingIgnoreBrief struct {
@@ -57,7 +67,8 @@ func findingViews(rows []store.SubjectFindingsRow) []findingView {
 	out := make([]findingView, len(rows))
 	for i, f := range rows {
 		out[i] = findingView{Kind: f.Kind, RuleID: f.RuleID, Package: f.Package, Installed: f.Installed, Fixed: f.Fixed,
-			Severity: f.Severity, Title: f.Title, Location: f.Location, URL: f.Url, FirstSeen: f.FirstSeen}
+			Severity: f.Severity, Title: f.Title, Location: f.Location, URL: f.Url, FirstSeen: f.FirstSeen,
+			origin: f.Origin, runtime: scan.FromBuildpack(f.Package, f.Location)}
 		if f.IgnoreID != nil && f.IgnoreReason != nil && f.IgnoreExpiresAt != nil && f.IgnoreCreatedAt != nil {
 			out[i].Ignore = &findingIgnoreBrief{ID: *f.IgnoreID, Reason: *f.IgnoreReason, ExpiresAt: *f.IgnoreExpiresAt,
 				CreatedAt: *f.IgnoreCreatedAt, By: f.IgnoredByEmail}

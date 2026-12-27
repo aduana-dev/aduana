@@ -77,8 +77,16 @@ SELECT * FROM deploy_runs WHERE app_id = $1 AND status = 'deploying' FOR UPDATE;
 -- name: BuildingRun :one
 SELECT * FROM deploy_runs WHERE build_id = $1 AND status = 'building' FOR UPDATE;
 
+-- name: BuildRun :one
+-- The open run of a build that hasn't deployed yet.
+SELECT * FROM deploy_runs WHERE build_id = $1 AND status IN ('building', 'awaiting_approval') FOR UPDATE;
+
 -- name: AwaitingRuns :many
-SELECT * FROM deploy_runs WHERE app_id = $1 AND status = 'awaiting_approval' ORDER BY started_at DESC FOR UPDATE;
+-- An app's runs waiting for approval. Those of rebases are apart: each is asked for and
+-- approved on its own, beside a request for the app's settings.
+SELECT r.* FROM deploy_runs r WHERE r.app_id = @app_id AND r.status = 'awaiting_approval'
+  AND EXISTS (SELECT 1 FROM builds b WHERE b.id = r.build_id AND b.kind = 'rebase') = @rebase::boolean
+ORDER BY r.started_at DESC FOR UPDATE;
 
 -- name: CreateRun :one
 INSERT INTO deploy_runs (project_id, environment_id, app_id, kind, status, build_id, deployment_id, revision, triggered_by)
@@ -133,10 +141,10 @@ WHERE r.id = $1;
 SELECT status, error, finished_at, in_place FROM deployments WHERE id = $1;
 
 -- name: RunBuild :one
-SELECT status, message FROM builds WHERE id = $1;
+SELECT status, message, kind FROM builds WHERE id = $1;
 
 -- name: AppHasPendingRequest :one
 SELECT EXISTS (
   SELECT 1 FROM deploy_requests
-  WHERE environment_id = @environment_id AND status = 'pending' AND (app_id = @app_id OR app_id IS NULL)
+  WHERE environment_id = @environment_id AND status = 'pending' AND (app_id = @app_id OR app_id IS NULL) AND build_id IS NULL
 )::boolean;

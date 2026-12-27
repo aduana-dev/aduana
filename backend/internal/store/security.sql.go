@@ -43,7 +43,7 @@ func (q *Queries) AppDeployedImage(ctx context.Context, id uuid.UUID) (AppDeploy
 }
 
 const buildFindings = `-- name: BuildFindings :many
-SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen,
+SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen, f.origin,
   ig.id AS ignore_id, ig.reason AS ignore_reason, ig.expires_at AS ignore_expires_at,
   ig.created_at AS ignore_created_at, u.email AS ignored_by_email
 FROM findings f
@@ -73,6 +73,7 @@ type BuildFindingsRow struct {
 	Location        string     `json:"location"`
 	Url             string     `json:"url"`
 	FirstSeen       time.Time  `json:"firstSeen"`
+	Origin          string     `json:"origin"`
 	IgnoreID        *uuid.UUID `json:"ignoreId"`
 	IgnoreReason    *string    `json:"ignoreReason"`
 	IgnoreExpiresAt *time.Time `json:"ignoreExpiresAt"`
@@ -101,6 +102,7 @@ func (q *Queries) BuildFindings(ctx context.Context, arg BuildFindingsParams) ([
 			&i.Location,
 			&i.Url,
 			&i.FirstSeen,
+			&i.Origin,
 			&i.IgnoreID,
 			&i.IgnoreReason,
 			&i.IgnoreExpiresAt,
@@ -255,6 +257,30 @@ func (q *Queries) ClaimScan(ctx context.Context) (Scan, error) {
 		&i.DispatchedAt,
 	)
 	return i, err
+}
+
+const createBuildScan = `-- name: CreateBuildScan :exec
+INSERT INTO scans (id, kind, subject, build_id, cluster_id, status, image) VALUES ($1, 'image', $2, $3, $4, 'queued', $5)
+`
+
+type CreateBuildScanParams struct {
+	ID        uuid.UUID  `json:"id"`
+	Subject   string     `json:"subject"`
+	BuildID   *uuid.UUID `json:"buildId"`
+	ClusterID *uuid.UUID `json:"clusterId"`
+	Image     string     `json:"image"`
+}
+
+// A scan of a build's image that the build's own Job doesn't do.
+func (q *Queries) CreateBuildScan(ctx context.Context, arg CreateBuildScanParams) error {
+	_, err := q.db.Exec(ctx, createBuildScan,
+		arg.ID,
+		arg.Subject,
+		arg.BuildID,
+		arg.ClusterID,
+		arg.Image,
+	)
+	return err
 }
 
 const createImageScan = `-- name: CreateImageScan :exec
@@ -589,15 +615,18 @@ func (q *Queries) QueueImageScan(ctx context.Context, arg QueueImageScanParams) 
 
 const rematchDeployedScans = `-- name: RematchDeployedScans :exec
 UPDATE scans s SET status = 'pending'
-WHERE s.status = 'succeeded' AND s.finished_at < now() - interval '6 hours'
+WHERE s.status = 'succeeded' AND (s.finished_at < now() - interval '6 hours'
+    OR EXISTS (SELECT 1 FROM sboms b WHERE b.digest = s.subject AND b.os IS NULL))
   AND s.id = (SELECT n.id FROM scans n WHERE n.subject = s.subject ORDER BY n.created_at DESC LIMIT 1)
   AND EXISTS (SELECT 1 FROM sboms b WHERE b.digest = s.subject)
-  AND EXISTS (SELECT 1 FROM apps a JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
-    WHERE split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2) = s.subject)
+  AND (EXISTS (SELECT 1 FROM apps a JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
+      WHERE split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2) = s.subject)
+    OR EXISTS (SELECT 1 FROM base_images i WHERE i.scan_digest = s.subject))
 `
 
 // Matches the SBOMs of deployed images again once their last match is 6 hours old, so new
-// CVEs show up without pulling the images again.
+// CVEs show up without pulling the images again, and those of the base images apps can move
+// to. One matched before its OS was kept is matched at once.
 func (q *Queries) RematchDeployedScans(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, rematchDeployedScans)
 	return err
@@ -611,6 +640,27 @@ UPDATE findings SET resolved_at = now() WHERE subject = $1 AND kind = 'vulnerabi
 // finds. Secrets are found in the cluster, not by matching, so they stay.
 func (q *Queries) ResolveFindings(ctx context.Context, subject string) error {
 	_, err := q.db.Exec(ctx, resolveFindings, subject)
+	return err
+}
+
+const setImageOS = `-- name: SetImageOS :exec
+UPDATE sboms SET os = $1::text, arch = $2, os_packages = $3 WHERE digest = $4
+`
+
+type SetImageOSParams struct {
+	Os         string `json:"os"`
+	Arch       string `json:"arch"`
+	OsPackages []byte `json:"osPackages"`
+	Digest     string `json:"digest"`
+}
+
+func (q *Queries) SetImageOS(ctx context.Context, arg SetImageOSParams) error {
+	_, err := q.db.Exec(ctx, setImageOS,
+		arg.Os,
+		arg.Arch,
+		arg.OsPackages,
+		arg.Digest,
+	)
 	return err
 }
 
@@ -650,7 +700,7 @@ func (q *Queries) SubjectBusy(ctx context.Context, subject string) (bool, error)
 }
 
 const subjectFindings = `-- name: SubjectFindings :many
-SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen,
+SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen, f.origin,
   ig.id AS ignore_id, ig.reason AS ignore_reason, ig.expires_at AS ignore_expires_at,
   ig.created_at AS ignore_created_at, u.email AS ignored_by_email
 FROM findings f
@@ -678,6 +728,7 @@ type SubjectFindingsRow struct {
 	Location        string     `json:"location"`
 	Url             string     `json:"url"`
 	FirstSeen       time.Time  `json:"firstSeen"`
+	Origin          string     `json:"origin"`
 	IgnoreID        *uuid.UUID `json:"ignoreId"`
 	IgnoreReason    *string    `json:"ignoreReason"`
 	IgnoreExpiresAt *time.Time `json:"ignoreExpiresAt"`
@@ -706,6 +757,7 @@ func (q *Queries) SubjectFindings(ctx context.Context, arg SubjectFindingsParams
 			&i.Location,
 			&i.Url,
 			&i.FirstSeen,
+			&i.Origin,
 			&i.IgnoreID,
 			&i.IgnoreReason,
 			&i.IgnoreExpiresAt,

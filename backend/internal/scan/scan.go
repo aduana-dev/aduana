@@ -55,11 +55,16 @@ func Packages(raw []byte) (int, error) {
 type Facts struct {
 	OS         string   // Such as "debian 12.8", or empty when Trivy found no OS
 	OSPackages []string // Names of the packages the OS's package manager installed, sorted
+	Arch       string   // What the OS packages are built for, such as arm64; empty when unknown
+	// OSVersions is each OS package's version, written as the scanner's reports write it.
+	OSVersions map[string]string
 }
 
 // osPurls are the package URL types of OS package managers. A library that happens to share
 // a name with an OS package, such as an npm package named bash, isn't one.
 var osPurls = []string{"pkg:apk/", "pkg:deb/", "pkg:rpm/"}
+
+var purlArch = regexp.MustCompile(`[?&]arch=([A-Za-z0-9_]+)`)
 
 // ReadFacts reads an SBOM's OS and OS packages.
 func ReadFacts(raw []byte) (Facts, error) {
@@ -78,13 +83,17 @@ func ReadFacts(raw []byte) (Facts, error) {
 	if bom.BOMFormat != "CycloneDX" {
 		return Facts{}, fmt.Errorf("the SBOM isn't CycloneDX (got %q)", bom.BOMFormat)
 	}
-	out := Facts{OSPackages: []string{}}
+	out := Facts{OSPackages: []string{}, OSVersions: map[string]string{}}
 	for _, c := range bom.Components {
 		switch {
 		case c.Type == "operating-system" && out.OS == "":
 			out.OS = strings.TrimSpace(c.Name + " " + c.Version)
 		case slices.ContainsFunc(osPurls, func(p string) bool { return strings.HasPrefix(c.Purl, p) }):
 			out.OSPackages = append(out.OSPackages, c.Name)
+			out.OSVersions[c.Name] = c.Version
+			if m := purlArch.FindStringSubmatch(c.Purl); out.Arch == "" && m != nil && m[1] != "all" && m[1] != "noarch" {
+				out.Arch = m[1]
+			}
 		}
 	}
 	slices.Sort(out.OSPackages)
@@ -113,6 +122,22 @@ const (
 	// certificates. Only a newer buildpack fixes it.
 	OriginHelper = "helper"
 )
+
+// appLayer matches the layers that hold what the app's own files asked for, such as its npm
+// packages, rather than what the buildpack brought. The package lists buildpacks leave in the
+// image name the same layers.
+var appLayer = regexp.MustCompile(`^layers/(sbom/launch/)?[^/]+[_-](install|build|publish|execute|update|cargo|maven|gradle|executable-jar|spring-boot|dist-zip)/`)
+
+// FromBuildpack tells whether a library in an image that buildpacks made came with the
+// language's runtime, such as the npm that Node brings, rather than from the app. Building
+// the app again with a newer buildpack fixes it; changing the app doesn't.
+func FromBuildpack(pkg, location string) bool {
+	location = strings.TrimPrefix(location, "/")
+	if pkg == "stdlib" {
+		return true // Go's own library, as new as the compiler the buildpack chose
+	}
+	return strings.HasPrefix(location, "layers/") && !appLayer.MatchString(location)
+}
 
 // helperPath matches the programs buildpacks add: a layer's own helper, what it runs before
 // the app starts, the launcher, and the package lists that describe them. The app's files and

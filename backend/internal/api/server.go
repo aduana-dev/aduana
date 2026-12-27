@@ -50,15 +50,18 @@ type Server struct {
 	secrets     secretstore.Store
 	listTags    func(context.Context, string, imagewatch.Auth) ([]string, error)
 	imageDigest func(context.Context, string, imagewatch.Auth) (string, error)
-	imageSize   func(context.Context, string, imagewatch.Auth) (imagewatch.Size, error)
-	checkLogin  func(context.Context, string, imagewatch.Auth) error
-	getECRToken func(ctx context.Context, host, accessKey, secretKey string) (ecr.Token, error)
-	ecr         ecrTokens
-	pins        digestCache // What the tags of build images point at
-	runTrivy    func(ctx context.Context, args ...string) ([]byte, error)
-	scanKick    chan struct{}
-	tel         *telemetryState
-	trivy       struct {
+	// What an image exists for, and its labels, to follow the base image of buildpack apps.
+	imagePlatforms func(context.Context, string, imagewatch.Auth) (imagewatch.Platforms, error)
+	imageLabels    func(context.Context, string, imagewatch.Auth) (map[string]string, error)
+	imageSize      func(context.Context, string, imagewatch.Auth) (imagewatch.Size, error)
+	checkLogin     func(context.Context, string, imagewatch.Auth) error
+	getECRToken    func(ctx context.Context, host, accessKey, secretKey string) (ecr.Token, error)
+	ecr            ecrTokens
+	pins           digestCache // What the tags of build images point at
+	runTrivy       func(ctx context.Context, args ...string) ([]byte, error)
+	scanKick       chan struct{}
+	tel            *telemetryState
+	trivy          struct {
 		sync.Mutex
 		version string
 	}
@@ -79,6 +82,8 @@ func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit
 	s.secrets = secretstore.Builtin{Keys: keys}
 	s.listTags = imagewatch.ListTags
 	s.imageDigest = imagewatch.Digest
+	s.imagePlatforms = imagewatch.LookupPlatforms
+	s.imageLabels = imagewatch.Labels
 	s.imageSize = imagewatch.MeasureSize
 	s.checkLogin = imagewatch.CheckLogin
 	s.getECRToken = ecr.Client{}.GetToken
@@ -349,6 +354,8 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: appPath + "/auto-deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.setAutoDeploy},
 		{Method: "GET", Path: appPath + "/auto-deploy/check", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.checkAutoDeployNow},
 		{Method: "POST", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.startBuild},
+		{Method: "GET", Path: appPath + "/base-update", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.getBaseUpdate},
+		{Method: "POST", Path: appPath + "/base-update", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.startBaseUpdate}, // Replaces the OS packages under the running image
 		{Method: "GET", Path: appPath + "/security", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.appSecurity},
 		{Method: "GET", Path: appPath + "/security/gate", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.appGateCheck},
 		{Method: "GET", Path: appPath + "/security-gate", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.getSecurityGate},
@@ -398,6 +405,7 @@ func (s *Server) Run(ctx context.Context) {
 	go s.RunAutoDeploy(ctx)
 	go s.RunRegistryRefresh(ctx)
 	go s.RunImageSizes(ctx)
+	go s.RunBaseImages(ctx)
 	go s.PurgeDeletedApps(ctx)
 	go s.RunPREnvironments(ctx)
 	go s.RunAlerts(ctx)

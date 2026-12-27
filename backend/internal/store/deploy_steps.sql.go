@@ -199,6 +199,7 @@ FROM deploy_requests q
 LEFT JOIN users ru ON ru.id = q.requested_by
 LEFT JOIN users du ON du.id = q.decided_by
 WHERE q.environment_id = $1 AND (q.app_id = $2 OR q.app_id IS NULL) AND q.created_at >= $3
+  AND q.build_id IS NOT DISTINCT FROM $4::uuid
 ORDER BY q.created_at DESC LIMIT 1
 `
 
@@ -206,6 +207,7 @@ type RunApprovalParams struct {
 	EnvironmentID uuid.UUID  `json:"environmentId"`
 	AppID         *uuid.UUID `json:"appId"`
 	Since         time.Time  `json:"since"`
+	RebaseID      *uuid.UUID `json:"rebaseId"`
 }
 
 type RunApprovalRow struct {
@@ -217,9 +219,14 @@ type RunApprovalRow struct {
 	DecidedByEmail   string     `json:"decidedByEmail"`
 }
 
-// The newest request to deploy an app made since a run started.
+// The newest request to deploy an app made since a run started. A rebase's names it.
 func (q *Queries) RunApproval(ctx context.Context, arg RunApprovalParams) (RunApprovalRow, error) {
-	row := q.db.QueryRow(ctx, runApproval, arg.EnvironmentID, arg.AppID, arg.Since)
+	row := q.db.QueryRow(ctx, runApproval,
+		arg.EnvironmentID,
+		arg.AppID,
+		arg.Since,
+		arg.RebaseID,
+	)
 	var i RunApprovalRow
 	err := row.Scan(
 		&i.Status,
@@ -334,7 +341,7 @@ func (q *Queries) SetDeploymentGate(ctx context.Context, arg SetDeploymentGatePa
 const undeployedRuns = `-- name: UndeployedRuns :many
 SELECT r.id, r.kind, r.status, r.error, r.started_at, r.finished_at, r.build_id, u.email AS triggered_by_email,
   COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message,
-  COALESCE(b.status, '')::text AS build_status
+  COALESCE(b.status, '')::text AS build_status, COALESCE(b.kind = 'rebase', false)::boolean AS base_update
 FROM deploy_runs r
 LEFT JOIN users u ON u.id = r.triggered_by
 LEFT JOIN builds b ON b.id = r.build_id
@@ -354,6 +361,7 @@ type UndeployedRunsRow struct {
 	CommitSha        string     `json:"commitSha"`
 	CommitMessage    string     `json:"commitMessage"`
 	BuildStatus      string     `json:"buildStatus"`
+	BaseUpdate       bool       `json:"baseUpdate"`
 }
 
 // An app's recent runs that have no deployment: still building or waiting for approval,
@@ -380,6 +388,7 @@ func (q *Queries) UndeployedRuns(ctx context.Context, appID uuid.UUID) ([]Undepl
 			&i.CommitSha,
 			&i.CommitMessage,
 			&i.BuildStatus,
+			&i.BaseUpdate,
 		); err != nil {
 			return nil, err
 		}
@@ -392,7 +401,8 @@ func (q *Queries) UndeployedRuns(ctx context.Context, appID uuid.UUID) ([]Undepl
 }
 
 const unstartedBuilds = `-- name: UnstartedBuilds :many
-SELECT b.id, b.status, b.message, b.created_at, u.email AS triggered_by_email, b.commit_sha, b.commit_message
+SELECT b.id, b.status, b.message, b.created_at, u.email AS triggered_by_email, b.commit_sha, b.commit_message,
+  (b.kind = 'rebase')::boolean AS base_update
 FROM builds b LEFT JOIN users u ON u.id = b.triggered_by
 WHERE b.app_id = $1 AND b.status IN ('waiting', 'queued')
   AND NOT EXISTS (SELECT 1 FROM deploy_runs r WHERE r.build_id = b.id)
@@ -407,6 +417,7 @@ type UnstartedBuildsRow struct {
 	TriggeredByEmail *string   `json:"triggeredByEmail"`
 	CommitSha        string    `json:"commitSha"`
 	CommitMessage    string    `json:"commitMessage"`
+	BaseUpdate       bool      `json:"baseUpdate"`
 }
 
 // Builds of an app that haven't started a run yet: waiting for CI, or queued for a cluster.
@@ -427,6 +438,7 @@ func (q *Queries) UnstartedBuilds(ctx context.Context, appID uuid.UUID) ([]Unsta
 			&i.TriggeredByEmail,
 			&i.CommitSha,
 			&i.CommitMessage,
+			&i.BaseUpdate,
 		); err != nil {
 			return nil, err
 		}

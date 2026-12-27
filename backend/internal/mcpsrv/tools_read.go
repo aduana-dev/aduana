@@ -3,6 +3,7 @@ package mcpsrv
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -381,6 +382,63 @@ type AppOut struct {
 	EndpointNotices  []EndpointNotice `json:"endpointNotices,omitempty" jsonschema:"external endpoints that don't serve yet"`
 	FromTemplate     string           `json:"fromTemplate,omitempty"`
 	Rollout          *RolloutOut      `json:"rollout,omitempty" jsonschema:"for a blue/green app: which version serves, and the new one while it waits"`
+	BaseImage        string           `json:"baseImage,omitempty" jsonschema:"for an app built with buildpacks: whether an update of its operating system packages is available, and what it fixes"`
+}
+
+// apiBaseImage is how an app's base image stands next to the current one.
+type apiBaseImage struct {
+	Status   string         `json:"status"`
+	Compared bool           `json:"compared"`
+	Fixes    int            `json:"fixes"`
+	Adds     int            `json:"adds"`
+	Counts   map[string]int `json:"counts"`
+	Target   string         `json:"target"`
+	Failed   string         `json:"failed"`
+	Update   *struct {
+		State string `json:"state"`
+	} `json:"update"`
+}
+
+func (b apiBaseImage) summary() string {
+	if b.Update != nil {
+		return map[string]string{"scanning": "An update of its base image is being scanned; it deploys by itself after that.",
+			"approval": "An update of its base image is waiting for approval in the web app."}[b.Update.State] + map[bool]string{true: "Its base image is being updated."}[b.Update.State == "updating"]
+	}
+	switch b.Status {
+	case "current":
+		return "It runs on the latest base image."
+	case "checking":
+		return "A new base image is being checked."
+	case "rebuild":
+		return "The new base image is another OS version: build the app again in the web app to move to it."
+	}
+	out := "A base image update is available."
+	if b.Compared && b.Fixes == 0 {
+		out += " It fixes no known vulnerabilities."
+	} else if b.Compared {
+		var parts []string
+		for _, sev := range []string{"critical", "high", "medium", "low", "unknown"} {
+			if n := b.Counts[sev]; n > 0 {
+				parts = append(parts, fmt.Sprintf("%d %s", n, sev))
+			}
+		}
+		out += fmt.Sprintf(" It fixes %d known vulnerabilities (%s).", b.Fixes, strings.Join(parts, ", "))
+	}
+	if b.Compared && b.Adds > 0 {
+		out += fmt.Sprintf(" The newer packages have %d of their own.", b.Adds)
+	}
+	if b.Failed != "" {
+		out += " The last try didn't go out: " + b.Failed
+	}
+	return out
+}
+
+func (c *call) baseImage(ctx context.Context, a appRef) (*apiBaseImage, error) {
+	var res struct {
+		BaseImage *apiBaseImage `json:"baseImage"`
+	}
+	err := c.get(ctx, routeBaseUpdate, a.params(), nil, &res)
+	return res.BaseImage, err
 }
 
 type PendingItem struct {
@@ -482,8 +540,8 @@ func init() {
 		})
 
 	define(&mcp.Tool{Name: "get_app", Title: "Get an app",
-		Description: "One app in full: its settings, source, latest build, instances, secret names, changes waiting to be deployed, open alerts, and endpoints or custom domains."},
-		false, []string{routeProjects, routeEnvironments, routeApps, routeChanges},
+		Description: "One app in full: its settings, source, latest build, instances, secret names, base image updates, changes waiting to be deployed, open alerts, and endpoints or custom domains."},
+		false, []string{routeProjects, routeEnvironments, routeApps, routeChanges, routeBaseUpdate},
 		func(ctx context.Context, c *call, in AppIn) (AppOut, error) {
 			ref, _, err := c.environment(ctx, in.Project, in.Environment)
 			if err != nil {
@@ -505,6 +563,15 @@ func init() {
 			}
 			if src, ok := all.RepoSources[a.ID]; ok {
 				out.Repo = &src
+				if src.Builder == "buildpacks" {
+					base, err := c.baseImage(ctx, appRef{env: ref, app: a})
+					if err != nil {
+						return AppOut{}, err
+					}
+					if base != nil {
+						out.BaseImage = base.summary()
+					}
+				}
 			}
 			if b, ok := all.Builds[a.ID]; ok {
 				out.LatestBuild = &b

@@ -192,6 +192,17 @@ type AuditSeal struct {
 	SealedAt        time.Time `json:"sealedAt"`
 }
 
+type BaseImage struct {
+	Source     string     `json:"source"`
+	Image      string     `json:"image"`
+	Digest     string     `json:"digest"`
+	Digests    []string   `json:"digests"`
+	ScanDigest string     `json:"scanDigest"`
+	Arch       string     `json:"arch"`
+	CheckedAt  time.Time  `json:"checkedAt"`
+	ChangedAt  *time.Time `json:"changedAt"`
+}
+
 type Build struct {
 	ID            uuid.UUID  `json:"id"`
 	AppID         uuid.UUID  `json:"appId"`
@@ -212,6 +223,8 @@ type Build struct {
 	Builder       string     `json:"builder"`
 	BuilderImage  string     `json:"builderImage"`
 	BaseImage     string     `json:"baseImage"`
+	Kind          string     `json:"kind"`
+	RebasedFrom   string     `json:"rebasedFrom"`
 }
 
 type BuildGate struct {
@@ -326,6 +339,7 @@ type DeployRequest struct {
 	CreatedAt     time.Time  `json:"createdAt"`
 	DecidedAt     *time.Time `json:"decidedAt"`
 	Message       string     `json:"message"`
+	BuildID       *uuid.UUID `json:"buildId"`
 }
 
 type DeployRun struct {
@@ -723,6 +737,9 @@ type Sbom struct {
 	PackageCount int32      `json:"packageCount"`
 	CreatedAt    time.Time  `json:"createdAt"`
 	Tech         *string    `json:"tech"`
+	Os           *string    `json:"os"`
+	Arch         string     `json:"arch"`
+	OsPackages   []byte     `json:"osPackages"`
 }
 
 type Scan struct {

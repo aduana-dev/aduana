@@ -139,6 +139,8 @@ var mcpRoutes = map[string]mcpAccess{
 	"POST " + envPath + "/deploy":          mcpWrite,
 	"POST " + appPath + "/deploy":          mcpWrite,
 	"POST " + appPath + "/rollback":        mcpWrite,
+	"GET " + appPath + "/base-update":      mcpRead,
+	"POST " + appPath + "/base-update":     mcpWrite,
 	"POST " + appPath + "/rollout/promote": mcpWrite,
 	"POST " + appPath + "/restart":         mcpWrite,
 	"POST " + appPath + "/stop":            mcpWrite,

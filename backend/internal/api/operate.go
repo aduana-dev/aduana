@@ -549,6 +549,22 @@ func (s *Server) approveDeploy(w http.ResponseWriter, r *http.Request) {
 			return &apiError{http.StatusForbidden, "self_approval", "someone else must approve your own request"}
 		}
 		ev.Changes = map[string]any{"summary": req.Summary, "requestedBy": req.RequestedBy}
+		if req.BuildID != nil {
+			var bundle store.Bundle
+			ok, err := s.approveRebase(ctx, q, locked, req, &bundle)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				stale = true
+				ev.Outcome = audit.OutcomeFailed
+				return q.DecideDeployRequest(ctx, store.DecideDeployRequestParams{ID: id, Status: "stale", DecidedBy: &by})
+			}
+			if err := q.SetBundleApprover(ctx, store.SetBundleApproverParams{BundleID: bundle.ID, ApprovedBy: &by}); err != nil {
+				return err
+			}
+			return q.DecideDeployRequest(ctx, store.DecideDeployRequestParams{ID: id, Status: "approved", DecidedBy: &by})
+		}
 		var current string
 		var app store.App
 		if req.AppID != nil {

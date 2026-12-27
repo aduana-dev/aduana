@@ -62,7 +62,7 @@ SELECT e.project_id, e.name AS environment_name,
 FROM builds b
 JOIN apps a ON a.id = b.app_id
 JOIN environments e ON e.id = a.environment_id
-WHERE b.created_at >= $1 AND b.status IN ('succeeded', 'failed')
+WHERE b.created_at >= $1 AND b.status IN ('succeeded', 'failed') AND b.kind = 'build'
 GROUP BY 1, 2
 `
 
@@ -73,7 +73,8 @@ type AnalyticsBuildOutcomesRow struct {
 	Failed          int64     `json:"failed"`
 }
 
-// Finished builds since a time, by project and environment. Skipped builds don't count.
+// Finished builds since a time, by project and environment. Skipped builds and base image
+// updates don't count.
 func (q *Queries) AnalyticsBuildOutcomes(ctx context.Context, since time.Time) ([]AnalyticsBuildOutcomesRow, error) {
 	rows, err := q.db.Query(ctx, analyticsBuildOutcomes, since)
 	if err != nil {

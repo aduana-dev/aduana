@@ -19,6 +19,7 @@ const (
 	bundleDomain = "aduana-bundle-v1"
 	buildDomain  = "aduana-build-v1"
 	scanDomain   = "aduana-scan-v1"
+	rebaseDomain = "aduana-rebase-v1"
 	queryDomain  = "aduana-query-v1"
 	sealDomain   = "aduana-secrets-v1"
 	helloDomain  = "aduana-agent-hello-v1"
@@ -39,6 +40,13 @@ func (k *Keys) SignBundle(payload []byte) (digest, signature []byte) {
 func (k *Keys) SignBuild(payload []byte) (digest, signature []byte) {
 	sum := sha256.Sum256(payload)
 	return sum[:], ed25519.Sign(k.signing, append([]byte(buildDomain), sum[:]...))
+}
+
+// SignRebase authorizes one base image update, so that only the platform can make an agent
+// change an app's image.
+func (k *Keys) SignRebase(payload []byte) (digest, signature []byte) {
+	sum := sha256.Sum256(payload)
+	return sum[:], ed25519.Sign(k.signing, append([]byte(rebaseDomain), sum[:]...))
 }
 
 // SignScan authorizes one image scan, so that only the platform can make an agent pull an image.

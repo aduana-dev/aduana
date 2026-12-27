@@ -221,18 +221,24 @@ func (a *fakeAgent) readBuild() (*agentv1.BuildPayload, map[string][]byte) {
 		if err := proto.Unmarshal(b.Payload, p); err != nil {
 			a.t.Fatal(err)
 		}
-		raw, ok := box.OpenAnonymous(nil, b.Secrets.Sealed, a.sealPub, a.sealPriv)
-		if !ok {
-			a.t.Fatal("couldn't open build credentials")
-		}
-		v := &agentv1.SecretValues{}
-		if err := proto.Unmarshal(raw, v); err != nil {
-			a.t.Fatal(err)
-		}
-		return p, v.Values
+		return p, a.open(b.Secrets)
 	}
 	a.t.Fatal("no build arrived")
 	return nil, nil
+}
+
+// open reads what the platform sealed to this agent.
+func (a *fakeAgent) open(secrets *agentv1.SealedSecrets) map[string][]byte {
+	a.t.Helper()
+	raw, ok := box.OpenAnonymous(nil, secrets.Sealed, a.sealPub, a.sealPriv)
+	if !ok {
+		a.t.Fatal("couldn't open build credentials")
+	}
+	v := &agentv1.SecretValues{}
+	if err := proto.Unmarshal(raw, v); err != nil {
+		a.t.Fatal(err)
+	}
+	return v.Values
 }
 
 func (a *fakeAgent) finishBuild(id, digest string) {

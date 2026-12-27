@@ -15,7 +15,7 @@ import (
 const appHasPendingRequest = `-- name: AppHasPendingRequest :one
 SELECT EXISTS (
   SELECT 1 FROM deploy_requests
-  WHERE environment_id = $1 AND status = 'pending' AND (app_id = $2 OR app_id IS NULL)
+  WHERE environment_id = $1 AND status = 'pending' AND (app_id = $2 OR app_id IS NULL) AND build_id IS NULL
 )::boolean
 `
 
@@ -47,11 +47,20 @@ func (q *Queries) AttachRunDeployment(ctx context.Context, arg AttachRunDeployme
 }
 
 const awaitingRuns = `-- name: AwaitingRuns :many
-SELECT id, project_id, environment_id, app_id, kind, status, build_id, deployment_id, revision, triggered_by, error, started_at, finished_at FROM deploy_runs WHERE app_id = $1 AND status = 'awaiting_approval' ORDER BY started_at DESC FOR UPDATE
+SELECT r.id, r.project_id, r.environment_id, r.app_id, r.kind, r.status, r.build_id, r.deployment_id, r.revision, r.triggered_by, r.error, r.started_at, r.finished_at FROM deploy_runs r WHERE r.app_id = $1 AND r.status = 'awaiting_approval'
+  AND EXISTS (SELECT 1 FROM builds b WHERE b.id = r.build_id AND b.kind = 'rebase') = $2::boolean
+ORDER BY r.started_at DESC FOR UPDATE
 `
 
-func (q *Queries) AwaitingRuns(ctx context.Context, appID uuid.UUID) ([]DeployRun, error) {
-	rows, err := q.db.Query(ctx, awaitingRuns, appID)
+type AwaitingRunsParams struct {
+	AppID  uuid.UUID `json:"appId"`
+	Rebase bool      `json:"rebase"`
+}
+
+// An app's runs waiting for approval. Those of rebases are apart: each is asked for and
+// approved on its own, beside a request for the app's settings.
+func (q *Queries) AwaitingRuns(ctx context.Context, arg AwaitingRunsParams) ([]DeployRun, error) {
+	rows, err := q.db.Query(ctx, awaitingRuns, arg.AppID, arg.Rebase)
 	if err != nil {
 		return nil, err
 	}
@@ -82,6 +91,32 @@ func (q *Queries) AwaitingRuns(ctx context.Context, appID uuid.UUID) ([]DeployRu
 		return nil, err
 	}
 	return items, nil
+}
+
+const buildRun = `-- name: BuildRun :one
+SELECT id, project_id, environment_id, app_id, kind, status, build_id, deployment_id, revision, triggered_by, error, started_at, finished_at FROM deploy_runs WHERE build_id = $1 AND status IN ('building', 'awaiting_approval') FOR UPDATE
+`
+
+// The open run of a build that hasn't deployed yet.
+func (q *Queries) BuildRun(ctx context.Context, buildID *uuid.UUID) (DeployRun, error) {
+	row := q.db.QueryRow(ctx, buildRun, buildID)
+	var i DeployRun
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.EnvironmentID,
+		&i.AppID,
+		&i.Kind,
+		&i.Status,
+		&i.BuildID,
+		&i.DeploymentID,
+		&i.Revision,
+		&i.TriggeredBy,
+		&i.Error,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
 }
 
 const buildingRun = `-- name: BuildingRun :one
@@ -702,18 +737,19 @@ func (q *Queries) OpenRuns(ctx context.Context) ([]DeployRun, error) {
 }
 
 const runBuild = `-- name: RunBuild :one
-SELECT status, message FROM builds WHERE id = $1
+SELECT status, message, kind FROM builds WHERE id = $1
 `
 
 type RunBuildRow struct {
 	Status  string `json:"status"`
 	Message string `json:"message"`
+	Kind    string `json:"kind"`
 }
 
 func (q *Queries) RunBuild(ctx context.Context, id uuid.UUID) (RunBuildRow, error) {
 	row := q.db.QueryRow(ctx, runBuild, id)
 	var i RunBuildRow
-	err := row.Scan(&i.Status, &i.Message)
+	err := row.Scan(&i.Status, &i.Message, &i.Kind)
 	return i, err
 }
 
