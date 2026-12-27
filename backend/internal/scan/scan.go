@@ -127,20 +127,32 @@ const (
 	OriginHelper = "helper"
 )
 
-// appLayer matches the layers that hold what the app's own files asked for, such as its npm
-// packages, rather than what the buildpack brought. The package lists buildpacks leave in the
-// image name the same layers.
-var appLayer = regexp.MustCompile(`^layers/(sbom/launch/)?[^/]+[_-](install|build|publish|execute|update|cargo|maven|gradle|executable-jar|spring-boot|dist-zip)/`)
+// runtimeFiles are the files that Paketo's runtimes bring along. They're named one by one, and
+// anything else in a runtime's layer counts as the app's: an install script can put packages
+// there too, as a plain npm install -g does, and the security gate passes over what only
+// newer buildpacks can fix.
+var runtimeFiles = regexp.MustCompile(`^layers/paketo-buildpacks_(?:` + strings.Join([]string{
+	`node-engine/node/lib/node_modules/(?:npm|corepack)/.+`,
+	`cpython/cpython/lib/python[0-9.]+/(?:test/.+|site-packages/(?:pip|setuptools)(?:/|-[^/]+\.dist-info/).+)`,
+	// Ruby's own gems, and the ones it bundles.
+	`mri/mri/lib/ruby/gems/[^/]+/specifications/(?:default/[^/]+|(?:` + rubyBundled + `)-[0-9][^/]*\.gemspec)`,
+	`bundler/bundler/specifications/bundler-[0-9][^/]*\.gemspec`,
+	`dotnet-core-(?:aspnet-)?runtime/[^/]+/shared/Microsoft\.(?:NETCore|AspNetCore)\.App/.+`,
+	`php-start/php-start/bin/procmgr-binary`,
+}, "|") + `)$`)
+
+const rubyBundled = `abbrev|base64|benchmark|bigdecimal|csv|debug|drb|getoptlong|irb|logger|matrix|minitest|mutex_m|net-ftp|net-imap|net-pop|net-smtp|nkf|observer|ostruct|power_assert|prime|pstore|racc|rake|rbs|rdoc|readline|reline|repl_type_completor|resolv-replace|rexml|rinda|rss|syslog|test-unit|typeprof|win32ole`
+
+// goApp matches the programs that buildpacks compile from the app's Go code, and the package
+// lists of those.
+var goApp = regexp.MustCompile(`^layers/(?:sbom/launch/)?paketo-buildpacks_go-build/targets/`)
 
 // fromRuntime tells whether a library in an image that buildpacks made came with the
 // language's runtime, such as the npm that Node brings, rather than from the app.
 func fromRuntime(pkg, location string) bool {
 	location = strings.TrimPrefix(location, "/")
-	if !strings.HasPrefix(location, "layers/") {
-		return false
-	}
 	// Go's own library sits in the app, and is as new as the compiler the buildpack chose.
-	return pkg == "stdlib" || !appLayer.MatchString(location)
+	return runtimeFiles.MatchString(location) || pkg == "stdlib" && goApp.MatchString(location)
 }
 
 // helperPath matches the programs buildpacks add: a layer's own helper, what it runs before
@@ -148,11 +160,12 @@ func fromRuntime(pkg, location string) bool {
 // its runtime live elsewhere.
 var helperPath = regexp.MustCompile(`^/?(layers/[^/]+/(helper/helper|[^/]+/exec\.d/[^/]+)|cnb/(lifecycle|process)/[^/]+|layers/sbom/launch/(buildpacksio_lifecycle|[^/]+/helper)/.+)$`)
 
-func origin(class, pkg, location string) string {
+// origin tells where a package comes from, given the class and type Trivy put it in.
+func origin(class, kind, pkg, location string) string {
 	switch {
 	case class == "os-pkgs":
 		return OriginOS
-	case helperPath.MatchString(location):
+	case kind == "gobinary" && helperPath.MatchString(location): // They're all written in Go
 		return OriginHelper
 	case fromRuntime(pkg, location):
 		return OriginRuntime
@@ -215,7 +228,7 @@ func ParseReport(raw []byte, sbomPath string, brought Brought) ([]Finding, error
 				url = ""
 			}
 			f := Finding{RuleID: v.VulnerabilityID, Package: v.PkgName, Installed: v.InstalledVersion, Fixed: v.FixedVersion,
-				Severity: sev, Title: clip(v.Title, 500), Location: clip(loc, 500), URL: clip(url, 500), Origin: origin(r.Class, v.PkgName, loc)}
+				Severity: sev, Title: clip(v.Title, 500), Location: clip(loc, 500), URL: clip(url, 500), Origin: origin(r.Class, r.Type, v.PkgName, loc)}
 			if f.Origin == OriginLibrary && v.PkgPath == "" && brought.layers[v.Layer.DiffID] {
 				f.Origin = OriginRuntime
 			}

@@ -357,6 +357,9 @@ func (s *Server) matchScans(ctx context.Context) {
 			}
 			slog.Warn("scans: matching", "scan", sc.ID, "error", err)
 			status, message = "failed", truncate(err.Error(), 1000)
+			if strings.HasPrefix(message, matchingFailed) {
+				message = errMatching // The scanner's own words are in the log
+			}
 		}
 		if err := s.q.FinishScan(ctx, store.FinishScanParams{ID: sc.ID, Status: status, Message: message, TrivyVersion: version}); err != nil {
 			slog.Error("scans: finishing", "scan", sc.ID, "error", err)
@@ -364,6 +367,12 @@ func (s *Server) matchScans(ctx context.Context) {
 		s.refreshCanvases(ctx, sc.Subject)
 	}
 }
+
+const (
+	matchingFailed = "Matching against the vulnerability database failed: "
+	// errMatching is what people who see an app read about that.
+	errMatching = "The image couldn't be checked against the vulnerability database. It's tried again by itself. If it keeps failing, ask your Platform team."
+)
 
 // matchScan runs `trivy sbom` on a scan's SBOM and replaces the image's open findings.
 func (s *Server) matchScan(ctx context.Context, sc store.Scan) (string, error) {
@@ -496,7 +505,7 @@ func (s *Server) execTrivy(ctx context.Context, args ...string) ([]byte, error) 
 		if len(msg) > 600 {
 			msg = msg[len(msg)-600:]
 		}
-		return nil, fmt.Errorf("Matching against the vulnerability database failed: %s", orDefault(msg, err.Error()))
+		return nil, errors.New(matchingFailed + orDefault(msg, err.Error()))
 	}
 	return out, nil
 }

@@ -239,7 +239,7 @@ func TestTheGateSkipsWhatNobodyCanFix(t *testing.T) {
 	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@"+digest)
 	e.trivyReports(`{"Results":[
   {"Target":"debian 13","Class":"os-pkgs","Vulnerabilities":[{"VulnerabilityID":"CVE-1","PkgName":"util-linux","InstalledVersion":"2","Severity":"CRITICAL"}]},
-  {"Target":"layers/paketo-buildpacks_ca-certificates/helper/helper","Class":"lang-pkgs","Vulnerabilities":[{"VulnerabilityID":"CVE-2","PkgName":"stdlib","InstalledVersion":"1.27.4","FixedVersion":"1.27.5","Severity":"CRITICAL"}]}]}`)
+  {"Target":"layers/paketo-buildpacks_ca-certificates/helper/helper","Class":"lang-pkgs","Type":"gobinary","Vulnerabilities":[{"VulnerabilityID":"CVE-2","PkgName":"stdlib","InstalledVersion":"1.27.4","FixedVersion":"1.27.5","Severity":"CRITICAL"}]}]}`)
 	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	e.scanAs(agent, nil)
 

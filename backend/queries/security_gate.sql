@@ -24,8 +24,13 @@ SELECT id, status, message, created_at FROM scans WHERE subject = $1 ORDER BY cr
 -- An image's open findings of both kinds, most severe first, leaving out the ones the app
 -- ignores for now. from_build is helper or runtime for what buildpacks bring rather than the
 -- app, only in images aduana built with buildpacks: any other could hold a file at that path.
+-- As in ImageRuntimes, the build has to be the one whose scan listed the image's packages, since
+-- any cluster can claim to have built an image.
 SELECT f.kind, f.rule_id, f.package, f.installed, f.severity, f.fixed, f.origin,
-  (CASE WHEN f.origin IN ('helper', 'runtime') AND EXISTS (SELECT 1 FROM builds b WHERE b.image_digest = f.subject AND b.builder = 'buildpacks')
+  (CASE WHEN f.origin IN ('helper', 'runtime') AND EXISTS (
+      SELECT 1 FROM sboms s JOIN scans n ON n.id = s.scan_id JOIN builds b ON b.image_digest = s.digest AND b.status = 'succeeded' AND b.builder = 'buildpacks'
+      JOIN apps a ON a.id = b.app_id JOIN environments e ON e.id = a.environment_id
+      WHERE s.digest = f.subject AND (n.build_id = b.id OR n.build_id IS NULL AND n.cluster_id IN (b.cluster_id, e.cluster_id)))
     THEN f.origin ELSE '' END)::text AS from_build
 FROM findings f
 WHERE f.subject = @subject AND f.resolved_at IS NULL
