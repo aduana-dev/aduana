@@ -61,56 +61,79 @@ func skipBase(ctx context.Context, q *store.Queries, appID uuid.UUID, baseImage,
 }
 
 // noteBaseRollback is called before an app moves to another revision. Going from the current
-// base image back to an older one is a rollback of it, so the platform doesn't bring it
-// back by itself. Callers hold the app's lock.
+// base image or builder back to an older one is a rollback of it, so the platform doesn't
+// bring it back by itself. Callers hold the app's lock.
 func (s *Server) noteBaseRollback(ctx context.Context, q *store.Queries, app store.App, next int32) error {
 	if app.DeployedRevision == nil || *app.DeployedRevision == next {
 		return nil
 	}
-	base, err := q.GetBaseImage(ctx, s.baseSource())
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	from, err := revisionBuild(ctx, q, app.ID, *app.DeployedRevision)
+	if err != nil || from == nil {
 		return err
 	}
-	from, err := revisionBase(ctx, q, app.ID, *app.DeployedRevision)
-	if err != nil || !slices.Contains(base.Digests, from) {
+	to, err := revisionBuild(ctx, q, app.ID, next)
+	if err != nil || to == nil {
 		return err
 	}
-	to, err := revisionBase(ctx, q, app.ID, next)
-	if err != nil || to == "" || slices.Contains(base.Digests, to) {
-		return err
+	for _, c := range []struct {
+		source, from, to string
+		skip             func(digest string) error
+	}{
+		{s.baseSource(), from.BaseImage, to.BaseImage, func(digest string) error {
+			return q.SkipBaseImage(ctx, store.SkipBaseImageParams{AppID: app.ID, Digest: digest, Reason: skipRollback})
+		}},
+		{s.builderSource(), from.BuilderImage, to.BuilderImage, func(digest string) error {
+			return q.SkipBuilder(ctx, store.SkipBuilderParams{AppID: app.ID, Digest: digest, Reason: skipRollback})
+		}},
+	} {
+		current, err := q.GetBaseImage(ctx, c.source)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		_, was, _ := pinnedImage(c.from)
+		_, is, _ := pinnedImage(c.to)
+		if !slices.Contains(current.Digests, was) || is == "" || slices.Contains(current.Digests, is) {
+			continue
+		}
+		if err := c.skip(current.Digest); err != nil {
+			return err
+		}
 	}
-	return q.SkipBaseImage(ctx, store.SkipBaseImageParams{AppID: app.ID, Digest: base.Digest, Reason: skipRollback})
+	return nil
 }
 
-// revisionBase is the digest of the base image under a revision's image, or "" when aduana
-// didn't build it with buildpacks.
-func revisionBase(ctx context.Context, q *store.Queries, appID uuid.UUID, number int32) (string, error) {
+// revisionBuild is the build that made a revision's image, or nil when aduana didn't build it
+// with buildpacks.
+func revisionBuild(ctx context.Context, q *store.Queries, appID uuid.UUID, number int32) (*store.Build, error) {
 	spec, err := latestSpec(ctx, q, appID, number)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	_, digest, ok := pinnedImage(spec.Image)
 	if !ok {
-		return "", nil
+		return nil, nil
 	}
 	b, err := q.BuildOfImage(ctx, store.BuildOfImageParams{Digest: digest, AppID: appID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && b.Builder != builderBuildpacks {
+		return nil, nil
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	_, base, _ := pinnedImage(b.BaseImage)
-	return base, nil
+	return &b, nil
 }
 
 // runBaseUpdates does one round of automatic updates.
 func (s *Server) runBaseUpdates(ctx context.Context) error {
 	ctx = audit.WithActor(ctx, audit.System)
 	if err := s.settleBaseUpdates(ctx); err != nil {
+		return err
+	}
+	// Rebuilds first: one brings the current base image along, which saves a restart.
+	if err := s.runRebuilds(ctx); err != nil {
 		return err
 	}
 	base, err := s.q.GetBaseImage(ctx, s.baseSource())
@@ -123,7 +146,7 @@ func (s *Server) runBaseUpdates(ctx context.Context) error {
 	if base.PausedAt != nil {
 		return nil
 	}
-	if paused, err := s.pauseBrokenBase(ctx, base); err != nil || paused {
+	if paused, err := s.pauseBroken(ctx, base, "base_update.pause"); err != nil || paused {
 		return err
 	}
 	apps, err := s.q.BaseUpdateCandidates(ctx, store.BaseUpdateCandidatesParams{Digests: base.Digests, Digest: base.Digest})
@@ -167,38 +190,13 @@ func (s *Server) autoUpdate(ctx context.Context, base store.BaseImage, a store.B
 	}
 	ev := audit.Event{Action: "build.rebase", TargetType: "app", TargetID: a.ID.String(), ProjectID: &a.ProjectID}
 	return s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		// The lock lets replicas count and queue one at a time.
-		now, err := q.LockBaseImage(ctx, base.Source)
+		room, err := s.roomToMove(ctx, q, base, a.ClusterID, buildKindRebase, maxBaseUpdates)
 		if err != nil {
 			return err
 		}
-		if now.Digest != base.Digest || now.PausedAt != nil {
-			return audit.ErrNoChange
-		}
-		under, err := q.BaseUpdatesUnderWay(ctx, a.ClusterID)
-		if err != nil {
-			return err
-		}
-		if under >= maxBaseUpdates {
+		if !room {
 			full[a.ClusterID] = true
 			return audit.ErrNoChange
-		}
-		trials, err := q.BaseImageTrials(ctx, base.Digest)
-		if err != nil {
-			return err
-		}
-		if trials.Worked < pauseAfter {
-			broken, err := q.BrokenByBase(ctx, store.BrokenByBaseParams{Digest: base.Digest, Since: now.ResumedAt})
-			if err != nil {
-				return err
-			}
-			blamed, err := blameBase(ctx, q, base.Digest, broken)
-			if err != nil {
-				return err
-			}
-			if int(trials.UnderWay)+blamed >= pauseAfter {
-				return errTrialsUnderWay
-			}
 		}
 		// The mode may have changed since the app was listed.
 		if set, err := q.GetAppBaseUpdates(ctx, a.ID); err == nil && (set.Mode != a.Mode || set.SkippedDigest == base.Digest) {
@@ -217,6 +215,44 @@ func (s *Server) autoUpdate(ctx context.Context, base store.BaseImage, a store.B
 	})
 }
 
+// roomToMove tells whether one more of a cluster's apps may move to a base image or builder
+// now, given how many may at once. It is errTrialsUnderWay while the first apps are trying it.
+func (s *Server) roomToMove(ctx context.Context, q *store.Queries, to store.BaseImage, clusterID uuid.UUID, kind string, most int32) (bool, error) {
+	// The lock lets replicas count and queue one at a time.
+	now, err := q.LockBaseImage(ctx, to.Source)
+	if err != nil {
+		return false, err
+	}
+	if now.Digest != to.Digest || now.PausedAt != nil {
+		return false, audit.ErrNoChange
+	}
+	under, err := q.BaseUpdatesUnderWay(ctx, store.BaseUpdatesUnderWayParams{ClusterID: clusterID, Kind: kind})
+	if err != nil {
+		return false, err
+	}
+	if under >= most {
+		return false, nil
+	}
+	trials, err := q.BaseImageTrials(ctx, to.Digest)
+	if err != nil {
+		return false, err
+	}
+	if trials.Worked < pauseAfter {
+		broken, err := q.BrokenByBase(ctx, store.BrokenByBaseParams{Digest: to.Digest, Since: now.ResumedAt})
+		if err != nil {
+			return false, err
+		}
+		blamed, err := blameBase(ctx, q, to.Digest, broken)
+		if err != nil {
+			return false, err
+		}
+		if int(trials.UnderWay)+blamed >= pauseAfter {
+			return false, errTrialsUnderWay
+		}
+	}
+	return true, nil
+}
+
 // wantedBy tells whether an app with a mode moves to the current base image by itself.
 func (b *appBase) wantedBy(mode string) bool {
 	if b == nil || b.status != baseAvailable {
@@ -231,6 +267,7 @@ const (
 	outcomeUnhealthy  = "unhealthy"
 	outcomeNotApplied = "not_applied"
 	outcomeReplaced   = "replaced" // Something else was deployed, or nothing can be told
+	outcomeNoGain     = "no_gain"  // A rebuild that fixed nothing, so it wasn't deployed
 )
 
 // judge says how an app did on a new base image, or "" while it's too soon. A deploy counts
@@ -276,8 +313,14 @@ func judge(u store.BaseUpdatesToJudgeRow, current bool, live *slotStatus, now ti
 // settleBaseUpdates judges the updates that were deployed. An app that broke skips that base
 // image, and goes back to the image it had if the platform moved it.
 func (s *Server) settleBaseUpdates(ctx context.Context) error {
-	if err := s.q.ExpireQueuedRebases(ctx); err != nil {
+	never, err := s.q.UpdatesNeverStarted(ctx)
+	if err != nil {
 		return err
+	}
+	for _, id := range never {
+		if err := s.failBuild(ctx, id, updateNeverStarted, buildQueued); err != nil {
+			return err
+		}
 	}
 	updates, err := s.q.BaseUpdatesToJudge(ctx)
 	if err != nil {
@@ -325,7 +368,11 @@ func (s *Server) settleBaseUpdate(ctx context.Context, u store.BaseUpdatesToJudg
 		_, err := s.q.SetRebaseOutcome(ctx, store.SetRebaseOutcomeParams{ID: b.ID, Outcome: outcome})
 		return err
 	}
-	ev := audit.Event{Action: "app.base_update.skip", TargetType: "app", TargetID: u.AppID.String(), ProjectID: &u.ProjectID}
+	action := "app.base_update.skip"
+	if u.Kind == buildKindRebuild {
+		action = "app.rebuild.skip"
+	}
+	ev := audit.Event{Action: action, TargetType: "app", TargetID: u.AppID.String(), ProjectID: &u.ProjectID}
 	return s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		locked, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: u.EnvironmentID, ProjectID: u.ProjectID})
 		if err != nil {
@@ -352,8 +399,13 @@ func (s *Server) settleBaseUpdate(ctx context.Context, u store.BaseUpdatesToJudg
 				return err
 			}
 		}
-		ev.Changes = map[string]any{"app": u.Name, "baseImage": b.BaseImage, "reason": outcome, "undone": undone}
-		return skipBase(ctx, q, app.ID, b.BaseImage, outcome)
+		ev.Changes = map[string]any{"app": u.Name, "build": b.ID, "reason": outcome, "undone": undone, "automatic": b.Automatic}
+		if b.Kind == buildKindRebuild {
+			note(ev, "builder", b.BuilderImage)
+		} else {
+			note(ev, "baseImage", b.BaseImage)
+		}
+		return skipUpdate(ctx, q, b, outcome)
 	})
 }
 
@@ -361,7 +413,10 @@ func (s *Server) settleBaseUpdate(ctx context.Context, u store.BaseUpdatesToJudg
 // stay pending, on that image. On blue/green the old version never stopped serving, so the
 // new one is only given up.
 func (s *Server) undoRebase(ctx context.Context, q *store.Queries, env store.Environment, app store.App, b store.Build) error {
-	const message = "Base image update undone"
+	message := "Base image update undone"
+	if b.Kind == buildKindRebuild {
+		message = "Automatic rebuild undone"
+	}
 	ro, exists, err := getRollout(ctx, q, app.ID, true)
 	if err != nil {
 		return err
@@ -410,8 +465,8 @@ func blameBase(ctx context.Context, q *store.Queries, digest string, broken []st
 	return 0, nil
 }
 
-// pauseBrokenBase stops automatic updates to a base image that broke too many apps.
-func (s *Server) pauseBrokenBase(ctx context.Context, base store.BaseImage) (bool, error) {
+// pauseBroken stops automatic updates to a base image or builder that broke too many apps.
+func (s *Server) pauseBroken(ctx context.Context, base store.BaseImage, action string) (bool, error) {
 	broken, err := s.q.BrokenByBase(ctx, store.BrokenByBaseParams{Digest: base.Digest, Since: base.ResumedAt})
 	if err != nil {
 		return false, err
@@ -419,8 +474,12 @@ func (s *Server) pauseBrokenBase(ctx context.Context, base store.BaseImage) (boo
 	if blamed, err := blameBase(ctx, s.q, base.Digest, broken); err != nil || blamed < pauseAfter {
 		return false, err
 	}
-	ev := audit.Event{Action: "base_update.pause", TargetType: "base_image", TargetID: base.Digest,
-		Changes: map[string]any{"image": base.Image, "apps": len(broken)}}
+	names := make([]string, len(broken))
+	for i, b := range broken {
+		names[i] = b.Project + " / " + b.Environment + " / " + b.App
+	}
+	ev := audit.Event{Action: action, TargetType: "base_image", TargetID: base.Digest,
+		Changes: map[string]any{"image": base.Image, "apps": len(broken), "broken": names, "automatic": true}}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
 		n, err := q.PauseBaseImage(ctx, store.PauseBaseImageParams{Source: base.Source, Digest: base.Digest})
 		if err == nil && n == 0 {
@@ -431,7 +490,7 @@ func (s *Server) pauseBrokenBase(ctx context.Context, base store.BaseImage) (boo
 	if err != nil && !errors.Is(err, audit.ErrNoChange) {
 		return false, err
 	}
-	slog.Warn("base images: paused automatic updates", "image", base.Image, "digest", base.Digest, "apps", len(broken))
+	slog.Warn("base images: paused automatic updates", "action", action, "image", base.Image, "digest", base.Digest, "apps", len(broken))
 	return true, nil
 }
 
@@ -440,7 +499,7 @@ func (s *Server) pauseBrokenBase(ctx context.Context, base store.BaseImage) (boo
 func baseUpdateMode(ctx context.Context, q *store.Queries, appID uuid.UUID) (store.AppBaseUpdate, error) {
 	set, err := q.GetAppBaseUpdates(ctx, appID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return store.AppBaseUpdate{AppID: appID, Mode: modeFixes}, nil
+		return store.AppBaseUpdate{AppID: appID, Mode: modeFixes, Rebuild: true}, nil
 	}
 	return set, err
 }
@@ -498,51 +557,79 @@ type baseImageStatus struct {
 	Broken    []store.BrokenByBaseRow `json:"broken"` // Apps that became unhealthy on it
 }
 
-// getBaseImage shows the base image apps move to, and the apps it broke. The answer is null
-// until an app was built with buildpacks.
+// getBaseImage shows the base image apps move to and the builder they're rebuilt with, and the
+// apps each one broke. Each is null until an app was built with buildpacks.
 func (s *Server) getBaseImage(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	base, err := s.q.GetBaseImage(ctx, s.baseSource())
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeJSON(w, http.StatusOK, map[string]any{"baseImage": nil})
-		return
-	}
+	base, err := s.moveStatus(r.Context(), s.baseSource())
 	if err != nil {
 		s.internal(w, r, err)
 		return
+	}
+	builder, err := s.moveStatus(r.Context(), s.builderSource())
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"baseImage": base, "builder": builder})
+}
+
+func (s *Server) moveStatus(ctx context.Context, source string) (*baseImageStatus, error) {
+	base, err := s.q.GetBaseImage(ctx, source)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	broken, err := s.q.BrokenByBase(ctx, store.BrokenByBaseParams{Digest: base.Digest, Since: base.ResumedAt})
 	if err != nil {
-		s.internal(w, r, err)
-		return
+		return nil, err
 	}
 	if broken == nil {
 		broken = []store.BrokenByBaseRow{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"baseImage": baseImageStatus{Image: base.Image, Digest: shortDigest(base.Digest),
-		CheckedAt: base.CheckedAt, ChangedAt: base.ChangedAt, PausedAt: base.PausedAt, Broken: broken}})
+	return &baseImageStatus{Image: base.Image, Digest: shortDigest(base.Digest),
+		CheckedAt: base.CheckedAt, ChangedAt: base.ChangedAt, PausedAt: base.PausedAt, Broken: broken}, nil
 }
 
 // resumeBaseUpdates lets apps move to a paused base image by themselves again. The ones it
 // broke still skip it.
 func (s *Server) resumeBaseUpdates(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	base, err := s.q.GetBaseImage(ctx, s.baseSource())
-	if err != nil {
-		s.fail(w, r, err)
-		return
+	ev, err := s.movesEvent(r.Context(), "base_update.resume", s.baseSource())
+	if err == nil {
+		err = s.audit.Mutate(r.Context(), ev, resumeMoves(r.Context(), s.baseSource(), "automatic base image updates aren't paused"))
 	}
-	ev := audit.Event{Action: "base_update.resume", TargetType: "base_image", TargetID: base.Digest, Changes: map[string]any{"image": base.Image}}
-	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
-		n, err := q.ResumeBaseImage(ctx, base.Source)
-		if err == nil && n == 0 {
-			return conflict("automatic base image updates aren't paused")
-		}
-		return err
-	})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// resumeRebuilds does the same for a paused builder.
+func (s *Server) resumeRebuilds(w http.ResponseWriter, r *http.Request) {
+	ev, err := s.movesEvent(r.Context(), "rebuild.resume", s.builderSource())
+	if err == nil {
+		err = s.audit.Mutate(r.Context(), ev, resumeMoves(r.Context(), s.builderSource(), "automatic rebuilds aren't paused"))
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) movesEvent(ctx context.Context, action, source string) (audit.Event, error) {
+	base, err := s.q.GetBaseImage(ctx, source)
+	return audit.Event{Action: action, TargetType: "base_image", TargetID: base.Digest, Changes: map[string]any{"image": base.Image}}, err
+}
+
+func resumeMoves(ctx context.Context, source, notPaused string) func(*store.Queries, *audit.Event) error {
+	return func(q *store.Queries, _ *audit.Event) error {
+		n, err := q.ResumeBaseImage(ctx, source)
+		if err == nil && n == 0 {
+			return conflict(notPaused)
+		}
+		return err
+	}
 }

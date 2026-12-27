@@ -28,7 +28,7 @@ func sbomOf(os string, packages map[string]string) string {
 	return `{"bomFormat":"CycloneDX","components":[` + strings.Join(comps, ",") + `]}`
 }
 
-type vuln struct{ id, pkg, installed, fixed, severity, class, target string }
+type vuln struct{ id, pkg, installed, fixed, severity, class, target, kind string }
 
 func reportOf(vulns ...vuln) string {
 	var results []string
@@ -36,8 +36,8 @@ func reportOf(vulns ...vuln) string {
 		if v.class == "" {
 			v.class, v.target = "os-pkgs", "ubuntu 24.04"
 		}
-		results = append(results, fmt.Sprintf(`{"Target":%q,"Class":%q,"Vulnerabilities":[{"VulnerabilityID":%q,"PkgName":%q,"InstalledVersion":%q,"FixedVersion":%q,"Severity":%q}]}`,
-			v.target, v.class, v.id, v.pkg, v.installed, v.fixed, v.severity))
+		results = append(results, fmt.Sprintf(`{"Target":%q,"Class":%q,"Type":%q,"Vulnerabilities":[{"VulnerabilityID":%q,"PkgName":%q,"InstalledVersion":%q,"FixedVersion":%q,"Severity":%q}]}`,
+			v.target, v.class, v.kind, v.id, v.pkg, v.installed, v.fixed, v.severity))
 	}
 	return `{"Results":[` + strings.Join(results, ",") + `]}`
 }

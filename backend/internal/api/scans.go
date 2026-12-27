@@ -398,6 +398,18 @@ func (s *Server) matchScan(ctx context.Context, sc store.Scan) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
+	// Trivy lists no package for the runtimes that buildpacks install, so they're added here.
+	reported, err := s.q.ImageRuntimes(ctx, sc.Subject)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	brought, err := scan.ReadBrought(raw, reported)
+	if err != nil {
+		return "", err
+	}
+	if raw, err = brought.AddTo(raw); err != nil {
+		return "", err
+	}
 	path := filepath.Join(dir, "sbom.cdx.json")
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		return "", err
@@ -415,7 +427,7 @@ func (s *Server) matchScan(ctx context.Context, sc store.Scan) (string, error) {
 		}
 		return "", err
 	}
-	found, err := scan.ParseReport(out, path)
+	found, err := scan.ParseReport(out, path, brought)
 	if err != nil {
 		return "", err
 	}

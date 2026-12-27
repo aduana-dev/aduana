@@ -261,6 +261,7 @@ func (s *Server) Routes() []Route {
 
 		{Method: "GET", Path: "/base-image", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.getBaseImage},
 		{Method: "POST", Path: "/base-image/resume", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.resumeBaseUpdates},
+		{Method: "POST", Path: "/builder/resume", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.resumeRebuilds},
 		{Method: "GET", Path: "/clusters", Access: accessPerm, Perm: authz.ClusterRead, Handler: s.listClusters},
 		{Method: "POST", Path: "/clusters", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.createCluster},
 		{Method: "PATCH", Path: "/clusters/{clusterID}", Access: accessPerm, Perm: authz.ClusterManage, Handler: s.updateCluster},
@@ -358,6 +359,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.startBuild},
 		{Method: "GET", Path: appPath + "/base-update", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.getBaseUpdate},
 		{Method: "PUT", Path: appPath + "/base-update", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.setBaseUpdate}, // When updates come by themselves
+		{Method: "PUT", Path: appPath + "/automatic-rebuild", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.setAutomaticRebuild},
 		{Method: "POST", Path: appPath + "/base-update", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.startBaseUpdate}, // Replaces the OS packages under the running image
 		{Method: "GET", Path: appPath + "/security", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.appSecurity},
 		{Method: "GET", Path: appPath + "/security/gate", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.appGateCheck},

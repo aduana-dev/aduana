@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aduana/backend/internal/audit"
-	"aduana/backend/internal/scan"
 	"aduana/backend/internal/store"
 )
 
@@ -51,8 +50,7 @@ type findingView struct {
 	// enough: no_fix or helper.
 	NotBlocking string `json:"notBlocking,omitempty"`
 
-	origin  string // os, library or helper
-	runtime bool   // Came with the language's runtime rather than with the app
+	origin string // os, library or helper
 }
 
 type findingIgnoreBrief struct {
@@ -68,7 +66,7 @@ func findingViews(rows []store.SubjectFindingsRow) []findingView {
 	for i, f := range rows {
 		out[i] = findingView{Kind: f.Kind, RuleID: f.RuleID, Package: f.Package, Installed: f.Installed, Fixed: f.Fixed,
 			Severity: f.Severity, Title: f.Title, Location: f.Location, URL: f.Url, FirstSeen: f.FirstSeen,
-			origin: f.Origin, runtime: scan.FromBuildpack(f.Package, f.Location)}
+			origin: f.Origin}
 		if f.IgnoreID != nil && f.IgnoreReason != nil && f.IgnoreExpiresAt != nil && f.IgnoreCreatedAt != nil {
 			out[i].Ignore = &findingIgnoreBrief{ID: *f.IgnoreID, Reason: *f.IgnoreReason, ExpiresAt: *f.IgnoreExpiresAt,
 				CreatedAt: *f.IgnoreCreatedAt, By: f.IgnoredByEmail}

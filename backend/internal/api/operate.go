@@ -656,7 +656,7 @@ func (s *Server) rejectDeploy(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			if err := skipBase(ctx, q, b.AppID, b.BaseImage, skipRejected); err != nil {
+			if err := skipUpdate(ctx, q, b, skipRejected); err != nil {
 				return err
 			}
 		}

@@ -39,11 +39,11 @@ func (q *Queries) CheckWaitingNow(ctx context.Context, gitConnectionID uuid.UUID
 
 const claimQueuedBuild = `-- name: ClaimQueuedBuild :one
 UPDATE builds SET status = 'dispatched', dispatched_at = now()
-WHERE builds.id = (SELECT n.id FROM builds n WHERE n.status = 'queued' AND n.cluster_id = $1 ORDER BY (n.kind = 'rebase'), n.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at
+WHERE builds.id = (SELECT n.id FROM builds n WHERE n.status = 'queued' AND n.cluster_id = $1 ORDER BY (n.kind <> 'build'), n.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash
 `
 
-// New code goes before base image updates.
+// New code goes before updates that patch what already runs.
 func (q *Queries) ClaimQueuedBuild(ctx context.Context, clusterID uuid.UUID) (Build, error) {
 	row := q.db.QueryRow(ctx, claimQueuedBuild, clusterID)
 	var i Build
@@ -72,6 +72,9 @@ func (q *Queries) ClaimQueuedBuild(ctx context.Context, clusterID uuid.UUID) (Bu
 		&i.Automatic,
 		&i.Outcome,
 		&i.OutcomeAt,
+		&i.MovedTo,
+		&i.Runtimes,
+		&i.SettingsHash,
 	)
 	return i, err
 }
@@ -129,7 +132,7 @@ func (q *Queries) CountGitConnectionApps(ctx context.Context, gitConnectionID uu
 }
 
 const createBuild = `-- name: CreateBuild :one
-INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, triggered_by, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at
+INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, triggered_by, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash
 `
 
 type CreateBuildParams struct {
@@ -178,6 +181,9 @@ func (q *Queries) CreateBuild(ctx context.Context, arg CreateBuildParams) (Build
 		&i.Automatic,
 		&i.Outcome,
 		&i.OutcomeAt,
+		&i.MovedTo,
+		&i.Runtimes,
+		&i.SettingsHash,
 	)
 	return i, err
 }
@@ -524,37 +530,6 @@ func (q *Queries) EnvironmentRepoSources(ctx context.Context, environmentID uuid
 	return items, nil
 }
 
-const expireBuilds = `-- name: ExpireBuilds :many
-UPDATE builds SET status = 'failed', message = 'The build stopped reporting and timed out.', finished_at = now()
-WHERE status IN ('dispatched', 'running') AND dispatched_at < now() - interval '35 minutes'
-RETURNING id, app_id
-`
-
-type ExpireBuildsRow struct {
-	ID    uuid.UUID `json:"id"`
-	AppID uuid.UUID `json:"appId"`
-}
-
-func (q *Queries) ExpireBuilds(ctx context.Context) ([]ExpireBuildsRow, error) {
-	rows, err := q.db.Query(ctx, expireBuilds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ExpireBuildsRow{}
-	for rows.Next() {
-		var i ExpireBuildsRow
-		if err := rows.Scan(&i.ID, &i.AppID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const finishBuild = `-- name: FinishBuild :exec
 UPDATE builds SET status = $1, image_digest = $2, message = $3, finished_at = now() WHERE id = $4
 `
@@ -577,7 +552,7 @@ func (q *Queries) FinishBuild(ctx context.Context, arg FinishBuildParams) error 
 }
 
 const getAppBuild = `-- name: GetAppBuild :one
-SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at FROM builds WHERE id = $1 AND app_id = $2
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash FROM builds WHERE id = $1 AND app_id = $2
 `
 
 type GetAppBuildParams struct {
@@ -613,12 +588,15 @@ func (q *Queries) GetAppBuild(ctx context.Context, arg GetAppBuildParams) (Build
 		&i.Automatic,
 		&i.Outcome,
 		&i.OutcomeAt,
+		&i.MovedTo,
+		&i.Runtimes,
+		&i.SettingsHash,
 	)
 	return i, err
 }
 
 const getBuild = `-- name: GetBuild :one
-SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at FROM builds WHERE id = $1 AND cluster_id = $2 FOR UPDATE
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash FROM builds WHERE id = $1 AND cluster_id = $2 FOR UPDATE
 `
 
 type GetBuildParams struct {
@@ -654,6 +632,48 @@ func (q *Queries) GetBuild(ctx context.Context, arg GetBuildParams) (Build, erro
 		&i.Automatic,
 		&i.Outcome,
 		&i.OutcomeAt,
+		&i.MovedTo,
+		&i.Runtimes,
+		&i.SettingsHash,
+	)
+	return i, err
+}
+
+const getBuildForUpdate = `-- name: GetBuildForUpdate :one
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash FROM builds WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetBuildForUpdate(ctx context.Context, id uuid.UUID) (Build, error) {
+	row := q.db.QueryRow(ctx, getBuildForUpdate, id)
+	var i Build
+	err := row.Scan(
+		&i.ID,
+		&i.AppID,
+		&i.ClusterID,
+		&i.CommitSha,
+		&i.Status,
+		&i.Image,
+		&i.ImageDigest,
+		&i.Log,
+		&i.Message,
+		&i.TriggeredBy,
+		&i.CreatedAt,
+		&i.DispatchedAt,
+		&i.FinishedAt,
+		&i.CiChecks,
+		&i.CiCheckedAt,
+		&i.CommitMessage,
+		&i.Builder,
+		&i.BuilderImage,
+		&i.BaseImage,
+		&i.Kind,
+		&i.RebasedFrom,
+		&i.Automatic,
+		&i.Outcome,
+		&i.OutcomeAt,
+		&i.MovedTo,
+		&i.Runtimes,
+		&i.SettingsHash,
 	)
 	return i, err
 }
@@ -772,7 +792,7 @@ func (q *Queries) GetRepoLink(ctx context.Context, appID uuid.UUID) (RepoLink, e
 }
 
 const listBuilds = `-- name: ListBuilds :many
-SELECT b.id, b.kind, b.commit_sha, b.commit_message, b.status, b.image_digest, b.message, b.log, b.ci_checks, b.created_at, b.finished_at, u.email AS triggered_by_email
+SELECT b.id, b.kind, b.automatic, b.outcome, b.commit_sha, b.commit_message, b.status, b.image_digest, b.message, b.log, b.ci_checks, b.created_at, b.finished_at, u.email AS triggered_by_email
 FROM builds b LEFT JOIN users u ON u.id = b.triggered_by
 WHERE b.app_id = $1 ORDER BY b.created_at DESC LIMIT 10
 `
@@ -780,6 +800,8 @@ WHERE b.app_id = $1 ORDER BY b.created_at DESC LIMIT 10
 type ListBuildsRow struct {
 	ID               uuid.UUID  `json:"id"`
 	Kind             string     `json:"kind"`
+	Automatic        bool       `json:"automatic"`
+	Outcome          string     `json:"outcome"`
 	CommitSha        string     `json:"commitSha"`
 	CommitMessage    string     `json:"commitMessage"`
 	Status           string     `json:"status"`
@@ -804,6 +826,8 @@ func (q *Queries) ListBuilds(ctx context.Context, appID uuid.UUID) ([]ListBuilds
 		if err := rows.Scan(
 			&i.ID,
 			&i.Kind,
+			&i.Automatic,
+			&i.Outcome,
 			&i.CommitSha,
 			&i.CommitMessage,
 			&i.Status,
@@ -1033,32 +1057,39 @@ func (q *Queries) RepoAppReleased(ctx context.Context, id uuid.UUID) (bool, erro
 }
 
 const setBuildBaseImage = `-- name: SetBuildBaseImage :exec
-UPDATE builds SET base_image = $2 WHERE id = $1
+UPDATE builds SET base_image = $2, runtimes = $3::text[] WHERE id = $1
 `
 
 type SetBuildBaseImageParams struct {
 	ID        uuid.UUID `json:"id"`
 	BaseImage string    `json:"baseImage"`
+	Runtimes  []string  `json:"runtimes"`
 }
 
 func (q *Queries) SetBuildBaseImage(ctx context.Context, arg SetBuildBaseImageParams) error {
-	_, err := q.db.Exec(ctx, setBuildBaseImage, arg.ID, arg.BaseImage)
+	_, err := q.db.Exec(ctx, setBuildBaseImage, arg.ID, arg.BaseImage, arg.Runtimes)
 	return err
 }
 
 const setBuildBuilder = `-- name: SetBuildBuilder :exec
-UPDATE builds SET builder = $2, builder_image = $3 WHERE id = $1
+UPDATE builds SET builder = $2, builder_image = $3, settings_hash = $4 WHERE id = $1
 `
 
 type SetBuildBuilderParams struct {
 	ID           uuid.UUID `json:"id"`
 	Builder      string    `json:"builder"`
 	BuilderImage string    `json:"builderImage"`
+	SettingsHash string    `json:"settingsHash"`
 }
 
 // How a build is made, kept from when it's sent: the app's settings may change meanwhile.
 func (q *Queries) SetBuildBuilder(ctx context.Context, arg SetBuildBuilderParams) error {
-	_, err := q.db.Exec(ctx, setBuildBuilder, arg.ID, arg.Builder, arg.BuilderImage)
+	_, err := q.db.Exec(ctx, setBuildBuilder,
+		arg.ID,
+		arg.Builder,
+		arg.BuilderImage,
+		arg.SettingsHash,
+	)
 	return err
 }
 
@@ -1136,6 +1167,31 @@ type SetWaitForCIParams struct {
 func (q *Queries) SetWaitForCI(ctx context.Context, arg SetWaitForCIParams) error {
 	_, err := q.db.Exec(ctx, setWaitForCI, arg.AppID, arg.WaitForCi)
 	return err
+}
+
+const silentBuilds = `-- name: SilentBuilds :many
+SELECT id FROM builds WHERE status IN ('dispatched', 'running') AND dispatched_at < now() - make_interval(secs => $1::int)
+`
+
+// Builds a cluster took on and never finished.
+func (q *Queries) SilentBuilds(ctx context.Context, afterSeconds int32) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, silentBuilds, afterSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const skipAppWaitingBuilds = `-- name: SkipAppWaitingBuilds :many

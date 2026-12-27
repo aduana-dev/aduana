@@ -68,16 +68,22 @@ func (g securityGate) blocks(severity string) bool {
 const (
 	passedNoFix  = "no_fix" // Nothing fixes it yet
 	passedHelper = "helper" // It's in a program buildpacks add, which only they can fix
+	// It's in the language runtime buildpacks chose, and only newer ones bring the fix. Every
+	// build uses the newest there are, so refusing it would stop an app's own fixes as well.
+	passedRuntime = "runtime"
 )
 
 // passesOver says why the gate leaves out a vulnerability that is severe enough to block, or
-// "" when it doesn't. Nobody deploying the app could fix those. They still show.
-func (g securityGate) passesOver(severity, fixed string, helper bool) string {
+// "" when it doesn't. Nobody deploying the app could fix those. They still show. fromBuild is
+// helper or runtime for what buildpacks brought into the image.
+func (g securityGate) passesOver(severity, fixed, fromBuild string) string {
 	switch {
 	case !g.blocks(severity):
 		return ""
-	case helper:
+	case fromBuild == "helper":
 		return passedHelper
+	case fromBuild == "runtime":
+		return passedRuntime
 	case g.IgnoreUnfixed && fixed == "":
 		return passedNoFix
 	}
@@ -286,12 +292,12 @@ func (s *Server) judgeFindings(ctx context.Context, q *store.Queries, g security
 	for _, f := range rows {
 		switch {
 		case known != nil && known(f):
-			if f.Kind == "secret" && g.BlockSecrets || f.Kind == "vulnerability" && g.blocks(f.Severity) && g.passesOver(f.Severity, f.Fixed, f.Helper) == "" {
+			if f.Kind == "secret" && g.BlockSecrets || f.Kind == "vulnerability" && g.blocks(f.Severity) && g.passesOver(f.Severity, f.Fixed, f.FromBuild) == "" {
 				remain = append(remain, fmt.Sprintf("%s in %s", f.RuleID, f.Package))
 			}
 		case f.Kind == "secret" && g.BlockSecrets:
 			secrets = append(secrets, fmt.Sprintf("%s in %s:%s", f.RuleID, f.Package, f.Installed))
-		case f.Kind == "vulnerability" && g.blocks(f.Severity) && g.passesOver(f.Severity, f.Fixed, f.Helper) == "":
+		case f.Kind == "vulnerability" && g.blocks(f.Severity) && g.passesOver(f.Severity, f.Fixed, f.FromBuild) == "":
 			vulns = append(vulns, fmt.Sprintf("%s in %s", f.RuleID, f.Package))
 		}
 	}
@@ -473,17 +479,25 @@ func (s *Server) releaseHeldBuild(ctx context.Context, id uuid.UUID) error {
 		ev.ProjectID = &env.ProjectID
 		if newer, err := q.NewerSucceededBuild(ctx, store.NewerSucceededBuildParams{AppID: b.AppID, BuildID: b.ID}); err != nil {
 			return err
-		} else if newer && b.Kind != buildKindRebase {
+		} else if newer && !patchesRunning(b) {
 			ev.Changes = map[string]any{"commit": b.CommitSha, "outcome": "dropped", "reason": "a newer build replaced it"}
 			return q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: "dropped", Message: "A newer build replaced it."})
 		}
-		deploy := s.deployBuildGated
-		if b.Kind == buildKindRebase {
-			deploy = s.deployRebaseGated
+		var v gateVerdict
+		if patchesRunning(b) {
+			v, err = s.deployRebaseGated(ctx, q, envID, b, b.ImageDigest, ev)
+		} else {
+			v, err = s.deployBuildGated(ctx, q, envID, b, b.ImageDigest)
 		}
-		v, err := deploy(ctx, q, envID, b, b.ImageDigest)
 		if err != nil {
 			return err
+		}
+		about, err := buildChanges(ctx, q, envID, b)
+		if err != nil {
+			return err
+		}
+		for k, val := range about {
+			note(ev, k, val)
 		}
 		switch v.state {
 		case gateWait:
@@ -491,24 +505,27 @@ func (s *Server) releaseHeldBuild(ctx context.Context, id uuid.UUID) error {
 				return audit.ErrNoChange
 			}
 			msg := fmt.Sprintf("The deploy gave up after waiting %s for the image's scan. Build again to retry.", gateHoldLimit)
-			ev.Changes = map[string]any{"commit": b.CommitSha, "outcome": "blocked", "reason": msg}
+			note(ev, "outcome", "blocked")
+			note(ev, "reason", msg)
 			if run, err := q.BuildingRun(ctx, &b.ID); err == nil {
 				if err := finishRun(ctx, q, run.ID, runFailed, msg); err != nil {
 					return err
 				}
 			}
-			if b.Kind == buildKindRebase {
-				if err := skipBase(ctx, q, b.AppID, b.BaseImage, skipBlocked); err != nil {
+			if patchesRunning(b) {
+				if err := skipUpdate(ctx, q, b, skipBlocked); err != nil {
 					return err
 				}
 			}
 			return q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: "blocked", Message: msg})
 		case gateDropped:
-			ev.Changes = map[string]any{"commit": b.CommitSha, "outcome": "dropped", "reason": v.message}
+			note(ev, "outcome", "dropped")
+			note(ev, "reason", v.message)
 		case gateBlock:
-			ev.Changes = map[string]any{"commit": b.CommitSha, "outcome": "blocked", "reason": v.message}
+			note(ev, "outcome", "blocked")
+			note(ev, "reason", v.message)
 		default:
-			ev.Changes = map[string]any{"commit": b.CommitSha, "outcome": "passed"}
+			note(ev, "outcome", "passed")
 		}
 		return notifyAgent(ctx, q, agentEvent{Env: envID})
 	})

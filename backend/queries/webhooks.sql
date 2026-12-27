@@ -82,10 +82,10 @@ SELECT * FROM deploy_runs WHERE build_id = $1 AND status = 'building' FOR UPDATE
 SELECT * FROM deploy_runs WHERE build_id = $1 AND status IN ('building', 'awaiting_approval') FOR UPDATE;
 
 -- name: AwaitingRuns :many
--- An app's runs waiting for approval. Those of rebases are apart: each is asked for and
+-- An app's runs waiting for approval. Those of rebases and rebuilds are apart: each is asked for and
 -- approved on its own, beside a request for the app's settings.
 SELECT r.* FROM deploy_runs r WHERE r.app_id = @app_id AND r.status = 'awaiting_approval'
-  AND EXISTS (SELECT 1 FROM builds b WHERE b.id = r.build_id AND b.kind = 'rebase') = @rebase::boolean
+  AND EXISTS (SELECT 1 FROM builds b WHERE b.id = r.build_id AND b.kind <> 'build') = @rebase::boolean
 ORDER BY r.started_at DESC FOR UPDATE;
 
 -- name: CreateRun :one

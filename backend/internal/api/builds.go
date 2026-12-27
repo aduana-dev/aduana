@@ -29,6 +29,7 @@ import (
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/gitprovider"
 	"aduana/backend/internal/render"
+	"aduana/backend/internal/scan"
 	"aduana/backend/internal/secure"
 	"aduana/backend/internal/store"
 	agentv1 "aduana/proto/agent/v1"
@@ -1040,11 +1041,25 @@ func (s *Server) RunBuilds(ctx context.Context) {
 			s.pollRepos(ctx)
 			s.checkWaitingBuilds(ctx)
 			s.dispatchBuilds(ctx)
-			if _, err := s.q.ExpireBuilds(ctx); err != nil && ctx.Err() == nil {
+			if err := s.expireBuilds(ctx); err != nil && ctx.Err() == nil {
 				slog.Error("builds: expiring", "error", err)
 			}
 		}
 	}
+}
+
+// expireBuilds gives up on builds their cluster stopped reporting on.
+func (s *Server) expireBuilds(ctx context.Context) error {
+	silent, err := s.q.SilentBuilds(ctx, int32(buildTimeout/time.Second))
+	if err != nil {
+		return err
+	}
+	for _, id := range silent {
+		if err := s.failBuild(ctx, id, "The build stopped reporting and timed out.", "dispatched", "running"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) pollRepos(ctx context.Context) {
@@ -1137,7 +1152,7 @@ func (s *Server) dispatchBuilds(ctx context.Context) {
 				if errors.As(err, &refused) {
 					message = string(refused)
 				}
-				if err := s.q.FinishBuild(ctx, store.FinishBuildParams{ID: b.ID, Status: "failed", Message: message}); err != nil {
+				if err := s.failBuild(ctx, b.ID, message, "dispatched"); err != nil {
 					slog.Error("builds: failing", "error", err)
 				}
 			}
@@ -1219,7 +1234,7 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 		if !agentAtLeast(cluster.AgentVersion, minBuildpacksAgent) {
 			return buildRefused(fmt.Sprintf("building without a Dockerfile needs the build cluster's agent at version %s or later. Ask an admin to upgrade %s", minBuildpacksAgent, cluster.Name))
 		}
-		if values, err = s.useBuildpacks(ctx, b, how, payload, config); err != nil {
+		if values, err = s.useBuildpacks(ctx, b, link, how, payload, config); err != nil {
 			return err
 		}
 	} else if (opts.Context != "." || opts.Target != "") && !agentAtLeast(cluster.AgentVersion, minBuildOptionsAgent) {
@@ -1293,35 +1308,43 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 		}
 		// A rebase keeps the base image the platform chose, whatever the cluster says.
 		if ok && u.BaseImage != "" && b.Kind != buildKindRebase {
-			if err := q.SetBuildBaseImage(ctx, store.SetBuildBaseImageParams{ID: id, BaseImage: truncate(u.BaseImage, 512)}); err != nil {
+			if err := q.SetBuildBaseImage(ctx, store.SetBuildBaseImageParams{ID: id, BaseImage: truncate(u.BaseImage, 512), Runtimes: scan.KnownRuntimes(u.Runtimes)}); err != nil {
 				return err
 			}
 		}
-		changes := map[string]any{"commit": b.CommitSha, "digest": u.Digest, "triggeredBy": b.TriggeredBy}
-		if b.Kind == buildKindRebase {
-			changes["baseImageUpdate"] = true
-		}
-		ev.Changes = changes
 		envID, err := q.EnvironmentOfApp(ctx, b.AppID)
 		if err != nil {
 			return err
 		}
+		changes, err := buildChanges(ctx, q, envID, b)
+		if err != nil {
+			return err
+		}
+		changes["digest"] = u.Digest
+		if !ok {
+			changes["reason"] = truncate(u.Message, 1000)
+		}
+		ev.Changes = changes
+		env, err := q.GetEnvironmentByID(ctx, envID)
+		if err != nil {
+			return err
+		}
+		ev.ProjectID = &env.ProjectID
 		if err := notifyAgent(ctx, q, agentEvent{Env: envID}); err != nil {
 			return err
 		}
 		if !ok {
 			return nil
 		}
-		if b.Kind == buildKindRebase {
-			env, err := q.GetEnvironmentByID(ctx, envID)
-			if err != nil {
-				return err
+		if patchesRunning(b) {
+			// A rebuild's own Job scans its image, as any build's does.
+			if b.Kind == buildKindRebase {
+				if err := s.scanRebase(ctx, q, env, b, u.Digest); err != nil {
+					return err
+				}
+				rebased = true
 			}
-			if err := s.scanRebase(ctx, q, env, b, u.Digest); err != nil {
-				return err
-			}
-			rebased = true
-			_, err = s.deployRebaseGated(ctx, q, envID, b, u.Digest)
+			_, err = s.deployRebaseGated(ctx, q, envID, b, u.Digest, ev)
 			return err
 		}
 		return s.deployBuild(ctx, q, envID, b, u.Digest)
@@ -1577,9 +1600,9 @@ func stopOpenBuild(ctx context.Context, q *store.Queries, appID, id uuid.UUID, e
 		return err
 	}
 	ev.Changes = map[string]any{"commit": b.CommitSha, "status": b.Status}
-	if b.Kind == buildKindRebase {
+	if patchesRunning(b) {
 		// Stopping an update turns it down. It must not start again by itself.
-		if err := skipBase(ctx, q, appID, b.BaseImage, skipStopped); err != nil {
+		if err := skipUpdate(ctx, q, b, skipStopped); err != nil {
 			return err
 		}
 	}
