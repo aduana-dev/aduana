@@ -294,7 +294,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - MCP (`mcpsrv/tools_feedback.go`): `list_feedback`, `vote_feedback`, `send_feedback`. The last two return a confirmation code first, like `deploy`. Routes marked `mcpFeedback` are open to read-only connections; `TestMCPRoutes` allows that only under `/feedback`.
 - UI: `pages/feedback.tsx`: the board (native drag and drop, plus a menu on each card for keyboards and touch), Declined, `?item=<number>` links. Docs: `user-guide/feedback.mdx`.
 
-**Buildpacks, phase 2 (migration 00082, 2026-12-27).** Repo apps can build without a Dockerfile, with Cloud Native Buildpacks. Spec: the Claude Doc at https://claude.ai/artifact/PA6y7eczDrPMr1xXSZNQkK, four phases; phase 3 is below, and phase 4 (automatic rebase) is next. Decided with the user: one builder for the installation, Paketo's public images with nothing for aduana to maintain, Rust as an add-on, one Package registries page, no pnpm.
+**Buildpacks, phase 2 (migration 00082, 2026-12-27).** Repo apps can build without a Dockerfile, with Cloud Native Buildpacks. Spec: the Claude Doc at https://claude.ai/artifact/PA6y7eczDrPMr1xXSZNQkK, four phases, all built; 3 and 4 are below. Decided with the user: one builder for the installation, Paketo's public images with nothing for aduana to maintain, Rust as an add-on, one Package registries page, no pnpm.
 - **Agent 0.17.0:** `agent/internal/build/buildpacks.go`. One container per lifecycle phase, so the app's code (`build`) never runs where the registry login is. `prepare` removes `.git` (the exported image holds the whole source folder), passes on `.python-version` and Maven's `java.version`, and copies package logins, because a mounted Secret's hidden folders break Paketo. Tests run the real scripts.
 - **Backend:** `api/buildpacks.go` (options, payload), `api/package_registries.go` (CRUD, tag to digest, logins), `internal/packages` (the files npm, Maven, NuGet, Go, pip, uv and Cargo read). Logins never go inside an address: Go copies its proxy's address into the image. Settings: `ADUANA_BUILDPACK_BUILDER`, `_BASE_IMAGE`, `_ADDONS`.
 - **Starting the app:** `AppSpec.imageBuilder` follows the image into rollbacks. With `buildpacks`, a start command or exec health check runs through `/cnb/lifecycle/launcher --`, and the app gets `PORT`.
@@ -309,7 +309,21 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - **What ships:** `shipRebase` deploys the running revision on the new image, then puts pending edits on top as a newer revision. It's dropped if the app runs another image by then. Approval is a `deploy_requests` row with `build_id`, apart from requests for the app's settings.
 - **Gate:** `inherited` lets a rebase pass with findings the running image has too. **Findings** say what fixes them (`fixedBy`) and whether the gate passes over them (`notBlocking`).
 - **UI:** `components/base-image.tsx`, on the Deployments and Vulnerabilities tabs. **MCP:** `update_base_image`, with a plan first; `get_app` says when one is available.
-- **Next, phase 4:** the three update modes, the environment's approval setting (approval is always asked for now where the environment requires it), gradual updates, skipping after a rollback or a failure, pausing after three failures.
+- **Known gap:** an app that was deleted and restored gets no updates until its next build, because its builds, which say what base image it's on, aren't part of the snapshot.
+
+**Buildpacks, phase 4: automatic base image updates (migration 00084, 2026-12-27).** `api/base_updates.go`, run every minute by `RunBaseImages`.
+- **Modes** per app (`app_base_updates.mode`): `fixes` (default, also without a row), `every`, `manual`. Copies keep the mode; what an app skips stays with it.
+- **Who is updated** (`BaseUpdateCandidates`): healthy, running, not being built or deployed, not skipping this base image. A failed Job is retried after an hour, three times.
+- **Gradual:** three apps try a new base image first, on all clusters together; once three run healthy on it, five per cluster at once. The row lock on `base_images` makes replicas count one at a time; it's always taken before the environment's lock.
+- **Judging** (`judge`, kept in `builds.outcome`): a deploy that succeeded isn't enough, because an app without a health check is ready the moment it starts, even if it then crashes. It has to stay healthy for 5 minutes. Three restarts while unhealthy end the trial at once.
+- **When one breaks** (`settleBaseUpdate`): the app skips that base image, by digest, and goes back to its previous image if the platform started the update. This goes beyond the spec, which only skips. Three broken apps pause the base image everywhere (`base_images.paused_at`) until an admin resumes or a new digest appears. One project's apps alone don't, once the base image works elsewhere (`blameBase`).
+- **Skips** also come from a rollback (`noteBaseRollback`, called wherever the deployed revision changes), a refused request, a stopped update and a gate refusal.
+- **Approval:** `environments.approve_base_updates`, on by default, matters only where deploys need approval.
+- **UI:** `components/base-update-settings.tsx` (app Settings, and the paused warning on Clusters), the switch in the environment's settings.
+
+**Security review of 2026-12-27.** `docs/.../security/review-2026-12.md`, second part: seven findings, all fixed with tests. Finding 1 is in every release up to 0.15.0: a build context that is a symbolic link let BuildKit read the registry login into the image. The fix is in the agent (0.18.0), so clusters stay exposed until their agent is upgraded.
+- Scripts that hold the registry login must resolve any folder the repo names with `inside` (`insideScript`).
+- `/analyzed` is apart from `/layers` so that the app's code can't choose the base image that `export` builds on.
 
 **Tests:** the whole backend suite passes (2026-11-25). Run it with `ADUANA_TEST_ADMIN_URL` set (see Makefile); without it the database tests skip and the suite only looks green.
 

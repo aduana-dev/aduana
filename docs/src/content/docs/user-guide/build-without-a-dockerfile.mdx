@@ -54,6 +54,29 @@ Your app's image sits on a base image that holds the operating system's packages
 
 aduana checks for a new base image every hour. When there is one, the app's **Deployments** and **Vulnerabilities** tabs show **Base image update available**, and how many of the app's known vulnerabilities it fixes.
 
+### Choose when it happens
+
+Open the app's **Settings** > **Base image updates**. You need `app:write`, and it saves right away.
+
+| Choice | What happens |
+| --- | --- |
+| **When it fixes vulnerabilities** (default) | The app updates by itself, only when known vulnerabilities go away. It needs scanning, which your platform team can turn off. |
+| **Every update** | The app updates by itself on every new base image. |
+| **Manual** | Nothing happens until someone chooses **Update base image**. |
+
+An update restarts the app's instances, as any deploy does. Choose **Manual** for an app that must only restart when you say so.
+
+When updates come by themselves:
+
+- **A few apps at a time.** Three apps try a new base image first. If they stay healthy, the others follow, at most five at once on each cluster.
+- **Only healthy apps.** An app that is unhealthy, shut down or in the middle of a deploy waits.
+- **A broken update is undone.** If the app becomes unhealthy after an update that came by itself, it goes back to the image it had.
+- **A no is remembered.** The app skips a base image after it broke there, or after someone rolled it back, stopped it or rejected its request. The next base image comes as usual, and **Update base image** still applies the skipped one.
+- **Approval.** Where deploys need approval, updates ask for it too, unless the environment says otherwise. See [Approvals](/docs/user-guide/approvals/).
+- **Blue/green.** The update waits in the other slot until someone promotes it, like any new version.
+
+### Update by hand
+
 <Steps>
 
 1. Open the app and choose **Update base image**. You need `app:deploy`.
