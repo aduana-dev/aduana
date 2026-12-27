@@ -1,7 +1,9 @@
 package config
 
 import (
+	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -147,5 +149,22 @@ func TestTrustedProxyCount(t *testing.T) {
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ADUANA_TRUSTED_PROXY_COUNT") {
 			t.Errorf("%q was accepted: %v", v, err)
 		}
+	}
+}
+
+// The version the backend expects is the one its agent reports. Otherwise every cluster shows
+// Update available, even right after the update.
+func TestTheExpectedAgentIsTheOneInTheRepo(t *testing.T) {
+	source, err := os.ReadFile("../../../agent/cmd/aduana-agent/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^\s*version\s*=\s*"([0-9.]+)"`).FindSubmatch(source)
+	if m == nil {
+		t.Fatal("the agent's version wasn't found in its source")
+	}
+	t.Setenv("ADUANA_AGENT_VERSION", "")
+	if c, _ := Load(); c.AgentVersion != string(m[1]) {
+		t.Errorf("the backend expects agent %s, and the agent is %s", c.AgentVersion, m[1])
 	}
 }
