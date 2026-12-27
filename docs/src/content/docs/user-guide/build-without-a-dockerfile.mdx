@@ -36,6 +36,10 @@ Without one, the build picks a recent version, which can change from one build t
 
 A build variable wins over all of these, such as `BP_JVM_VERSION` for Java or `BP_CPYTHON_VERSION` for Python. See the [Paketo docs](https://paketo.io/docs/howto/configuration/) for others.
 
+## Say where a PHP app's pages are
+
+When `index.php` isn't in the source folder itself, name its folder with the build variable `BP_PHP_WEB_DIR`. For Laravel and Symfony it's `public`. Without it, the build stops with "We couldn't tell which language this app uses."
+
 ## How the app starts
 
 The build works out how to start most apps. When it can't, add a `Procfile` to the source folder:
