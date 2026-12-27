@@ -905,7 +905,7 @@ func init() {
 			if err != nil {
 				return PlanOut{}, err
 			}
-			base, err := c.baseImage(ctx, a)
+			base, _, err := c.baseImage(ctx, a)
 			if err != nil {
 				return PlanOut{}, err
 			}

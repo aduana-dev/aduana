@@ -383,6 +383,7 @@ type AppOut struct {
 	FromTemplate     string           `json:"fromTemplate,omitempty"`
 	Rollout          *RolloutOut      `json:"rollout,omitempty" jsonschema:"for a blue/green app: which version serves, and the new one while it waits"`
 	BaseImage        string           `json:"baseImage,omitempty" jsonschema:"for an app built with buildpacks: whether an update of its operating system packages is available, and what it fixes"`
+	Runtime          string           `json:"runtime,omitempty" jsonschema:"for an app built with buildpacks: the known vulnerabilities in its language runtime, and whether aduana rebuilds the app to fix them"`
 }
 
 // apiBaseImage is how an app's base image stands next to the current one.
@@ -398,11 +399,40 @@ type apiBaseImage struct {
 	Skipped  string         `json:"skipped"`
 	Paused   bool           `json:"paused"`
 	Update   *struct {
+		Kind  string `json:"kind"`
 		State string `json:"state"`
 	} `json:"update"`
 }
 
+// apiRuntime is what's wrong with an app's language runtime.
+type apiRuntime struct {
+	Fixes    int      `json:"fixes"`
+	Runtimes []string `json:"runtimes"`
+	Auto     bool     `json:"automatic"`
+	Failed   string   `json:"failed"`
+}
+
+func (r apiRuntime) summary() string {
+	if r.Fixes == 0 {
+		return ""
+	}
+	out := fmt.Sprintf("Its language runtime (%s) has %d known vulnerabilities with a fix.", strings.Join(r.Runtimes, ", "), r.Fixes)
+	if r.Auto {
+		out += " aduana rebuilds it by itself when newer build tools are out."
+	} else {
+		out += " Building the app again may fix them."
+	}
+	if r.Failed != "" {
+		out += " The last rebuild didn't go out: " + r.Failed
+	}
+	return out
+}
+
 func (b apiBaseImage) summary() string {
+	if b.Update != nil && b.Update.Kind == "rebuild" {
+		return map[string]string{"updating": "aduana is rebuilding it to fix its language runtime.", "scanning": "Its rebuild is being scanned; it deploys by itself after that if it fixes anything.",
+			"approval": "A rebuild that fixes its language runtime is waiting for approval in the web app."}[b.Update.State]
+	}
 	if b.Update != nil {
 		return map[string]string{"scanning": "An update of its base image is being scanned; it deploys by itself after that.",
 			"approval": "An update of its base image is waiting for approval in the web app."}[b.Update.State] + map[bool]string{true: "Its base image is being updated."}[b.Update.State == "updating"]
@@ -444,12 +474,13 @@ func (b apiBaseImage) summary() string {
 	return out
 }
 
-func (c *call) baseImage(ctx context.Context, a appRef) (*apiBaseImage, error) {
+func (c *call) baseImage(ctx context.Context, a appRef) (*apiBaseImage, *apiRuntime, error) {
 	var res struct {
 		BaseImage *apiBaseImage `json:"baseImage"`
+		Runtime   *apiRuntime   `json:"runtime"`
 	}
 	err := c.get(ctx, routeBaseUpdate, a.params(), nil, &res)
-	return res.BaseImage, err
+	return res.BaseImage, res.Runtime, err
 }
 
 type PendingItem struct {
@@ -575,12 +606,15 @@ func init() {
 			if src, ok := all.RepoSources[a.ID]; ok {
 				out.Repo = &src
 				if src.Builder == "buildpacks" {
-					base, err := c.baseImage(ctx, appRef{env: ref, app: a})
+					base, runtime, err := c.baseImage(ctx, appRef{env: ref, app: a})
 					if err != nil {
 						return AppOut{}, err
 					}
 					if base != nil {
 						out.BaseImage = base.summary()
+					}
+					if runtime != nil {
+						out.Runtime = runtime.summary()
 					}
 				}
 			}

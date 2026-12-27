@@ -111,13 +111,17 @@ type Finding struct {
 	Title     string
 	Location  string // The report target or the package's path in the image
 	URL       string
-	Origin    string // OriginOS, OriginLibrary or OriginHelper
+	Origin    string // One of the Origin constants
 }
 
 // Where a finding's package comes from, which decides what fixes it.
 const (
 	OriginOS      = "os"
 	OriginLibrary = "library"
+	// OriginRuntime came with the language's runtime that buildpacks installed: the runtime
+	// itself, or what it brings along, such as Node's own npm. Building the app again with
+	// newer buildpacks fixes it; changing the app doesn't.
+	OriginRuntime = "runtime"
 	// OriginHelper is a program a buildpack adds beside the app, such as the one that loads
 	// certificates. Only a newer buildpack fixes it.
 	OriginHelper = "helper"
@@ -128,15 +132,15 @@ const (
 // image name the same layers.
 var appLayer = regexp.MustCompile(`^layers/(sbom/launch/)?[^/]+[_-](install|build|publish|execute|update|cargo|maven|gradle|executable-jar|spring-boot|dist-zip)/`)
 
-// FromBuildpack tells whether a library in an image that buildpacks made came with the
-// language's runtime, such as the npm that Node brings, rather than from the app. Building
-// the app again with a newer buildpack fixes it; changing the app doesn't.
-func FromBuildpack(pkg, location string) bool {
+// fromRuntime tells whether a library in an image that buildpacks made came with the
+// language's runtime, such as the npm that Node brings, rather than from the app.
+func fromRuntime(pkg, location string) bool {
 	location = strings.TrimPrefix(location, "/")
-	if pkg == "stdlib" {
-		return true // Go's own library, as new as the compiler the buildpack chose
+	if !strings.HasPrefix(location, "layers/") {
+		return false
 	}
-	return strings.HasPrefix(location, "layers/") && !appLayer.MatchString(location)
+	// Go's own library sits in the app, and is as new as the compiler the buildpack chose.
+	return pkg == "stdlib" || !appLayer.MatchString(location)
 }
 
 // helperPath matches the programs buildpacks add: a layer's own helper, what it runs before
@@ -144,28 +148,35 @@ func FromBuildpack(pkg, location string) bool {
 // its runtime live elsewhere.
 var helperPath = regexp.MustCompile(`^/?(layers/[^/]+/(helper/helper|[^/]+/exec\.d/[^/]+)|cnb/(lifecycle|process)/[^/]+|layers/sbom/launch/(buildpacksio_lifecycle|[^/]+/helper)/.+)$`)
 
-func origin(class, location string) string {
+func origin(class, pkg, location string) string {
 	switch {
 	case class == "os-pkgs":
 		return OriginOS
 	case helperPath.MatchString(location):
 		return OriginHelper
+	case fromRuntime(pkg, location):
+		return OriginRuntime
 	}
 	return OriginLibrary
 }
 
+// originRank says which copy of a package found in several places is told about: the one
+// that takes the most to fix. The gate leaves helpers out, so the app's own copy must not
+// be left out with one.
+var originRank = map[string]int{OriginHelper: 0, OriginRuntime: 1, OriginLibrary: 2, OriginOS: 2}
+
 // Key identifies a finding within one image.
 func (f Finding) Key() string { return f.RuleID + "|" + f.Package + "|" + f.Installed }
 
-// ParseReport reads `trivy sbom --format json` output for the SBOM at sbomPath. A
-// vulnerability reported for the same package in several places counts once, keeping the
-// first place, except that the app's own copy comes before a buildpack helper's: the gate
-// leaves helpers out, and must not leave the app's out with them.
-func ParseReport(raw []byte, sbomPath string) ([]Finding, error) {
+// ParseReport reads `trivy sbom --format json` output for the SBOM at sbomPath. brought is what
+// buildpacks are known to have put in the image. A vulnerability reported for the same package
+// in several places counts once, in the first place with the highest originRank.
+func ParseReport(raw []byte, sbomPath string, brought Brought) ([]Finding, error) {
 	var report struct {
 		Results []struct {
 			Target          string `json:"Target"`
 			Class           string `json:"Class"`
+			Type            string `json:"Type"`
 			Vulnerabilities []struct {
 				VulnerabilityID  string `json:"VulnerabilityID"`
 				PkgName          string `json:"PkgName"`
@@ -175,6 +186,9 @@ func ParseReport(raw []byte, sbomPath string) ([]Finding, error) {
 				Severity         string `json:"Severity"`
 				Title            string `json:"Title"`
 				PrimaryURL       string `json:"PrimaryURL"`
+				Layer            struct {
+					DiffID string `json:"DiffID"`
+				} `json:"Layer"`
 			} `json:"Vulnerabilities"`
 		} `json:"Results"`
 	}
@@ -201,9 +215,18 @@ func ParseReport(raw []byte, sbomPath string) ([]Finding, error) {
 				url = ""
 			}
 			f := Finding{RuleID: v.VulnerabilityID, Package: v.PkgName, Installed: v.InstalledVersion, Fixed: v.FixedVersion,
-				Severity: sev, Title: clip(v.Title, 500), Location: clip(loc, 500), URL: clip(url, 500), Origin: origin(r.Class, loc)}
+				Severity: sev, Title: clip(v.Title, 500), Location: clip(loc, 500), URL: clip(url, 500), Origin: origin(r.Class, v.PkgName, loc)}
+			if f.Origin == OriginLibrary && v.PkgPath == "" && brought.layers[v.Layer.DiffID] {
+				f.Origin = OriginRuntime
+			}
+			if i := slices.IndexFunc(brought.runtimes, func(a Runtime) bool { return a.name == v.PkgName && a.version == v.InstalledVersion }); i >= 0 && r.Type == "bitnami" {
+				var affected bool
+				if f, affected = brought.runtimes[i].finding(f); !affected {
+					continue
+				}
+			}
 			if i, ok := seen[f.Key()]; ok {
-				if out[i].Origin == OriginHelper && f.Origin != OriginHelper {
+				if originRank[f.Origin] > originRank[out[i].Origin] {
 					out[i] = f
 				}
 				continue

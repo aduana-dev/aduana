@@ -48,7 +48,7 @@ func (q *Queries) AttachRunDeployment(ctx context.Context, arg AttachRunDeployme
 
 const awaitingRuns = `-- name: AwaitingRuns :many
 SELECT r.id, r.project_id, r.environment_id, r.app_id, r.kind, r.status, r.build_id, r.deployment_id, r.revision, r.triggered_by, r.error, r.started_at, r.finished_at FROM deploy_runs r WHERE r.app_id = $1 AND r.status = 'awaiting_approval'
-  AND EXISTS (SELECT 1 FROM builds b WHERE b.id = r.build_id AND b.kind = 'rebase') = $2::boolean
+  AND EXISTS (SELECT 1 FROM builds b WHERE b.id = r.build_id AND b.kind <> 'build') = $2::boolean
 ORDER BY r.started_at DESC FOR UPDATE
 `
 
@@ -57,7 +57,7 @@ type AwaitingRunsParams struct {
 	Rebase bool      `json:"rebase"`
 }
 
-// An app's runs waiting for approval. Those of rebases are apart: each is asked for and
+// An app's runs waiting for approval. Those of rebases and rebuilds are apart: each is asked for and
 // approved on its own, beside a request for the app's settings.
 func (q *Queries) AwaitingRuns(ctx context.Context, arg AwaitingRunsParams) ([]DeployRun, error) {
 	rows, err := q.db.Query(ctx, awaitingRuns, arg.AppID, arg.Rebase)

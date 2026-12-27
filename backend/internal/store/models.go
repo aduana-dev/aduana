@@ -102,13 +102,17 @@ type AppAutoDeploy struct {
 }
 
 type AppBaseUpdate struct {
-	AppID         uuid.UUID  `json:"appId"`
-	Mode          string     `json:"mode"`
-	SkippedDigest string     `json:"skippedDigest"`
-	SkippedReason string     `json:"skippedReason"`
-	SkippedAt     *time.Time `json:"skippedAt"`
-	UpdatedBy     *uuid.UUID `json:"updatedBy"`
-	UpdatedAt     time.Time  `json:"updatedAt"`
+	AppID                uuid.UUID  `json:"appId"`
+	Mode                 string     `json:"mode"`
+	SkippedDigest        string     `json:"skippedDigest"`
+	SkippedReason        string     `json:"skippedReason"`
+	SkippedAt            *time.Time `json:"skippedAt"`
+	UpdatedBy            *uuid.UUID `json:"updatedBy"`
+	UpdatedAt            time.Time  `json:"updatedAt"`
+	Rebuild              bool       `json:"rebuild"`
+	SkippedBuilder       string     `json:"skippedBuilder"`
+	SkippedBuilderReason string     `json:"skippedBuilderReason"`
+	SkippedBuilderAt     *time.Time `json:"skippedBuilderAt"`
 }
 
 type AppFindingIgnore struct {
@@ -240,6 +244,9 @@ type Build struct {
 	Automatic     bool       `json:"automatic"`
 	Outcome       string     `json:"outcome"`
 	OutcomeAt     *time.Time `json:"outcomeAt"`
+	MovedTo       string     `json:"movedTo"`
+	Runtimes      []string   `json:"runtimes"`
+	SettingsHash  string     `json:"settingsHash"`
 }
 
 type BuildGate struct {

@@ -227,7 +227,7 @@ func runOutcome(ctx context.Context, q *store.Queries, run store.DeployRun, now 
 		return "", "", nil
 	case runAwaiting:
 		if run.BuildID != nil {
-			if b, err := q.RunBuild(ctx, *run.BuildID); err == nil && b.Kind == buildKindRebase {
+			if b, err := q.RunBuild(ctx, *run.BuildID); err == nil && b.Kind != "build" {
 				pending, err := q.BuildHasPendingRequest(ctx, run.BuildID)
 				if err != nil || pending {
 					return "", "", err

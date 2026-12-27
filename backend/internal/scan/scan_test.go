@@ -57,7 +57,7 @@ const report = `{
 }`
 
 func TestParseReport(t *testing.T) {
-	got, err := ParseReport([]byte(report), "")
+	got, err := ParseReport([]byte(report), "", Brought{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestParseReport(t *testing.T) {
 	if got[2].URL != "" {
 		t.Fatalf("kept an unsafe link: %q", got[2].URL)
 	}
-	if _, err := ParseReport([]byte("nope"), ""); err == nil {
+	if _, err := ParseReport([]byte("nope"), "", Brought{}); err == nil {
 		t.Fatal("accepted a broken report")
 	}
 }
@@ -97,7 +97,7 @@ func TestRealTrivyOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := ParseReport(raw, "/work/sbom.cdx.json")
+	got, err := ParseReport(raw, "/work/sbom.cdx.json", Brought{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestOriginOfFindings(t *testing.T) {
   {"Target":"layers/paketo-buildpacks_ca-certificates/helper/helper","Class":"lang-pkgs","Vulnerabilities":[
     {"VulnerabilityID":"B","PkgName":"stdlib","InstalledVersion":"1.27.4","Severity":"HIGH"},{"VulnerabilityID":"C","PkgName":"stdlib","InstalledVersion":"1.27.4","Severity":"HIGH"}]},
   {"Target":"layers/paketo-buildpacks_go-build/targets/bin/app","Class":"lang-pkgs","Vulnerabilities":[{"VulnerabilityID":"B","PkgName":"stdlib","InstalledVersion":"1.27.4","Severity":"HIGH"}]}]}`
-	got, err := ParseReport([]byte(raw), "sbom.json")
+	got, err := ParseReport([]byte(raw), "sbom.json", Brought{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,11 +162,11 @@ func TestOriginOfFindings(t *testing.T) {
 	for _, f := range got {
 		origins[f.RuleID] = f.Origin
 	}
-	if len(got) != 3 || origins["A"] != OriginOS || origins["B"] != OriginLibrary || origins["C"] != OriginHelper {
+	if len(got) != 3 || origins["A"] != OriginOS || origins["B"] != OriginRuntime || origins["C"] != OriginHelper {
 		t.Fatalf("origins: %v", origins)
 	}
 	for _, loc := range []string{"workspace/layers/x/helper/helper", "layers/x/helper/helper/other", "app/cnb/lifecycle/launcher", "layers/x/bin/helper", "layers/sbom/launch/x/targets/sbom.cdx.json"} {
-		if origin("lang-pkgs", loc) == OriginHelper {
+		if origin("lang-pkgs", "x", loc) == OriginHelper {
 			t.Errorf("%s counts as a buildpack's helper", loc)
 		}
 	}
@@ -202,11 +202,14 @@ func TestWhatCameWithTheBuildpack(t *testing.T) {
 		"workspace/BOOT-INF/lib/spring-core-6.1.0.jar":                                                                                                        false,
 		"Node.js": false,
 	} {
-		if got := FromBuildpack("lib", location); got != want {
+		if got := fromRuntime("lib", location); got != want {
 			t.Errorf("%s: %v", location, got)
 		}
 	}
-	if !FromBuildpack("stdlib", "layers/paketo-buildpacks_go-build/targets/bin/demo") {
+	if !fromRuntime("stdlib", "layers/paketo-buildpacks_go-build/targets/bin/demo") {
 		t.Error("Go's own library is as new as the compiler, which the app doesn't choose")
+	}
+	if fromRuntime("stdlib", "usr/local/bin/app") {
+		t.Error("a Dockerfile chooses its own compiler")
 	}
 }

@@ -106,7 +106,7 @@ func (q *Queries) GetAppSecurityGate(ctx context.Context, appID uuid.UUID) (GetA
 }
 
 const getBuildByID = `-- name: GetBuildByID :one
-SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at FROM builds WHERE id = $1
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash FROM builds WHERE id = $1
 `
 
 func (q *Queries) GetBuildByID(ctx context.Context, id uuid.UUID) (Build, error) {
@@ -137,6 +137,9 @@ func (q *Queries) GetBuildByID(ctx context.Context, id uuid.UUID) (Build, error)
 		&i.Automatic,
 		&i.Outcome,
 		&i.OutcomeAt,
+		&i.MovedTo,
+		&i.Runtimes,
+		&i.SettingsHash,
 	)
 	return i, err
 }
@@ -207,8 +210,8 @@ type NewerSucceededBuildParams struct {
 	BuildID uuid.UUID `json:"buildId"`
 }
 
-// Whether an app has a succeeded build newer than the given one. A rebase isn't one: it
-// patches what runs, and must not replace new code that is still held.
+// Whether an app has a succeeded build newer than the given one. A rebase or rebuild isn't
+// one: it patches what runs, and must not replace new code that is still held.
 func (q *Queries) NewerSucceededBuild(ctx context.Context, arg NewerSucceededBuildParams) (bool, error) {
 	row := q.db.QueryRow(ctx, newerSucceededBuild, arg.AppID, arg.BuildID)
 	var exists bool
@@ -218,7 +221,8 @@ func (q *Queries) NewerSucceededBuild(ctx context.Context, arg NewerSucceededBui
 
 const openFindings = `-- name: OpenFindings :many
 SELECT f.kind, f.rule_id, f.package, f.installed, f.severity, f.fixed, f.origin,
-  (f.origin = 'helper' AND EXISTS (SELECT 1 FROM builds b WHERE b.image_digest = f.subject AND b.builder = 'buildpacks'))::boolean AS helper
+  (CASE WHEN f.origin IN ('helper', 'runtime') AND EXISTS (SELECT 1 FROM builds b WHERE b.image_digest = f.subject AND b.builder = 'buildpacks')
+    THEN f.origin ELSE '' END)::text AS from_build
 FROM findings f
 WHERE f.subject = $1 AND f.resolved_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM app_finding_ignores ig WHERE ig.app_id = $2 AND ig.kind = f.kind AND ig.rule_id = f.rule_id
@@ -240,12 +244,12 @@ type OpenFindingsRow struct {
 	Severity  string `json:"severity"`
 	Fixed     string `json:"fixed"`
 	Origin    string `json:"origin"`
-	Helper    bool   `json:"helper"`
+	FromBuild string `json:"fromBuild"`
 }
 
 // An image's open findings of both kinds, most severe first, leaving out the ones the app
-// ignores for now. helper tells apart the helper programs that buildpacks add, only in
-// images aduana built with buildpacks: any other image could hold a file at that path.
+// ignores for now. from_build is helper or runtime for what buildpacks bring rather than the
+// app, only in images aduana built with buildpacks: any other could hold a file at that path.
 func (q *Queries) OpenFindings(ctx context.Context, arg OpenFindingsParams) ([]OpenFindingsRow, error) {
 	rows, err := q.db.Query(ctx, openFindings, arg.Subject, arg.AppID)
 	if err != nil {
@@ -263,7 +267,7 @@ func (q *Queries) OpenFindings(ctx context.Context, arg OpenFindingsParams) ([]O
 			&i.Severity,
 			&i.Fixed,
 			&i.Origin,
-			&i.Helper,
+			&i.FromBuild,
 		); err != nil {
 			return nil, err
 		}

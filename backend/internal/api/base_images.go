@@ -17,6 +17,7 @@ import (
 
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/render"
+	"aduana/backend/internal/scan"
 	"aduana/backend/internal/store"
 	agentv1 "aduana/proto/agent/v1"
 )
@@ -58,6 +59,9 @@ func (s *Server) RunBaseImages(ctx context.Context) {
 		if err := s.checkBaseImage(ctx); err != nil && ctx.Err() == nil {
 			slog.Warn("base images: checking for a new one", "source", s.baseSource(), "error", err)
 		}
+		if err := s.checkBuilder(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("rebuilds: checking for a new builder", "builder", s.cfg.Buildpacks.Builder, "error", err)
+		}
 		if err := s.runBaseUpdates(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("base images: updating apps", "error", err)
 		}
@@ -76,19 +80,30 @@ func (s *Server) checkBaseImage(ctx context.Context) error {
 	if source == "" {
 		return nil
 	}
+	if err := s.everyHour(ctx, source, func() error { return s.lookUpBaseImage(ctx, source) }); err != nil {
+		return err
+	}
+	return s.scanBaseImage(ctx, source)
+}
+
+// everyHour runs a check of an image in base_images, on one replica at a time and only once
+// an app was built with buildpacks. One that fails is tried again sooner.
+func (s *Server) everyHour(ctx context.Context, source string, check func() error) error {
 	if used, err := s.q.BuildpacksInUse(ctx); err != nil || !used {
 		return err
 	}
 	_, err := s.q.ClaimBaseCheck(ctx, store.ClaimBaseCheckParams{Source: source, EverySeconds: int32(baseCheckEvery / time.Second)})
-	if err == nil {
-		if err := s.lookUpBaseImage(ctx, source); err != nil {
-			retry := store.RetryBaseCheckParams{Source: source, ElapsedSeconds: int32((baseCheckEvery - baseCheckRetry) / time.Second)}
-			return errors.Join(err, s.q.RetryBaseCheck(ctx, retry))
-		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	return s.scanBaseImage(ctx, source)
+	if err := check(); err != nil {
+		retry := store.RetryBaseCheckParams{Source: source, ElapsedSeconds: int32((baseCheckEvery - baseCheckRetry) / time.Second)}
+		return errors.Join(err, s.q.RetryBaseCheck(ctx, retry))
+	}
+	return nil
 }
 
 func (s *Server) lookUpBaseImage(ctx context.Context, source string) error {
@@ -122,7 +137,7 @@ func (s *Server) lookUpBaseImage(ctx context.Context, source string) error {
 		}
 	}
 	slices.Sort(row.Digests)
-	return errors.Join(s.q.SetBaseImage(ctx, row), s.q.DropOldBaseImages(ctx, source))
+	return errors.Join(s.q.SetBaseImage(ctx, row), s.q.DropOldBaseImages(ctx, []string{source, s.builderSource()}))
 }
 
 // builderBaseImage is the base image the configured builder names.
@@ -228,6 +243,7 @@ type baseUpdateView struct {
 
 type baseUpdateRun struct {
 	BuildID uuid.UUID `json:"buildId"`
+	Kind    string    `json:"kind"`  // rebase, or rebuild, which brings the current base image too
 	State   string    `json:"state"` // updating, scanning or approval
 }
 
@@ -353,7 +369,12 @@ func (s *Server) getBaseUpdate(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"baseImage": view, "mode": set.Mode})
+	runtime, err := s.viewRuntime(r.Context(), s.q, app)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"baseImage": view, "mode": set.Mode, "runtime": runtime, "rebuild": set.Rebuild})
 }
 
 func (s *Server) viewBaseUpdate(ctx context.Context, q *store.Queries, app store.App) (*baseUpdateView, error) {
@@ -367,12 +388,7 @@ func (s *Server) viewBaseUpdate(ctx context.Context, q *store.Queries, app store
 	}
 	open, err := q.OpenRebase(ctx, app.ID)
 	if err == nil {
-		v.Update = &baseUpdateRun{BuildID: open.ID, State: "updating"}
-		if open.Gate == "waiting" {
-			v.Update.State = "scanning"
-		} else if open.Requested {
-			v.Update.State = "approval"
-		}
+		v.Update = openUpdate(open)
 		return v, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -397,20 +413,37 @@ func (s *Server) viewBaseUpdate(ctx context.Context, q *store.Queries, app store
 			return nil, err
 		}
 	case baseAvailable:
-		last, err := q.LastRebase(ctx, store.LastRebaseParams{AppID: app.ID, Running: b.digest})
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && last.BaseImage != b.target() {
+		last, err := q.LastRebase(ctx, store.LastRebaseParams{AppID: app.ID, Kind: buildKindRebase, Running: b.digest})
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && last.MovedTo != b.base.Digest {
 			break
 		}
 		if err != nil {
 			return nil, err
 		}
-		if last.Status == buildFailed {
-			v.Failed = last.Message
-		} else if last.Gate == "blocked" {
-			v.Failed = last.GateMessage
-		}
+		v.Failed = whyNotOut(last)
 	}
 	return v, nil
+}
+
+func openUpdate(open store.OpenRebaseRow) *baseUpdateRun {
+	out := &baseUpdateRun{BuildID: open.ID, Kind: open.Kind, State: "updating"}
+	if open.Gate == "waiting" {
+		out.State = "scanning"
+	} else if open.Requested {
+		out.State = "approval"
+	}
+	return out
+}
+
+// whyNotOut says why an update's image wasn't deployed, or "" when it was.
+func whyNotOut(last store.LastRebaseRow) string {
+	switch {
+	case last.Status == buildFailed:
+		return last.Message
+	case last.Gate == "blocked" || last.Outcome == outcomeNoGain:
+		return last.GateMessage
+	}
+	return ""
 }
 
 // target is the base image to move to, by digest.
@@ -480,7 +513,7 @@ func (s *Server) queueRebase(ctx context.Context, q *store.Queries, env store.En
 	}
 	if open, err := q.OpenRebase(ctx, app.ID); err == nil {
 		// One waiting for approval gives way to a newer base image.
-		if !open.Requested || open.BaseImage == b.target() {
+		if !open.Requested || open.MovedTo == b.base.Digest || automatic && open.Kind == buildKindRebuild {
 			return none, conflict(app.Name + "'s base image is already being updated")
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -520,7 +553,7 @@ func (s *Server) queueRebase(ctx context.Context, q *store.Queries, env store.En
 	}
 	ev.Changes = changes
 	out, err := q.CreateRebase(ctx, store.CreateRebaseParams{AppID: app.ID, ClusterID: builds.ID, CommitSha: b.build.CommitSha, CommitMessage: b.build.CommitMessage,
-		Image: image, TriggeredBy: by, RebasedFrom: b.running, BuilderImage: b.build.BuilderImage, BaseImage: b.target(), Automatic: automatic})
+		Image: image, TriggeredBy: by, RebasedFrom: b.running, BuilderImage: b.build.BuilderImage, BaseImage: b.target(), Automatic: automatic, Runtimes: b.build.Runtimes, SettingsHash: b.build.SettingsHash})
 	if err != nil {
 		return none, err
 	}
@@ -644,9 +677,10 @@ func rebasedImage(b store.Build, digest string) string {
 // errMoved is why a rebase is dropped: it would undo the newer deploy.
 const errMoved = "Another image was deployed in the meantime, so this update was dropped."
 
-// deployRebaseGated deploys a rebase's image once the app's security gate lets it through.
-// It is dropped when the app no longer runs the image it was made from.
-func (s *Server) deployRebaseGated(ctx context.Context, q *store.Queries, envID uuid.UUID, b store.Build, digest string) (gateVerdict, error) {
+// deployRebaseGated deploys the image of a rebase or a rebuild once the app's security gate
+// lets it through. It is dropped when the app no longer runs the image it was made from, and
+// a rebuild also when it fixed nothing. ev records what became of it.
+func (s *Server) deployRebaseGated(ctx context.Context, q *store.Queries, envID uuid.UUID, b store.Build, digest string, ev *audit.Event) (gateVerdict, error) {
 	env, err := q.GetEnvironmentByID(ctx, envID)
 	if err != nil {
 		return gateVerdict{}, err
@@ -662,36 +696,95 @@ func (s *Server) deployRebaseGated(ctx context.Context, q *store.Queries, envID 
 	if still, err := stillRuns(ctx, q, app, b.RebasedFrom); err != nil {
 		return gateVerdict{}, err
 	} else if !still {
-		if err := q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: "dropped", Message: errMoved}); err != nil {
-			return gateVerdict{}, err
-		}
-		if run, err := q.BuildRun(ctx, &b.ID); err == nil {
-			return gateVerdict{gateDropped, errMoved}, finishRun(ctx, q, run.ID, runSuperseded, errMoved)
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return gateVerdict{}, err
-		}
-		return gateVerdict{gateDropped, errMoved}, nil
+		return dropUpdate(ctx, q, b, errMoved, ev)
 	}
 	v, err := s.gateBuild(ctx, q, locked, app, b, rebasedImage(b, digest))
 	if err != nil {
 		return v, err
 	}
+	if v.passed() && b.Kind == buildKindRebuild {
+		gain, fixed, err := s.rebuildGain(ctx, q, b, digest)
+		if err != nil {
+			return gain, err
+		}
+		switch gain.state {
+		case gateDropped:
+			if _, err := q.SetRebaseOutcome(ctx, store.SetRebaseOutcomeParams{ID: b.ID, Outcome: outcomeNoGain}); err != nil {
+				return gain, err
+			}
+			return dropUpdate(ctx, q, b, gain.message, ev)
+		case gateWait:
+			return gain, q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: "waiting", Message: gain.message})
+		case gateBlock:
+			if err := q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: "blocked", Message: truncate(gain.message, 1000)}); err != nil {
+				return gain, err
+			}
+			if run, err := q.BuildRun(ctx, &b.ID); err == nil {
+				if err := finishRun(ctx, q, run.ID, runFailed, gain.message); err != nil {
+					return gain, err
+				}
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return gain, err
+			}
+			v = gain
+		default:
+			if err := q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: "passed", Message: v.message}); err != nil {
+				return v, err
+			}
+			note(ev, "vulnerabilitiesFixed", len(fixed))
+			note(ev, "fixed", nameFindings(fixed))
+		}
+	}
 	if v.state == gateBlock {
-		return v, skipBase(ctx, q, app.ID, b.BaseImage, skipBlocked)
+		note(ev, "outcome", "blocked")
+		note(ev, "reason", v.message)
+		return v, skipUpdate(ctx, q, b, skipBlocked)
 	}
 	if !v.passed() {
 		return v, nil
 	}
-	if needsBaseApproval(locked) {
+	if needsUpdateApproval(locked, b.Kind) {
+		note(ev, "approval", "requested")
 		return v, requestRebase(ctx, q, locked, app, b)
 	}
+	note(ev, "deployed", true)
 	_, err = s.shipRebase(ctx, q, locked, app, b, digest, b.TriggeredBy)
 	return v, err
 }
 
-// needsBaseApproval tells whether base image updates wait for approval in an environment.
-func needsBaseApproval(env store.Environment) bool {
-	return env.RequireApproval && env.ApproveBaseUpdates
+// note adds to what an audit event says changed.
+func note(ev *audit.Event, key string, value any) {
+	changes, _ := ev.Changes.(map[string]any)
+	if changes == nil {
+		changes = map[string]any{}
+	}
+	changes[key] = value
+	ev.Changes = changes
+}
+
+// dropUpdate ends a rebase or rebuild whose image won't be deployed.
+func dropUpdate(ctx context.Context, q *store.Queries, b store.Build, why string, ev *audit.Event) (gateVerdict, error) {
+	v := gateVerdict{gateDropped, why}
+	note(ev, "outcome", "dropped")
+	note(ev, "reason", why)
+	if err := q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: "dropped", Message: why}); err != nil {
+		return v, err
+	}
+	run, err := q.BuildRun(ctx, &b.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return v, nil
+	}
+	if err != nil {
+		return v, err
+	}
+	return v, finishRun(ctx, q, run.ID, runSuperseded, why)
+}
+
+// needsUpdateApproval tells whether an update of a kind waits for approval in an environment.
+// Going without it is only for base images: a rebuild runs the app's build again, which can
+// bring in newer libraries.
+func needsUpdateApproval(env store.Environment, kind string) bool {
+	return env.RequireApproval && (env.ApproveBaseUpdates || kind == buildKindRebuild)
 }
 
 // stillRuns tells whether an app runs an image, given by digest.
@@ -712,9 +805,13 @@ func requestRebase(ctx context.Context, q *store.Queries, env store.Environment,
 	if _, err := q.StaleRebaseRequests(ctx, &app.ID); err != nil {
 		return err
 	}
+	summary := "Update the base image of " + app.Name
+	if b.Kind == buildKindRebuild {
+		summary = "Rebuild " + app.Name + " to fix vulnerabilities in its language runtime"
+	}
 	id := app.ID
 	if _, err := q.CreateDeployRequest(ctx, store.CreateDeployRequestParams{EnvironmentID: env.ID, AppID: &id, BuildID: &b.ID,
-		Fingerprint: "rebase:" + b.ID.String(), Summary: "Update the base image of " + app.Name, RequestedBy: b.TriggeredBy}); err != nil {
+		Fingerprint: "rebase:" + b.ID.String(), Summary: summary, RequestedBy: b.TriggeredBy}); err != nil {
 		return err
 	}
 	if err := awaitApproval(ctx, q, app.ID, b.ID, true); err != nil {
@@ -725,7 +822,11 @@ func requestRebase(ctx context.Context, q *store.Queries, env store.Environment,
 
 // shipRebase deploys the settings an app runs now, on the image a rebase made.
 func (s *Server) shipRebase(ctx context.Context, q *store.Queries, env store.Environment, app store.App, b store.Build, digest string, by *uuid.UUID) (store.Bundle, error) {
-	return s.shipOnImage(ctx, q, env, app, rebasedImage(b, digest), by, "Base image update", runOpts{kind: kindDeploy, buildID: &b.ID})
+	message := "Base image update"
+	if b.Kind == buildKindRebuild {
+		message = "Automatic rebuild"
+	}
+	return s.shipOnImage(ctx, q, env, app, rebasedImage(b, digest), by, message, runOpts{kind: kindDeploy, buildID: &b.ID})
 }
 
 // shipOnImage deploys the settings an app runs now on another image of the same code. Changes
@@ -808,10 +909,11 @@ func (s *Server) approveRebase(ctx context.Context, q *store.Queries, env store.
 
 // --- The gate and the findings ---
 
-// inherited are the open findings of a rebase's image that the image it replaces has too.
-// They're no reason to refuse it: that would keep the worse image running. It is nil for any
-// other image. A rebase replaces the OS packages only, so what it didn't touch is inherited
-// even when it was published after the running image was last checked.
+// inherited are the open findings that the image of a rebase or a rebuild has in common with
+// the image it replaces. They're no reason to refuse it: that would keep the worse image
+// running. It is nil for any other image. A rebase replaces the OS packages only, so what it
+// didn't touch is inherited even when it was published after the running image was last
+// checked. A rebuild can bring in newer libraries, so there each finding has to be the same.
 func inherited(ctx context.Context, q *store.Queries, appID uuid.UUID, digest string) (func(store.OpenFindingsRow) bool, error) {
 	running, err := q.RebasedFromRunning(ctx, store.RebasedFromRunningParams{AppID: appID, Digest: digest})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -820,7 +922,7 @@ func inherited(ctx context.Context, q *store.Queries, appID uuid.UUID, digest st
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.SameInImage(ctx, store.SameInImageParams{Subject: digest, Other: running})
+	rows, err := q.SameInImage(ctx, store.SameInImageParams{Subject: digest, Other: running.Running})
 	if err != nil {
 		return nil, err
 	}
@@ -829,7 +931,7 @@ func inherited(ctx context.Context, q *store.Queries, appID uuid.UUID, digest st
 		same[r] = true
 	}
 	return func(f store.OpenFindingsRow) bool {
-		return f.Kind == "vulnerability" && f.Origin != "" && f.Origin != "os" ||
+		return running.Kind == buildKindRebase && f.Kind == "vulnerability" && f.Origin != "" && f.Origin != "os" ||
 			same[store.SameInImageRow{Kind: f.Kind, RuleID: f.RuleID, Package: f.Package, Installed: f.Installed}]
 	}, nil
 }
@@ -840,6 +942,7 @@ const (
 	fixedByBase       = "base"        // A later base image
 	fixedByRebuild    = "rebuild"     // Building again, with newer buildpacks
 	fixedByApp        = "app"         // A change to the app's own dependencies
+	fixedByVersion    = "version"     // Another version of the runtime, which the app's repo chooses
 )
 
 // explainFindings adds what fixes each finding, for an image that buildpacks made, and which
@@ -872,7 +975,11 @@ func (s *Server) explainFindings(ctx context.Context, app store.App, digest stri
 		if f.Kind != "vulnerability" {
 			continue
 		}
-		f.NotBlocking = g.passesOver(f.Severity, f.Fixed, buildpacks && f.origin == "helper")
+		fromBuild := ""
+		if buildpacks && (f.origin == "helper" || f.origin == "runtime") {
+			fromBuild = f.origin
+		}
+		f.NotBlocking = g.passesOver(f.Severity, f.Fixed, fromBuild)
 		if !buildpacks {
 			continue
 		}
@@ -889,8 +996,10 @@ func whatFixes(f findingView, offered bool) string {
 		return "" // Nothing does yet, or the next check tells
 	case f.origin == "os":
 		return fixedByBase
-	case f.origin == "helper" || f.runtime:
+	case f.origin == "helper" || f.origin == "runtime":
 		return fixedByRebuild
+	case scan.IsRuntime(f.Package, f.Installed, f.Location):
+		return fixedByVersion
 	}
 	return fixedByApp
 }

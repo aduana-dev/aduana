@@ -427,6 +427,10 @@ func buildStep(b store.Build, ended bool) *deployStep {
 		st.Label = "Update base image"
 		doing, done, failed = "Updating", "Updated", "The base image couldn't be updated"
 	}
+	if b.Kind == buildKindRebuild {
+		st.Label, done = "Rebuild", "Rebuilt "+sha
+		st.line(&b.CreatedAt, "info", "Building the same commit again to fix vulnerabilities in the app's language runtime")
+	}
 	if subject := commitSubject(b.CommitMessage); subject != "" {
 		st.line(&b.CreatedAt, "info", "Commit %s: %s", sha, subject)
 	} else {
@@ -463,9 +467,9 @@ func buildStep(b store.Build, ended bool) *deployStep {
 	return st
 }
 
-// rebaseID is a base image update's ID, and nil for any other build.
+// rebaseID is the ID of a base image update or a rebuild, and nil for any other build.
 func rebaseID(b *store.Build) *uuid.UUID {
-	if b == nil || b.Kind != buildKindRebase {
+	if b == nil || !patchesRunning(*b) {
 		return nil
 	}
 	return &b.ID
@@ -718,7 +722,7 @@ func (s *Server) approvalStep(ctx context.Context, q *store.Queries, in stepsInp
 	}
 	if req == nil {
 		// A build's deploy in an environment that needs approval will ask for it.
-		if in.dep == nil && in.build != nil && in.env.RequireApproval && in.app.DeployedRevision != nil && (in.build.Kind != buildKindRebase || in.env.ApproveBaseUpdates) {
+		if in.dep == nil && in.build != nil && in.env.RequireApproval && in.app.DeployedRevision != nil && (!patchesRunning(*in.build) || needsUpdateApproval(in.env, in.build.Kind)) {
 			st.State, st.Summary = stepWaiting, "Asked for once the build is ready"
 			if ended {
 				st.State, st.Summary = stepSkipped, "Not reached"

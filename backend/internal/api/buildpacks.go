@@ -105,10 +105,13 @@ func cacheImage(b store.Build) string {
 
 // useBuildpacks fills in a build that uses buildpacks, and returns the values to seal with
 // it beside the Git token and the registry login.
-func (s *Server) useBuildpacks(ctx context.Context, b store.Build, opts builderOptions, p *agentv1.BuildPayload, registry []byte) (map[string][]byte, error) {
+func (s *Server) useBuildpacks(ctx context.Context, b store.Build, link store.RepoLink, opts builderOptions, p *agentv1.BuildPayload, registry []byte) (map[string][]byte, error) {
 	cfg := s.cfg.Buildpacks
 	p.Builder, p.Dockerfile, p.Target = builderBuildpacks, "", ""
 	p.BuilderImage, p.BaseImage = s.pinImage(ctx, cfg.Builder), cfg.BaseImage
+	if b.Kind == buildKindRebuild {
+		p.BuilderImage = b.BuilderImage // The one it was queued for
+	}
 	for _, a := range cfg.Addons {
 		p.AddonImages = append(p.AddonImages, s.pinImage(ctx, a))
 	}
@@ -147,5 +150,5 @@ func (s *Server) useBuildpacks(ctx context.Context, b store.Build, opts builderO
 	if values["registry_config"], err = withLogins(registry, logins); err != nil {
 		return nil, err
 	}
-	return values, s.q.SetBuildBuilder(ctx, store.SetBuildBuilderParams{ID: b.ID, Builder: builderBuildpacks, BuilderImage: p.BuilderImage})
+	return values, s.q.SetBuildBuilder(ctx, store.SetBuildBuilderParams{ID: b.ID, Builder: builderBuildpacks, BuilderImage: p.BuilderImage, SettingsHash: buildSettings(link)})
 }

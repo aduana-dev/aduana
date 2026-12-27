@@ -79,13 +79,16 @@ SELECT commit_message FROM builds WHERE app_id = $1 AND commit_sha = $2 AND comm
 ORDER BY created_at DESC LIMIT 1;
 
 -- name: ClaimQueuedBuild :one
--- New code goes before base image updates.
+-- New code goes before updates that patch what already runs.
 UPDATE builds SET status = 'dispatched', dispatched_at = now()
-WHERE builds.id = (SELECT n.id FROM builds n WHERE n.status = 'queued' AND n.cluster_id = $1 ORDER BY (n.kind = 'rebase'), n.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+WHERE builds.id = (SELECT n.id FROM builds n WHERE n.status = 'queued' AND n.cluster_id = $1 ORDER BY (n.kind <> 'build'), n.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
 RETURNING *;
 
 -- name: GetBuild :one
 SELECT * FROM builds WHERE id = $1 AND cluster_id = $2 FOR UPDATE;
+
+-- name: GetBuildForUpdate :one
+SELECT * FROM builds WHERE id = $1 FOR UPDATE;
 
 -- name: AppendBuildLog :exec
 UPDATE builds SET status = CASE WHEN status = 'dispatched' THEN 'running' ELSE status END,
@@ -96,18 +99,17 @@ UPDATE builds SET status = @status, image_digest = @image_digest, message = @mes
 
 -- name: SetBuildBuilder :exec
 -- How a build is made, kept from when it's sent: the app's settings may change meanwhile.
-UPDATE builds SET builder = $2, builder_image = $3 WHERE id = $1;
+UPDATE builds SET builder = $2, builder_image = $3, settings_hash = $4 WHERE id = $1;
 
 -- name: SetBuildBaseImage :exec
-UPDATE builds SET base_image = $2 WHERE id = $1;
+UPDATE builds SET base_image = $2, runtimes = @runtimes::text[] WHERE id = $1;
 
--- name: ExpireBuilds :many
-UPDATE builds SET status = 'failed', message = 'The build stopped reporting and timed out.', finished_at = now()
-WHERE status IN ('dispatched', 'running') AND dispatched_at < now() - interval '35 minutes'
-RETURNING id, app_id;
+-- name: SilentBuilds :many
+-- Builds a cluster took on and never finished.
+SELECT id FROM builds WHERE status IN ('dispatched', 'running') AND dispatched_at < now() - make_interval(secs => @after_seconds::int);
 
 -- name: ListBuilds :many
-SELECT b.id, b.kind, b.commit_sha, b.commit_message, b.status, b.image_digest, b.message, b.log, b.ci_checks, b.created_at, b.finished_at, u.email AS triggered_by_email
+SELECT b.id, b.kind, b.automatic, b.outcome, b.commit_sha, b.commit_message, b.status, b.image_digest, b.message, b.log, b.ci_checks, b.created_at, b.finished_at, u.email AS triggered_by_email
 FROM builds b LEFT JOIN users u ON u.id = b.triggered_by
 WHERE b.app_id = $1 ORDER BY b.created_at DESC LIMIT 10;
 

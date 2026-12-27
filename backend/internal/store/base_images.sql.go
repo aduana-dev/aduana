@@ -16,7 +16,7 @@ const baseImageTrials = `-- name: BaseImageTrials :one
 SELECT count(DISTINCT b.app_id) FILTER (WHERE b.outcome = 'healthy')::int AS worked,
   count(*) FILTER (WHERE b.automatic AND (b.status IN ('queued', 'dispatched', 'running')
     OR b.outcome = '' AND EXISTS (SELECT 1 FROM deploy_runs r WHERE r.build_id = b.id AND r.status IN ('building', 'deploying', 'succeeded'))))::int AS under_way
-FROM builds b WHERE b.kind = 'rebase' AND split_part(b.base_image, '@', 2) = $1::text
+FROM builds b WHERE b.moved_to = $1::text
 `
 
 type BaseImageTrialsRow struct {
@@ -24,7 +24,7 @@ type BaseImageTrialsRow struct {
 	UnderWay int32 `json:"underWay"`
 }
 
-// How a base image has done so far: apps that stayed healthy on it, and automatic updates to
+// How a base image or builder has done so far: apps that stayed healthy on it, and automatic updates to
 // it, on any cluster, whose outcome isn't known yet.
 func (q *Queries) BaseImageTrials(ctx context.Context, digest string) (BaseImageTrialsRow, error) {
 	row := q.db.QueryRow(ctx, baseImageTrials, digest)
@@ -97,9 +97,8 @@ WHERE NOT split_part(b.base_image, '@', 2) = ANY($1::text[])
   AND NOT EXISTS (SELECT 1 FROM deploy_runs d WHERE d.app_id = a.id AND d.status IN ('building', 'deploying'))
   AND NOT EXISTS (SELECT 1 FROM builds n WHERE n.app_id = a.id AND n.status IN ('queued', 'dispatched', 'running'))
   AND NOT EXISTS (SELECT 1 FROM deploy_requests q JOIN builds n ON n.id = q.build_id
-    WHERE n.app_id = a.id AND q.status = 'pending' AND split_part(n.base_image, '@', 2) = $2::text)
-  AND NOT EXISTS (SELECT 1 FROM builds f WHERE f.app_id = a.id AND f.kind = 'rebase' AND f.status = 'failed'
-    AND split_part(f.base_image, '@', 2) = $2::text
+    WHERE n.app_id = a.id AND q.status = 'pending' AND (n.moved_to = $2::text OR n.kind = 'rebuild'))
+  AND NOT EXISTS (SELECT 1 FROM builds f WHERE f.app_id = a.id AND f.status = 'failed' AND f.moved_to = $2::text
     GROUP BY f.app_id HAVING count(*) >= 3 OR max(f.finished_at) > now() - interval '1 hour')
 ORDER BY row_number() OVER (PARTITION BY e.project_id ORDER BY a.created_at), a.created_at
 `
@@ -120,7 +119,7 @@ type BaseUpdateCandidatesRow struct {
 
 // Healthy apps that run on another base image than the current one and get updates by
 // themselves, taking turns between projects. Left out are apps that skip this base image or
-// already wait for approval to move to it, that are changing right now, whose new code is
+// already wait for approval to move to it or of a rebuild, which brings it, that are changing right now, whose new code is
 // being built and brings the new base image along, that failed to update to it three times or
 // in the last hour, and whose cluster or build cluster isn't connected: what's known about
 // them is old, and an update would wait there while others could go.
@@ -200,18 +199,19 @@ func (q *Queries) BaseUpdateFixes(ctx context.Context, arg BaseUpdateFixesParams
 }
 
 const baseUpdatesToJudge = `-- name: BaseUpdatesToJudge :many
-SELECT b.id, b.app_id, b.automatic, a.name, a.environment_id, e.project_id, r.status AS run, r.finished_at, (d.status = 'applied')::boolean AS applied
+SELECT b.id, b.app_id, b.kind, b.automatic, a.name, a.environment_id, e.project_id, r.status AS run, r.finished_at, (d.status = 'applied')::boolean AS applied
 FROM builds b
 JOIN deploy_runs r ON r.build_id = b.id
 JOIN deployments d ON d.id = r.deployment_id
 JOIN apps a ON a.id = b.app_id JOIN environments e ON e.id = a.environment_id
-WHERE b.kind = 'rebase' AND b.outcome = '' AND r.status IN ('deploying', 'succeeded', 'failed', 'timed_out', 'superseded')
+WHERE b.kind <> 'build' AND b.outcome = '' AND r.status IN ('deploying', 'succeeded', 'failed', 'timed_out', 'superseded')
 ORDER BY r.started_at
 `
 
 type BaseUpdatesToJudgeRow struct {
 	ID            uuid.UUID  `json:"id"`
 	AppID         uuid.UUID  `json:"appId"`
+	Kind          string     `json:"kind"`
 	Automatic     bool       `json:"automatic"`
 	Name          string     `json:"name"`
 	EnvironmentID uuid.UUID  `json:"environmentId"`
@@ -235,6 +235,7 @@ func (q *Queries) BaseUpdatesToJudge(ctx context.Context) ([]BaseUpdatesToJudgeR
 		if err := rows.Scan(
 			&i.ID,
 			&i.AppID,
+			&i.Kind,
 			&i.Automatic,
 			&i.Name,
 			&i.EnvironmentID,
@@ -256,14 +257,19 @@ func (q *Queries) BaseUpdatesToJudge(ctx context.Context) ([]BaseUpdatesToJudgeR
 const baseUpdatesUnderWay = `-- name: BaseUpdatesUnderWay :one
 SELECT count(*)::int FROM builds b
 JOIN apps a ON a.id = b.app_id JOIN environments e ON e.id = a.environment_id
-WHERE e.cluster_id = $1 AND b.kind = 'rebase' AND (b.status IN ('queued', 'dispatched', 'running')
+WHERE e.cluster_id = $1 AND b.kind = $2 AND (b.status IN ('queued', 'dispatched', 'running')
   OR EXISTS (SELECT 1 FROM deploy_runs r WHERE r.build_id = b.id AND r.status IN ('building', 'deploying')))
 `
 
-// How many base image updates a cluster's apps are going through, from queued until healthy.
+type BaseUpdatesUnderWayParams struct {
+	ClusterID uuid.UUID `json:"clusterId"`
+	Kind      string    `json:"kind"`
+}
+
+// How many updates of a kind a cluster's apps are going through, from queued until healthy.
 // One waiting for approval isn't: people may take days.
-func (q *Queries) BaseUpdatesUnderWay(ctx context.Context, clusterID uuid.UUID) (int32, error) {
-	row := q.db.QueryRow(ctx, baseUpdatesUnderWay, clusterID)
+func (q *Queries) BaseUpdatesUnderWay(ctx context.Context, arg BaseUpdatesUnderWayParams) (int32, error) {
+	row := q.db.QueryRow(ctx, baseUpdatesUnderWay, arg.ClusterID, arg.Kind)
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -272,7 +278,7 @@ func (q *Queries) BaseUpdatesUnderWay(ctx context.Context, clusterID uuid.UUID) 
 const brokenByBase = `-- name: BrokenByBase :many
 SELECT a.name AS app, e.name AS environment, p.name AS project, p.id AS project_id
 FROM builds b JOIN apps a ON a.id = b.app_id JOIN environments e ON e.id = a.environment_id JOIN projects p ON p.id = e.project_id
-WHERE b.kind = 'rebase' AND b.automatic AND b.outcome = 'unhealthy' AND split_part(b.base_image, '@', 2) = $1::text
+WHERE b.moved_to = $1::text AND b.automatic AND b.outcome = 'unhealthy'
   AND ($2::timestamptz IS NULL OR b.outcome_at > $2)
 ORDER BY b.outcome_at
 `
@@ -289,7 +295,7 @@ type BrokenByBaseRow struct {
 	ProjectID   uuid.UUID `json:"projectId"`
 }
 
-// The apps that became unhealthy on a base image the platform moved them to, since its updates
+// The apps that became unhealthy on what the platform moved them to, since those updates
 // were last resumed. Updates people start don't count: they could stop everyone else's.
 func (q *Queries) BrokenByBase(ctx context.Context, arg BrokenByBaseParams) ([]BrokenByBaseRow, error) {
 	rows, err := q.db.Query(ctx, brokenByBase, arg.Digest, arg.Since)
@@ -345,7 +351,7 @@ func (q *Queries) BuildOfCommit(ctx context.Context, arg BuildOfCommitParams) (u
 }
 
 const buildOfImage = `-- name: BuildOfImage :one
-SELECT b.id, b.app_id, b.cluster_id, b.commit_sha, b.status, b.image, b.image_digest, b.log, b.message, b.triggered_by, b.created_at, b.dispatched_at, b.finished_at, b.ci_checks, b.ci_checked_at, b.commit_message, b.builder, b.builder_image, b.base_image, b.kind, b.rebased_from, b.automatic, b.outcome, b.outcome_at FROM builds b JOIN apps o ON o.id = b.app_id JOIN environments oe ON oe.id = o.environment_id
+SELECT b.id, b.app_id, b.cluster_id, b.commit_sha, b.status, b.image, b.image_digest, b.log, b.message, b.triggered_by, b.created_at, b.dispatched_at, b.finished_at, b.ci_checks, b.ci_checked_at, b.commit_message, b.builder, b.builder_image, b.base_image, b.kind, b.rebased_from, b.automatic, b.outcome, b.outcome_at, b.moved_to, b.runtimes, b.settings_hash FROM builds b JOIN apps o ON o.id = b.app_id JOIN environments oe ON oe.id = o.environment_id
 WHERE b.image_digest = $1 AND b.status = 'succeeded'
   AND oe.project_id = (SELECT e.project_id FROM apps a JOIN environments e ON e.id = a.environment_id WHERE a.id = $2)
 ORDER BY (b.app_id = $2) DESC, b.created_at DESC LIMIT 1
@@ -386,6 +392,9 @@ func (q *Queries) BuildOfImage(ctx context.Context, arg BuildOfImageParams) (Bui
 		&i.Automatic,
 		&i.Outcome,
 		&i.OutcomeAt,
+		&i.MovedTo,
+		&i.Runtimes,
+		&i.SettingsHash,
 	)
 	return i, err
 }
@@ -395,7 +404,8 @@ const buildpacksInUse = `-- name: BuildpacksInUse :one
 SELECT EXISTS (SELECT 1 FROM builds WHERE builder = 'buildpacks' AND status = 'succeeded')
 `
 
-// Updates of the base image under apps built with buildpacks.
+// Updates of apps built with buildpacks: a newer base image under them, or a rebuild on newer
+// buildpacks. builds.moved_to is the digest an update of either kind brings an app to.
 // Whether any app was built with buildpacks. Until then no registry needs asking.
 func (q *Queries) BuildpacksInUse(ctx context.Context) (bool, error) {
 	row := q.db.QueryRow(ctx, buildpacksInUse)
@@ -436,8 +446,8 @@ func (q *Queries) ClaimBaseCheck(ctx context.Context, arg ClaimBaseCheckParams) 
 }
 
 const copyBaseUpdateMode = `-- name: CopyBaseUpdateMode :exec
-INSERT INTO app_base_updates (app_id, mode, updated_by)
-SELECT $1::uuid, src.mode, $2::uuid FROM app_base_updates src WHERE src.app_id = $3::uuid
+INSERT INTO app_base_updates (app_id, mode, rebuild, updated_by)
+SELECT $1::uuid, src.mode, src.rebuild, $2::uuid FROM app_base_updates src WHERE src.app_id = $3::uuid
 ON CONFLICT (app_id) DO NOTHING
 `
 
@@ -454,9 +464,9 @@ func (q *Queries) CopyBaseUpdateMode(ctx context.Context, arg CopyBaseUpdateMode
 }
 
 const createRebase = `-- name: CreateRebase :one
-INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, triggered_by, status, kind, rebased_from, builder, builder_image, base_image, automatic)
-VALUES ($1, $2, $3, $4, $5, $6, 'queued', 'rebase', $7, 'buildpacks', $8, $9, $10)
-RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at
+INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, triggered_by, status, kind, rebased_from, builder, builder_image, base_image, automatic, runtimes, settings_hash)
+VALUES ($1, $2, $3, $4, $5, $6, 'queued', 'rebase', $7, 'buildpacks', $8, $9, $10, $11::text[], $12)
+RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash
 `
 
 type CreateRebaseParams struct {
@@ -470,6 +480,8 @@ type CreateRebaseParams struct {
 	BuilderImage  string     `json:"builderImage"`
 	BaseImage     string     `json:"baseImage"`
 	Automatic     bool       `json:"automatic"`
+	Runtimes      []string   `json:"runtimes"`
+	SettingsHash  string     `json:"settingsHash"`
 }
 
 // base_image is the one to move to.
@@ -485,6 +497,8 @@ func (q *Queries) CreateRebase(ctx context.Context, arg CreateRebaseParams) (Bui
 		arg.BuilderImage,
 		arg.BaseImage,
 		arg.Automatic,
+		arg.Runtimes,
+		arg.SettingsHash,
 	)
 	var i Build
 	err := row.Scan(
@@ -512,35 +526,87 @@ func (q *Queries) CreateRebase(ctx context.Context, arg CreateRebaseParams) (Bui
 		&i.Automatic,
 		&i.Outcome,
 		&i.OutcomeAt,
+		&i.MovedTo,
+		&i.Runtimes,
+		&i.SettingsHash,
+	)
+	return i, err
+}
+
+const createRebuild = `-- name: CreateRebuild :one
+INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, status, kind, rebased_from, builder, builder_image, automatic)
+VALUES ($1, $2, $3, $4, $5, 'queued', 'rebuild', $6, 'buildpacks', $7, true)
+RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash
+`
+
+type CreateRebuildParams struct {
+	AppID         uuid.UUID `json:"appId"`
+	ClusterID     uuid.UUID `json:"clusterId"`
+	CommitSha     string    `json:"commitSha"`
+	CommitMessage string    `json:"commitMessage"`
+	Image         string    `json:"image"`
+	RebasedFrom   string    `json:"rebasedFrom"`
+	BuilderImage  string    `json:"builderImage"`
+}
+
+// builder_image is the one to build with. The platform starts these, so nobody triggered it.
+func (q *Queries) CreateRebuild(ctx context.Context, arg CreateRebuildParams) (Build, error) {
+	row := q.db.QueryRow(ctx, createRebuild,
+		arg.AppID,
+		arg.ClusterID,
+		arg.CommitSha,
+		arg.CommitMessage,
+		arg.Image,
+		arg.RebasedFrom,
+		arg.BuilderImage,
+	)
+	var i Build
+	err := row.Scan(
+		&i.ID,
+		&i.AppID,
+		&i.ClusterID,
+		&i.CommitSha,
+		&i.Status,
+		&i.Image,
+		&i.ImageDigest,
+		&i.Log,
+		&i.Message,
+		&i.TriggeredBy,
+		&i.CreatedAt,
+		&i.DispatchedAt,
+		&i.FinishedAt,
+		&i.CiChecks,
+		&i.CiCheckedAt,
+		&i.CommitMessage,
+		&i.Builder,
+		&i.BuilderImage,
+		&i.BaseImage,
+		&i.Kind,
+		&i.RebasedFrom,
+		&i.Automatic,
+		&i.Outcome,
+		&i.OutcomeAt,
+		&i.MovedTo,
+		&i.Runtimes,
+		&i.SettingsHash,
 	)
 	return i, err
 }
 
 const dropOldBaseImages = `-- name: DropOldBaseImages :exec
-DELETE FROM base_images WHERE source <> $1 AND checked_at < now() - interval '1 day'
+DELETE FROM base_images WHERE NOT source = ANY($1::text[]) AND checked_at < now() - interval '1 day'
 `
 
 // Rows of images the configuration named before. A day leaves room for replicas that still
 // run with the old one.
-func (q *Queries) DropOldBaseImages(ctx context.Context, source string) error {
-	_, err := q.db.Exec(ctx, dropOldBaseImages, source)
-	return err
-}
-
-const expireQueuedRebases = `-- name: ExpireQueuedRebases :exec
-UPDATE builds SET status = 'failed', message = 'The cluster wasn''t connected, so the update didn''t start.', finished_at = now()
-WHERE kind = 'rebase' AND status = 'queued' AND created_at < now() - interval '15 minutes'
-`
-
-// An update no cluster picked up. It must not hold up the ones other clusters could do.
-func (q *Queries) ExpireQueuedRebases(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, expireQueuedRebases)
+func (q *Queries) DropOldBaseImages(ctx context.Context, sources []string) error {
+	_, err := q.db.Exec(ctx, dropOldBaseImages, sources)
 	return err
 }
 
 const getAppBaseUpdates = `-- name: GetAppBaseUpdates :one
 
-SELECT app_id, mode, skipped_digest, skipped_reason, skipped_at, updated_by, updated_at FROM app_base_updates WHERE app_id = $1
+SELECT app_id, mode, skipped_digest, skipped_reason, skipped_at, updated_by, updated_at, rebuild, skipped_builder, skipped_builder_reason, skipped_builder_at FROM app_base_updates WHERE app_id = $1
 `
 
 // Automatic updates.
@@ -555,6 +621,10 @@ func (q *Queries) GetAppBaseUpdates(ctx context.Context, appID uuid.UUID) (AppBa
 		&i.SkippedAt,
 		&i.UpdatedBy,
 		&i.UpdatedAt,
+		&i.Rebuild,
+		&i.SkippedBuilder,
+		&i.SkippedBuilderReason,
+		&i.SkippedBuilderAt,
 	)
 	return i, err
 }
@@ -598,15 +668,34 @@ func (q *Queries) ImageFacts(ctx context.Context, digest string) (ImageFactsRow,
 	return i, err
 }
 
+const imageRuntimes = `-- name: ImageRuntimes :one
+SELECT b.runtimes FROM sboms s JOIN scans n ON n.id = s.scan_id JOIN builds b ON b.image_digest = s.digest AND b.status = 'succeeded'
+JOIN apps a ON a.id = b.app_id JOIN environments e ON e.id = a.environment_id
+WHERE s.digest = $1 AND (n.build_id = b.id OR n.build_id IS NULL AND n.cluster_id IN (b.cluster_id, e.cluster_id))
+ORDER BY b.created_at LIMIT 1
+`
+
+// The runtimes in an image, as the build that made it reported them. A cluster says itself
+// which digest its build made, and what an image holds is kept once for everyone. So only the
+// build whose scan listed the image's packages counts or, when a scan of its own did, a build
+// of the cluster that ran it.
+func (q *Queries) ImageRuntimes(ctx context.Context, digest string) ([]string, error) {
+	row := q.db.QueryRow(ctx, imageRuntimes, digest)
+	var runtimes []string
+	err := row.Scan(&runtimes)
+	return runtimes, err
+}
+
 const lastRebase = `-- name: LastRebase :one
-SELECT b.id, b.status, b.message, b.base_image, COALESCE(g.status, '')::text AS gate, COALESCE(g.message, '')::text AS gate_message
+SELECT b.id, b.status, b.message, b.moved_to, b.outcome, COALESCE(g.status, '')::text AS gate, COALESCE(g.message, '')::text AS gate_message
 FROM builds b LEFT JOIN build_gates g ON g.build_id = b.id
-WHERE b.app_id = $1 AND b.kind = 'rebase' AND split_part(b.rebased_from, '@', 2) = $2::text
+WHERE b.app_id = $1 AND b.kind = $2 AND split_part(b.rebased_from, '@', 2) = $3::text
 ORDER BY b.created_at DESC LIMIT 1
 `
 
 type LastRebaseParams struct {
 	AppID   uuid.UUID `json:"appId"`
+	Kind    string    `json:"kind"`
 	Running string    `json:"running"`
 }
 
@@ -614,20 +703,22 @@ type LastRebaseRow struct {
 	ID          uuid.UUID `json:"id"`
 	Status      string    `json:"status"`
 	Message     string    `json:"message"`
-	BaseImage   string    `json:"baseImage"`
+	MovedTo     string    `json:"movedTo"`
+	Outcome     string    `json:"outcome"`
 	Gate        string    `json:"gate"`
 	GateMessage string    `json:"gateMessage"`
 }
 
-// The app's latest rebase from the image it runs, to say why it didn't go out.
+// The app's latest rebase or rebuild from the image it runs, to say why it didn't go out.
 func (q *Queries) LastRebase(ctx context.Context, arg LastRebaseParams) (LastRebaseRow, error) {
-	row := q.db.QueryRow(ctx, lastRebase, arg.AppID, arg.Running)
+	row := q.db.QueryRow(ctx, lastRebase, arg.AppID, arg.Kind, arg.Running)
 	var i LastRebaseRow
 	err := row.Scan(
 		&i.ID,
 		&i.Status,
 		&i.Message,
-		&i.BaseImage,
+		&i.MovedTo,
+		&i.Outcome,
 		&i.Gate,
 		&i.GateMessage,
 	)
@@ -671,29 +762,31 @@ func (q *Queries) NeedsBaseScan(ctx context.Context, subject string) (bool, erro
 }
 
 const openRebase = `-- name: OpenRebase :one
-SELECT b.id, b.base_image, b.status, COALESCE(g.status, '')::text AS gate,
+SELECT b.id, b.kind, b.moved_to, b.status, COALESCE(g.status, '')::text AS gate,
   EXISTS (SELECT 1 FROM deploy_requests r WHERE r.build_id = b.id AND r.status = 'pending')::boolean AS requested
 FROM builds b LEFT JOIN build_gates g ON g.build_id = b.id
-WHERE b.app_id = $1 AND b.kind = 'rebase' AND (b.status IN ('queued', 'dispatched', 'running') OR g.status = 'waiting'
+WHERE b.app_id = $1 AND b.kind <> 'build' AND (b.status IN ('queued', 'dispatched', 'running') OR g.status = 'waiting'
   OR EXISTS (SELECT 1 FROM deploy_requests r WHERE r.build_id = b.id AND r.status = 'pending'))
 ORDER BY b.created_at DESC LIMIT 1
 `
 
 type OpenRebaseRow struct {
 	ID        uuid.UUID `json:"id"`
-	BaseImage string    `json:"baseImage"`
+	Kind      string    `json:"kind"`
+	MovedTo   string    `json:"movedTo"`
 	Status    string    `json:"status"`
 	Gate      string    `json:"gate"`
 	Requested bool      `json:"requested"`
 }
 
-// The app's rebase that isn't over yet: running, held for its scan, or waiting for approval.
+// The app's rebase or rebuild that isn't over yet: running, held for its scan, or waiting for approval.
 func (q *Queries) OpenRebase(ctx context.Context, appID uuid.UUID) (OpenRebaseRow, error) {
 	row := q.db.QueryRow(ctx, openRebase, appID)
 	var i OpenRebaseRow
 	err := row.Scan(
 		&i.ID,
-		&i.BaseImage,
+		&i.Kind,
+		&i.MovedTo,
 		&i.Status,
 		&i.Gate,
 		&i.Requested,
@@ -720,10 +813,10 @@ func (q *Queries) PauseBaseImage(ctx context.Context, arg PauseBaseImageParams) 
 
 const projectsHealthyOnBase = `-- name: ProjectsHealthyOnBase :many
 SELECT DISTINCT e.project_id FROM builds b JOIN apps a ON a.id = b.app_id JOIN environments e ON e.id = a.environment_id
-WHERE b.kind = 'rebase' AND b.outcome = 'healthy' AND split_part(b.base_image, '@', 2) = $1::text
+WHERE b.moved_to = $1::text AND b.outcome = 'healthy'
 `
 
-// The projects with an app that stayed healthy on a base image after an update.
+// The projects with an app that stayed healthy after an update to a base image or builder.
 func (q *Queries) ProjectsHealthyOnBase(ctx context.Context, digest string) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, projectsHealthyOnBase, digest)
 	if err != nil {
@@ -745,10 +838,10 @@ func (q *Queries) ProjectsHealthyOnBase(ctx context.Context, digest string) ([]u
 }
 
 const rebasedFromRunning = `-- name: RebasedFromRunning :one
-SELECT split_part(b.rebased_from, '@', 2)::text AS running
+SELECT split_part(b.rebased_from, '@', 2)::text AS running, b.kind
 FROM builds b JOIN apps a ON a.id = b.app_id
 JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
-WHERE b.app_id = $1 AND b.kind = 'rebase' AND b.status = 'succeeded' AND b.image_digest = $2
+WHERE b.app_id = $1 AND b.kind <> 'build' AND b.status = 'succeeded' AND b.image_digest = $2
   AND split_part(b.rebased_from, '@', 2) = split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2)
 ORDER BY b.created_at DESC LIMIT 1
 `
@@ -758,18 +851,113 @@ type RebasedFromRunningParams struct {
 	Digest string    `json:"digest"`
 }
 
-// The digest of the image an app runs, when @digest was made from it by a rebase.
-func (q *Queries) RebasedFromRunning(ctx context.Context, arg RebasedFromRunningParams) (string, error) {
+type RebasedFromRunningRow struct {
+	Running string `json:"running"`
+	Kind    string `json:"kind"`
+}
+
+// The digest of the image an app runs, when @digest was made to replace it by a rebase or a
+// rebuild.
+func (q *Queries) RebasedFromRunning(ctx context.Context, arg RebasedFromRunningParams) (RebasedFromRunningRow, error) {
 	row := q.db.QueryRow(ctx, rebasedFromRunning, arg.AppID, arg.Digest)
-	var running string
-	err := row.Scan(&running)
-	return running, err
+	var i RebasedFromRunningRow
+	err := row.Scan(&i.Running, &i.Kind)
+	return i, err
+}
+
+const rebuildCandidates = `-- name: RebuildCandidates :many
+SELECT a.id, a.name, a.environment_id, e.project_id, e.cluster_id, COALESCE(u.mode, 'fixes')::text AS mode
+FROM apps a
+JOIN environments e ON e.id = a.environment_id
+JOIN clusters c ON c.id = e.cluster_id AND c.last_seen_at > now() - interval '2 minutes'
+JOIN clusters k ON k.id = COALESCE(c.build_cluster_id, c.id) AND k.last_seen_at > now() - interval '2 minutes'
+JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
+JOIN workload_status w ON w.app_id = a.id
+JOIN repo_links l ON l.app_id = a.id AND l.builder = 'buildpacks'
+JOIN LATERAL (
+  SELECT x.builder, x.builder_image, x.image_digest, x.commit_sha FROM builds x JOIN apps o ON o.id = x.app_id JOIN environments oe ON oe.id = o.environment_id
+  WHERE x.image_digest = split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2) AND x.image_digest <> '' AND x.status = 'succeeded'
+    AND oe.project_id = e.project_id
+  ORDER BY (x.app_id = a.id) DESC, x.created_at DESC LIMIT 1
+) b ON b.builder = 'buildpacks' AND b.builder_image LIKE '%@sha256:%'
+LEFT JOIN app_base_updates u ON u.app_id = a.id
+WHERE NOT split_part(b.builder_image, '@', 2) = ANY($1::text[])
+  AND COALESCE(u.rebuild, true) AND COALESCE(u.mode, 'fixes') <> 'manual' AND COALESCE(u.skipped_builder, '') <> $2::text
+  AND a.stopped_at IS NULL AND w.phase = 'healthy'
+  AND EXISTS (SELECT 1 FROM findings f WHERE f.subject = b.image_digest AND f.kind = 'vulnerability' AND f.origin = 'runtime' AND f.fixed <> '' AND f.resolved_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM app_finding_ignores ig WHERE ig.app_id = a.id AND ig.kind = f.kind AND ig.rule_id = f.rule_id
+      AND ig.package = f.package AND ig.ended_at IS NULL AND ig.expires_at > now())
+    AND NOT EXISTS (SELECT 1 FROM builds t JOIN findings g ON g.subject = split_part(t.rebased_from, '@', 2) AND g.kind = f.kind
+        AND g.rule_id = f.rule_id AND g.package = f.package AND g.first_seen < t.outcome_at
+      WHERE t.app_id = a.id AND t.kind = 'rebuild' AND t.outcome = 'no_gain' AND t.commit_sha = b.commit_sha
+        AND (t.moved_to = $2::text OR t.outcome_at > now() - interval '7 days')))
+  AND NOT EXISTS (SELECT 1 FROM pr_environments p WHERE p.environment_id = e.id)
+  AND NOT EXISTS (SELECT 1 FROM deploy_runs d WHERE d.app_id = a.id AND d.status IN ('building', 'deploying'))
+  AND NOT EXISTS (SELECT 1 FROM builds n WHERE n.app_id = a.id AND n.status IN ('waiting', 'queued', 'dispatched', 'running'))
+  AND NOT EXISTS (SELECT 1 FROM deploy_requests q JOIN builds n ON n.id = q.build_id
+    WHERE n.app_id = a.id AND q.status = 'pending' AND n.moved_to = $2::text)
+  AND NOT EXISTS (SELECT 1 FROM builds f WHERE f.app_id = a.id AND f.status = 'failed' AND f.moved_to = $2::text
+    GROUP BY f.app_id HAVING count(*) >= 3 OR max(f.finished_at) > now() - interval '1 hour')
+  AND (SELECT count(*) FROM builds f WHERE f.app_id = a.id AND f.kind = 'rebuild' AND f.status = 'failed' AND f.commit_sha = b.commit_sha
+    AND f.finished_at > now() - interval '7 days') < 3
+ORDER BY row_number() OVER (PARTITION BY e.project_id ORDER BY a.created_at), a.created_at
+`
+
+type RebuildCandidatesParams struct {
+	Digests []string `json:"digests"`
+	Digest  string   `json:"digest"`
+}
+
+type RebuildCandidatesRow struct {
+	ID            uuid.UUID `json:"id"`
+	Name          string    `json:"name"`
+	EnvironmentID uuid.UUID `json:"environmentId"`
+	ProjectID     uuid.UUID `json:"projectId"`
+	ClusterID     uuid.UUID `json:"clusterId"`
+	Mode          string    `json:"mode"`
+}
+
+// As BaseUpdateCandidates, for rebuilds: apps whose image was built with other buildpacks than
+// the current ones, and has vulnerabilities in its runtime that newer ones could fix. An app
+// whose rebuild fixed nothing waits a week, however many builders come out meanwhile, unless
+// something new was found since: its repo may pin the version. So does one whose rebuilds
+// failed three times, since newer buildpacks drop old versions.
+func (q *Queries) RebuildCandidates(ctx context.Context, arg RebuildCandidatesParams) ([]RebuildCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, rebuildCandidates, arg.Digests, arg.Digest)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RebuildCandidatesRow{}
+	for rows.Next() {
+		var i RebuildCandidatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.EnvironmentID,
+			&i.ProjectID,
+			&i.ClusterID,
+			&i.Mode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const restoreBaseUpdates = `-- name: RestoreBaseUpdates :exec
-INSERT INTO app_base_updates SELECT (r.v).* FROM (SELECT jsonb_populate_recordset(NULL::app_base_updates, $1::jsonb) AS v) r
+INSERT INTO app_base_updates (app_id, mode, skipped_digest, skipped_reason, skipped_at, updated_by, updated_at,
+  rebuild, skipped_builder, skipped_builder_reason, skipped_builder_at)
+SELECT v.app_id, v.mode, v.skipped_digest, v.skipped_reason, v.skipped_at, v.updated_by, v.updated_at,
+  COALESCE(v.rebuild, true), COALESCE(v.skipped_builder, ''), COALESCE(v.skipped_builder_reason, ''), v.skipped_builder_at
+FROM jsonb_populate_recordset(NULL::app_base_updates, $1::jsonb) v
 `
 
+// Apps deleted before rebuilds existed say nothing about them.
 func (q *Queries) RestoreBaseUpdates(ctx context.Context, rows []byte) error {
 	_, err := q.db.Exec(ctx, restoreBaseUpdates, rows)
 	return err
@@ -800,6 +988,55 @@ type RetryBaseCheckParams struct {
 func (q *Queries) RetryBaseCheck(ctx context.Context, arg RetryBaseCheckParams) error {
 	_, err := q.db.Exec(ctx, retryBaseCheck, arg.ElapsedSeconds, arg.Source)
 	return err
+}
+
+const runtimeFindings = `-- name: RuntimeFindings :many
+SELECT f.rule_id, f.package, f.installed, f.fixed, f.severity FROM findings f
+WHERE f.subject = $1 AND f.kind = 'vulnerability' AND f.origin = 'runtime' AND f.fixed <> '' AND f.resolved_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM app_finding_ignores ig WHERE ig.app_id = $2 AND ig.kind = f.kind AND ig.rule_id = f.rule_id
+    AND ig.package = f.package AND ig.ended_at IS NULL AND ig.expires_at > now())
+ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, f.package, f.rule_id
+`
+
+type RuntimeFindingsParams struct {
+	Subject string    `json:"subject"`
+	AppID   uuid.UUID `json:"appId"`
+}
+
+type RuntimeFindingsRow struct {
+	RuleID    string `json:"ruleId"`
+	Package   string `json:"package"`
+	Installed string `json:"installed"`
+	Fixed     string `json:"fixed"`
+	Severity  string `json:"severity"`
+}
+
+// The vulnerabilities in an image's runtime that newer buildpacks could fix, without the ones
+// the app ignores for now. Most severe first.
+func (q *Queries) RuntimeFindings(ctx context.Context, arg RuntimeFindingsParams) ([]RuntimeFindingsRow, error) {
+	rows, err := q.db.Query(ctx, runtimeFindings, arg.Subject, arg.AppID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RuntimeFindingsRow{}
+	for rows.Next() {
+		var i RuntimeFindingsRow
+		if err := rows.Scan(
+			&i.RuleID,
+			&i.Package,
+			&i.Installed,
+			&i.Fixed,
+			&i.Severity,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const sameInImage = `-- name: SameInImage :many
@@ -847,6 +1084,22 @@ func (q *Queries) SameInImage(ctx context.Context, arg SameInImageParams) ([]Sam
 		return nil, err
 	}
 	return items, nil
+}
+
+const setAutomaticRebuild = `-- name: SetAutomaticRebuild :exec
+INSERT INTO app_base_updates (app_id, rebuild, updated_by) VALUES ($1, $2, $3)
+ON CONFLICT (app_id) DO UPDATE SET rebuild = EXCLUDED.rebuild, updated_by = EXCLUDED.updated_by, updated_at = now()
+`
+
+type SetAutomaticRebuildParams struct {
+	AppID     uuid.UUID  `json:"appId"`
+	Rebuild   bool       `json:"rebuild"`
+	UpdatedBy *uuid.UUID `json:"updatedBy"`
+}
+
+func (q *Queries) SetAutomaticRebuild(ctx context.Context, arg SetAutomaticRebuildParams) error {
+	_, err := q.db.Exec(ctx, setAutomaticRebuild, arg.AppID, arg.Rebuild, arg.UpdatedBy)
+	return err
 }
 
 const setBaseImage = `-- name: SetBaseImage :exec
@@ -929,14 +1182,87 @@ func (q *Queries) SkipBaseImage(ctx context.Context, arg SkipBaseImageParams) er
 	return err
 }
 
+const skipBuilder = `-- name: SkipBuilder :exec
+INSERT INTO app_base_updates (app_id, skipped_builder, skipped_builder_reason, skipped_builder_at) VALUES ($1, $2, $3, now())
+ON CONFLICT (app_id) DO UPDATE SET skipped_builder = EXCLUDED.skipped_builder, skipped_builder_reason = EXCLUDED.skipped_builder_reason, skipped_builder_at = now()
+WHERE NOT (app_base_updates.skipped_builder = EXCLUDED.skipped_builder AND app_base_updates.skipped_builder_reason = 'unhealthy')
+`
+
+type SkipBuilderParams struct {
+	AppID  uuid.UUID `json:"appId"`
+	Digest string    `json:"digest"`
+	Reason string    `json:"reason"`
+}
+
+// As SkipBaseImage, for the builder a rebuild uses.
+func (q *Queries) SkipBuilder(ctx context.Context, arg SkipBuilderParams) error {
+	_, err := q.db.Exec(ctx, skipBuilder, arg.AppID, arg.Digest, arg.Reason)
+	return err
+}
+
 const staleRebaseRequests = `-- name: StaleRebaseRequests :many
 UPDATE deploy_requests SET status = 'stale', decided_at = now()
 WHERE app_id = $1 AND build_id IS NOT NULL AND status = 'pending' RETURNING id
 `
 
-// Withdraws the app's waiting requests to deploy a rebase, for a newer one.
+// Withdraws the app's waiting requests to deploy a rebase or rebuild, for a newer one.
 func (q *Queries) StaleRebaseRequests(ctx context.Context, appID *uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, staleRebaseRequests, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const stillInImage = `-- name: StillInImage :many
+SELECT DISTINCT rule_id, package FROM findings WHERE subject = $1 AND kind = 'vulnerability' AND resolved_at IS NULL
+`
+
+type StillInImageRow struct {
+	RuleID  string `json:"ruleId"`
+	Package string `json:"package"`
+}
+
+// Which vulnerabilities an image has, whatever the version of their package.
+func (q *Queries) StillInImage(ctx context.Context, subject string) ([]StillInImageRow, error) {
+	rows, err := q.db.Query(ctx, stillInImage, subject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []StillInImageRow{}
+	for rows.Next() {
+		var i StillInImageRow
+		if err := rows.Scan(&i.RuleID, &i.Package); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updatesNeverStarted = `-- name: UpdatesNeverStarted :many
+SELECT id FROM builds WHERE kind <> 'build' AND status = 'queued' AND created_at < now() - interval '15 minutes'
+`
+
+// Updates no cluster picked up. They must not hold up the ones other clusters could do.
+func (q *Queries) UpdatesNeverStarted(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, updatesNeverStarted)
 	if err != nil {
 		return nil, err
 	}
