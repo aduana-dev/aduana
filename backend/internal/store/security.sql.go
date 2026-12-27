@@ -643,6 +643,18 @@ func (q *Queries) ResolveFindings(ctx context.Context, subject string) error {
 	return err
 }
 
+const sBOMCluster = `-- name: SBOMCluster :one
+SELECT s.cluster_id FROM sboms b JOIN scans s ON s.id = b.scan_id WHERE b.digest = $1
+`
+
+// The cluster whose scan listed an image's packages.
+func (q *Queries) SBOMCluster(ctx context.Context, digest string) (*uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, sBOMCluster, digest)
+	var cluster_id *uuid.UUID
+	err := row.Scan(&cluster_id)
+	return cluster_id, err
+}
+
 const setImageOS = `-- name: SetImageOS :exec
 UPDATE sboms SET os = $1::text, arch = $2, os_packages = $3 WHERE digest = $4
 `

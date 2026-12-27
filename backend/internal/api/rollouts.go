@@ -716,6 +716,9 @@ func (s *Server) abortRollout(w http.ResponseWriter, r *http.Request) {
 		if err := saveRollout(ctx, q, *ro); err != nil {
 			return nil, err
 		}
+		if err := s.noteBaseRollback(ctx, q, app, ro.LiveRevision); err != nil {
+			return nil, err
+		}
 		// What serves is what's deployed again; the aborted revision shows as a pending change.
 		if err := q.SetDeployedRevision(ctx, store.SetDeployedRevisionParams{ID: app.ID, DeployedRevision: &ro.LiveRevision}); err != nil {
 			return nil, err

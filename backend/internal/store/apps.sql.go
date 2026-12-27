@@ -232,7 +232,7 @@ func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentPara
 }
 
 const createEnvironment = `-- name: CreateEnvironment :one
-INSERT INTO environments (project_id, cluster_id, name, namespace, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval, default_egress_applied
+INSERT INTO environments (project_id, cluster_id, name, namespace, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval, default_egress_applied, approve_base_updates
 `
 
 type CreateEnvironmentParams struct {
@@ -264,6 +264,7 @@ func (q *Queries) CreateEnvironment(ctx context.Context, arg CreateEnvironmentPa
 		&i.RequireApproval,
 		&i.AllowSelfApproval,
 		&i.DefaultEgressApplied,
+		&i.ApproveBaseUpdates,
 	)
 	return i, err
 }
@@ -651,7 +652,7 @@ func (q *Queries) GetDeploymentDiffBase(ctx context.Context, arg GetDeploymentDi
 }
 
 const getEnvironment = `-- name: GetEnvironment :one
-SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval, default_egress_applied FROM environments WHERE id = $1 AND project_id = $2
+SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval, default_egress_applied, approve_base_updates FROM environments WHERE id = $1 AND project_id = $2
 `
 
 type GetEnvironmentParams struct {
@@ -674,12 +675,13 @@ func (q *Queries) GetEnvironment(ctx context.Context, arg GetEnvironmentParams) 
 		&i.RequireApproval,
 		&i.AllowSelfApproval,
 		&i.DefaultEgressApplied,
+		&i.ApproveBaseUpdates,
 	)
 	return i, err
 }
 
 const getEnvironmentByID = `-- name: GetEnvironmentByID :one
-SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval, default_egress_applied FROM environments WHERE id = $1
+SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval, default_egress_applied, approve_base_updates FROM environments WHERE id = $1
 `
 
 func (q *Queries) GetEnvironmentByID(ctx context.Context, id uuid.UUID) (Environment, error) {
@@ -697,12 +699,13 @@ func (q *Queries) GetEnvironmentByID(ctx context.Context, id uuid.UUID) (Environ
 		&i.RequireApproval,
 		&i.AllowSelfApproval,
 		&i.DefaultEgressApplied,
+		&i.ApproveBaseUpdates,
 	)
 	return i, err
 }
 
 const getEnvironmentForUpdate = `-- name: GetEnvironmentForUpdate :one
-SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval, default_egress_applied FROM environments WHERE id = $1 AND project_id = $2 FOR UPDATE
+SELECT id, project_id, cluster_id, name, namespace, created_at, updated_at, created_by, require_approval, allow_self_approval, default_egress_applied, approve_base_updates FROM environments WHERE id = $1 AND project_id = $2 FOR UPDATE
 `
 
 type GetEnvironmentForUpdateParams struct {
@@ -725,6 +728,7 @@ func (q *Queries) GetEnvironmentForUpdate(ctx context.Context, arg GetEnvironmen
 		&i.RequireApproval,
 		&i.AllowSelfApproval,
 		&i.DefaultEgressApplied,
+		&i.ApproveBaseUpdates,
 	)
 	return i, err
 }
@@ -1146,7 +1150,7 @@ func (q *Queries) ListDeployments(ctx context.Context, appID uuid.UUID) ([]ListD
 }
 
 const listEnvironments = `-- name: ListEnvironments :many
-SELECT e.id, e.project_id, e.cluster_id, e.name, e.namespace, e.created_at, e.updated_at, e.created_by, e.require_approval, e.allow_self_approval, e.default_egress_applied, c.name AS cluster_name, c.last_seen_at AS cluster_last_seen_at, (e.name = 'prod')::boolean AS production
+SELECT e.id, e.project_id, e.cluster_id, e.name, e.namespace, e.created_at, e.updated_at, e.created_by, e.require_approval, e.allow_self_approval, e.default_egress_applied, e.approve_base_updates, c.name AS cluster_name, c.last_seen_at AS cluster_last_seen_at, (e.name = 'prod')::boolean AS production
 FROM environments e JOIN clusters c ON c.id = e.cluster_id
 WHERE e.project_id = $1 ORDER BY e.created_at
 `
@@ -1163,6 +1167,7 @@ type ListEnvironmentsRow struct {
 	RequireApproval      bool        `json:"requireApproval"`
 	AllowSelfApproval    bool        `json:"allowSelfApproval"`
 	DefaultEgressApplied []uuid.UUID `json:"defaultEgressApplied"`
+	ApproveBaseUpdates   bool        `json:"approveBaseUpdates"`
 	ClusterName          string      `json:"clusterName"`
 	ClusterLastSeenAt    *time.Time  `json:"clusterLastSeenAt"`
 	Production           bool        `json:"production"`
@@ -1189,6 +1194,7 @@ func (q *Queries) ListEnvironments(ctx context.Context, projectID uuid.UUID) ([]
 			&i.RequireApproval,
 			&i.AllowSelfApproval,
 			&i.DefaultEgressApplied,
+			&i.ApproveBaseUpdates,
 			&i.ClusterName,
 			&i.ClusterLastSeenAt,
 			&i.Production,

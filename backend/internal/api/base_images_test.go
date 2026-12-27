@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 
 	"aduana/backend/internal/config"
@@ -126,6 +127,11 @@ func (s *baseSetup) update() (*agentv1.RebasePayload, map[string][]byte) {
 	s.e.t.Helper()
 	s.admin.must(202, "POST", s.appPath+"/base-update", nil)
 	s.e.tick()
+	return s.readRebase()
+}
+
+func (s *baseSetup) readRebase() (*agentv1.RebasePayload, map[string][]byte) {
+	s.e.t.Helper()
 	for range 20 {
 		m := s.agent.mustRead().GetStartRebase()
 		if m == nil {
@@ -528,5 +534,64 @@ func TestUpdatingABaseImageOverMCP(t *testing.T) {
 	}
 	if n := e.count("SELECT count(*) FROM builds WHERE kind = 'rebase' AND status = 'queued'"); n != 1 {
 		t.Fatalf("updates queued: %d", n)
+	}
+}
+
+// Found by the security review of 2026-12. A cluster says itself which digest its build made,
+// so a hostile one could name another cluster's image and "scan" it as holding nothing.
+func TestAClusterCannotReplaceAnothersPackageList(t *testing.T) {
+	e := newEnv(t, withRebase)
+	admin, _ := e.signInAdmin()
+	s := e.baseSetup(admin)
+	var owner uuid.UUID // Another cluster, which scanned the image first
+	if err := e.app.QueryRow(context.Background(), "INSERT INTO clusters SELECT (jsonb_populate_record(NULL::clusters, to_jsonb(c) || jsonb_build_object('id', gen_random_uuid(), 'name', 'owner'))).* FROM clusters c LIMIT 1 RETURNING id").Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	e.exec("UPDATE scans SET cluster_id = $1", owner)
+	admin.must(202, "POST", s.appPath+"/builds", nil)
+	e.tick()
+	p, _ := s.agent.readBuild()
+	s.agent.finish(p.BuildId, digestOf("e"), "docker.io/paketo/run@"+digestOf("b"))
+	e.waitFor("the forged build", "SELECT count(*) - 1 FROM builds WHERE status = 'succeeded'")
+	s.agent.reportScan(&agentv1.ScanResult{ScanId: p.BuildId, Kind: "image", Phase: "succeeded", Report: gzipped(t, sbomOf("26.04", nil)), SecretsScanned: true})
+	e.waitFor("the forged scan", "SELECT count(*) FROM scans WHERE status = 'pending'")
+	if n := e.count("SELECT count(*) FROM sboms WHERE digest = $1 AND scan_id IN (SELECT id FROM scans WHERE cluster_id = $2)", digestOf("e"), owner); n != 1 {
+		t.Fatal("the other cluster's package list was replaced")
+	}
+}
+
+// Found by the security review of 2026-12.
+func TestARebaseKeepsTheBaseImageThePlatformChose(t *testing.T) {
+	e := newEnv(t, withRebase)
+	admin, _ := e.signInAdmin()
+	s := e.baseSetup(admin)
+	s.patched()
+	p, _ := s.update()
+	s.agent.finish(p.BuildId, digestOf("9"), "docker.io/paketo/run@"+digestOf("b"))
+	e.waitFor("the update", "SELECT count(*) FROM builds WHERE kind = 'rebase' AND status = 'succeeded'")
+	if n := e.count("SELECT count(*) FROM builds WHERE id = $1 AND base_image = $2", p.BuildId, p.BaseImage); n != 1 {
+		t.Fatal("a cluster can say an app is still on the old base image, and have it updated again and again")
+	}
+}
+
+// Found by the security review of 2026-12. An app that runs another project's image, by
+// digest, would have aduana push a new tag beside it and show that project's commit.
+func TestAnotherProjectsImageIsntUpdated(t *testing.T) {
+	e := newEnv(t, withRebase)
+	admin, _ := e.signInAdmin()
+	s := e.baseSetup(admin)
+	s.patched()
+	path := e.createProjectEnv(admin, s.cluster, "Other")
+	parts := strings.Split(path, "/")
+	id := uuid.New()
+	e.exec("INSERT INTO apps (id, environment_id, name, latest_revision) VALUES ($1, $2, 'copycat', 1)", id, parts[len(parts)-1])
+	e.exec("INSERT INTO app_revisions (app_id, number, spec, secrets) SELECT $1, 1, r.spec, '[]' FROM app_revisions r JOIN apps a ON a.id = r.app_id AND r.number = a.deployed_revision WHERE a.id = $2", id, s.app)
+	e.exec("UPDATE apps SET deployed_revision = 1 WHERE id = $1", id)
+	if msg := conflictMessage(t, admin.do("POST", path+"/apps/"+id.String()+"/base-update", nil)); !strings.Contains(msg, "no base image") {
+		t.Errorf("message: %s", msg)
+	}
+	// A copy in the same project still is.
+	if s.view().Status != baseAvailable {
+		t.Error("the app that built the image lost its update")
 	}
 }

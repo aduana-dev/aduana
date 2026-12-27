@@ -75,6 +75,15 @@ func (s *Server) recordScanResult(ctx context.Context, cluster store.Cluster, r 
 					return err
 				}
 				stored = true
+				// What images hold is kept once for every cluster, by digest. A cluster says
+				// itself which digest its build made, so it can't replace what another one
+				// found: that could hide the other's vulnerabilities.
+				if owner, err := q.SBOMCluster(ctx, b.ImageDigest); err == nil && owner != nil && *owner != cluster.ID {
+					slog.Warn("scans: keeping another cluster's package list", "digest", b.ImageDigest, "build", b.ID, "cluster", cluster.ID)
+					return nil
+				} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
 				if err := q.UpsertSBOM(ctx, store.UpsertSBOMParams{Digest: b.ImageDigest, ScanID: &scanID, Sbom: r.Report, PackageCount: int32(n)}); err != nil {
 					return err
 				}

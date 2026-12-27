@@ -68,7 +68,7 @@ func (q *Queries) DeleteRegistrySource(ctx context.Context, id uuid.UUID) error 
 }
 
 const environmentsWithDeployedApps = `-- name: EnvironmentsWithDeployedApps :many
-SELECT e.id, e.project_id, e.cluster_id, e.name, e.namespace, e.created_at, e.updated_at, e.created_by, e.require_approval, e.allow_self_approval, e.default_egress_applied FROM environments e
+SELECT e.id, e.project_id, e.cluster_id, e.name, e.namespace, e.created_at, e.updated_at, e.created_by, e.require_approval, e.allow_self_approval, e.default_egress_applied, e.approve_base_updates FROM environments e
 WHERE EXISTS (SELECT 1 FROM apps a WHERE a.environment_id = e.id AND a.deployed_revision IS NOT NULL)
 `
 
@@ -93,6 +93,7 @@ func (q *Queries) EnvironmentsWithDeployedApps(ctx context.Context) ([]Environme
 			&i.RequireApproval,
 			&i.AllowSelfApproval,
 			&i.DefaultEgressApplied,
+			&i.ApproveBaseUpdates,
 		); err != nil {
 			return nil, err
 		}

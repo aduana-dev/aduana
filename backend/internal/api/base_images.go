@@ -50,13 +50,16 @@ func (s *Server) baseSource() string {
 	return s.cfg.Buildpacks.Builder
 }
 
-// RunBaseImages looks for new base images until ctx ends.
+// RunBaseImages looks for new base images, and moves apps to them, until ctx ends.
 func (s *Server) RunBaseImages(ctx context.Context) {
 	t := time.NewTicker(baseCheckTick)
 	defer t.Stop()
 	for {
 		if err := s.checkBaseImage(ctx); err != nil && ctx.Err() == nil {
 			slog.Warn("base images: checking for a new one", "source", s.baseSource(), "error", err)
+		}
+		if err := s.runBaseUpdates(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("base images: updating apps", "error", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -211,6 +214,11 @@ type baseUpdateView struct {
 	Counts   severityCounts `json:"counts"`
 	// Update is the one under way.
 	Update *baseUpdateRun `json:"update,omitempty"`
+	// Automatic says the update comes by itself. When the app's settings ask for that but it
+	// won't, Skipped says why this one is left out, or Paused that it is for every app.
+	Automatic bool   `json:"automatic"`
+	Skipped   string `json:"skipped,omitempty"`
+	Paused    bool   `json:"paused,omitempty"`
 	// Failed says why the last try to update this same image didn't go out.
 	Failed string `json:"failed,omitempty"`
 	// RebuildID is the build to run again when a rebuild is needed; unset when the app
@@ -340,7 +348,12 @@ func (s *Server) getBaseUpdate(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"baseImage": view})
+	set, err := baseUpdateMode(r.Context(), s.q, app.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"baseImage": view, "mode": set.Mode})
 }
 
 func (s *Server) viewBaseUpdate(ctx context.Context, q *store.Queries, app store.App) (*baseUpdateView, error) {
@@ -363,6 +376,17 @@ func (s *Server) viewBaseUpdate(ctx context.Context, q *store.Queries, app store
 		return v, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
+	}
+	set, err := baseUpdateMode(ctx, q, app.ID)
+	if err != nil {
+		return nil, err
+	}
+	if b.wantedBy(set.Mode) {
+		if set.SkippedDigest == b.base.Digest {
+			v.Skipped = set.SkippedReason
+		}
+		v.Paused = b.base.PausedAt != nil
+		v.Automatic = v.Skipped == "" && !v.Paused && app.StoppedAt == nil
 	}
 	switch b.status {
 	case baseRebuild:
@@ -417,7 +441,7 @@ func (s *Server) startBaseUpdate(w http.ResponseWriter, r *http.Request) {
 	var b store.Build
 	ev := audit.Event{Action: "build.rebase", TargetType: "app", TargetID: id.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		b, err = s.queueRebase(ctx, q, env, id, &by, ev)
+		b, err = s.queueRebase(ctx, q, env, id, &by, false, ev)
 		return err
 	})
 	if err != nil {
@@ -429,7 +453,7 @@ func (s *Server) startBaseUpdate(w http.ResponseWriter, r *http.Request) {
 
 // queueRebase queues an update of an app's base image. Only what the app runs is patched:
 // changes saved but not deployed stay as they are.
-func (s *Server) queueRebase(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, by *uuid.UUID, ev *audit.Event) (store.Build, error) {
+func (s *Server) queueRebase(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, by *uuid.UUID, automatic bool, ev *audit.Event) (store.Build, error) {
 	var none store.Build
 	if _, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: env.ID, ProjectID: env.ProjectID}); err != nil {
 		return none, err
@@ -491,9 +515,12 @@ func (s *Server) queueRebase(ctx context.Context, q *store.Queries, env store.En
 	if b.compared {
 		changes["fixes"] = len(b.fixes)
 	}
+	if automatic {
+		changes["automatic"] = true
+	}
 	ev.Changes = changes
 	out, err := q.CreateRebase(ctx, store.CreateRebaseParams{AppID: app.ID, ClusterID: builds.ID, CommitSha: b.build.CommitSha, CommitMessage: b.build.CommitMessage,
-		Image: image, TriggeredBy: by, RebasedFrom: b.running, BuilderImage: b.build.BuilderImage, BaseImage: b.target()})
+		Image: image, TriggeredBy: by, RebasedFrom: b.running, BuilderImage: b.build.BuilderImage, BaseImage: b.target(), Automatic: automatic})
 	if err != nil {
 		return none, err
 	}
@@ -646,13 +673,25 @@ func (s *Server) deployRebaseGated(ctx context.Context, q *store.Queries, envID 
 		return gateVerdict{gateDropped, errMoved}, nil
 	}
 	v, err := s.gateBuild(ctx, q, locked, app, b, rebasedImage(b, digest))
-	if err != nil || !v.passed() {
+	if err != nil {
 		return v, err
 	}
-	if locked.RequireApproval {
+	if v.state == gateBlock {
+		return v, skipBase(ctx, q, app.ID, b.BaseImage, skipBlocked)
+	}
+	if !v.passed() {
+		return v, nil
+	}
+	if needsBaseApproval(locked) {
 		return v, requestRebase(ctx, q, locked, app, b)
 	}
-	return v, s.shipRebase(ctx, q, locked, app, b, digest, b.TriggeredBy, &store.Bundle{})
+	_, err = s.shipRebase(ctx, q, locked, app, b, digest, b.TriggeredBy)
+	return v, err
+}
+
+// needsBaseApproval tells whether base image updates wait for approval in an environment.
+func needsBaseApproval(env store.Environment) bool {
+	return env.RequireApproval && env.ApproveBaseUpdates
 }
 
 // stillRuns tells whether an app runs an image, given by digest.
@@ -684,32 +723,29 @@ func requestRebase(ctx context.Context, q *store.Queries, env store.Environment,
 	return notifyAgent(ctx, q, agentEvent{Env: env.ID})
 }
 
-// shipRebase deploys the settings an app runs now, on the image a rebase made. Changes saved
-// but not deployed stay pending: they are put on top again, on the new image. Callers hold
-// the Environment lock and have checked that the app still runs what the rebase started from.
-func (s *Server) shipRebase(ctx context.Context, q *store.Queries, env store.Environment, app store.App, b store.Build, digest string, by *uuid.UUID, bundle *store.Bundle) error {
-	image := rebasedImage(b, digest)
+// shipRebase deploys the settings an app runs now, on the image a rebase made.
+func (s *Server) shipRebase(ctx context.Context, q *store.Queries, env store.Environment, app store.App, b store.Build, digest string, by *uuid.UUID) (store.Bundle, error) {
+	return s.shipOnImage(ctx, q, env, app, rebasedImage(b, digest), by, "Base image update", runOpts{kind: kindDeploy, buildID: &b.ID})
+}
+
+// shipOnImage deploys the settings an app runs now on another image of the same code. Changes
+// saved but not deployed stay pending: they are put on top again, on that image. Callers hold
+// the Environment lock and have checked what the app runs.
+func (s *Server) shipOnImage(ctx context.Context, q *store.Queries, env store.Environment, app store.App, image string, by *uuid.UUID, message string, opts runOpts) (store.Bundle, error) {
+	var none store.Bundle
 	running, err := q.GetRevision(ctx, store.GetRevisionParams{AppID: app.ID, Number: *app.DeployedRevision})
 	if err != nil {
-		return err
+		return none, err
 	}
-	onImage := func(raw []byte) (spec render.AppSpec, was string, out []byte, err error) {
-		if err = json.Unmarshal(raw, &spec); err != nil {
-			return
-		}
-		was, spec.Image, spec.ImageBuilder = spec.Image, image, builderBuildpacks
-		out, err = json.Marshal(spec)
-		return
-	}
-	_, was, next, err := onImage(running.Spec)
+	next, was, err := onImage(running.Spec, "", image)
 	if err != nil {
-		return err
+		return none, err
 	}
 	var edits *store.AppRevision
 	if app.LatestRevision != *app.DeployedRevision {
 		r, err := q.GetRevision(ctx, store.GetRevisionParams{AppID: app.ID, Number: app.LatestRevision})
 		if err != nil {
-			return err
+			return none, err
 		}
 		edits = &r
 	}
@@ -717,24 +753,39 @@ func (s *Server) shipRebase(ctx context.Context, q *store.Queries, env store.Env
 	// didn't deploy is one of those pending changes.
 	app.LatestRevision++
 	if err := q.CreateRevision(ctx, store.CreateRevisionParams{AppID: app.ID, Number: app.LatestRevision, Spec: next, Secrets: running.Secrets, CreatedBy: by}); err != nil {
-		return err
+		return none, err
 	}
 	if err := q.SetLatestRevision(ctx, store.SetLatestRevisionParams{ID: app.ID, LatestRevision: app.LatestRevision}); err != nil {
-		return err
+		return none, err
 	}
-	if *bundle, err = s.shipAppAs(ctx, q, env, app, by, "Base image update", runOpts{kind: kindDeploy, buildID: &b.ID}); err != nil {
-		return err
+	bundle, err := s.shipAppAs(ctx, q, env, app, by, message, opts)
+	if err != nil {
+		return none, err
 	}
 	if edits == nil {
-		return reconcileApp(ctx, q, app.ID, by)
+		return bundle, reconcileApp(ctx, q, app.ID, by)
 	}
-	raw := edits.Spec
-	if _, edited, moved, err := onImage(edits.Spec); err != nil {
-		return err
-	} else if edited == was {
-		raw = moved // Unless the edit is another image, which stays
+	raw, _, err := onImage(edits.Spec, was, image) // Unless the edit is another image, which stays
+	if err != nil {
+		return none, err
 	}
-	return newRevisionBy(ctx, q, app.ID, app.LatestRevision+1, raw, edits.CreatedBy)
+	return bundle, newRevisionBy(ctx, q, app.ID, app.LatestRevision+1, raw, edits.CreatedBy)
+}
+
+// onImage puts saved settings on an image that buildpacks made, and says which one they had.
+// With only, settings on any other image are left as they are.
+func onImage(raw []byte, only, image string) (out []byte, was string, err error) {
+	var spec render.AppSpec
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return nil, "", err
+	}
+	was = spec.Image
+	if only != "" && was != only {
+		return raw, was, nil
+	}
+	spec.Image, spec.ImageBuilder = image, builderBuildpacks
+	out, err = json.Marshal(spec)
+	return out, was, err
 }
 
 // approveRebase ships a rebase someone approved. It reports false when the app moved to
@@ -751,7 +802,8 @@ func (s *Server) approveRebase(ctx context.Context, q *store.Queries, env store.
 	if still, err := stillRuns(ctx, q, app, b.RebasedFrom); err != nil || !still {
 		return false, err
 	}
-	return true, s.shipRebase(ctx, q, env, app, b, b.ImageDigest, req.RequestedBy, bundle)
+	*bundle, err = s.shipRebase(ctx, q, env, app, b, b.ImageDigest, req.RequestedBy)
+	return true, err
 }
 
 // --- The gate and the findings ---

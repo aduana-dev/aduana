@@ -214,11 +214,11 @@ func (s *Server) copyEnvironment(ctx context.Context, q *store.Queries, eff *aut
 		return badRequest("a PR environment can't be copied. Copy its base environment instead")
 	}
 	if err := q.SetEnvironmentApproval(ctx, store.SetEnvironmentApprovalParams{
-		ID: env.ID, RequireApproval: from.RequireApproval, AllowSelfApproval: from.AllowSelfApproval,
+		ID: env.ID, RequireApproval: from.RequireApproval, AllowSelfApproval: from.AllowSelfApproval, ApproveBaseUpdates: from.ApproveBaseUpdates,
 	}); err != nil {
 		return err
 	}
-	env.RequireApproval, env.AllowSelfApproval = from.RequireApproval, from.AllowSelfApproval
+	env.RequireApproval, env.AllowSelfApproval, env.ApproveBaseUpdates = from.RequireApproval, from.AllowSelfApproval, from.ApproveBaseUpdates
 	apps, err := q.EnvironmentApps(ctx, from.ID)
 	if err != nil {
 		return err

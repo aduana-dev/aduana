@@ -47,6 +47,8 @@ const (
 type runOpts struct {
 	kind    string
 	buildID *uuid.UUID
+	// alone starts a run of its own, even while another waits for approval.
+	alone bool
 }
 
 // startRun opens a run and queues its pre_deploy. A deploying run replaces the one rolling
@@ -109,7 +111,7 @@ func trackDeployment(ctx context.Context, q *store.Queries, dep store.Deployment
 			continued = &run
 		}
 	}
-	if continued == nil {
+	if continued == nil && !opts.alone {
 		awaiting, err := q.AwaitingRuns(ctx, store.AwaitingRunsParams{AppID: dep.AppID})
 		if err != nil {
 			return err

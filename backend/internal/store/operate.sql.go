@@ -226,16 +226,22 @@ func (q *Queries) SetBundleApprover(ctx context.Context, arg SetBundleApproverPa
 }
 
 const setEnvironmentApproval = `-- name: SetEnvironmentApproval :exec
-UPDATE environments SET require_approval = $2, allow_self_approval = $3, updated_at = now() WHERE id = $1
+UPDATE environments SET require_approval = $2, allow_self_approval = $3, approve_base_updates = $4, updated_at = now() WHERE id = $1
 `
 
 type SetEnvironmentApprovalParams struct {
-	ID                uuid.UUID `json:"id"`
-	RequireApproval   bool      `json:"requireApproval"`
-	AllowSelfApproval bool      `json:"allowSelfApproval"`
+	ID                 uuid.UUID `json:"id"`
+	RequireApproval    bool      `json:"requireApproval"`
+	AllowSelfApproval  bool      `json:"allowSelfApproval"`
+	ApproveBaseUpdates bool      `json:"approveBaseUpdates"`
 }
 
 func (q *Queries) SetEnvironmentApproval(ctx context.Context, arg SetEnvironmentApprovalParams) error {
-	_, err := q.db.Exec(ctx, setEnvironmentApproval, arg.ID, arg.RequireApproval, arg.AllowSelfApproval)
+	_, err := q.db.Exec(ctx, setEnvironmentApproval,
+		arg.ID,
+		arg.RequireApproval,
+		arg.AllowSelfApproval,
+		arg.ApproveBaseUpdates,
+	)
 	return err
 }

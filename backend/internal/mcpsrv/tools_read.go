@@ -394,6 +394,9 @@ type apiBaseImage struct {
 	Counts   map[string]int `json:"counts"`
 	Target   string         `json:"target"`
 	Failed   string         `json:"failed"`
+	Auto     bool           `json:"automatic"`
+	Skipped  string         `json:"skipped"`
+	Paused   bool           `json:"paused"`
 	Update   *struct {
 		State string `json:"state"`
 	} `json:"update"`
@@ -426,6 +429,14 @@ func (b apiBaseImage) summary() string {
 	}
 	if b.Compared && b.Adds > 0 {
 		out += fmt.Sprintf(" The newer packages have %d of their own.", b.Adds)
+	}
+	switch {
+	case b.Skipped != "":
+		out += " It won't come by itself, because this app skips it (" + strings.ReplaceAll(b.Skipped, "_", " ") + ")."
+	case b.Paused:
+		out += " Automatic updates to it are paused, because it broke other apps."
+	case b.Auto:
+		out += " It comes by itself."
 	}
 	if b.Failed != "" {
 		out += " The last try didn't go out: " + b.Failed
