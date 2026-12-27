@@ -20,6 +20,7 @@ message ServerMessage {
     StartScan start_scan = 9;
     StopBuild stop_build = 10;
     TelemetryQuery telemetry_query = 11;
+    StartRebase start_rebase = 12;
   }
 }
 
@@ -330,6 +331,30 @@ message BuildPayload {
   string cache_image = 25;  // Where the app's build cache is kept; empty builds without one
   // Variables the build sees, such as BP_* settings. Never a secret: those come sealed.
   map<string, string> build_env = 26;
+}
+
+// StartRebase puts a newer base image under an app's running image, without building the app
+// again. The agent reports it with BuildUpdate, and StopBuild stops it. Agents before 0.18.0
+// ignore it, so the platform doesn't send it to them.
+message StartRebase {
+  bytes payload = 1;    // Serialized RebasePayload, exactly as signed
+  bytes signature = 2;  // Ed25519 over "aduana-rebase-v1" + SHA-256 of payload
+  // Holds "registry_config", and may hold "pull_config", the Docker config that downloads the
+  // tool, and "ca.pem", an internal authority to trust.
+  SealedSecrets secrets = 3;
+}
+
+message RebasePayload {
+  string build_id = 1;
+  string cluster_id = 2;
+  string from_image = 3;  // The running image, always repo@sha256:...
+  string image = 4;       // Target reference, with tag, in the same repository
+  string base_image = 5;  // The new base image, always repo@sha256:...
+  string tool_image = 6;  // Runs the rebase
+  bool insecure_registry = 7;
+  // The platform checked that both base images hold the same OS version, so the tool may use
+  // one from an address the image doesn't name, such as a mirror.
+  bool base_checked = 8;
 }
 
 message BuildUpdate {

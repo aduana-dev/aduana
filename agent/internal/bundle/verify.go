@@ -20,6 +20,7 @@ const (
 	bundleDomain = "aduana-bundle-v1"
 	buildDomain  = "aduana-build-v1"
 	scanDomain   = "aduana-scan-v1"
+	rebaseDomain = "aduana-rebase-v1"
 	queryDomain  = "aduana-query-v1"
 	sealDomain   = "aduana-secrets-v1"
 	helloDomain  = "aduana-agent-hello-v1"
@@ -112,6 +113,42 @@ func VerifyBuild(id *Identity, b *agentv1.StartBuild) (*agentv1.BuildPayload, ma
 	raw, ok := box.OpenAnonymous(nil, b.Secrets.Sealed, &id.SealPublic, &id.SealPrivate)
 	if !ok {
 		return nil, nil, errors.New("build credentials could not be opened")
+	}
+	values := &agentv1.SecretValues{}
+	if err := proto.Unmarshal(raw, values); err != nil {
+		return nil, nil, err
+	}
+	return p, values.Values, nil
+}
+
+// VerifyRebase checks that the platform signed a base image update for this cluster, then
+// opens its credentials. Both images it starts from must be pinned by digest, so what the
+// platform decided on is what ends up in the app.
+func VerifyRebase(id *Identity, b *agentv1.StartRebase) (*agentv1.RebasePayload, map[string][]byte, error) {
+	sum := sha256.Sum256(b.Payload)
+	if !ed25519.Verify(id.PlatformKey, append([]byte(rebaseDomain), sum[:]...), b.Signature) {
+		return nil, nil, errors.New("rebase signature did not verify")
+	}
+	p := &agentv1.RebasePayload{}
+	if err := proto.Unmarshal(b.Payload, p); err != nil {
+		return nil, nil, err
+	}
+	if p.ClusterId != id.ClusterID {
+		return nil, nil, errors.New("rebase is for another cluster")
+	}
+	if !strings.Contains(p.FromImage, "@sha256:") || !strings.Contains(p.BaseImage, "@sha256:") {
+		return nil, nil, errors.New("rebase images aren't pinned by digest")
+	}
+	if b.Secrets == nil {
+		return nil, nil, errors.New("rebase carries no credentials")
+	}
+	msg := append(append([]byte(sealDomain), sum[:]...), b.Secrets.Sealed...)
+	if !ed25519.Verify(id.PlatformKey, msg, b.Secrets.Signature) {
+		return nil, nil, errors.New("rebase credentials are not signed for this rebase")
+	}
+	raw, ok := box.OpenAnonymous(nil, b.Secrets.Sealed, &id.SealPublic, &id.SealPrivate)
+	if !ok {
+		return nil, nil, errors.New("rebase credentials could not be opened")
 	}
 	values := &agentv1.SecretValues{}
 	if err := proto.Unmarshal(raw, values); err != nil {

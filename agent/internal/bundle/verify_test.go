@@ -227,3 +227,42 @@ func TestScansMustBeSignedForThisCluster(t *testing.T) {
 	_, _, err = VerifyScan(id, signedScan(t, p, id, "c1", "nginx:latest", scanDomain))
 	expect(t, err, "digest")
 }
+
+// A rebase changes the image an app runs, so only the platform may ask for one, for this
+// cluster, and with both images pinned. A signed build can't pass for one.
+func TestRebasesMustBeSignedPinnedAndForThisCluster(t *testing.T) {
+	p, id := setup(t)
+	good := &agentv1.RebasePayload{BuildId: "b1", ClusterId: "c1", FromImage: "reg/a@sha256:aa", BaseImage: "run@sha256:bb"}
+	message := func(payload *agentv1.RebasePayload, domain string) *agentv1.StartRebase {
+		raw, err := proto.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := &agentv1.Bundle{Payload: raw}
+		p.seal(t, b, id, map[string][]byte{"registry_config": []byte("login")})
+		sum := sha256.Sum256(raw)
+		return &agentv1.StartRebase{Payload: raw, Signature: ed25519.Sign(p.key, append([]byte(domain), sum[:]...)), Secrets: b.Secrets}
+	}
+	got, secrets, err := VerifyRebase(id, message(good, rebaseDomain))
+	if err != nil || got.FromImage != good.FromImage || string(secrets["registry_config"]) != "login" {
+		t.Fatalf("a good rebase: %v, %v", got, err)
+	}
+	for name, c := range map[string]struct {
+		payload *agentv1.RebasePayload
+		domain  string
+	}{
+		"signed as a build":   {good, buildDomain},
+		"another cluster":     {&agentv1.RebasePayload{ClusterId: "c2", FromImage: good.FromImage, BaseImage: good.BaseImage}, rebaseDomain},
+		"an image by tag":     {&agentv1.RebasePayload{ClusterId: "c1", FromImage: "reg/a:v1", BaseImage: good.BaseImage}, rebaseDomain},
+		"a base image by tag": {&agentv1.RebasePayload{ClusterId: "c1", FromImage: good.FromImage, BaseImage: "run:latest"}, rebaseDomain},
+	} {
+		if _, _, err := VerifyRebase(id, message(c.payload, c.domain)); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	tampered := message(good, rebaseDomain)
+	tampered.Secrets.Signature = make([]byte, ed25519.SignatureSize)
+	if _, _, err := VerifyRebase(id, tampered); err == nil {
+		t.Error("credentials nobody signed were accepted")
+	}
+}
