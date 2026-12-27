@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -101,6 +102,31 @@ type Finding struct {
 	Title     string
 	Location  string // The report target or the package's path in the image
 	URL       string
+	Origin    string // OriginOS, OriginLibrary or OriginHelper
+}
+
+// Where a finding's package comes from, which decides what fixes it.
+const (
+	OriginOS      = "os"
+	OriginLibrary = "library"
+	// OriginHelper is a program a buildpack adds beside the app, such as the one that loads
+	// certificates. Only a newer buildpack fixes it.
+	OriginHelper = "helper"
+)
+
+// helperPath matches the programs buildpacks add: a layer's own helper, what it runs before
+// the app starts, the launcher, and the package lists that describe them. The app's files and
+// its runtime live elsewhere.
+var helperPath = regexp.MustCompile(`^/?(layers/[^/]+/(helper/helper|[^/]+/exec\.d/[^/]+)|cnb/(lifecycle|process)/[^/]+|layers/sbom/launch/(buildpacksio_lifecycle|[^/]+/helper)/.+)$`)
+
+func origin(class, location string) string {
+	switch {
+	case class == "os-pkgs":
+		return OriginOS
+	case helperPath.MatchString(location):
+		return OriginHelper
+	}
+	return OriginLibrary
 }
 
 // Key identifies a finding within one image.
@@ -108,11 +134,13 @@ func (f Finding) Key() string { return f.RuleID + "|" + f.Package + "|" + f.Inst
 
 // ParseReport reads `trivy sbom --format json` output for the SBOM at sbomPath. A
 // vulnerability reported for the same package in several places counts once, keeping the
-// first place.
+// first place, except that the app's own copy comes before a buildpack helper's: the gate
+// leaves helpers out, and must not leave the app's out with them.
 func ParseReport(raw []byte, sbomPath string) ([]Finding, error) {
 	var report struct {
 		Results []struct {
 			Target          string `json:"Target"`
+			Class           string `json:"Class"`
 			Vulnerabilities []struct {
 				VulnerabilityID  string `json:"VulnerabilityID"`
 				PkgName          string `json:"PkgName"`
@@ -128,7 +156,7 @@ func ParseReport(raw []byte, sbomPath string) ([]Finding, error) {
 	if err := json.Unmarshal(raw, &report); err != nil {
 		return nil, fmt.Errorf("the scanner's report isn't valid JSON: %w", err)
 	}
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	out := []Finding{}
 	for _, r := range report.Results {
 		for _, v := range r.Vulnerabilities {
@@ -148,11 +176,14 @@ func ParseReport(raw []byte, sbomPath string) ([]Finding, error) {
 				url = ""
 			}
 			f := Finding{RuleID: v.VulnerabilityID, Package: v.PkgName, Installed: v.InstalledVersion, Fixed: v.FixedVersion,
-				Severity: sev, Title: clip(v.Title, 500), Location: clip(loc, 500), URL: clip(url, 500)}
-			if seen[f.Key()] {
+				Severity: sev, Title: clip(v.Title, 500), Location: clip(loc, 500), URL: clip(url, 500), Origin: origin(r.Class, loc)}
+			if i, ok := seen[f.Key()]; ok {
+				if out[i].Origin == OriginHelper && f.Origin != OriginHelper {
+					out[i] = f
+				}
 				continue
 			}
-			seen[f.Key()] = true
+			seen[f.Key()] = len(out)
 			out = append(out, f)
 		}
 	}

@@ -702,6 +702,7 @@ type repoRequest struct {
 	Branch       string    `json:"branch"`
 	Dockerfile   string    `json:"dockerfile"`
 	WaitForCI    bool      `json:"waitForCi"` // Build each commit only once its CI checks pass
+	builderOptions
 	buildOptions
 }
 
@@ -778,6 +779,9 @@ func (s *Server) linkRepo(ctx context.Context, q *store.Queries, env store.Envir
 	if err := req.buildOptions.clean(); err != nil {
 		return err
 	}
+	if err := req.builderOptions.clean(); err != nil {
+		return err
+	}
 	c, provider, info, err := s.resolveRepo(ctx, q, req)
 	if err != nil {
 		return err
@@ -788,16 +792,21 @@ func (s *Server) linkRepo(ctx context.Context, q *store.Queries, env store.Envir
 	if req.Branch == "" {
 		return badRequest("that repo has no default branch yet. Enter a branch")
 	}
-	found, err := provider.HasFile(ctx, req.Repo, req.Branch, req.Dockerfile)
-	if err != nil {
-		return badRequest("we couldn't read that repo: " + err.Error())
+	// Without a Dockerfile, what the repo holds is worked out by the build.
+	if !req.buildpacks() {
+		found, err := provider.HasFile(ctx, req.Repo, req.Branch, req.Dockerfile)
+		if err != nil {
+			return badRequest("we couldn't read that repo: " + err.Error())
+		}
+		if !found {
+			return badRequest(fmt.Sprintf("there's no %s on %s in that repo", req.Dockerfile, req.Branch))
+		}
 	}
-	if !found {
-		return badRequest(fmt.Sprintf("there's no %s on %s in that repo", req.Dockerfile, req.Branch))
-	}
+	builder, static, script, output := req.columns()
 	return q.CreateRepoLink(ctx, store.CreateRepoLinkParams{
 		AppID: app.ID, GitConnectionID: c.ID, Repo: req.Repo, Branch: req.Branch, DockerfilePath: req.Dockerfile, WaitForCi: req.WaitForCI,
 		BuildContext: req.Context, BuildTarget: req.Target, BuildArgs: req.argsJSON(),
+		Builder: builder, StaticSite: static, StaticScript: script, StaticOutput: output,
 	})
 }
 
@@ -1202,7 +1211,15 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 		payload.BuildArgs[k] = v
 	}
 	payload.BuildContext, payload.Target = opts.Context, opts.Target
-	if (opts.Context != "." || opts.Target != "") && !agentAtLeast(cluster.AgentVersion, minBuildOptionsAgent) {
+	values := map[string][]byte{"registry_config": config}
+	if how := linkBuilder(link.Builder, link.StaticSite, link.StaticScript, link.StaticOutput); how.buildpacks() {
+		if !agentAtLeast(cluster.AgentVersion, minBuildpacksAgent) {
+			return buildRefused(fmt.Sprintf("building without a Dockerfile needs the build cluster's agent at version %s or later. Ask an admin to upgrade %s", minBuildpacksAgent, cluster.Name))
+		}
+		if values, err = s.useBuildpacks(ctx, b, how, payload, config); err != nil {
+			return err
+		}
+	} else if (opts.Context != "." || opts.Target != "") && !agentAtLeast(cluster.AgentVersion, minBuildOptionsAgent) {
 		return buildRefused(fmt.Sprintf("a build context or target needs the build cluster's agent at version %s or later. Ask an admin to upgrade %s", minBuildOptionsAgent, cluster.Name))
 	}
 	if sc := s.cfg.Scan; sc.Enabled {
@@ -1214,11 +1231,12 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 		return err
 	}
 	digest, sig := s.keys.SignBuild(raw)
-	values, err := proto.Marshal(&agentv1.SecretValues{Values: map[string][]byte{"git_token": []byte(token) /* empty, not nil, without a token */, "registry_config": config}})
+	values["git_token"] = []byte(token) // Empty, not nil, without a token
+	toSeal, err := proto.Marshal(&agentv1.SecretValues{Values: values})
 	if err != nil {
 		return err
 	}
-	sealed, sealSig, err := s.keys.SealFor(cluster.AgentSealingKey, digest, values)
+	sealed, sealSig, err := s.keys.SealFor(cluster.AgentSealingKey, digest, toSeal)
 	if err != nil {
 		return err
 	}
@@ -1268,6 +1286,11 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 		}
 		if err := q.FinishBuild(ctx, store.FinishBuildParams{ID: id, Status: status, ImageDigest: u.Digest, Message: truncate(u.Message, 1000)}); err != nil {
 			return err
+		}
+		if ok && u.BaseImage != "" {
+			if err := q.SetBuildBaseImage(ctx, store.SetBuildBaseImageParams{ID: id, BaseImage: truncate(u.BaseImage, 512)}); err != nil {
+				return err
+			}
 		}
 		ev.Changes = map[string]any{"commit": b.CommitSha, "digest": u.Digest, "triggeredBy": b.TriggeredBy}
 		envID, err := q.EnvironmentOfApp(ctx, b.AppID)
@@ -1328,6 +1351,10 @@ func (s *Server) deployBuildGated(ctx context.Context, q *store.Queries, envID u
 	}
 	repo, _, _ := strings.Cut(b.Image[strings.LastIndex(b.Image, "/"):], ":")
 	spec.Image = b.Image[:strings.LastIndex(b.Image, "/")] + repo + "@" + digest
+	spec.ImageBuilder = ""
+	if b.Builder == builderBuildpacks {
+		spec.ImageBuilder = builderBuildpacks
+	}
 	v, err := s.gateBuild(ctx, q, locked, app, b, spec.Image)
 	if err != nil || !v.passed() {
 		return v, err
@@ -1618,6 +1645,10 @@ type repoUpdate struct {
 	Context   *string            `json:"context,omitempty"`
 	Target    *string            `json:"target,omitempty"`
 	BuildArgs *map[string]string `json:"buildArgs,omitempty"`
+	// Builder is dockerfile or buildpacks. StaticSite only counts when Builder is set, and
+	// then null means it isn't one.
+	Builder    *string     `json:"builder,omitempty"`
+	StaticSite *staticSite `json:"staticSite,omitempty"`
 }
 
 // updateRepo changes the branch or Dockerfile a repo app builds from, and whether it waits
@@ -1672,9 +1703,18 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	howBefore := linkBuilder(link.Builder, link.StaticSite, link.StaticScript, link.StaticOutput)
+	how := howBefore
+	if req.Builder != nil {
+		how = builderOptions{Builder: *req.Builder, StaticSite: req.StaticSite}
+		if err := how.clean(); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	// Only a new branch or Dockerfile needs the repo checked, so the switch works even
 	// while the Git server is slow.
-	if req.Branch != link.Branch || req.Dockerfile != link.DockerfilePath {
+	if !how.buildpacks() && (req.Branch != link.Branch || req.Dockerfile != link.DockerfilePath || howBefore.buildpacks()) {
 		provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.GithubAppID, c.SkipTlsVerify)
 		if err != nil {
 			s.internal(w, r, err)
@@ -1697,12 +1737,16 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 		"context":    map[string]string{"from": before.Context, "to": opts.Context},
 		"target":     map[string]string{"from": before.Target, "to": opts.Target},
 		// Names only: a build arg's value can be anything, so it stays out of the audit log.
-		"buildArgs": map[string][]string{"from": slices.Sorted(maps.Keys(before.BuildArgs)), "to": slices.Sorted(maps.Keys(opts.BuildArgs))},
+		"buildArgs":  map[string][]string{"from": slices.Sorted(maps.Keys(before.BuildArgs)), "to": slices.Sorted(maps.Keys(opts.BuildArgs))},
+		"builder":    map[string]string{"from": howBefore.Builder, "to": how.Builder},
+		"staticSite": map[string]*staticSite{"from": howBefore.StaticSite, "to": how.StaticSite},
 	}
+	builder, static, script, output := how.columns()
 	ev := audit.Event{Action: "app.repo.update", TargetType: "app", TargetID: app.ID.String(), Changes: changes}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
 		if err := q.UpdateRepoLink(ctx, store.UpdateRepoLinkParams{AppID: app.ID, Branch: req.Branch, DockerfilePath: req.Dockerfile,
-			BuildContext: opts.Context, BuildTarget: opts.Target, BuildArgs: opts.argsJSON()}); err != nil {
+			BuildContext: opts.Context, BuildTarget: opts.Target, BuildArgs: opts.argsJSON(),
+			Builder: builder, StaticSite: static, StaticScript: script, StaticOutput: output}); err != nil {
 			return err
 		}
 		if err := q.SetWaitForCI(ctx, store.SetWaitForCIParams{AppID: app.ID, WaitForCi: waitForCI}); err != nil {

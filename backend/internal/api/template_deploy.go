@@ -207,6 +207,14 @@ func (s *Server) deployTemplate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"instance": instance.ID, "apps": ids})
 }
 
+func templateBuilder(r tmpl.Repo) builderOptions {
+	o := builderOptions{Builder: r.Builder}
+	if r.StaticSite != nil {
+		o.StaticSite = &staticSite{Script: r.StaticSite.Script, Output: r.StaticSite.Output}
+	}
+	return o
+}
+
 // createTemplateApp creates one app of a template, as createApp does for a new app, with
 // its secrets and variables in its first revision.
 func (s *Server) createTemplateApp(ctx context.Context, q *store.Queries, env store.Environment, svc tmpl.Service, res tmpl.Resolved, by uuid.UUID) (store.App, error) {
@@ -228,7 +236,8 @@ func (s *Server) createTemplateApp(ctx context.Context, q *store.Queries, env st
 		}
 		spec.Image = reg.Host + "/building/" + svc.Name + ":first-build"
 		repo = &repoRequest{Repo: svc.Repo.URL, Branch: res.Branch, Dockerfile: svc.Repo.Dockerfile,
-			buildOptions: buildOptions{Context: svc.Repo.Context, Target: svc.Repo.Target, BuildArgs: svc.Repo.BuildArgs}}
+			builderOptions: templateBuilder(*svc.Repo),
+			buildOptions:   buildOptions{Context: svc.Repo.Context, Target: svc.Repo.Target, BuildArgs: svc.Repo.BuildArgs}}
 	}
 	spec.Network.EgressRestricted = true
 	if err := s.checkSpec(ctx, q, env, uuid.Nil, &spec); err != nil {

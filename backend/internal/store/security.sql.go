@@ -772,11 +772,11 @@ func (q *Queries) UnscannedDeployedImages(ctx context.Context) ([]UnscannedDeplo
 }
 
 const upsertFinding = `-- name: UpsertFinding :exec
-INSERT INTO findings (subject, kind, rule_id, package, installed, fixed, severity, title, location, url)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO findings (subject, kind, rule_id, package, installed, fixed, severity, title, location, url, origin)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 ON CONFLICT (subject, kind, rule_id, package, installed) DO UPDATE SET fixed = EXCLUDED.fixed,
   severity = EXCLUDED.severity, title = EXCLUDED.title, location = EXCLUDED.location, url = EXCLUDED.url,
-  resolved_at = NULL
+  origin = EXCLUDED.origin, resolved_at = NULL
 `
 
 type UpsertFindingParams struct {
@@ -790,6 +790,7 @@ type UpsertFindingParams struct {
 	Title     string `json:"title"`
 	Location  string `json:"location"`
 	Url       string `json:"url"`
+	Origin    string `json:"origin"`
 }
 
 func (q *Queries) UpsertFinding(ctx context.Context, arg UpsertFindingParams) error {
@@ -804,6 +805,7 @@ func (q *Queries) UpsertFinding(ctx context.Context, arg UpsertFindingParams) er
 		arg.Title,
 		arg.Location,
 		arg.Url,
+		arg.Origin,
 	)
 	return err
 }

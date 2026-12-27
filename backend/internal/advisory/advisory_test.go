@@ -130,3 +130,21 @@ func TestCheckRunsEveryCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestAdviceForImagesWithoutADockerfile(t *testing.T) {
+	big := int64(sizeHigh + 1)
+	img := Image{Scanned: true, OS: "ubuntu 24.04", OSPackages: []string{"bash"}, SizeBytes: &big, Buildpacks: true}
+	for _, a := range Check(img, render.SecuritySpec{}, LogStats{Unavailable: "off"}) {
+		if a.ID == "no-shell" {
+			t.Error("asks to take the shell out of a base image nobody chose")
+		}
+		for _, s := range a.Snippets {
+			if s.Language == "dockerfile" {
+				t.Errorf("%s: shows a Dockerfile", a.ID)
+			}
+		}
+		if a.ID == "image-size" && (a.Status != Fail || strings.Contains(a.Detail, "two stages")) {
+			t.Errorf("size: %+v", a)
+		}
+	}
+}

@@ -646,12 +646,14 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		Branch     string `json:"branch"`
 		Dockerfile string `json:"dockerfile"`
 		WaitForCI  bool   `json:"waitForCi"`
+		builderOptions
 		buildOptions
 	}
 	sources := map[string]repoSource{}
 	for _, row := range srcRows {
 		sources[row.AppID.String()] = repoSource{URL: gitprovider.WebURL(row.Provider, row.BaseUrl, row.Repo), Branch: row.Branch, Dockerfile: row.DockerfilePath, WaitForCI: row.WaitForCi,
-			buildOptions: linkOptions(row.BuildContext, row.BuildTarget, row.BuildArgs)}
+			builderOptions: linkBuilder(row.Builder, row.StaticSite, row.StaticScript, row.StaticOutput),
+			buildOptions:   linkOptions(row.BuildContext, row.BuildTarget, row.BuildArgs)}
 	}
 	names, err := s.q.EnvironmentSecretNames(ctx, env.ID)
 	if err != nil {
@@ -913,7 +915,7 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 		// New apps start locked down. When there are default destinations, egress is limited
 		// to those, which each deploy adds.
 		// Security is filled in at deploy. Network settings have their own permission.
-		req.Spec.Security = render.SecuritySpec{}
+		req.Spec.Security, req.Spec.ImageBuilder = render.SecuritySpec{}, ""
 		network, err := defaultNetwork(ctx, q)
 		if err != nil {
 			return err
@@ -996,6 +998,10 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		req.Spec.Security, req.Spec.Network = latest.Security, latest.Network
+		// How the image was built is known, not chosen: it follows the image.
+		if req.Spec.ImageBuilder = ""; req.Spec.Image == latest.Image {
+			req.Spec.ImageBuilder = latest.ImageBuilder
+		}
 		if err := s.checkSpec(ctx, q, env, id, &req.Spec); err != nil {
 			return err
 		}

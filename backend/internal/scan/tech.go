@@ -126,6 +126,9 @@ func Tech(raw []byte) (string, error) {
 	server := ""
 	for _, c := range bom.Components {
 		if c.Type == "application" && c.property("Type") == "gobinary" {
+			if helperPath.MatchString(c.Name) {
+				continue // Buildpacks add small Go programs to every image
+			}
 			file := path.Base(c.Name)
 			if tech := binaries[file]; tech != "" {
 				server = tech

@@ -405,7 +405,7 @@ func (s *Server) matchScan(ctx context.Context, sc store.Scan) (string, error) {
 		}
 		for _, f := range found {
 			err := q.UpsertFinding(ctx, store.UpsertFindingParams{Subject: sc.Subject, Kind: "vulnerability", RuleID: f.RuleID, Package: f.Package,
-				Installed: f.Installed, Fixed: f.Fixed, Severity: f.Severity, Title: f.Title, Location: f.Location, Url: f.URL})
+				Installed: f.Installed, Fixed: f.Fixed, Severity: f.Severity, Title: f.Title, Location: f.Location, Url: f.URL, Origin: f.Origin})
 			if err != nil {
 				return err
 			}

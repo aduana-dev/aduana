@@ -34,11 +34,11 @@ UPDATE scans SET status = @status, message = @message, trivy_version = @trivy_ve
 UPDATE findings SET resolved_at = now() WHERE subject = $1 AND kind = 'vulnerability' AND resolved_at IS NULL;
 
 -- name: UpsertFinding :exec
-INSERT INTO findings (subject, kind, rule_id, package, installed, fixed, severity, title, location, url)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO findings (subject, kind, rule_id, package, installed, fixed, severity, title, location, url, origin)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 ON CONFLICT (subject, kind, rule_id, package, installed) DO UPDATE SET fixed = EXCLUDED.fixed,
   severity = EXCLUDED.severity, title = EXCLUDED.title, location = EXCLUDED.location, url = EXCLUDED.url,
-  resolved_at = NULL;
+  origin = EXCLUDED.origin, resolved_at = NULL;
 
 -- name: BuildScans :many
 -- The latest scan of each of an app's builds, with its open findings counted. Findings the

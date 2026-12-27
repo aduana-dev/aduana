@@ -144,6 +144,7 @@ type AppSecurityGate struct {
 	BlockSecrets         bool       `json:"blockSecrets"`
 	UpdatedBy            *uuid.UUID `json:"updatedBy"`
 	UpdatedAt            time.Time  `json:"updatedAt"`
+	IgnoreUnfixed        bool       `json:"ignoreUnfixed"`
 }
 
 type AuditEvent struct {
@@ -208,6 +209,9 @@ type Build struct {
 	CiChecks      []byte     `json:"ciChecks"`
 	CiCheckedAt   *time.Time `json:"ciCheckedAt"`
 	CommitMessage string     `json:"commitMessage"`
+	Builder       string     `json:"builder"`
+	BuilderImage  string     `json:"builderImage"`
+	BaseImage     string     `json:"baseImage"`
 }
 
 type BuildGate struct {
@@ -452,6 +456,7 @@ type Finding struct {
 	Url        string     `json:"url"`
 	FirstSeen  time.Time  `json:"firstSeen"`
 	ResolvedAt *time.Time `json:"resolvedAt"`
+	Origin     string     `json:"origin"`
 }
 
 type GitConnection struct {
@@ -553,6 +558,21 @@ type OidcTeamMapping struct {
 	ID         uuid.UUID `json:"id"`
 	ClaimValue string    `json:"claimValue"`
 	TeamID     uuid.UUID `json:"teamId"`
+}
+
+type PackageRegistry struct {
+	ID           uuid.UUID  `json:"id"`
+	Name         string     `json:"name"`
+	Kind         string     `json:"kind"`
+	Address      string     `json:"address"`
+	Scope        string     `json:"scope"`
+	Username     string     `json:"username"`
+	SecretCipher []byte     `json:"secretCipher"`
+	SecretDek    []byte     `json:"secretDek"`
+	Certificate  string     `json:"certificate"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	CreatedBy    *uuid.UUID `json:"createdBy"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
 }
 
 type PrEnvironment struct {
@@ -674,6 +694,10 @@ type RepoLink struct {
 	BuildTarget     string     `json:"buildTarget"`
 	BuildArgs       []byte     `json:"buildArgs"`
 	Follow          bool       `json:"follow"`
+	Builder         string     `json:"builder"`
+	StaticSite      bool       `json:"staticSite"`
+	StaticScript    string     `json:"staticScript"`
+	StaticOutput    string     `json:"staticOutput"`
 }
 
 type ResourceBreach struct {

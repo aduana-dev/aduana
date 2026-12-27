@@ -376,3 +376,75 @@ func TestWebhooksSplitPerEnvironment(t *testing.T) {
 		t.Fatalf("permission not renamed: %q %q", member, defaults)
 	}
 }
+
+// An app deleted before an upgrade is kept as rows without the columns the upgrade adds,
+// which can't be empty. Restoring it must still work.
+func TestDeletedAppsSurviveTheBuildpacksMigration(t *testing.T) {
+	adminURL := os.Getenv("ADUANA_TEST_ADMIN_URL")
+	if adminURL == "" {
+		t.Skip("ADUANA_TEST_ADMIN_URL is not set")
+	}
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx)
+	suffix := make([]byte, 6)
+	_, _ = rand.Read(suffix)
+	name := "aduana_test_" + hex.EncodeToString(suffix)
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name+" OWNER aduana_owner"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = admin.Exec(ctx, "DROP DATABASE "+name+" WITH (FORCE)") }()
+	u, err := url.Parse(adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword("aduana_owner", "aduana_owner_dev")
+	u.Path = "/" + name
+	db, err := sql.Open("pgx", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 81); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO clusters (id, name, gateway_class, cluster_issuer) VALUES ('00000000-0000-0000-0000-000000000001', 'c', 'g', 'i')`)
+	exec(`INSERT INTO projects (id, name, slug) VALUES ('00000000-0000-0000-0000-000000000002', 'p', 'p')`)
+	exec(`INSERT INTO environments (id, project_id, name, cluster_id, namespace) VALUES ('00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000002', 'e', '00000000-0000-0000-0000-000000000001', 'p-e')`)
+	exec(`INSERT INTO deleted_apps (app_id, environment_id, name, snapshot) VALUES (gen_random_uuid(), '00000000-0000-0000-0000-000000000003', 'a',
+		'{"app": {}, "repoLinks": [{"repo": "shop/web", "branch": "main"}], "securityGate": [{"min_severity": "high"}]}')`)
+	// One from before gates were kept, and with no repo.
+	exec(`INSERT INTO deleted_apps (app_id, environment_id, name, snapshot) VALUES (gen_random_uuid(), '00000000-0000-0000-0000-000000000003', 'b', '{"app": {}, "repoLinks": []}')`)
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var link, gate string
+	if err := db.QueryRowContext(ctx, `SELECT (r.v).repo || ' ' || (r.v).builder || ' ' || (r.v).static_site || '[' || (r.v).static_script || (r.v).static_output || ']'
+		FROM deleted_apps d, LATERAL (SELECT jsonb_populate_recordset(NULL::repo_links, d.snapshot->'repoLinks') AS v) r WHERE d.name = 'a'`).Scan(&link); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT (r.v).min_severity || ' ' || (r.v).ignore_unfixed
+		FROM deleted_apps d, LATERAL (SELECT jsonb_populate_recordset(NULL::app_security_gates, d.snapshot->'securityGate') AS v) r WHERE d.name = 'a'`).Scan(&gate); err != nil {
+		t.Fatal(err)
+	}
+	if link != "shop/web dockerfile false[]" || gate != "high true" {
+		t.Fatalf("link %q, gate %q", link, gate)
+	}
+	var untouched int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM deleted_apps WHERE name = 'b' AND snapshot = '{"app": {}, "repoLinks": []}'`).Scan(&untouched); err != nil || untouched != 1 {
+		t.Fatalf("the snapshot without links changed: %d, %v", untouched, err)
+	}
+}

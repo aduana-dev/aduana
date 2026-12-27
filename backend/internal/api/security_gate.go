@@ -39,20 +39,22 @@ const (
 
 var severityRank = map[string]int{"critical": 4, "high": 3, "medium": 2, "low": 1}
 
-// gateSeverities are the lowest severities a gate may block from. Critical alone isn't
-// one: high vulnerabilities matter too.
-var gateSeverities = map[string]bool{"high": true, "medium": true, "low": true}
+// gateSeverities are the lowest severities a gate may block from.
+var gateSeverities = map[string]bool{"critical": true, "high": true, "medium": true, "low": true}
 
 // securityGate is an app's gate. The zero value lets everything through; an app without
 // settings gets defaultGate.
 type securityGate struct {
 	BlockVulnerabilities bool   `json:"blockVulnerabilities"`
-	MinSeverity          string `json:"minSeverity"` // high, medium or low
+	MinSeverity          string `json:"minSeverity"` // critical, high, medium or low
 	BlockSecrets         bool   `json:"blockSecrets"`
+	// IgnoreUnfixed leaves out vulnerabilities that have no fix yet, which nobody could act
+	// on. Each counts once its fix exists.
+	IgnoreUnfixed bool `json:"ignoreUnfixed"`
 }
 
 func defaultGate() securityGate {
-	return securityGate{BlockVulnerabilities: true, MinSeverity: "high", BlockSecrets: true}
+	return securityGate{BlockVulnerabilities: true, MinSeverity: "critical", BlockSecrets: true, IgnoreUnfixed: true}
 }
 
 func (g securityGate) on() bool { return g.BlockVulnerabilities || g.BlockSecrets }
@@ -65,7 +67,7 @@ func gateOf(ctx context.Context, q *store.Queries, appID uuid.UUID) (securityGat
 	if err != nil {
 		return securityGate{}, err
 	}
-	return securityGate{BlockVulnerabilities: row.BlockVulnerabilities, MinSeverity: row.MinSeverity, BlockSecrets: row.BlockSecrets}, nil
+	return securityGate{BlockVulnerabilities: row.BlockVulnerabilities, MinSeverity: row.MinSeverity, BlockSecrets: row.BlockSecrets, IgnoreUnfixed: row.IgnoreUnfixed}, nil
 }
 
 // activeGate is the gate that applies to an app. Without scanning on the platform nothing
@@ -252,6 +254,8 @@ func (s *Server) judgeFindings(ctx context.Context, q *store.Queries, g security
 		switch {
 		case f.Kind == "secret" && g.BlockSecrets:
 			secrets = append(secrets, fmt.Sprintf("%s in %s:%s", f.RuleID, f.Package, f.Installed))
+		case f.Kind == "vulnerability" && (f.Helper || g.IgnoreUnfixed && f.Fixed == ""):
+			// Nobody deploying the app could fix it. It still shows among the findings.
 		case f.Kind == "vulnerability" && g.BlockVulnerabilities && severityRank[f.Severity] >= severityRank[g.MinSeverity]:
 			vulns = append(vulns, fmt.Sprintf("%s in %s", f.RuleID, f.Package))
 		}
@@ -262,6 +266,9 @@ func (s *Server) judgeFindings(ctx context.Context, q *store.Queries, g security
 	}
 	if len(vulns) > 0 {
 		level := g.MinSeverity + " or worse"
+		if g.MinSeverity == "critical" {
+			level = g.MinSeverity
+		}
 		reasons = append(reasons, fmt.Sprintf("%d %s %s (%s)", len(vulns), level, plural(len(vulns), "vulnerability", "vulnerabilities"), sample(vulns)))
 	}
 	if len(reasons) == 0 {
@@ -573,22 +580,22 @@ func (s *Server) setSecurityGate(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	var req securityGate
+	req := securityGate{IgnoreUnfixed: true} // For a client that doesn't know the setting
 	if err := decode(r, &req); err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	if !gateSeverities[req.MinSeverity] {
-		s.fail(w, r, badRequest("the lowest severity to block must be high, medium or low"))
+		s.fail(w, r, badRequest("the lowest severity to block must be critical, high, medium or low"))
 		return
 	}
 	ctx := r.Context()
 	by := sessionFrom(ctx).UserID
 	ev := audit.Event{Action: "app.security_gate.set", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID,
-		Changes: map[string]any{"app": app.Name, "environment": env.Name, "blockVulnerabilities": req.BlockVulnerabilities, "minSeverity": req.MinSeverity, "blockSecrets": req.BlockSecrets}}
+		Changes: map[string]any{"app": app.Name, "environment": env.Name, "blockVulnerabilities": req.BlockVulnerabilities, "minSeverity": req.MinSeverity, "blockSecrets": req.BlockSecrets, "ignoreUnfixed": req.IgnoreUnfixed}}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
 		if err := q.SetAppSecurityGate(ctx, store.SetAppSecurityGateParams{AppID: app.ID, BlockVulnerabilities: req.BlockVulnerabilities,
-			MinSeverity: req.MinSeverity, BlockSecrets: req.BlockSecrets, UpdatedBy: &by}); err != nil {
+			MinSeverity: req.MinSeverity, BlockSecrets: req.BlockSecrets, IgnoreUnfixed: req.IgnoreUnfixed, UpdatedBy: &by}); err != nil {
 			return err
 		}
 		return notifyAgent(ctx, q, agentEvent{Env: env.ID})

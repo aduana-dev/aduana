@@ -39,8 +39,9 @@ FROM registries r LEFT JOIN registry_sources s ON s.id = r.source_id;
 SELECT c.name FROM registries r JOIN clusters c ON c.id = r.cluster_id WHERE r.source_id = $1 ORDER BY c.name;
 
 -- name: CreateRepoLink :exec
-INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path, wait_for_ci, build_context, build_target, build_args)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
+INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path, wait_for_ci, build_context, build_target, build_args,
+  builder, static_site, static_script, static_output)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 
 -- name: GetRepoLink :one
 SELECT * FROM repo_links WHERE app_id = $1;
@@ -92,6 +93,13 @@ UPDATE builds SET status = CASE WHEN status = 'dispatched' THEN 'running' ELSE s
 -- name: FinishBuild :exec
 UPDATE builds SET status = @status, image_digest = @image_digest, message = @message, finished_at = now() WHERE id = @id;
 
+-- name: SetBuildBuilder :exec
+-- How a build is made, kept from when it's sent: the app's settings may change meanwhile.
+UPDATE builds SET builder = $2, builder_image = $3 WHERE id = $1;
+
+-- name: SetBuildBaseImage :exec
+UPDATE builds SET base_image = $2 WHERE id = $1;
+
 -- name: ExpireBuilds :many
 UPDATE builds SET status = 'failed', message = 'The build stopped reporting and timed out.', finished_at = now()
 WHERE status IN ('dispatched', 'running') AND dispatched_at < now() - interval '35 minutes'
@@ -114,13 +122,15 @@ UPDATE git_connections SET name = $2, provider = $3, base_url = $4, token_cipher
 WHERE id = $1;
 
 -- name: EnvironmentRepoSources :many
-SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, l.wait_for_ci, l.build_context, l.build_target, l.build_args, c.provider, c.base_url
+SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, l.wait_for_ci, l.build_context, l.build_target, l.build_args,
+  l.builder, l.static_site, l.static_script, l.static_output, c.provider, c.base_url
 FROM repo_links l JOIN apps a ON a.id = l.app_id JOIN git_connections c ON c.id = l.git_connection_id
 WHERE a.environment_id = $1;
 
 -- name: UpdateRepoLink :exec
 -- A new branch starts fresh, so the poller builds its latest commit.
 UPDATE repo_links SET dockerfile_path = $3, build_context = $4, build_target = $5, build_args = $6,
+  builder = $7, static_site = $8, static_script = $9, static_output = $10,
   last_seen_commit = CASE WHEN branch = $2 THEN last_seen_commit ELSE NULL END,
   branch = $2
 WHERE app_id = $1;

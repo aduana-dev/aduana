@@ -92,3 +92,18 @@ func TestTech(t *testing.T) {
 		t.Errorf("plain alpine: got %q (%v)", got, err)
 	}
 }
+
+// Every image built with buildpacks carries their launcher, which is written in Go.
+func TestTechLooksPastBuildpackHelpers(t *testing.T) {
+	launcher := `{"type":"application","name":"cnb/lifecycle/launcher","properties":[{"name":"aquasecurity:trivy:Type","value":"gobinary"}]},
+		{"type":"application","name":"layers/sbom/launch/buildpacksio_lifecycle/launcher/sbom.cdx.json","properties":[{"name":"aquasecurity:trivy:Type","value":"gobinary"}]}`
+	for want, own := range map[string]string{
+		"rust": `{"type":"library","name":"axum","purl":"pkg:cargo/axum@0.8.0"}`,
+		"go":   `{"type":"application","name":"layers/paketo-buildpacks_go-build/targets/bin/demo","properties":[{"name":"aquasecurity:trivy:Type","value":"gobinary"}]}`,
+	} {
+		got, err := Tech([]byte(`{"bomFormat":"CycloneDX","components":[` + launcher + "," + own + `]}`))
+		if err != nil || got != want {
+			t.Errorf("got %q, want %q (%v)", got, want, err)
+		}
+	}
+}

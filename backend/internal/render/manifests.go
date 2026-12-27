@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -460,15 +461,18 @@ func (b *builder) workload(e Environment, app App, w Workload, refs lookup, prim
 		"securityContext": containerSecurity(s.Security),
 	}
 	if len(s.Command) > 0 {
-		container["command"] = s.Command
+		container["command"] = s.launch(s.Command)
 	}
 	// System variables come first, so references can't be shadowed by them, and only
 	// literal values: they never read another object.
-	if env := append(systemEnv(e, a), refEnv...); len(env) > 0 {
+	if env := slices.Concat(systemEnv(e, a), portEnv(a), refEnv); len(env) > 0 {
 		container["env"] = env
 	}
 	// Readiness only: a failing check takes an instance out of rotation without restarting it.
 	if probe := s.Health.readinessProbe(); probe != nil {
+		if exec, ok := probe["exec"].(obj); ok {
+			exec["command"] = s.launch(s.Health.Command)
+		}
 		container["readinessProbe"] = probe
 	}
 	strategy := s.Deploy.strategy()
