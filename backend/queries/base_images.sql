@@ -85,8 +85,8 @@ RETURNING *;
 
 -- name: CreateRebuild :one
 -- builder_image is the one to build with. The platform starts these, so nobody triggered it.
-INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, status, kind, rebased_from, builder, builder_image, automatic)
-VALUES (@app_id, @cluster_id, @commit_sha, @commit_message, @image, 'queued', 'rebuild', @rebased_from, 'buildpacks', @builder_image, true)
+INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, status, kind, rebased_from, builder, builder_image, automatic, settings_hash)
+VALUES (@app_id, @cluster_id, @commit_sha, @commit_message, @image, 'queued', 'rebuild', @rebased_from, 'buildpacks', @builder_image, true, @settings_hash)
 RETURNING *;
 
 -- name: OpenRebase :one
@@ -127,7 +127,7 @@ WHERE f.subject = @subject AND f.resolved_at IS NULL AND (
 -- name: StaleRebaseRequests :many
 -- Withdraws the app's waiting requests to deploy a rebase or rebuild, for a newer one.
 UPDATE deploy_requests SET status = 'stale', decided_at = now()
-WHERE app_id = $1 AND build_id IS NOT NULL AND status = 'pending' RETURNING id;
+WHERE app_id = $1 AND build_id IS NOT NULL AND status = 'pending' RETURNING id, build_id, requested_by;
 
 -- name: BuildHasPendingRequest :one
 SELECT EXISTS (SELECT 1 FROM deploy_requests WHERE build_id = $1 AND status = 'pending');
@@ -317,13 +317,15 @@ WHERE b.moved_to = @digest::text AND b.automatic AND b.outcome = 'unhealthy'
   AND (sqlc.narg(since)::timestamptz IS NULL OR b.outcome_at > sqlc.narg(since))
 ORDER BY b.outcome_at;
 
--- name: ProjectsHealthyOnBase :many
--- The projects with an app that stayed healthy after an update to a base image or builder.
-SELECT DISTINCT e.project_id FROM builds b JOIN apps a ON a.id = b.app_id JOIN environments e ON e.id = a.environment_id
-WHERE b.moved_to = @digest::text AND b.outcome = 'healthy';
+-- name: OthersUseBuildpacks :one
+-- Whether any other project runs an app built with buildpacks.
+SELECT EXISTS (SELECT 1 FROM apps a JOIN environments e ON e.id = a.environment_id
+  JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
+  WHERE e.project_id <> $1 AND r.spec->>'imageBuilder' = 'buildpacks');
 
 -- name: PauseBaseImage :execrows
 UPDATE base_images SET paused_at = now() WHERE source = @source AND digest = @digest AND paused_at IS NULL;
 
 -- name: ResumeBaseImage :execrows
-UPDATE base_images SET paused_at = NULL, resumed_at = now() WHERE source = $1 AND paused_at IS NOT NULL;
+-- stopped is whether a project's own updates are held up, which needs no pause of the image.
+UPDATE base_images SET paused_at = NULL, resumed_at = now() WHERE source = @source AND (paused_at IS NOT NULL OR @stopped::boolean);

@@ -534,8 +534,8 @@ func (q *Queries) CreateRebase(ctx context.Context, arg CreateRebaseParams) (Bui
 }
 
 const createRebuild = `-- name: CreateRebuild :one
-INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, status, kind, rebased_from, builder, builder_image, automatic)
-VALUES ($1, $2, $3, $4, $5, 'queued', 'rebuild', $6, 'buildpacks', $7, true)
+INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, status, kind, rebased_from, builder, builder_image, automatic, settings_hash)
+VALUES ($1, $2, $3, $4, $5, 'queued', 'rebuild', $6, 'buildpacks', $7, true, $8)
 RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash
 `
 
@@ -547,6 +547,7 @@ type CreateRebuildParams struct {
 	Image         string    `json:"image"`
 	RebasedFrom   string    `json:"rebasedFrom"`
 	BuilderImage  string    `json:"builderImage"`
+	SettingsHash  string    `json:"settingsHash"`
 }
 
 // builder_image is the one to build with. The platform starts these, so nobody triggered it.
@@ -559,6 +560,7 @@ func (q *Queries) CreateRebuild(ctx context.Context, arg CreateRebuildParams) (B
 		arg.Image,
 		arg.RebasedFrom,
 		arg.BuilderImage,
+		arg.SettingsHash,
 	)
 	var i Build
 	err := row.Scan(
@@ -794,6 +796,20 @@ func (q *Queries) OpenRebase(ctx context.Context, appID uuid.UUID) (OpenRebaseRo
 	return i, err
 }
 
+const othersUseBuildpacks = `-- name: OthersUseBuildpacks :one
+SELECT EXISTS (SELECT 1 FROM apps a JOIN environments e ON e.id = a.environment_id
+  JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
+  WHERE e.project_id <> $1 AND r.spec->>'imageBuilder' = 'buildpacks')
+`
+
+// Whether any other project runs an app built with buildpacks.
+func (q *Queries) OthersUseBuildpacks(ctx context.Context, projectID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, othersUseBuildpacks, projectID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const pauseBaseImage = `-- name: PauseBaseImage :execrows
 UPDATE base_images SET paused_at = now() WHERE source = $1 AND digest = $2 AND paused_at IS NULL
 `
@@ -809,32 +825,6 @@ func (q *Queries) PauseBaseImage(ctx context.Context, arg PauseBaseImageParams) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const projectsHealthyOnBase = `-- name: ProjectsHealthyOnBase :many
-SELECT DISTINCT e.project_id FROM builds b JOIN apps a ON a.id = b.app_id JOIN environments e ON e.id = a.environment_id
-WHERE b.moved_to = $1::text AND b.outcome = 'healthy'
-`
-
-// The projects with an app that stayed healthy after an update to a base image or builder.
-func (q *Queries) ProjectsHealthyOnBase(ctx context.Context, digest string) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, projectsHealthyOnBase, digest)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []uuid.UUID{}
-	for rows.Next() {
-		var project_id uuid.UUID
-		if err := rows.Scan(&project_id); err != nil {
-			return nil, err
-		}
-		items = append(items, project_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const rebasedFromRunning = `-- name: RebasedFromRunning :one
@@ -964,11 +954,17 @@ func (q *Queries) RestoreBaseUpdates(ctx context.Context, rows []byte) error {
 }
 
 const resumeBaseImage = `-- name: ResumeBaseImage :execrows
-UPDATE base_images SET paused_at = NULL, resumed_at = now() WHERE source = $1 AND paused_at IS NOT NULL
+UPDATE base_images SET paused_at = NULL, resumed_at = now() WHERE source = $1 AND (paused_at IS NOT NULL OR $2::boolean)
 `
 
-func (q *Queries) ResumeBaseImage(ctx context.Context, source string) (int64, error) {
-	result, err := q.db.Exec(ctx, resumeBaseImage, source)
+type ResumeBaseImageParams struct {
+	Source  string `json:"source"`
+	Stopped bool   `json:"stopped"`
+}
+
+// stopped is whether a project's own updates are held up, which needs no pause of the image.
+func (q *Queries) ResumeBaseImage(ctx context.Context, arg ResumeBaseImageParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resumeBaseImage, arg.Source, arg.Stopped)
 	if err != nil {
 		return 0, err
 	}
@@ -1202,23 +1198,29 @@ func (q *Queries) SkipBuilder(ctx context.Context, arg SkipBuilderParams) error 
 
 const staleRebaseRequests = `-- name: StaleRebaseRequests :many
 UPDATE deploy_requests SET status = 'stale', decided_at = now()
-WHERE app_id = $1 AND build_id IS NOT NULL AND status = 'pending' RETURNING id
+WHERE app_id = $1 AND build_id IS NOT NULL AND status = 'pending' RETURNING id, build_id, requested_by
 `
 
+type StaleRebaseRequestsRow struct {
+	ID          uuid.UUID  `json:"id"`
+	BuildID     *uuid.UUID `json:"buildId"`
+	RequestedBy *uuid.UUID `json:"requestedBy"`
+}
+
 // Withdraws the app's waiting requests to deploy a rebase or rebuild, for a newer one.
-func (q *Queries) StaleRebaseRequests(ctx context.Context, appID *uuid.UUID) ([]uuid.UUID, error) {
+func (q *Queries) StaleRebaseRequests(ctx context.Context, appID *uuid.UUID) ([]StaleRebaseRequestsRow, error) {
 	rows, err := q.db.Query(ctx, staleRebaseRequests, appID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []uuid.UUID{}
+	items := []StaleRebaseRequestsRow{}
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i StaleRebaseRequestsRow
+		if err := rows.Scan(&i.ID, &i.BuildID, &i.RequestedBy); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

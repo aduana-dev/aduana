@@ -131,7 +131,7 @@ func (s *Server) runRebuilds(ctx context.Context) error {
 func (s *Server) autoRebuild(ctx context.Context, builder store.BaseImage, a store.RebuildCandidatesRow, full map[uuid.UUID]bool) error {
 	ev := audit.Event{Action: "build.rebuild", TargetType: "app", TargetID: a.ID.String(), ProjectID: &a.ProjectID}
 	return s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		room, err := s.roomToMove(ctx, q, builder, a.ClusterID, buildKindRebuild, maxRebuilds)
+		room, err := s.roomToMove(ctx, q, builder, a.ClusterID, a.ProjectID, buildKindRebuild, maxRebuilds)
 		if err != nil {
 			return err
 		}
@@ -219,7 +219,7 @@ func (s *Server) queueRebuild(ctx context.Context, q *store.Queries, builder sto
 	// A tag of its own, as for a base image update: the image a rollback needs keeps its own.
 	image := fmt.Sprintf("%s:%s-b%s-%s", repo, made.CommitSha[:min(12, len(made.CommitSha))], shortDigest(builder.Digest), uuid.NewString()[:8])
 	b, err := q.CreateRebuild(ctx, store.CreateRebuildParams{AppID: app.ID, ClusterID: buildCluster(cluster), CommitSha: made.CommitSha, CommitMessage: made.CommitMessage,
-		Image: image, RebasedFrom: repo + "@" + digest, BuilderImage: from + "@" + builder.Digest})
+		Image: image, RebasedFrom: repo + "@" + digest, BuilderImage: from + "@" + builder.Digest, SettingsHash: made.SettingsHash})
 	if err != nil {
 		return err
 	}
@@ -244,24 +244,29 @@ func rebuildsItself(set store.AppBaseUpdate) bool { return set.Rebuild && set.Mo
 const (
 	errNoGain       = "The new image has the same vulnerabilities in its runtime, so it wasn't deployed. The repo may ask for a version that has no fix."
 	errRuntimeUnkno = "The new image doesn't say which runtime it has, so what it fixes can't be told and it wasn't deployed."
+	errNotScanned   = "The new image couldn't be scanned, so what it fixes can't be told and it wasn't deployed."
 	waitingForGain  = "The new image is being scanned to see what it fixes."
+	errOptedOut     = "Automatic updates were turned off for this app meanwhile, so it wasn't deployed."
+	// errSettingsChanged is why a rebuild isn't sent. It would try settings nobody deployed.
+	errSettingsChanged = "The app's build settings changed before its rebuild started. The next build uses the new ones."
 )
 
 // rebuildGain decides whether a rebuild's image is worth deploying: only when it was scanned
 // and vulnerabilities of the running image's runtime are gone from it.
 func (s *Server) rebuildGain(ctx context.Context, q *store.Queries, b store.Build, digest string) (v gateVerdict, fixed []store.RuntimeFindingsRow, err error) {
 	last, err := q.LatestImageScan(ctx, digest)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && busyScan(last.Status) {
-		return hold(waitingForGain), nil, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return v, nil, err
 	}
-	if last.Status == "failed" {
+	if err == nil && busyScan(last.Status) {
+		return hold(waitingForGain), nil, nil
+	}
+	if err != nil || last.Status == "failed" {
 		if expected, err := q.BuildScanExpected(ctx, digest); err != nil || expected {
 			return hold(waitingForGain), nil, err
 		}
-		return refuse("The new image couldn't be scanned, so what it fixes can't be told: " + last.Message), nil, nil
+		slog.Warn("rebuilds: an image wasn't scanned", "build", b.ID, "digest", digest, "error", last.Message)
+		return refuse(errNotScanned), nil, nil
 	}
 	_, was, _ := pinnedImage(b.RebasedFrom)
 	before, err := q.ImageRuntimes(ctx, was)
@@ -382,7 +387,9 @@ func (s *Server) viewRuntime(ctx context.Context, q *store.Queries, app store.Ap
 		if builder.Digest != "" && set.SkippedBuilder == builder.Digest {
 			v.Skipped = set.SkippedBuilderReason
 		}
-		v.Paused = builder.PausedAt != nil
+		if v.Paused, err = s.appStopped(ctx, q, app, builder); err != nil {
+			return nil, err
+		}
 		v.Automatic = v.Skipped == "" && !v.Paused && app.StoppedAt == nil
 	}
 	last, err := q.LastRebase(ctx, store.LastRebaseParams{AppID: app.ID, Kind: buildKindRebuild, Running: img.Digest})
@@ -394,6 +401,19 @@ func (s *Server) viewRuntime(ctx context.Context, q *store.Queries, app store.Ap
 	}
 	v.Failed = whyNotOut(last)
 	return v, nil
+}
+
+// appStopped tells whether an app's automatic updates to a base image or builder are stopped,
+// for everyone or for its project.
+func (s *Server) appStopped(ctx context.Context, q *store.Queries, app store.App, to store.BaseImage) (bool, error) {
+	if to.Digest == "" {
+		return false, nil
+	}
+	env, err := q.GetEnvironmentByID(ctx, app.EnvironmentID)
+	if err != nil {
+		return false, err
+	}
+	return stoppedFor(ctx, q, to, env.ProjectID)
 }
 
 type rebuildSettings struct {

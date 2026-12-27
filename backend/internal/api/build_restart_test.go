@@ -46,9 +46,6 @@ func TestRestartingARunningBuild(t *testing.T) {
 
 	// The old build finishes anyway: its image must not ship.
 	s.agent.finishBuild(old.BuildId, "sha256:"+strings.Repeat("b", 64))
-	e.eventually("late result handled", func() bool {
-		return e.count("SELECT count(*) FROM audit_events WHERE action = 'build.succeeded' AND target_id = $1", old.BuildId) == 1
-	})
 	time.Sleep(200 * time.Millisecond)
 	if e.deployedRevision(s.app) != nil || e.builds(s.app)[0].Status != "failed" {
 		t.Fatal("a stopped build shipped")
@@ -61,6 +58,13 @@ func TestRestartingARunningBuild(t *testing.T) {
 	}
 	s.agent.finishBuild(fresh.BuildId, "sha256:"+strings.Repeat("c", 64))
 	e.eventually("restarted build deployed", func() bool { return e.deployedRevision(s.app) != nil })
+	// The agent's reports are handled in order, so by now the old build's was.
+	if e.count("SELECT count(*) FROM apps WHERE id = $1 AND deployed_revision = 2", s.app) != 1 || e.builds(s.app)[0].Status != "failed" {
+		t.Fatal("a stopped build shipped")
+	}
+	if e.count("SELECT count(*) FROM audit_events WHERE action = 'build.succeeded' AND target_id = $1", old.BuildId) != 0 {
+		t.Fatal("the late result was recorded as a success")
+	}
 	if !hasEvent(admin.audit("&action=build."), "build.restart", "success") {
 		t.Fatal("restart was not audited")
 	}
