@@ -1046,7 +1046,7 @@ export interface StaticSite {
 }
 
 export interface LatestBuild {
-  kind: "build" | "rebase"
+  kind: BuildKind
   commitSha: string
   status: Build["status"]
   message: string
@@ -1105,6 +1105,7 @@ export interface Deployment {
   // config file content change, so nothing rolls out.
   inPlace: boolean
   baseUpdate: boolean // It put a newer base image under the same code
+  rebuild: boolean // aduana built the same commit again, to fix its language runtime
 }
 
 export type DeployKind = "deploy" | "rollback" | "restart" | "stop" | "start"
@@ -1129,6 +1130,7 @@ export interface DeployRun {
   commitSha: string
   commitMessage: string
   baseUpdate: boolean
+  rebuild: boolean
 }
 
 // PendingBuild is a commit that hasn't started building: waiting for CI, or queued.
@@ -1141,6 +1143,7 @@ export interface PendingBuild {
   commitSha: string
   commitMessage: string
   baseUpdate: boolean
+  rebuild: boolean
 }
 
 export interface DeploymentsResponse {
@@ -1285,9 +1288,13 @@ export interface Registry {
   insecure: boolean
 }
 
+// BuildKind is what a build is for. rebase: a base image update, without building the code.
+// rebuild: the running commit built again by aduana, to fix its language runtime.
+export type BuildKind = "build" | "rebase" | "rebuild"
+
 export interface Build {
   id: string
-  kind: "build" | "rebase" // rebase: a base image update, without building the code
+  kind: BuildKind
   commitSha: string
   commitMessage: string
   // waiting: held until the commit's CI checks pass. skipped: never built, because a check
@@ -1392,10 +1399,11 @@ export interface Finding {
   firstSeen: string
   ignore?: FindingIgnore // Set while the app ignores it
   // What fixes it, in an image built without a Dockerfile: the base image update on offer, a
-  // later one, building again, or a change to the app's own dependencies. Unset when nothing
+  // later one, building again, a change to the app's own dependencies, or choosing another
+  // version of its runtime. Unset when nothing
   // does yet, and for other images.
-  fixedBy?: "base_update" | "base" | "rebuild" | "app"
-  notBlocking?: "no_fix" | "helper" // Why the security gate passes over it although it's severe enough
+  fixedBy?: "base_update" | "base" | "rebuild" | "app" | "version"
+  notBlocking?: "no_fix" | "helper" | "runtime" // Why the security gate passes over it although it's severe enough
 }
 
 // BaseUpdateMode is when an app moves to a new base image by itself.
@@ -1404,7 +1412,32 @@ export type BaseUpdateMode = "fixes" | "every" | "manual"
 export interface AppBaseImage {
   baseImage: BaseImage | null
   mode: BaseUpdateMode
+  runtime: AppRuntime | null
+  rebuild: boolean // aduana may rebuild it by itself. Nothing comes by itself in manual mode
 }
+
+// AppRuntime is what's known about the vulnerabilities in the language runtime of an app that
+// aduana can rebuild. It's null for any other app, and without scanning.
+export interface AppRuntime {
+  fixes: number // Vulnerabilities newer build tools could fix
+  counts: Partial<Record<Severity, number>>
+  runtimes: string[] // What has them, such as Node.js 22.10.0
+  update?: PatchUpdate
+  automatic: boolean
+  skipped?: SkipReason
+  paused?: boolean
+  failed?: string // Why the last rebuild didn't go out
+}
+
+// PatchUpdate is an update of what runs, without new code, that is under way.
+export interface PatchUpdate {
+  buildId: string
+  kind: "rebase" | "rebuild"
+  state: "updating" | "scanning" | "approval"
+}
+
+// SkipReason is why an app leaves an update out, although its settings ask for it.
+export type SkipReason = "rollback" | "unhealthy" | "not_applied" | "blocked" | "rejected" | "stopped"
 
 // BaseImageStatus is the base image apps move to, for the people who run the platform.
 export interface BaseImageStatus {
@@ -1424,11 +1457,11 @@ export interface BaseImage {
   fixes: number
   adds: number // Vulnerabilities the newer packages have and the old ones didn't
   counts: Partial<Record<Severity, number>>
-  update?: { buildId: string; state: "updating" | "scanning" | "approval" } // Under way
+  update?: PatchUpdate // Under way. A rebuild brings the current base image too
   automatic: boolean // It comes by itself
   // Why it won't, although the app's settings ask for it: this app skips it, or it's paused
   // for every app.
-  skipped?: "rollback" | "unhealthy" | "not_applied" | "blocked" | "rejected" | "stopped"
+  skipped?: SkipReason
   paused?: boolean
   failed?: string // Why the last try didn't go out
   rebuildId?: string // The build to run again

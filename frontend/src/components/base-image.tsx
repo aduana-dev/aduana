@@ -1,22 +1,30 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "@yusufceng1z/ding-react"
-import { ArrowUpCircle, Hammer, Layers } from "lucide-react"
+import { ArrowUpCircle, Hammer, Layers, ShieldAlert } from "lucide-react"
 import { useState, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
-import { api, type App, type AppBaseImage, type BaseImage } from "@/lib/api"
-import { baseImageFixes, baseImageSchedule } from "@/lib/base-image"
+import { api, type App, type AppBaseImage, type AppRuntime, type PatchUpdate } from "@/lib/api"
+import { baseImageFixes, baseImageSchedule, rebuildSchedule, runtimeFindings } from "@/lib/base-image"
 
-const underWay: Record<NonNullable<BaseImage["update"]>["state"], { title: string; text: string }> = {
-  updating: { title: "Updating the base image", text: "This usually takes less than a minute." },
-  scanning: { title: "Scanning the updated image", text: "It deploys by itself once the scan passes the security gate." },
-  approval: { title: "Base image update waiting for approval", text: "It deploys once someone approves it." },
+const underWay: Record<PatchUpdate["kind"], Record<PatchUpdate["state"], { title: string; text: string }>> = {
+  rebase: {
+    updating: { title: "Updating the base image", text: "This usually takes less than a minute." },
+    scanning: { title: "Scanning the updated image", text: "It deploys by itself once the scan passes the security gate." },
+    approval: { title: "Base image update waiting for approval", text: "It deploys once someone approves it." },
+  },
+  rebuild: {
+    updating: { title: "Rebuilding to fix vulnerabilities", text: "aduana is building the commit that runs with newer build tools." },
+    scanning: { title: "Scanning the rebuilt image", text: "It deploys by itself if it fixes vulnerabilities and passes the security gate." },
+    approval: { title: "Rebuild waiting for approval", text: "It fixes vulnerabilities in the app's language runtime, and deploys once someone approves it." },
+  },
 }
 
 // BaseImageNotice says when newer OS packages can go under an app that aduana built without a
-// Dockerfile, and offers to put them there. It shows nothing while there's nothing to do.
+// Dockerfile, and offers to put them there. It also says when the app's language runtime has
+// vulnerabilities that a rebuild could fix. It shows nothing while there's nothing to do.
 export function BaseImageNotice({ base, app, canDeploy, onChanged }: { base: string; app: App; canDeploy: boolean; onChanged: () => void }) {
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
@@ -25,7 +33,7 @@ export function BaseImageNotice({ base, app, canDeploy, onChanged }: { base: str
     queryKey: ["base-image", base],
     enabled,
     queryFn: () => api.get<AppBaseImage>(`${base}/base-update`),
-    refetchInterval: (q) => (q.state.data?.baseImage?.update ? 3000 : 30000),
+    refetchInterval: (q) => (q.state.data?.baseImage?.update || q.state.data?.runtime?.update ? 3000 : 30000),
   })
   const done = (message: string) => {
     toast.success(message)
@@ -44,12 +52,16 @@ export function BaseImageNotice({ base, app, canDeploy, onChanged }: { base: str
     onError: (e) => toast.error(e.message),
   })
   const b = image.data?.baseImage
-  if (!enabled || !b) return null
+  const runtime = image.data?.runtime
+  if (!enabled) return null
 
-  if (b.update) {
-    const u = underWay[b.update.state]
+  const open = runtime?.update ?? b?.update
+  if (open) {
+    const u = underWay[open.kind][open.state]
     return <Notice icon={<Spinner className="text-primary size-4" aria-hidden="true" />} title={u.title}>{u.text}</Notice>
   }
+  const inRuntime = runtime && runtime.fixes > 0 && <RuntimeNotice runtime={runtime} />
+  if (!b) return inRuntime || null
   if (b.status === "rebuild") {
     const id = b.rebuildId
     return (
@@ -59,9 +71,10 @@ export function BaseImageNotice({ base, app, canDeploy, onChanged }: { base: str
       </Notice>
     )
   }
-  if (b.status !== "available") return null
+  if (b.status !== "available") return inRuntime || null
   return (
     <>
+      {inRuntime}
       <Notice icon={<ArrowUpCircle className="text-primary size-4" />} title="Base image update available"
         action={canDeploy && <Button size="sm" disabled={update.isPending || !!app.stoppedAt} title={app.stoppedAt ? "Start the app first" : undefined} onClick={() => setConfirming(true)}>Update base image</Button>}>
         {baseImageFixes(b)} {baseImageSchedule(b)}
@@ -83,6 +96,15 @@ export function BaseImageNotice({ base, app, canDeploy, onChanged }: { base: str
         </DialogContent>
       </Dialog>
     </>
+  )
+}
+
+function RuntimeNotice({ runtime }: { runtime: AppRuntime }) {
+  return (
+    <Notice icon={<ShieldAlert className="text-warning size-4" />} title="Vulnerabilities in the language runtime">
+      {runtimeFindings(runtime)} {rebuildSchedule(runtime)}
+      {runtime.failed && <span className="mt-1 block break-words">The last rebuild didn&apos;t go out. {runtime.failed}</span>}
+    </Notice>
   )
 }
 

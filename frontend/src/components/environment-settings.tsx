@@ -70,7 +70,7 @@ export function EnvironmentGeneral({ base, env, approval, canManage, appCount, o
                   onCheckedChange={(v) => save.mutate({ ...values(approval), approveBaseUpdates: v })} />
                 <Label htmlFor="base-approval" className="grid gap-1 font-normal">
                   <span className="font-medium">Base image updates need approval</span>
-                  <span className="text-muted-foreground text-xs">Turn it off to let newer operating system packages go out without one. New code still needs it.</span>
+                  <span className="text-muted-foreground text-xs">Turn it off to let newer operating system packages go out without one. New code and automatic rebuilds still need it.</span>
                 </Label>
               </div>
             )}

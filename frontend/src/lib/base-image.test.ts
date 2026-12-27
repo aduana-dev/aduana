@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { baseImageFixes, baseImageSchedule, fixLabel } from "./base-image"
+import { baseImageFixes, baseImageSchedule, fixLabel, rebuildSchedule, runtimeFindings } from "./base-image"
 
 describe("baseImageFixes", () => {
   it("counts what the update fixes, naming only the severe ones", () => {
@@ -23,4 +23,16 @@ it("says why an update doesn't come by itself", () => {
   expect(baseImageSchedule({ automatic: false })).toBe("")
   expect(baseImageSchedule({ automatic: false, skipped: "rollback", paused: true })).toContain("rolled it back")
   expect(baseImageSchedule({ automatic: false, paused: true })).toContain("paused")
+})
+
+it("says what's wrong with a runtime", () => {
+  expect(runtimeFindings({ fixes: 3, counts: { high: 1, medium: 2 }, runtimes: ["Node.js 22.10.0"] })).toBe("Node.js 22.10.0 has 3 vulnerabilities, 1 high, with a fix.")
+  expect(runtimeFindings({ fixes: 4, counts: {}, runtimes: ["Node.js 22.10.0", "tar 6.2.0", "glob 9.0.0"] })).toBe("Node.js 22.10.0, tar 6.2.0 and 1 more have 4 vulnerabilities, with a fix.")
+})
+
+it("says when a rebuild comes, or why it doesn't", () => {
+  expect(rebuildSchedule({ automatic: true })).toContain("rebuilds the commit that runs")
+  expect(rebuildSchedule({ automatic: false })).toContain("off for this app")
+  expect(rebuildSchedule({ automatic: false, skipped: "unhealthy" })).toContain("undid it")
+  expect(rebuildSchedule({ automatic: false, paused: true })).toContain("paused")
 })
