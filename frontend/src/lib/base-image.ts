@@ -26,7 +26,7 @@ const skips: Record<SkipReason, string> = {
 // baseImageSchedule says whether an update comes by itself, or why it won't.
 export function baseImageSchedule(b: Pick<BaseImage, "automatic" | "skipped" | "paused">): string {
   if (b.skipped) return `${skips[b.skipped]} You can still update by hand.`
-  if (b.paused) return "Automatic updates to it are paused, because it broke other apps."
+  if (b.paused) return "Automatic updates to it are paused, because it broke several apps."
   return b.automatic ? "It comes by itself. A few apps update at a time." : ""
 }
 
@@ -49,7 +49,7 @@ const rebuildSkips: Record<SkipReason, string> = {
 // rebuildSchedule says whether a rebuild comes by itself, or why it won't.
 export function rebuildSchedule(r: Pick<AppRuntime, "automatic" | "skipped" | "paused">): string {
   if (r.skipped) return `${rebuildSkips[r.skipped]} It's tried again when newer build tools are out.`
-  if (r.paused) return "Automatic rebuilds are paused, because they broke other apps."
+  if (r.paused) return "Automatic rebuilds are paused, because they broke several apps."
   return r.automatic
     ? "When newer build tools are out, aduana rebuilds the commit that runs, and deploys it if that fixes any."
     : "Automatic rebuilds are off for this app. Building it again may fix them."
