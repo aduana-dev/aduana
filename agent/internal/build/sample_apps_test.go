@@ -55,6 +55,11 @@ var sampleSettings = map[string]map[string]string{
 	"static": {"BP_NODE_RUN_SCRIPTS": "build", "BP_WEB_SERVER": "nginx", "BP_WEB_SERVER_ROOT": "dist", "BP_WEB_SERVER_ENABLE_PUSH_STATE": "true"},
 }
 
+// sampleRuntimes are the runtimes that must be reported, since an image's scan can't name them:
+// without the report, their vulnerabilities would stop showing and nobody would notice. Trivy
+// finds the others by itself.
+var sampleRuntimes = map[string]string{"java": "java", "node": "node", "php": "php", "python": "python", "ruby": "ruby", "static": "nginx"}
+
 // buildpackImages are the images aduana uses unless an operator picks others.
 type buildpackImages struct {
 	Builder   string   `json:"builder"`
@@ -125,15 +130,19 @@ func (s *sample) build(ctx context.Context, id, address, commit string) string {
 		BuildEnv: sampleSettings[s.name],
 	}
 	secrets := map[string][]byte{"git_token": []byte(samplePassword), "registry_config": sampleLogin(address)}
-	digest, base := s.follow(ctx, "build", id, func(report func(*agentv1.BuildUpdate)) {
+	built := s.follow(ctx, "build", id, func(report func(*agentv1.BuildUpdate)) {
 		Run(ctx, s.cs, p, secrets, report, func(*agentv1.ScanResult) {})
 	})
 	// The platform recognises a base image by this digest, which is the one for the node's
 	// kind of processor.
-	if want := s.digest(s.images.oldBase); digestOf(base) != want {
-		s.Fatalf("built on %s, not on the base image asked for, %s", base, want)
+	if want := s.digest(s.images.oldBase); digestOf(built.BaseImage) != want {
+		s.Fatalf("built on %s, not on the base image asked for, %s", built.BaseImage, want)
 	}
-	return digest
+	s.Logf("runtimes: %v", built.Runtimes)
+	if want := sampleRuntimes[s.name]; want != "" && !slices.ContainsFunc(built.Runtimes, func(r string) bool { return strings.HasPrefix(r, want+"@") }) {
+		s.Errorf("the build reported %q, without %s", built.Runtimes, want)
+	}
+	return built.Digest
 }
 
 // rebase moves the built app to the current base image.
@@ -144,17 +153,17 @@ func (s *sample) rebase(ctx context.Context, id, digest string) string {
 		BuildId: id, FromImage: s.image + "@" + digest, Image: s.image + ":updated", BaseImage: s.images.base,
 		ToolImage: s.images.Lifecycle, InsecureRegistry: true,
 	}
-	updated, _ := s.follow(ctx, "base image update", id, func(report func(*agentv1.BuildUpdate)) {
+	updated := s.follow(ctx, "base image update", id, func(report func(*agentv1.BuildUpdate)) {
 		Rebase(ctx, s.cs, p, map[string][]byte{"registry_config": sampleLogin(address)}, report)
 	})
-	if updated == digest {
+	if updated.Digest == digest {
 		s.Fatal("the base image update left the image as it was")
 	}
-	return updated
+	return updated.Digest
 }
 
 // follow runs a build or an update, and prints its log only when it fails.
-func (s *sample) follow(ctx context.Context, what, id string, run func(report func(*agentv1.BuildUpdate))) (digest, base string) {
+func (s *sample) follow(ctx context.Context, what, id string, run func(report func(*agentv1.BuildUpdate))) *agentv1.BuildUpdate {
 	s.Helper()
 	start := time.Now()
 	var out strings.Builder
@@ -173,7 +182,7 @@ func (s *sample) follow(ctx context.Context, what, id string, run func(report fu
 		s.Fatalf("%s: %s %s\n%s", what, end.Phase, end.Message, out.String())
 	}
 	s.Logf("%s took %s", what, time.Since(start).Round(time.Second))
-	return end.Digest, end.BaseImage
+	return end
 }
 
 // answers runs an image the way aduana runs apps, and waits for its greeting.

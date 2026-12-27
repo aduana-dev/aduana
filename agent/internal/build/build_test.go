@@ -2,6 +2,7 @@ package build
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -303,6 +304,49 @@ func TestALinkedFolderNeverReachesTheLogin(t *testing.T) {
 		}
 		if !c.refused && ran != nil {
 			t.Errorf("%s: refused: %s", name, out)
+		}
+	}
+}
+
+// The commit an app has run for months can be older than what a build clones.
+func TestCloningACommitThatIsNotRecent(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", filepath.Join(dir, "repo"), "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if err := os.Mkdir(filepath.Join(dir, "repo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git("init", "-q", "-b", "main")
+	git("commit", "-q", "--allow-empty", "-m", "the one that runs")
+	old := git("rev-parse", "HEAD")
+	for i := range 60 {
+		git("commit", "-q", "--allow-empty", "-m", fmt.Sprint(i))
+	}
+	// Some servers hand out any commit, and others only what a branch leads to.
+	for _, any := range []string{"true", "false"} {
+		git("config", "uploadpack.allowAnySHA1InWant", any)
+		work, meta := filepath.Join(dir, "work-"+any), filepath.Join(dir, "meta-"+any)
+		if err := os.Mkdir(meta, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := strings.NewReplacer("/workspace", work, "/meta", meta).Replace(cloneScript)
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Env = append(os.Environ(), "HOME="+dir, "GIT_AUTH=none", "BRANCH=main", "COMMIT="+old, "CLONE_URL=file://"+filepath.Join(dir, "repo"), "GIT_PROTOCOL_VERSION=0", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=protocol.version", "GIT_CONFIG_VALUE_0=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("any commit %s: %v\n%s", any, err, out)
+		}
+		if got, _ := os.ReadFile(filepath.Join(meta, "GIT_COMMIT_SHA")); strings.TrimSpace(string(got)) != old {
+			t.Errorf("any commit %s: checked out %s, want %s", any, got, old)
 		}
 	}
 }

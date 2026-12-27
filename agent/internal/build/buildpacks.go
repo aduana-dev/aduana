@@ -148,7 +148,9 @@ if [ -f /extras/use ]; then set -- "$@" -buildpacks /extras/cnb/buildpacks; fi
 exec /cnb/lifecycle/builder "$@"
 `
 
-// exportScript pushes the image, then says its digest and the base image it used. The build
+// exportScript pushes the image, then says its digest, the base image it used and the runtimes
+// buildpacks put in it, which the image's scan can't name. They leave each in a package list
+// of its own, except for Java, whose own release file says. The build
 // step ran the app's code, which can have replaced the source folder by a link since it was
 // first checked. Nothing of it runs anymore, so what's checked here stays that way.
 const exportScript = `set -e
@@ -156,7 +158,17 @@ const exportScript = `set -e
 /cnb/lifecycle/exporter ` + analyzedFlag + ` -app "$app" "$@"
 sed -n 's/^ *digest = "\(sha256:[0-9a-f]\{64\}\)".*/\1/p' /layers/report.toml | head -n 1 > /tmp/digest
 base=$(sed -n '/^\[run-image\]/,/^\[/s/^ *reference = "\(.*\)"/\1/p' ` + analyzedFile + ` | head -n 1)
-{ cat /tmp/digest; echo "$base"; } > /dev/termination-log
+runtimes() {
+  grep -rhoE --include=sbom.cdx.json 'pkg:generic/[a-z0-9-]+@v?[0-9][0-9A-Za-z.+_-]*' /layers/sbom/launch 2>/dev/null || true
+  for layer in /layers/*/*.toml; do
+    release="${layer%.toml}/release"
+    if [ -f "$release" ] && grep -Eq '^ *launch *= *true' "$layer"; then
+      sed -n 's#^JAVA_VERSION="\([0-9][0-9A-Za-z.+_-]*\)".*#pkg:generic/java@\1#p' "$release"
+    fi
+  done
+}
+# Kubernetes keeps 4 KB of what a step leaves.
+{ cat /tmp/digest; echo "$base"; runtimes | cut -c1-100 | sed 's#^pkg:generic/##; s#@v#@#' | sort -u | head -n 20; } > /dev/termination-log
 if [ -d /out ]; then cp /tmp/digest /out/digest; fi
 `
 

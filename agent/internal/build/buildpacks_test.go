@@ -343,17 +343,46 @@ func TestExportSaysTheDigestAndBase(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "workspace"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// As real builds leave them: Java's own package list is empty, and its compiler isn't in the
+	// image. A login a link leads to must not come out.
+	for name, body := range map[string]string{
+		"sbom/launch/paketo_node-engine/node/sbom.cdx.json":  `{"components":[{"name":"Node Engine","purl":"pkg:generic/node@v24.24.0?checksum=1d72&download_url=https://nodejs.org/x"}]}`,
+		"sbom/launch/paketo_npm-install/m/sbom.cdx.json":     `{"components":[{"name":"accepts","purl":"pkg:npm/accepts@2.0.0"}]}`,
+		"sbom/launch/paketo_node-engine/node/sbom.spdx.json": `pkg:generic/spdx@1.0`,
+		"sbom/build/paketo_go/sbom.cdx.json":                 `pkg:generic/go@1.27.5`,
+		"paketo_jvm/jre.toml":                                "[types]\n  build = false\n  launch = true\n",
+		"paketo_jvm/jre/release":                             "IMPLEMENTOR=\"BellSoft\"\nJAVA_RUNTIME_VERSION=\"21.0.13.1+5-LTS\"\nJAVA_VERSION=\"21.0.13.1\"\n",
+		"paketo_jvm/jdk.toml":                                "[types]\n  build = true\n  launch = false\n",
+		"paketo_jvm/jdk/release":                             "JAVA_VERSION=\"25.0.1\"\n",
+		"docker/config.json":                                 `{"auths":{"reg":{"auth":"c2VjcmV0"}}}`,
+	} {
+		file := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, name := range map[string]string{"paketo_jvm/evil.toml": "paketo_jvm/jre.toml", "paketo_jvm/evil/release": "docker/config.json"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, link)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(dir, name), filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	script := strings.NewReplacer("/cnb/lifecycle/exporter", "true", "/workspace", dir+"/workspace", "/analyzed/", dir+"/", "/layers/", dir+"/", "/tmp/digest", dir+"/digest", "/dev/termination-log", dir+"/said", "/out", dir+"/none").Replace(exportScript)
 	if out, err := exec.Command("sh", "-c", script, "export").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if said, _ := os.ReadFile(filepath.Join(dir, "said")); string(said) != digest+"\n"+base+"\n" {
+	if said, _ := os.ReadFile(filepath.Join(dir, "said")); string(said) != digest+"\n"+base+"\njava@21.0.13.1\nnode@24.24.0\n" {
 		t.Fatalf("said %q", said)
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: namespace}, Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{
-		{Name: exportStep, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: digest + "\n" + base + "\n"}}}}}}
+		{Name: exportStep, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: digest + "\n" + base + "\nnode@24.24.0\n"}}}}}}
 	var got *agentv1.BuildUpdate
-	if !finish(context.Background(), fake.NewSimpleClientset(pod), "p", "b", exportStep, digestAndBase, func(u *agentv1.BuildUpdate) { got = u }) || got.Digest != digest || got.BaseImage != base {
+	if !finish(context.Background(), fake.NewSimpleClientset(pod), "p", "b", exportStep, readExport, func(u *agentv1.BuildUpdate) { got = u }) || got.Digest != digest || got.BaseImage != base || !slices.Equal(got.Runtimes, []string{"node@24.24.0"}) {
 		t.Fatalf("reported %+v", got)
 	}
 }

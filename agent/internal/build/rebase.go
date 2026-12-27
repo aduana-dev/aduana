@@ -44,7 +44,9 @@ func Rebase(ctx context.Context, cs kubernetes.Interface, p *agentv1.RebasePaylo
 		creds = append(creds, pull)
 	}
 	j := rebaseJob(name, p, len(secrets[packageCA]) > 0, pull != nil)
-	run(ctx, cs, p.BuildId, j, creds, func(said string) (string, string) { return rebasedDigest(said), p.BaseImage }, report, func(string) {})
+	run(ctx, cs, p.BuildId, j, creds, func(said string, u *agentv1.BuildUpdate) {
+		u.Digest, u.BaseImage = rebasedDigest(said), p.BaseImage
+	}, report, func(string) {})
 }
 
 var reportDigest = regexp.MustCompile(`(?m)^\s*digest = "(sha256:[0-9a-f]{64})"`)

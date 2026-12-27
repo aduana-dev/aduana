@@ -2960,7 +2960,10 @@ type BuildUpdate struct {
 	Log     string                 `protobuf:"bytes,4,opt,name=log,proto3" json:"log,omitempty"`       // New log text
 	Message string                 `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
 	// The base image a buildpack build used, as repo@sha256:..., set on success.
-	BaseImage     string `protobuf:"bytes,6,opt,name=base_image,json=baseImage,proto3" json:"base_image,omitempty"`
+	BaseImage string `protobuf:"bytes,6,opt,name=base_image,json=baseImage,proto3" json:"base_image,omitempty"`
+	// The language runtimes and servers buildpacks put in the image, as name@version, such as
+	// node@24.24.0. The image's scan doesn't list them. Agents before 0.19.0 leave it empty.
+	Runtimes      []string `protobuf:"bytes,7,rep,name=runtimes,proto3" json:"runtimes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3035,6 +3038,13 @@ func (x *BuildUpdate) GetBaseImage() string {
 		return x.BaseImage
 	}
 	return ""
+}
+
+func (x *BuildUpdate) GetRuntimes() []string {
+	if x != nil {
+		return x.Runtimes
+	}
+	return nil
 }
 
 // StartScan asks for one image to be scanned. It's signed like a build, so only the
@@ -4098,7 +4108,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"tool_image\x18\x06 \x01(\tR\ttoolImage\x12+\n" +
 	"\x11insecure_registry\x18\a \x01(\bR\x10insecureRegistry\x12!\n" +
-	"\fbase_checked\x18\b \x01(\bR\vbaseChecked\"\xa1\x01\n" +
+	"\fbase_checked\x18\b \x01(\bR\vbaseChecked\"\xbd\x01\n" +
 	"\vBuildUpdate\x12\x19\n" +
 	"\bbuild_id\x18\x01 \x01(\tR\abuildId\x12\x14\n" +
 	"\x05phase\x18\x02 \x01(\tR\x05phase\x12\x16\n" +
@@ -4106,7 +4116,8 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x03log\x18\x04 \x01(\tR\x03log\x12\x18\n" +
 	"\amessage\x18\x05 \x01(\tR\amessage\x12\x1d\n" +
 	"\n" +
-	"base_image\x18\x06 \x01(\tR\tbaseImage\"}\n" +
+	"base_image\x18\x06 \x01(\tR\tbaseImage\x12\x1a\n" +
+	"\bruntimes\x18\a \x03(\tR\bruntimes\"}\n" +
 	"\tStartScan\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x128\n" +

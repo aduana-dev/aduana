@@ -49,6 +49,12 @@ else
     clone -q --no-checkout --depth 50 --branch "$BRANCH" "$CLONE_URL" /workspace
 fi
 cd /workspace
+# A commit that has run for a while can be older than what was cloned.
+if ! git cat-file -e "$COMMIT^{commit}" 2>/dev/null; then
+  if [ "$GIT_AUTH" = "bearer" ]; then set -- "$@" -c "http.extraHeader=Authorization: Bearer $TOKEN"
+  elif [ "$GIT_AUTH" != "none" ]; then set -- "$@" -c credential.helper='!f() { echo "username=$GIT_USERNAME"; echo "password=$(cat /creds/git_token)"; }; f'; fi
+  git "$@" fetch -q --depth 1 origin "$COMMIT" 2>/dev/null || git "$@" fetch -q --unshallow origin "$BRANCH"
+fi
 git checkout -q "$COMMIT"
 echo "Checked out $COMMIT"
 # What only the commit knows goes to the build step, outside the build context.
@@ -192,7 +198,7 @@ func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, 
 	}
 	addScan(j, p, p.TrivyImage != "" && scanCache(ctx, cs))
 
-	run(ctx, cs, p.BuildId, j, creds, digestAndBase, report, func(pod string) {
+	run(ctx, cs, p.BuildId, j, creds, readExport, report, func(pod string) {
 		if p.TrivyImage != "" {
 			reportScan(scan(ctx, cs, pod, p.BuildId))
 		}
@@ -200,11 +206,11 @@ func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, 
 }
 
 // run creates a build's Job and the Secrets it reads, streams its log through report and
-// says how it ended. read takes the image's digest and its base image from what the step
-// that pushes the image left. Once the image is pushed, then follows what the pod still
+// says how it ended. read fills in the result from what the step that pushes the image left,
+// starting with the image's digest. Once the image is pushed, then follows what the pod still
 // does, such as its scan. The clean-up comes last: it would take the Job from under a scan
 // that hasn't started.
-func run(ctx context.Context, cs kubernetes.Interface, id string, j *batchv1.Job, creds []*corev1.Secret, read func(said string) (digest, base string),
+func run(ctx context.Context, cs kubernetes.Interface, id string, j *batchv1.Job, creds []*corev1.Secret, read func(said string, u *agentv1.BuildUpdate),
 	report func(*agentv1.BuildUpdate), then func(pod string)) {
 	fail := func(msg string) { report(&agentv1.BuildUpdate{BuildId: id, Phase: "failed", Message: msg}) }
 	// Only what this build created is removed: a Secret that was already there belongs to a
@@ -246,11 +252,21 @@ func run(ctx context.Context, cs kubernetes.Interface, id string, j *batchv1.Job
 	}
 }
 
-// digestAndBase reads what a build's last step leaves: the digest and, for buildpacks, the
-// base image on a second line.
-func digestAndBase(said string) (digest, base string) {
-	digest, base, _ = strings.Cut(strings.TrimSpace(said), "\n")
-	return strings.TrimSpace(digest), strings.TrimSpace(base)
+// readExport reads what a build's last step leaves: the digest and, for buildpacks, the base
+// image on a second line and a runtime on each one after it.
+func readExport(said string, u *agentv1.BuildUpdate) {
+	lines := strings.Split(strings.TrimSpace(said), "\n")
+	for i, line := range lines {
+		line = strings.TrimSpace(line)
+		switch {
+		case i == 0:
+			u.Digest = line
+		case i == 1:
+			u.BaseImage = line
+		case line != "":
+			u.Runtimes = append(u.Runtimes, line)
+		}
+	}
 }
 
 // buildID is the form of a build's id. Anything else names no build Job.
@@ -485,8 +501,8 @@ func streamLogs(ctx context.Context, cs kubernetes.Interface, pod, container, id
 }
 
 // finish reports how the build ended, and says whether it succeeded. last is the step that
-// pushes the image, and read takes the digest and the base image from what it left.
-func finish(ctx context.Context, cs kubernetes.Interface, pod, id, last string, read func(said string) (digest, base string), report func(*agentv1.BuildUpdate)) bool {
+// pushes the image, and read fills in the result from what it left.
+func finish(ctx context.Context, cs kubernetes.Interface, pod, id, last string, read func(said string, u *agentv1.BuildUpdate), report func(*agentv1.BuildUpdate)) bool {
 	for range 60 {
 		p, err := cs.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
 		if err == nil {
@@ -500,8 +516,9 @@ func finish(ctx context.Context, cs kubernetes.Interface, pod, id, last string, 
 					return false
 				}
 				if c.Name == last {
-					digest, base := read(t.Message)
-					report(&agentv1.BuildUpdate{BuildId: id, Phase: "succeeded", Digest: digest, BaseImage: base})
+					u := &agentv1.BuildUpdate{BuildId: id, Phase: "succeeded"}
+					read(t.Message, u)
+					report(u)
 					return true
 				}
 			}
