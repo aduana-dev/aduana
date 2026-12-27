@@ -63,4 +63,4 @@ docker exec "$cluster-control-plane" sh -c "mkdir -p '/etc/containerd/certs.d/$h
 
 cd agent
 TMPDIR=$tmp ADUANA_TEST_KUBECONFIG="$tmp/kubeconfig" ADUANA_TEST_SERVER="$host:$port" ADUANA_TEST_LISTEN="$listen:$port" \
-  go test ./internal/build -run "^TestSampleApps\$${app:+/^$app\$}" -count=1 -v -timeout 60m -parallel "${ADUANA_CHECK_PARALLEL:-3}"
+  go test ./internal/build -run "^TestSampleApps\$${app:+/^$app\$}" -count=1 -v -timeout 40m -parallel "${ADUANA_CHECK_PARALLEL:-3}"
