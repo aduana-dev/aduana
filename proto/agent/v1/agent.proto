@@ -365,6 +365,9 @@ message BuildUpdate {
   string message = 5;
   // The base image a buildpack build used, as repo@sha256:..., set on success.
   string base_image = 6;
+  // The language runtimes and servers buildpacks put in the image, as name@version, such as
+  // node@24.24.0. The image's scan doesn't list them. Agents before 0.19.0 leave it empty.
+  repeated string runtimes = 7;
 }
 
 // StartScan asks for one image to be scanned. It's signed like a build, so only the
