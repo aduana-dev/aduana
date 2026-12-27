@@ -48,5 +48,6 @@ Each finding a security review fixes gets a test that fails if the flaw comes ba
 
 | Date | Scope | Findings | Report |
 | --- | --- | --- | --- |
+| 2026-12-27 | Language runtimes and automatic rebuilds | 2 Medium, 6 Low, all fixed | [Second review of 2026-12-27](/docs/operator/security/review-2026-12/#second-review-of-2026-12-27-language-runtimes-and-automatic-rebuilds) |
 | 2026-12-27 | Building without a Dockerfile and base image updates | 2 High, 3 Medium, 2 Low, all fixed | [Review of 2026-12-27](/docs/operator/security/review-2026-12/#review-of-2026-12-27-buildpacks-and-base-image-updates) |
 | 2026-12-17 | Backend source | 1 Medium, 1 Low to Medium, both fixed | [Security review, December 2026](/docs/operator/security/review-2026-12/) |
