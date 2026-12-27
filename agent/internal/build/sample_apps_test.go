@@ -43,9 +43,17 @@ const (
 	sampleNamespace = "aduana-samples"
 	sampleUser      = "sample"
 	samplePassword  = "sample-password"
-	// sampleTimeout is for one app, both downloads of the builder and the build included.
+	// sampleTimeout is for one app, downloads included.
 	sampleTimeout = 25 * time.Minute
 )
+
+// sampleSettings are the build variables of the apps that need some.
+var sampleSettings = map[string]map[string]string{
+	// The build variable the docs tell PHP developers to add.
+	"php": {"BP_PHP_WEB_DIR": "public"},
+	// What aduana sets for an app marked as a static site.
+	"static": {"BP_NODE_RUN_SCRIPTS": "build", "BP_WEB_SERVER": "nginx", "BP_WEB_SERVER_ROOT": "dist", "BP_WEB_SERVER_ENABLE_PUSH_STATE": "true"},
+}
 
 // buildpackImages are the images aduana uses unless an operator picks others.
 type buildpackImages struct {
@@ -114,10 +122,7 @@ func (s *sample) build(ctx context.Context, id, address, commit string) string {
 		BuildId: id, Builder: builderBuildpacks, CloneUrl: "http://" + address + "/git/apps.git", Branch: "main", Commit: commit, GitUsername: sampleUser,
 		BuildContext: s.name, Image: s.image + ":built", InsecureRegistry: true, CacheImage: s.image + ":cache",
 		BuilderImage: s.images.Builder, AddonImages: s.images.Addons, BaseImage: s.images.oldBase,
-	}
-	if s.name == "static" {
-		// What aduana sets for an app marked as a static site.
-		p.BuildEnv = map[string]string{"BP_NODE_RUN_SCRIPTS": "build", "BP_WEB_SERVER": "nginx", "BP_WEB_SERVER_ROOT": "dist", "BP_WEB_SERVER_ENABLE_PUSH_STATE": "true"}
+		BuildEnv: sampleSettings[s.name],
 	}
 	secrets := map[string][]byte{"git_token": []byte(samplePassword), "registry_config": sampleLogin(address)}
 	digest, base := s.follow(ctx, "build", id, func(report func(*agentv1.BuildUpdate)) {
