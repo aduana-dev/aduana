@@ -1447,6 +1447,7 @@ export interface BaseImageStatus {
   changedAt: string | null
   pausedAt: string | null
   broken: { app: string; environment: string; project: string }[]
+  stoppedProject?: string // All the broken apps are this one's, so only its updates stopped
 }
 
 // BaseImage is how the image under an app compares with the current one. Only apps built

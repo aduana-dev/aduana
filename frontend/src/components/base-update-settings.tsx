@@ -88,16 +88,16 @@ function Paused({ what, status: b, resumePath, newer }: { what: string; status?:
     onSuccess: () => { toast.success(`Automatic ${what} resumed.`); void queryClient.invalidateQueries({ queryKey: ["platform-base-image"] }) },
     onError: (e) => toast.error(e.message),
   })
-  if (!b?.pausedAt) return null
+  if (!b?.pausedAt && !b?.stoppedProject) return null
   return (
     <Alert variant="destructive">
       <TriangleAlert />
       <AlertDescription className="flex flex-wrap items-center gap-3">
         <span className="grid min-w-0 flex-1 basis-80 gap-1">
-          <span className="font-medium">Automatic {what} are paused on every cluster</span>
+          <span className="font-medium">{b.pausedAt ? `Automatic ${what} are paused on every cluster` : `Automatic ${what} are paused for ${b.stoppedProject}`}</span>
           <span className="text-muted-foreground text-xs leading-relaxed">
             {b.broken.length} {b.broken.length === 1 ? "app" : "apps"} became unhealthy on <code>{b.image}</code> ({b.digest}): {b.broken.map((a) => `${a.project} / ${a.environment} / ${a.app}`).join(", ")}.
-            Paused {timeAgo(b.pausedAt)}. {newer} If you resume, these apps still skip this one.
+            {b.pausedAt ? `Paused ${timeAgo(b.pausedAt)}. ` : "Other projects still get them. "}{newer} If you resume, these apps still skip this one.
           </span>
         </span>
         <Button size="sm" variant="outline" disabled={resume.isPending} onClick={() => resume.mutate()}>Resume</Button>
