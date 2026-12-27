@@ -87,6 +87,8 @@ config:
     # Images with more buildpacks, tried before the builder's own. An empty list uses none.
     addons:
       - paketocommunity/rust:latest
+    # Puts a newer base image under apps that are already built. About 30 MB.
+    lifecycle: buildpacksio/lifecycle:0.21.32
   auditRetentionMonths: ""
   # MCP: lets developers connect Claude Code to aduana at <publicUrl>/mcp. It needs the
   # public URL on HTTPS and without a path.

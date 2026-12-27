@@ -104,6 +104,8 @@ spec:
             # Set even when empty: unset means the default add-ons.
             - name: ADUANA_BUILDPACK_ADDONS
               value: {{ join "," $c.buildpacks.addons | quote }}
+            - name: ADUANA_BUILDPACK_LIFECYCLE
+              value: {{ $c.buildpacks.lifecycle | quote }}
             - name: ADUANA_OBI_IMAGE
               value: {{ $c.telemetry.obiImage | quote }}
             - name: ADUANA_OTELCOL_IMAGE
