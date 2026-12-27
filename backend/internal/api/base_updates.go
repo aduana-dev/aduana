@@ -190,7 +190,7 @@ func (s *Server) autoUpdate(ctx context.Context, base store.BaseImage, a store.B
 	}
 	ev := audit.Event{Action: "build.rebase", TargetType: "app", TargetID: a.ID.String(), ProjectID: &a.ProjectID}
 	return s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		room, err := s.roomToMove(ctx, q, base, a.ClusterID, buildKindRebase, maxBaseUpdates)
+		room, err := s.roomToMove(ctx, q, base, a.ClusterID, a.ProjectID, buildKindRebase, maxBaseUpdates)
 		if err != nil {
 			return err
 		}
@@ -217,7 +217,7 @@ func (s *Server) autoUpdate(ctx context.Context, base store.BaseImage, a store.B
 
 // roomToMove tells whether one more of a cluster's apps may move to a base image or builder
 // now, given how many may at once. It is errTrialsUnderWay while the first apps are trying it.
-func (s *Server) roomToMove(ctx context.Context, q *store.Queries, to store.BaseImage, clusterID uuid.UUID, kind string, most int32) (bool, error) {
+func (s *Server) roomToMove(ctx context.Context, q *store.Queries, to store.BaseImage, clusterID, project uuid.UUID, kind string, most int32) (bool, error) {
 	// The lock lets replicas count and queue one at a time.
 	now, err := q.LockBaseImage(ctx, to.Source)
 	if err != nil {
@@ -233,22 +233,26 @@ func (s *Server) roomToMove(ctx context.Context, q *store.Queries, to store.Base
 	if under >= most {
 		return false, nil
 	}
+	broken, err := q.BrokenByBase(ctx, store.BrokenByBaseParams{Digest: to.Digest, Since: now.ResumedAt})
+	if err != nil {
+		return false, err
+	}
+	blamed, err := blameFor(ctx, q, broken)
+	if err != nil {
+		return false, err
+	}
+	if blamed.on(project) >= pauseAfter {
+		return false, audit.ErrNoChange // Only this project's: the others go on
+	}
 	trials, err := q.BaseImageTrials(ctx, to.Digest)
 	if err != nil {
 		return false, err
 	}
-	if trials.Worked < pauseAfter {
-		broken, err := q.BrokenByBase(ctx, store.BrokenByBaseParams{Digest: to.Digest, Since: now.ResumedAt})
-		if err != nil {
-			return false, err
+	if trials.Worked < pauseAfter && int(trials.UnderWay)+blamed.on(project) >= pauseAfter {
+		if blamed.project != uuid.Nil && int(trials.UnderWay) < pauseAfter {
+			return false, audit.ErrNoChange // Another project's app may still try
 		}
-		blamed, err := blameBase(ctx, q, to.Digest, broken)
-		if err != nil {
-			return false, err
-		}
-		if int(trials.UnderWay)+blamed >= pauseAfter {
-			return false, errTrialsUnderWay
-		}
+		return false, errTrialsUnderWay
 	}
 	return true, nil
 }
@@ -405,8 +409,35 @@ func (s *Server) settleBaseUpdate(ctx context.Context, u store.BaseUpdatesToJudg
 		} else {
 			note(ev, "baseImage", b.BaseImage)
 		}
+		if err := s.noteProjectStop(ctx, q, b, u.ProjectID, ev); err != nil {
+			return err
+		}
 		return skipUpdate(ctx, q, b, outcome)
 	})
+}
+
+// noteProjectStop records that an app was the last one it took to stop its project's updates.
+func (s *Server) noteProjectStop(ctx context.Context, q *store.Queries, b store.Build, project uuid.UUID, ev *audit.Event) error {
+	source := s.baseSource()
+	if b.Kind == buildKindRebuild {
+		source = s.builderSource()
+	}
+	to, err := q.GetBaseImage(ctx, source)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && to.Digest != b.MovedTo {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	broken, err := q.BrokenByBase(ctx, store.BrokenByBaseParams{Digest: to.Digest, Since: to.ResumedAt})
+	if err != nil {
+		return err
+	}
+	blamed, err := blameFor(ctx, q, broken)
+	if err == nil && blamed.project == project && blamed.apps == pauseAfter {
+		note(ev, "projectPaused", true)
+	}
+	return err
 }
 
 // undoRebase puts an app back on the image a rebase replaced. Changes that weren't deployed
@@ -446,23 +477,55 @@ func (s *Server) undoRebase(ctx context.Context, q *store.Queries, env store.Env
 	return s.reship(ctx, q, env)
 }
 
-// blameBase counts the broken apps that speak against a base image. When they're all of one
-// project and it works for others, that project is the likelier cause, and it must not stop
-// everyone else's security fixes.
-func blameBase(ctx context.Context, q *store.Queries, digest string, broken []store.BrokenByBaseRow) (int, error) {
+// blame is what the apps that broke on a base image or builder stop. When they're all of one
+// project, that project is the likelier cause: only its own updates stop, and not everyone
+// else's security fixes.
+type blame struct {
+	apps    int
+	project uuid.UUID // The only one the apps are of, when others run such apps too
+}
+
+func blameFor(ctx context.Context, q *store.Queries, broken []store.BrokenByBaseRow) (blame, error) {
+	out := blame{apps: len(broken)}
 	if len(broken) == 0 {
-		return 0, nil
-	}
-	works, err := q.ProjectsHealthyOnBase(ctx, digest)
-	if err != nil {
-		return 0, err
+		return out, nil
 	}
 	one := broken[0].ProjectID
-	if slices.ContainsFunc(broken, func(b store.BrokenByBaseRow) bool { return b.ProjectID != one }) ||
-		!slices.ContainsFunc(works, func(p uuid.UUID) bool { return p != one }) {
-		return len(broken), nil
+	if slices.ContainsFunc(broken, func(b store.BrokenByBaseRow) bool { return b.ProjectID != one }) {
+		return out, nil
 	}
-	return 0, nil
+	others, err := q.OthersUseBuildpacks(ctx, one)
+	if err != nil {
+		return out, err
+	}
+	if others {
+		out.project = one
+	}
+	return out, nil
+}
+
+// on is how many of the broken apps count against a project's own updates.
+func (b blame) on(project uuid.UUID) int {
+	if b.project != uuid.Nil && b.project != project {
+		return 0
+	}
+	return b.apps
+}
+
+// everyone tells whether updates stop for every project.
+func (b blame) everyone() bool { return b.project == uuid.Nil && b.apps >= pauseAfter }
+
+// stoppedFor tells whether a project gets no updates to a base image or builder by itself.
+func stoppedFor(ctx context.Context, q *store.Queries, to store.BaseImage, project uuid.UUID) (bool, error) {
+	if to.PausedAt != nil {
+		return true, nil
+	}
+	broken, err := q.BrokenByBase(ctx, store.BrokenByBaseParams{Digest: to.Digest, Since: to.ResumedAt})
+	if err != nil {
+		return false, err
+	}
+	blamed, err := blameFor(ctx, q, broken)
+	return blamed.on(project) >= pauseAfter, err
 }
 
 // pauseBroken stops automatic updates to a base image or builder that broke too many apps.
@@ -471,7 +534,7 @@ func (s *Server) pauseBroken(ctx context.Context, base store.BaseImage, action s
 	if err != nil {
 		return false, err
 	}
-	if blamed, err := blameBase(ctx, s.q, base.Digest, broken); err != nil || blamed < pauseAfter {
+	if blamed, err := blameFor(ctx, s.q, broken); err != nil || !blamed.everyone() {
 		return false, err
 	}
 	names := make([]string, len(broken))
@@ -555,6 +618,8 @@ type baseImageStatus struct {
 	ChangedAt *time.Time              `json:"changedAt"`
 	PausedAt  *time.Time              `json:"pausedAt"`
 	Broken    []store.BrokenByBaseRow `json:"broken"` // Apps that became unhealthy on it
+	// StoppedProject is the project whose own apps broke, so only its updates stopped.
+	StoppedProject string `json:"stoppedProject,omitempty"`
 }
 
 // getBaseImage shows the base image apps move to and the builder they're rebuilt with, and the
@@ -588,7 +653,13 @@ func (s *Server) moveStatus(ctx context.Context, source string) (*baseImageStatu
 	if broken == nil {
 		broken = []store.BrokenByBaseRow{}
 	}
-	return &baseImageStatus{Image: base.Image, Digest: shortDigest(base.Digest),
+	stopped := ""
+	if blamed, err := blameFor(ctx, s.q, broken); err != nil {
+		return nil, err
+	} else if base.PausedAt == nil && blamed.project != uuid.Nil && blamed.apps >= pauseAfter {
+		stopped = broken[0].Project
+	}
+	return &baseImageStatus{StoppedProject: stopped, Image: base.Image, Digest: shortDigest(base.Digest),
 		CheckedAt: base.CheckedAt, ChangedAt: base.ChangedAt, PausedAt: base.PausedAt, Broken: broken}, nil
 }
 
@@ -626,7 +697,15 @@ func (s *Server) movesEvent(ctx context.Context, action, source string) (audit.E
 
 func resumeMoves(ctx context.Context, source, notPaused string) func(*store.Queries, *audit.Event) error {
 	return func(q *store.Queries, _ *audit.Event) error {
-		n, err := q.ResumeBaseImage(ctx, source)
+		base, err := q.GetBaseImage(ctx, source)
+		if err != nil {
+			return err
+		}
+		broken, err := q.BrokenByBase(ctx, store.BrokenByBaseParams{Digest: base.Digest, Since: base.ResumedAt})
+		if err != nil {
+			return err
+		}
+		n, err := q.ResumeBaseImage(ctx, store.ResumeBaseImageParams{Source: source, Stopped: len(broken) >= pauseAfter})
 		if err == nil && n == 0 {
 			return conflict(notPaused)
 		}

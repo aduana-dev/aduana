@@ -1107,7 +1107,16 @@ func (s *Server) pollRepos(ctx context.Context) {
 			changes["waitForCi"] = true
 		}
 		ev := audit.Event{Action: "build.queue", TargetType: "app", TargetID: l.AppID.String(), Changes: changes}
-		err := s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
+		err := s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+			envID, err := q.EnvironmentOfApp(ctx, l.AppID)
+			if err != nil {
+				return err
+			}
+			env, err := q.GetEnvironmentByID(ctx, envID)
+			if err != nil {
+				return err
+			}
+			ev.ProjectID = &env.ProjectID
 			if err := q.SetLastSeenCommit(ctx, store.SetLastSeenCommitParams{AppID: l.AppID, LastSeenCommit: &commit.ID}); err != nil {
 				return err
 			}
@@ -1115,7 +1124,7 @@ func (s *Server) pollRepos(ctx context.Context) {
 			if l.WaitForCi {
 				status = buildWaiting
 			}
-			_, err := s.queueBuild(ctx, q, l.AppID, commit, status, nil)
+			_, err = s.queueBuild(ctx, q, l.AppID, commit, status, nil)
 			return err
 		})
 		if err != nil {
@@ -1176,6 +1185,9 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 	if err != nil {
 		return err
 	}
+	if b.Kind == buildKindRebuild && b.SettingsHash != buildSettings(link) {
+		return buildRefused(errSettingsChanged)
+	}
 	conn, err := s.q.GetGitConnection(ctx, link.GitConnectionID)
 	if err != nil {
 		return err
@@ -1220,7 +1232,7 @@ func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Bui
 		Commit: b.CommitSha, Dockerfile: link.DockerfilePath, Image: b.Image, InsecureRegistry: reg.Insecure, GitUsername: provider.GitUsername(), SkipTlsVerify: conn.SkipTlsVerify, GitAuth: gitAuth(conn.Provider, token == ""),
 	}
 	payload.RepoOwner, payload.RepoName, _ = strings.Cut(link.Repo, "/")
-	if payload.BuildArgs, err = s.systemBuildArgs(ctx, env, b.AppID); err != nil {
+	if payload.BuildArgs, err = s.systemBuildArgs(ctx, env, b); err != nil {
 		return err
 	}
 	// The app's own build args win over the E_* ones; the agent keeps GIT_* to itself.
@@ -1290,9 +1302,10 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 		if err != nil {
 			return err
 		}
-		// A build someone stopped stays stopped, whatever the agent reports later.
+		// A build someone stopped or the platform gave up on stays so, whatever the agent
+		// reports later, and nothing happened that belongs on record.
 		if b.Status != "dispatched" && b.Status != "running" {
-			return nil
+			return audit.ErrNoChange
 		}
 		// Chunks are whole lines, so a secret is never split between two.
 		if err := q.AppendBuildLog(ctx, store.AppendBuildLogParams{Chunk: s.maskLog(ctx, u.Log), ID: id}); err != nil {
@@ -1349,6 +1362,9 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 		}
 		return s.deployBuild(ctx, q, envID, b, u.Digest)
 	})
+	if errors.Is(err, audit.ErrNoChange) {
+		return nil
+	}
 	if err == nil && rebased {
 		s.kickScans()
 	}
@@ -1885,16 +1901,21 @@ func (s *Server) fillCommitMessages(ctx context.Context, appID uuid.UUID, rows [
 
 // systemBuildArgs are the app's system variables, from its latest settings, so a
 // Dockerfile can read them with ARG as well as the app at runtime.
-func (s *Server) systemBuildArgs(ctx context.Context, env store.Environment, appID uuid.UUID) (map[string]string, error) {
-	app, err := s.q.GetApp(ctx, store.GetAppParams{ID: appID, EnvironmentID: env.ID})
+func (s *Server) systemBuildArgs(ctx context.Context, env store.Environment, b store.Build) (map[string]string, error) {
+	app, err := s.q.GetApp(ctx, store.GetAppParams{ID: b.AppID, EnvironmentID: env.ID})
 	if err != nil {
 		return nil, err
+	}
+	// A rebuild repeats what runs, without edits nobody deployed.
+	revision := app.LatestRevision
+	if patchesRunning(b) && app.DeployedRevision != nil {
+		revision = *app.DeployedRevision
 	}
 	project, err := s.q.GetProject(ctx, env.ProjectID)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := s.q.RevisionSpec(ctx, store.RevisionSpecParams{AppID: app.ID, Number: app.LatestRevision})
+	raw, err := s.q.RevisionSpec(ctx, store.RevisionSpecParams{AppID: app.ID, Number: revision})
 	if err != nil {
 		return nil, err
 	}

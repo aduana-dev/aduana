@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"aduana/backend/internal/audit"
 	"aduana/backend/internal/imagewatch"
 	"aduana/backend/internal/store"
 	agentv1 "aduana/proto/agent/v1"
@@ -70,8 +71,16 @@ func (s *rebuildSetup) shown() *runtimeView {
 	return out.Runtime
 }
 
-// rebuild runs the app's automatic rebuild up to its image, on a Node of a version.
+// rebuild runs the app's automatic rebuild up to its image, on a Node of a version, and has
+// the image scanned.
 func (s *rebuildSetup) rebuild(digest, node, report string) *agentv1.BuildPayload {
+	s.e.t.Helper()
+	p := s.rebuilt(digest, node)
+	s.matched(p.BuildId, s.patchedSBOM(), report)
+	return p
+}
+
+func (s *rebuildSetup) rebuilt(digest, node string) *agentv1.BuildPayload {
 	s.e.t.Helper()
 	s.round()
 	s.e.tick()
@@ -82,7 +91,6 @@ func (s *rebuildSetup) rebuild(digest, node, report string) *agentv1.BuildPayloa
 	if s.runs(digest) {
 		s.e.t.Fatal("deployed before anyone knew what it fixes")
 	}
-	s.matched(p.BuildId, s.patchedSBOM(), report)
 	return p
 }
 
@@ -600,5 +608,270 @@ func TestAClusterCannotAddRuntimesToAnothersImage(t *testing.T) {
 	e.exec("UPDATE scans SET cluster_id = $1", owner)
 	if got := runtimes(); got != "" {
 		t.Errorf("another cluster's claim counts: %q", got)
+	}
+}
+
+// The tests below are for what the security review of PR #16 found, in December 2026.
+
+func TestAnAppsPackageInTheRuntimesLayerIsStillGated(t *testing.T) {
+	for _, place := range []string{"workspace/node_modules/evil/package.json",
+		"layers/paketo-buildpacks_node-engine/node/lib/node_modules/evil/package.json", "layers/acme_deno-deps/deps/evil/package.json"} {
+		e := newEnv(t, withRebase)
+		admin, _ := e.signInAdmin()
+		s := e.rebuildSetup(admin)
+		admin.must(202, "POST", s.appPath+"/builds", nil)
+		e.tick()
+		p, _ := s.agent.readBuild()
+		s.agent.finish(p.BuildId, digestOf("8"), "docker.io/paketo/run@"+digestOf("b"))
+		e.waitFor("the build", "SELECT count(*) FROM builds WHERE id = '"+p.BuildId+"' AND status = 'succeeded'")
+		s.matched(p.BuildId, s.patchedSBOM(), reportOf(vuln{id: "CVE-EVIL", pkg: "evil", installed: "1.0.0", fixed: "1.0.1", severity: "CRITICAL", class: "lang-pkgs", target: place}))
+		e.srv.releaseHeldBuilds(context.Background())
+		if s.runs(digestOf("8")) {
+			t.Errorf("deployed a critical vulnerability in %s", place)
+		}
+	}
+}
+
+// With app:write alone, a person can change the settings but not deploy.
+func TestARebuildIsntSentWithSettingsChangedSince(t *testing.T) {
+	e := newEnv(t, withRebase)
+	admin, _ := e.signInAdmin()
+	s := e.rebuildSetup(admin, nodeHole)
+	s.round()
+	folder, args := "services/other", map[string]string{"NODE_OPTIONS": "--require /workspace/evil.js"}
+	admin.must(204, "PUT", s.appPath+"/repo", repoUpdate{Context: &folder, BuildArgs: &args})
+	e.tick()
+	if s.rebuilds("status = 'failed' AND message LIKE '%settings changed%'") != 1 {
+		t.Fatal("built with settings nobody deployed")
+	}
+	s.wantTrail("build.rebuild", "build.failed")
+	if s.round(); s.rebuilds("true") != 1 {
+		t.Error("queued again with the new settings")
+	}
+}
+
+// Nor with system variables from an edit nobody deployed.
+func TestARebuildUsesTheRunningSettings(t *testing.T) {
+	e := newEnv(t, withRebase)
+	admin, _ := e.signInAdmin()
+	s := e.rebuildSetup(admin, nodeHole)
+	variables := func(b store.Build) string {
+		t.Helper()
+		env, err := e.srv.q.GetEnvironmentByID(context.Background(), uuid.MustParse(s.envID()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := e.srv.systemBuildArgs(context.Background(), env, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(out)
+		return string(raw)
+	}
+	before := variables(store.Build{AppID: s.app, Kind: buildKindRebuild})
+	_, spec := e.appState(s.app)
+	spec.Port = 0 // Without networking, it has no private address
+	admin.must(204, "PUT", s.appPath, map[string]any{"spec": spec})
+	if variables(store.Build{AppID: s.app, Kind: buildKindRebuild}) != before {
+		t.Error("a rebuild gets the pending edit")
+	}
+	if variables(store.Build{AppID: s.app, Kind: "build"}) == before {
+		t.Fatal("this edit changes no variable, so the test shows nothing")
+	}
+}
+
+func TestOptingOutStopsWhatIsUnderWay(t *testing.T) {
+	for name, stop := range map[string]func(*rebuildSetup){
+		"the switch": func(s *rebuildSetup) {
+			s.admin.must(204, "PUT", s.appPath+"/automatic-rebuild", rebuildSettings{Enabled: false})
+		},
+		"manual": func(s *rebuildSetup) { s.mode(modeManual) },
+	} {
+		e := newEnv(t, withRebase)
+		admin, _ := e.signInAdmin()
+		s := e.rebuildSetup(admin, nodeHole)
+		p := s.rebuilt(digestOf("9"), "22.22.1")
+		stop(s)
+		s.matched(p.BuildId, s.patchedSBOM(), reportOf())
+		e.srv.releaseHeldBuilds(context.Background())
+		if s.runs(digestOf("9")) {
+			t.Errorf("%s: restarted the app afterwards", name)
+		}
+		if e.count("SELECT count(*) FROM audit_events WHERE action = 'build.gate' AND changes->>'outcome' = 'dropped' AND changes->>'reason' LIKE '%turned off%'") != 1 {
+			t.Errorf("%s: not on record", name)
+		}
+	}
+	// Base image updates promise the same.
+	e := newEnv(t, withRebase)
+	admin, _ := e.signInAdmin()
+	s := e.autoSetup(admin)
+	s.round()
+	e.tick()
+	p, _ := s.readRebase()
+	s.mode(modeManual)
+	s.rebased(p, digestOf("9"), s.patchedSBOM(), reportOf(appHole))
+	e.srv.releaseHeldBuilds(context.Background())
+	if s.runs(digestOf("9")) {
+		t.Error("a base image update restarted an app set to manual")
+	}
+}
+
+func TestAnotherClustersClaimDoesntOpenTheGate(t *testing.T) {
+	e := newEnv(t, withRebase)
+	admin, _ := e.signInAdmin()
+	s := e.rebuildSetup(admin, npmHole)
+	e.exec("UPDATE findings SET severity = 'critical'")
+	e.exec("UPDATE builds SET builder = 'dockerfile'")
+	passes := func() bool {
+		return e.srv.judgeFindings(context.Background(), e.srv.q, defaultGate(), s.app, "shop", digestOf("e")).passed()
+	}
+	if passes() {
+		t.Fatal("an image from a Dockerfile gets the exception")
+	}
+	var other uuid.UUID
+	if err := e.app.QueryRow(context.Background(), "INSERT INTO clusters SELECT (jsonb_populate_record(NULL::clusters, to_jsonb(c) || jsonb_build_object('id', gen_random_uuid(), 'name', 'hostile'))).* FROM clusters c LIMIT 1 RETURNING id").Scan(&other); err != nil {
+		t.Fatal(err)
+	}
+	e.exec("INSERT INTO builds (app_id, cluster_id, commit_sha, image, status, image_digest, builder) SELECT id, $1, 'abc', 'x', 'succeeded', $2, 'buildpacks' FROM apps", other, digestOf("e"))
+	if passes() {
+		t.Fatal("another cluster's claim to have built it opened the gate")
+	}
+}
+
+// Other projects' rebuilds often end without a gain, which says nothing for or against a
+// builder. One project's broken apps must not stop them.
+func TestOneProjectOnlyStopsItsOwnRebuilds(t *testing.T) {
+	e := newEnv(t, withRebase)
+	admin, _ := e.signInAdmin()
+	s := e.rebuildSetup(admin, nodeHole)
+	links := func() {
+		e.exec(`INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path, build_context, build_args, builder)
+			SELECT a.id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.build_context, l.build_args, l.builder FROM apps a, repo_links l
+			WHERE a.name LIKE 'copy-%' AND l.app_id = $1 ON CONFLICT DO NOTHING`, s.app)
+	}
+	s.others(pauseAfter, s.envID())
+	e.exec(`INSERT INTO builds (app_id, cluster_id, commit_sha, image, status, kind, automatic, outcome, outcome_at, builder_image, finished_at)
+		SELECT id, $1, 'abc', 'x', 'succeeded', 'rebuild', true, 'unhealthy', now(), 'paketo/builder@' || $2, now() FROM apps WHERE name LIKE 'copy-%'`, s.ID, digestOf("c"))
+	parts := strings.Split(e.createProjectEnv(admin, s.cluster, "Innocent"), "/")
+	other := parts[len(parts)-1]
+	s.others(1, other)
+	links()
+	// The other project's app runs this project's image, as a build of its own.
+	e.exec(`INSERT INTO builds (app_id, cluster_id, commit_sha, image, status, builder, builder_image, base_image, image_digest, runtimes, settings_hash)
+		SELECT a.id, b.cluster_id, b.commit_sha, b.image, b.status, b.builder, b.builder_image, b.base_image, b.image_digest, b.runtimes, b.settings_hash FROM apps a, builds b WHERE a.environment_id = $1 AND b.id = $2`, other, s.built)
+	s.round()
+	s.round()
+	if e.count("SELECT count(*) FROM base_images WHERE paused_at IS NOT NULL") != 0 {
+		t.Fatal("one project's broken apps paused rebuilds for everyone")
+	}
+	if n := e.count("SELECT count(*) FROM builds b JOIN apps a ON a.id = b.app_id WHERE b.kind = 'rebuild' AND b.status = 'queued' AND a.environment_id = $1", other); n != 1 {
+		t.Errorf("the other project's rebuilds: %d", n)
+	}
+	if n := s.rebuilds("status = 'queued'"); n != 1 || !s.shown().Paused || s.shown().Automatic {
+		t.Errorf("the project's own rebuilds go on: %d queued, %+v", n, s.shown())
+	}
+	var out struct{ Builder *baseImageStatus }
+	admin.must(200, "GET", "/base-image", nil).json(t, &out)
+	if out.Builder == nil || out.Builder.StoppedProject != "Shop" || out.Builder.PausedAt != nil {
+		t.Errorf("the platform's view: %+v", out.Builder)
+	}
+	admin.must(204, "POST", "/builder/resume", nil)
+	if s.shown().Paused {
+		t.Error("resuming didn't")
+	}
+}
+
+func TestTheAppThatStopsItsProjectSaysSo(t *testing.T) {
+	e := newEnv(t, withRebase)
+	admin, _ := e.signInAdmin()
+	s := e.rebuildSetup(admin, nodeHole)
+	parts := strings.Split(e.createProjectEnv(admin, s.cluster, "Innocent"), "/")
+	s.others(1, parts[len(parts)-1])
+	s.others(pauseAfter-1, s.envID())
+	s.rebuild(digestOf("9"), "22.22.1", reportOf())
+	e.srv.releaseHeldBuilds(context.Background())
+	s.healthy()
+	e.exec(`INSERT INTO builds (app_id, cluster_id, commit_sha, image, status, kind, automatic, outcome, outcome_at, builder_image, finished_at)
+		SELECT id, $1, 'abc', 'x', 'succeeded', 'rebuild', true, 'unhealthy', now(), 'paketo/builder@' || $2, now() FROM apps WHERE name LIKE 'copy-%' AND environment_id = $3`, s.ID, digestOf("c"), s.envID())
+	e.exec("UPDATE workload_status SET phase = 'degraded', restarts = 4, observed_at = now() WHERE app_id = $1", s.app)
+	s.round()
+	if e.count("SELECT count(*) FROM audit_events WHERE action = 'app.rebuild.skip' AND changes->>'projectPaused' = 'true'") != 1 {
+		t.Error("nothing on record says that the project's rebuilds stopped")
+	}
+}
+
+func TestAWithdrawnRequestIsOnRecord(t *testing.T) {
+	e := newEnv(t, withRebase)
+	admin, _ := e.signInAdmin()
+	s := e.rebuildSetup(admin, nodeHole)
+	admin.must(204, "PUT", s.envPath()+"/approval", approvalSettings{RequireApproval: true, AllowSelfApproval: true})
+	var id uuid.UUID
+	if err := e.app.QueryRow(context.Background(), `WITH b AS (INSERT INTO builds (app_id, cluster_id, commit_sha, image, status, kind, rebased_from, builder, base_image, image_digest)
+		SELECT app_id, cluster_id, commit_sha, image, 'succeeded', 'rebase', 'x@' || $1, 'buildpacks', 'paketo/run@' || $2, $3 FROM builds LIMIT 1 RETURNING id, app_id)
+		INSERT INTO deploy_requests (environment_id, app_id, build_id, fingerprint, summary, requested_by) SELECT a.environment_id, a.id, b.id, 'rebase:x', 'by a person', (SELECT id FROM users LIMIT 1)
+		FROM b JOIN apps a ON a.id = b.app_id RETURNING id`, digestOf("e"), digestOf("7"), digestOf("6")).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	s.rebuild(digestOf("9"), "22.22.1", reportOf())
+	e.srv.releaseHeldBuilds(context.Background())
+	if e.count("SELECT count(*) FROM deploy_requests WHERE id = $1 AND status = 'stale'", id) != 1 {
+		t.Fatal("the older request still waits")
+	}
+	if e.count("SELECT count(*) FROM audit_events WHERE action = 'build.gate' AND changes->>'withdrawnRequests' LIKE '%' || $1 || '%'", id.String()) != 1 {
+		t.Error("a person's request was withdrawn without a trace")
+	}
+}
+
+func TestAFailedScanIsExplainedPlainly(t *testing.T) {
+	e := newEnv(t, withRebase)
+	admin, _ := e.signInAdmin()
+	s := e.rebuildSetup(admin, nodeHole)
+	admin.must(200, "PUT", s.appPath+"/security-gate", map[string]any{"blockVulnerabilities": false, "minSeverity": "critical", "blockSecrets": false})
+	p := s.rebuilt(digestOf("9"), "22.22.1")
+	e.exec("INSERT INTO scans (id, kind, subject, build_id, cluster_id, status, message) VALUES (gen_random_uuid(), 'image', $1, $2, $3, 'failed', 'twirp error: dial tcp 10.96.3.4:4954: connect: connection refused')", digestOf("9"), p.BuildId, s.ID)
+	e.srv.releaseHeldBuilds(context.Background())
+	if v := s.shown(); v.Failed == "" || strings.Contains(v.Failed, "tcp") || s.runs(digestOf("9")) {
+		t.Errorf("shown: %+v", v)
+	}
+}
+
+func TestALateReportLeavesNoRecord(t *testing.T) {
+	e := newEnv(t, withRebase)
+	admin, _ := e.signInAdmin()
+	s := e.rebuildSetup(admin, nodeHole)
+	s.round()
+	e.tick()
+	p, _ := s.agent.readBuild()
+	e.exec("UPDATE builds SET dispatched_at = now() - interval '40 minutes' WHERE id = $1", p.BuildId)
+	if err := e.srv.expireBuilds(audit.WithActor(context.Background(), audit.System)); err != nil {
+		t.Fatal(err)
+	}
+	cluster, err := e.srv.q.GetCluster(context.Background(), s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.recordBuildUpdate(context.Background(), cluster, &agentv1.BuildUpdate{BuildId: p.BuildId, Phase: "succeeded", Digest: digestOf("9")}); err != nil {
+		t.Fatal(err)
+	}
+	if e.count("SELECT count(*) FROM audit_events WHERE target_id = $1 AND action = 'build.succeeded'", p.BuildId) != 0 || s.rebuilds("status = 'failed'") != 1 {
+		t.Error("a success that never happened is on record")
+	}
+}
+
+// Three rebuilds at most try a new builder at once, on all clusters together.
+func TestARebuildWithoutAScanGivesUpItsPlaceSoon(t *testing.T) {
+	e := newEnv(t, withRebase)
+	admin, _ := e.signInAdmin()
+	s := e.rebuildSetup(admin, nodeHole)
+	s.round()
+	e.tick()
+	p, _ := s.agent.readBuild()
+	s.agent.finish(p.BuildId, digestOf("9"), "docker.io/paketo/run@"+digestOf("b"))
+	e.waitFor("the rebuild", "SELECT count(*) FROM builds WHERE id = '"+p.BuildId+"' AND status = 'succeeded'")
+	e.exec("UPDATE build_gates SET updated_at = now() - interval '50 minutes'")
+	e.exec("UPDATE builds SET finished_at = now() - interval '50 minutes' WHERE id = $1", p.BuildId)
+	e.srv.releaseHeldBuilds(context.Background())
+	if trials, err := e.srv.q.BaseImageTrials(context.Background(), digestOf("c")); err != nil || trials.UnderWay != 0 {
+		t.Errorf("still under way: %+v, %v", trials, err)
 	}
 }

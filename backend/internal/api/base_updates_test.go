@@ -299,11 +299,16 @@ func TestOneProjectCannotPauseTheOthers(t *testing.T) {
 	s.did(pauseAfter, outcomeUnhealthy)
 	otherEnv := strings.Split(other, "/")
 	s.others(2, otherEnv[len(otherEnv)-1])
+	e.exec(`INSERT INTO builds (app_id, cluster_id, commit_sha, image, status, builder, builder_image, base_image, image_digest)
+		SELECT a.id, b.cluster_id, b.commit_sha, b.image, b.status, b.builder, b.builder_image, b.base_image, b.image_digest FROM apps a, builds b WHERE a.environment_id = $1 AND b.id = $2`, otherEnv[len(otherEnv)-1], s.built)
 	e.exec(`INSERT INTO builds (app_id, cluster_id, commit_sha, image, status, kind, automatic, outcome, outcome_at, base_image, finished_at)
 		SELECT id, $1, 'abc', 'x', 'succeeded', 'rebase', true, 'healthy', now(), 'paketo/run@' || $2, now() FROM apps WHERE environment_id = $3 LIMIT 1`, s.ID, digestOf("f"), otherEnv[len(otherEnv)-1])
 	s.round()
 	if e.count("SELECT count(*) FROM base_images WHERE paused_at IS NOT NULL") != 0 || s.updates("status = 'queued'") == 0 {
 		t.Fatal("one project's broken apps held up everyone")
+	}
+	if n := e.count("SELECT count(*) FROM builds WHERE status = 'queued' AND app_id = $1", s.app); n != 0 {
+		t.Error("the project whose apps broke gets more of the same")
 	}
 }
 

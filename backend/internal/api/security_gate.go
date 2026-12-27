@@ -33,6 +33,9 @@ const (
 	minSecretScanAgent = "0.6.1"
 	// gateHoldLimit is how long a build's deploy waits for its scan before giving up.
 	gateHoldLimit = 2 * time.Hour
+	// patchHoldLimit is the same for an update of what already runs. Few may be under way at
+	// once, so one must not hold up the others for long.
+	patchHoldLimit = 45 * time.Minute
 	// gateSamples is how many findings a refusal names.
 	gateSamples = 3
 )
@@ -501,10 +504,14 @@ func (s *Server) releaseHeldBuild(ctx context.Context, id uuid.UUID) error {
 		}
 		switch v.state {
 		case gateWait:
-			if time.Since(gate.UpdatedAt) < gateHoldLimit {
+			limit := gateHoldLimit
+			if patchesRunning(b) {
+				limit = patchHoldLimit
+			}
+			if time.Since(gate.UpdatedAt) < limit {
 				return audit.ErrNoChange
 			}
-			msg := fmt.Sprintf("The deploy gave up after waiting %s for the image's scan. Build again to retry.", gateHoldLimit)
+			msg := fmt.Sprintf("The deploy gave up after waiting %d minutes for the image's scan. Build again to retry.", int(limit.Minutes()))
 			note(ev, "outcome", "blocked")
 			note(ev, "reason", msg)
 			if run, err := q.BuildingRun(ctx, &b.ID); err == nil {

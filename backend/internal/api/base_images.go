@@ -401,7 +401,9 @@ func (s *Server) viewBaseUpdate(ctx context.Context, q *store.Queries, app store
 		if set.SkippedDigest == b.base.Digest {
 			v.Skipped = set.SkippedReason
 		}
-		v.Paused = b.base.PausedAt != nil
+		if v.Paused, err = s.appStopped(ctx, q, app, b.base); err != nil {
+			return nil, err
+		}
 		v.Automatic = v.Skipped == "" && !v.Paused && app.StoppedAt == nil
 	}
 	switch b.status {
@@ -698,6 +700,16 @@ func (s *Server) deployRebaseGated(ctx context.Context, q *store.Queries, envID 
 	} else if !still {
 		return dropUpdate(ctx, q, b, errMoved, ev)
 	}
+	// Whoever turned them off while this one was under way expects no restart.
+	if b.Automatic {
+		set, err := baseUpdateMode(ctx, q, app.ID)
+		if err != nil {
+			return gateVerdict{}, err
+		}
+		if set.Mode == modeManual || b.Kind == buildKindRebuild && !rebuildsItself(set) {
+			return dropUpdate(ctx, q, b, errOptedOut, ev)
+		}
+	}
 	v, err := s.gateBuild(ctx, q, locked, app, b, rebasedImage(b, digest))
 	if err != nil {
 		return v, err
@@ -745,7 +757,7 @@ func (s *Server) deployRebaseGated(ctx context.Context, q *store.Queries, envID 
 	}
 	if needsUpdateApproval(locked, b.Kind) {
 		note(ev, "approval", "requested")
-		return v, requestRebase(ctx, q, locked, app, b)
+		return v, requestRebase(ctx, q, locked, app, b, ev)
 	}
 	note(ev, "deployed", true)
 	_, err = s.shipRebase(ctx, q, locked, app, b, digest, b.TriggeredBy)
@@ -801,9 +813,13 @@ func stillRuns(ctx context.Context, q *store.Queries, app store.App, image strin
 }
 
 // requestRebase asks for approval to deploy a rebase, in place of an earlier one.
-func requestRebase(ctx context.Context, q *store.Queries, env store.Environment, app store.App, b store.Build) error {
-	if _, err := q.StaleRebaseRequests(ctx, &app.ID); err != nil {
+func requestRebase(ctx context.Context, q *store.Queries, env store.Environment, app store.App, b store.Build, ev *audit.Event) error {
+	withdrawn, err := q.StaleRebaseRequests(ctx, &app.ID)
+	if err != nil {
 		return err
+	}
+	if len(withdrawn) > 0 {
+		note(ev, "withdrawnRequests", withdrawn)
 	}
 	summary := "Update the base image of " + app.Name
 	if b.Kind == buildKindRebuild {
