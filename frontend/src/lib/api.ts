@@ -648,6 +648,7 @@ export interface Instance {
 
 export interface AppSpec {
   image: string
+  imageBuilder?: "buildpacks" // Set when aduana built the image without a Dockerfile
   port: number
   ports?: AppPort[]
   instances: Instances
@@ -1045,6 +1046,7 @@ export interface StaticSite {
 }
 
 export interface LatestBuild {
+  kind: "build" | "rebase"
   commitSha: string
   status: Build["status"]
   message: string
@@ -1102,6 +1104,7 @@ export interface Deployment {
   // inPlace deploys leave the app's instances as they were, such as a route, network or
   // config file content change, so nothing rolls out.
   inPlace: boolean
+  baseUpdate: boolean // It put a newer base image under the same code
 }
 
 export type DeployKind = "deploy" | "rollback" | "restart" | "stop" | "start"
@@ -1125,6 +1128,7 @@ export interface DeployRun {
   triggeredByEmail: string | null
   commitSha: string
   commitMessage: string
+  baseUpdate: boolean
 }
 
 // PendingBuild is a commit that hasn't started building: waiting for CI, or queued.
@@ -1136,6 +1140,7 @@ export interface PendingBuild {
   triggeredByEmail: string | null
   commitSha: string
   commitMessage: string
+  baseUpdate: boolean
 }
 
 export interface DeploymentsResponse {
@@ -1282,6 +1287,7 @@ export interface Registry {
 
 export interface Build {
   id: string
+  kind: "build" | "rebase" // rebase: a base image update, without building the code
   commitSha: string
   commitMessage: string
   // waiting: held until the commit's CI checks pass. skipped: never built, because a check
@@ -1385,6 +1391,24 @@ export interface Finding {
   url: string
   firstSeen: string
   ignore?: FindingIgnore // Set while the app ignores it
+  // What fixes it, in an image built without a Dockerfile: the base image update on offer, a
+  // later one, building again, or a change to the app's own dependencies. Unset when nothing
+  // does yet, and for other images.
+  fixedBy?: "base_update" | "base" | "rebuild" | "app"
+  notBlocking?: "no_fix" | "helper" // Why the security gate passes over it although it's severe enough
+}
+
+// BaseImage is how the image under an app compares with the current one. Only apps built
+// without a Dockerfile have one that aduana can update.
+export interface BaseImage {
+  status: "current" | "checking" | "available" | "rebuild" // rebuild: it's another OS version now
+  compared: boolean // False when what the update fixes isn't known, such as without scanning
+  fixes: number
+  adds: number // Vulnerabilities the newer packages have and the old ones didn't
+  counts: Partial<Record<Severity, number>>
+  update?: { buildId: string; state: "updating" | "scanning" | "approval" } // Under way
+  failed?: string // Why the last try didn't go out
+  rebuildId?: string // The build to run again
 }
 
 // CICheck is one CI result on a commit, as the Git server reported it.
