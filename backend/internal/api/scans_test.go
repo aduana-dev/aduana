@@ -201,7 +201,9 @@ func TestFailedScansSayWhy(t *testing.T) {
 	}
 }
 
-func TestMatchingFailuresAreReported(t *testing.T) {
+// Developers read that it failed, and operators find out why. Found by the security review of
+// 2026-12.
+func TestAScannersErrorStaysInTheLog(t *testing.T) {
 	e := newEnv(t, withScanning)
 	admin, _ := e.signInAdmin()
 	s, buildID := builtAndScanned(t, e, admin)
@@ -213,7 +215,7 @@ func TestMatchingFailuresAreReported(t *testing.T) {
 	e.srv.matchScans(context.Background())
 	var view buildsView
 	admin.must(200, "GET", s.appPath+"/builds", nil).json(t, &view)
-	if sc := view.Builds[0].Scan; sc == nil || sc.Status != "failed" || !strings.Contains(sc.Message, "no network") {
+	if sc := view.Builds[0].Scan; sc == nil || sc.Status != "failed" || !strings.Contains(sc.Message, "vulnerability database") || strings.Contains(sc.Message, "no network") {
 		t.Fatalf("scan: %+v", sc)
 	}
 }

@@ -151,7 +151,7 @@ func TestReadFacts(t *testing.T) {
 func TestOriginOfFindings(t *testing.T) {
 	raw := `{"Results":[
   {"Target":"ubuntu 24.04","Class":"os-pkgs","Vulnerabilities":[{"VulnerabilityID":"A","PkgName":"openssl","InstalledVersion":"3","Severity":"HIGH"}]},
-  {"Target":"layers/paketo-buildpacks_ca-certificates/helper/helper","Class":"lang-pkgs","Vulnerabilities":[
+  {"Target":"layers/paketo-buildpacks_ca-certificates/helper/helper","Class":"lang-pkgs","Type":"gobinary","Vulnerabilities":[
     {"VulnerabilityID":"B","PkgName":"stdlib","InstalledVersion":"1.27.4","Severity":"HIGH"},{"VulnerabilityID":"C","PkgName":"stdlib","InstalledVersion":"1.27.4","Severity":"HIGH"}]},
   {"Target":"layers/paketo-buildpacks_go-build/targets/bin/app","Class":"lang-pkgs","Vulnerabilities":[{"VulnerabilityID":"B","PkgName":"stdlib","InstalledVersion":"1.27.4","Severity":"HIGH"}]}]}`
 	got, err := ParseReport([]byte(raw), "sbom.json", Brought{})
@@ -166,7 +166,7 @@ func TestOriginOfFindings(t *testing.T) {
 		t.Fatalf("origins: %v", origins)
 	}
 	for _, loc := range []string{"workspace/layers/x/helper/helper", "layers/x/helper/helper/other", "app/cnb/lifecycle/launcher", "layers/x/bin/helper", "layers/sbom/launch/x/targets/sbom.cdx.json"} {
-		if origin("lang-pkgs", "x", loc) == OriginHelper {
+		if origin("lang-pkgs", "gobinary", "x", loc) == OriginHelper {
 			t.Errorf("%s counts as a buildpack's helper", loc)
 		}
 	}
@@ -199,7 +199,22 @@ func TestWhatCameWithTheBuildpack(t *testing.T) {
 		"layers/sbom/launch/paketo-buildpacks_go-build/targets/sbom.cdx.json":                                                                                 false,
 		"layers/sbom/launch/paketo-community_cargo/Cargo/sbom.cdx.json":                                                                                       false,
 		"layers/sbom/launch/paketo-buildpacks_composer-install/composer-packages/sbom.cdx.json":                                                               false,
-		"workspace/BOOT-INF/lib/spring-core-6.1.0.jar":                                                                                                        false,
+		// Brought by the runtimes of Python, Ruby and PHP.
+		"layers/paketo-buildpacks_cpython/cpython/lib/python3.13/site-packages/pip-26.2.1.dist-info/METADATA":                     true,
+		"layers/paketo-buildpacks_cpython/cpython/lib/python3.13/site-packages/setuptools/_vendor/zipp-3.23.0.dist-info/METADATA": true,
+		"layers/paketo-buildpacks_cpython/cpython/lib/python3.13/test/test_importlib/metadata/data/example-21.12-py3.6.egg":       true,
+		"layers/paketo-buildpacks_mri/mri/lib/ruby/gems/3.4.0/specifications/default/json-2.9.1.gemspec":                          true,
+		"layers/paketo-buildpacks_mri/mri/lib/ruby/gems/3.4.0/specifications/net-imap-0.5.1.gemspec":                              true,
+		"layers/paketo-buildpacks_php-start/php-start/bin/procmgr-binary":                                                         true,
+		// Put in a runtime's layer by an install script: the first is a plain npm install -g.
+		"layers/paketo-buildpacks_node-engine/node/lib/node_modules/lodash/package.json":                    false,
+		"layers/paketo-buildpacks_node-engine/node/lib/node_modules/npm-evil/package.json":                  false,
+		"layers/paketo-buildpacks_cpython/cpython/lib/python3.13/site-packages/pipx-1.0.dist-info/METADATA": false,
+		"layers/paketo-buildpacks_mri/mri/lib/ruby/gems/3.4.0/specifications/rails-7.0.0.gemspec":           false,
+		"layers/acme_deno-deps/deps/evil/package.json":                                                      false,
+		"layers/acme_node-engine/node/lib/node_modules/npm/package.json":                                    false,
+		"workspace/layers/paketo-buildpacks_node-engine/node/lib/node_modules/npm/package.json":             false,
+		"workspace/BOOT-INF/lib/spring-core-6.1.0.jar":                                                      false,
 		"Node.js": false,
 	} {
 		if got := fromRuntime("lib", location); got != want {
@@ -209,7 +224,12 @@ func TestWhatCameWithTheBuildpack(t *testing.T) {
 	if !fromRuntime("stdlib", "layers/paketo-buildpacks_go-build/targets/bin/demo") {
 		t.Error("Go's own library is as new as the compiler, which the app doesn't choose")
 	}
-	if fromRuntime("stdlib", "usr/local/bin/app") {
-		t.Error("a Dockerfile chooses its own compiler")
+	for _, program := range []string{"usr/local/bin/app", "layers/paketo-buildpacks_npm-install/launch-modules/node_modules/esbuild/bin/esbuild"} {
+		if fromRuntime("stdlib", program) {
+			t.Errorf("%s: whoever compiled it chose the compiler", program)
+		}
+	}
+	if origin("lang-pkgs", "jar", "evil", "layers/x/y/exec.d/evil.jar") == OriginHelper {
+		t.Error("a library passes for one of the programs buildpacks add")
 	}
 }
