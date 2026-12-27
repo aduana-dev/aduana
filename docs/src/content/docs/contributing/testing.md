@@ -1,6 +1,6 @@
 ---
 title: Testing
-description: What make test runs, how backend tests get a real database, and what each kind of test is for.
+description: What make test runs, how backend tests get a real database, the weekly check of buildpack builds, and what each kind of test is for.
 sidebar:
   order: 6
 ---
@@ -99,6 +99,28 @@ cd agent && go test ./...
 ```
 
 They need no cluster; they use fake Kubernetes clients and fixtures such as `agent/internal/build/testdata/scan-alpine-3.18.0.log`. They prove what the agent refuses: forged or replayed bundles, kinds outside the allow-list, and namespaces it doesn't own. [Agent and protocol](/docs/contributing/agent-and-protocol/#what-agent-tests-must-cover) lists what a change must cover.
+
+## Sample apps for buildpacks
+
+```bash
+make check-buildpacks          # every sample app
+make check-buildpacks APP=go   # one of them
+```
+
+[Building without a Dockerfile](/docs/operator/architecture/builds-and-scanning/#buildpacks) uses public images that change without aduana changing. This check finds out when they stop working together. It takes the images aduana uses by default, as they are today, and does this for each app in `deploy/ci/buildpacks/apps`, one per language:
+
+1. Builds the app on the previous version of the base image, with the agent's own code.
+2. Runs it with the limits aduana puts on every app, and calls it.
+3. Moves it to the current base image, and checks that only the base image changed.
+4. Runs and calls it again.
+
+It creates a cluster with kind and deletes it at the end, and your `kubectl` context stays as it is. It needs Docker, Go, Git and about 15 GB of disk, and downloads several gigabytes. The test is `TestSampleApps` in `agent/internal/build`; `go test ./...` skips it.
+
+The `Buildpacks` workflow (`.github/workflows/buildpacks.yml`) runs it every Monday on Intel and ARM machines, and on pull requests that change how the agent builds. You can also start it from the **Actions** tab. It isn't part of the `ci` result, because an outage of a public registry fails it too.
+
+**When the weekly run fails,** run it again first, in case a download failed. If it fails again, the log names the app and the step that broke. Until there's a fix, operators can pin the last version that worked, with the settings under [Building without a Dockerfile](/docs/operator/configuration/#building-without-a-dockerfile). The log of the last run that passed starts with the exact versions it used.
+
+GitHub emails a failed run to the person who last changed the workflow's schedule. In a public repository, it turns the schedule off after 60 days without any activity.
 
 ## Helm chart tests
 

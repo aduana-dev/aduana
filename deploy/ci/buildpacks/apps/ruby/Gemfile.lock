@@ -1,0 +1,28 @@
+GEM
+  remote: https://rubygems.org/
+  specs:
+    nio4r (2.8.1)
+    puma (8.2.1)
+      nio4r (~> 2.0)
+    rack (3.2.9)
+    rackup (2.3.1)
+      rack (>= 3)
+
+PLATFORMS
+  aarch64-linux
+  ruby
+  x86_64-linux
+
+DEPENDENCIES
+  puma (~> 8.2)
+  rack (~> 3.2)
+  rackup (~> 2.3)
+
+CHECKSUMS
+  nio4r (2.8.1) sha256=7ca970108771a5e390395774201714678765f8f7d887dfdc460c517cad465709
+  puma (8.2.1) sha256=cc7dd32aa23331099407b3337600bc6e51612e6f7a0cc7d413f0e1e1fafed7b0
+  rack (3.2.9) sha256=8235c1d08f0c461bedcff4413bbeba888173e5b09e1332ae951c98f0ee460dcc
+  rackup (2.3.1) sha256=6c79c26753778e90983761d677a48937ee3192b3ffef6bc963c0950f94688868
+
+BUNDLED WITH
+  4.0.20
