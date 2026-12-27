@@ -109,12 +109,13 @@ export function DeployStrategySettings({ spec, setSpec, canWrite, base, savedWor
   )
 }
 
-export function RadioCards<T extends string>({ label, value, onChange, options }: {
+export function RadioCards<T extends string>({ label, value, onChange, options, className }: {
   label: string; value: T; onChange: (v: T) => void
+  className?: string // Such as the number of columns
   options: { value: T; title: string; description: ReactNode; badge?: string; disabled?: boolean }[]
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="grid gap-2 @lg:grid-cols-3">
+    <div role="radiogroup" aria-label={label} className={cn("grid gap-2 @lg:grid-cols-3", className)}>
       {options.map((o) => {
         const selected = value === o.value
         return (

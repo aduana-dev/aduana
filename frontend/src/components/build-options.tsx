@@ -44,21 +44,22 @@ function summary(o: BuildOptions) {
   return parts.join(" · ")
 }
 
-// AdvancedBuildSettings is a collapsed section with the build context, build args and
-// target. The GIT_* build args every build passes are listed in the build args' info tip.
-export function AdvancedBuildSettings({ value, onChange, disabled, onRowRemoved }: {
-  value: BuildOptions
-  onChange: (v: BuildOptions) => void
+// BuildArgRows edits the named values a build gets. The GIT_* ones every build passes are
+// listed in the info tip.
+export function BuildArgRows({ value, onChange, disabled, onRowRemoved, noun, title, tip }: {
+  value: Record<string, string>
+  onChange: (v: Record<string, string>) => void
   disabled?: boolean
   onRowRemoved?: () => void // The removed row's button had focus, so no blur follows
+  noun: string // What one is called, such as build arg
+  title: string
+  tip: string
 }) {
-  const id = useId()
-  const [open, setOpen] = useState(false)
   // Rows keep half-typed and repeated names while editing; only named rows are saved.
-  const [rows, setRows] = useState<Row[]>(() => toRows(value.buildArgs))
+  const [rows, setRows] = useState<Row[]>(() => toRows(value))
   const setArgs = (next: Row[]) => {
     setRows(next)
-    onChange({ ...value, buildArgs: fromRows(next) })
+    onChange(fromRows(next))
   }
   const names = rows.map((r) => r.name.trim())
   const rowError = (r: Row) => {
@@ -69,7 +70,55 @@ export function AdvancedBuildSettings({ value, onChange, disabled, onRowRemoved 
     if (names.filter((x) => x === n).length > 1) return "Already set"
     return ""
   }
+  return (
+    <div className="grid gap-2">
+      <div className="flex items-center gap-1.5">
+        <Label>{title}</Label>
+        <InfoTip label={`${title} every build gets`}>
+          <span className="mb-1 block">{tip}</span>
+          {gitBuildArgs.map((a) => <span key={a.name} className="block"><code>{a.name}</code> · {a.about}</span>)}
+        </InfoTip>
+        <Button type="button" variant="outline" size="sm" className="ml-auto" disabled={disabled} onClick={() => setRows([...rows, { id: nextRow++, name: "", value: "" }])}>
+          <Plus />Add {noun}
+        </Button>
+      </div>
+      {rows.length > 0 && <div className="grid gap-1.5">
+        {rows.map((r, i) => {
+          const error = rowError(r)
+          return (
+            <div key={r.id} className="grid grid-cols-[1fr_1fr_1.75rem] items-start gap-2">
+              <div className="grid gap-1">
+                <Input aria-label={`Name of the ${noun}`} placeholder="NAME" className="font-mono text-xs md:text-xs" value={r.name} disabled={disabled} aria-invalid={!!error}
+                  onChange={(e) => setArgs(rows.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
+                {error && <span className="text-destructive text-xs">{error}</span>}
+              </div>
+              <Input aria-label={`Value of the ${noun}`} placeholder="value" className="font-mono text-xs md:text-xs" value={r.value} disabled={disabled}
+                onChange={(e) => setArgs(rows.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))} />
+              <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${r.name || `the ${noun}`}`} disabled={disabled}
+                onClick={() => { setArgs(rows.filter((_, j) => j !== i)); onRowRemoved?.() }}>
+                <Trash2 />
+              </Button>
+            </div>
+          )
+        })}
+      </div>}
+    </div>
+  )
+}
+
+// AdvancedBuildSettings is a collapsed section with a Dockerfile build's context, build args
+// and target.
+export function AdvancedBuildSettings({ value, onChange, disabled, onRowRemoved }: {
+  value: BuildOptions
+  onChange: (v: BuildOptions) => void
+  disabled?: boolean
+  onRowRemoved?: () => void
+}) {
+  const id = useId()
+  const [open, setOpen] = useState(false)
   const info = summary(value)
+  const { context, target, buildArgs } = value
+  const options = { context, target, buildArgs }
   return (
     <div className="rounded-md border">
       <button type="button" className="hover:bg-muted/50 flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -85,48 +134,18 @@ export function AdvancedBuildSettings({ value, onChange, disabled, onRowRemoved 
                 <Label htmlFor={`${id}-context`}>Context</Label>
                 <InfoTip>A folder relative to the repo root, such as services/api. The Dockerfile path stays relative to the root.</InfoTip>
               </div>
-              <Input id={`${id}-context`} placeholder="." value={value.context} disabled={disabled} onChange={(e) => onChange({ ...value, context: e.target.value })} />
+              <Input id={`${id}-context`} placeholder="." value={context} disabled={disabled} onChange={(e) => onChange({ ...options, context: e.target.value })} />
             </div>
             <div className="grid gap-2">
               <div className="flex items-center gap-1.5">
                 <Label htmlFor={`${id}-target`}>Target</Label>
                 <InfoTip>The Dockerfile stage to build.</InfoTip>
               </div>
-              <Input id={`${id}-target`} placeholder="Last stage" value={value.target} disabled={disabled} onChange={(e) => onChange({ ...value, target: e.target.value })} />
+              <Input id={`${id}-target`} placeholder="Last stage" value={target} disabled={disabled} onChange={(e) => onChange({ ...options, target: e.target.value })} />
             </div>
           </div>
-          <div className="grid gap-2">
-            <div className="flex items-center gap-1.5">
-              <Label>Build args</Label>
-              <InfoTip label="Build args every build gets">
-                <span className="mb-1 block">Read them with ARG in the Dockerfile. The app&apos;s E_* variables are passed too, and every build gets:</span>
-                {gitBuildArgs.map((a) => <span key={a.name} className="block"><code>{a.name}</code> · {a.about}</span>)}
-              </InfoTip>
-              <Button type="button" variant="outline" size="sm" className="ml-auto" disabled={disabled} onClick={() => setRows([...rows, { id: nextRow++, name: "", value: "" }])}>
-                <Plus />Add build arg
-              </Button>
-            </div>
-            {rows.length > 0 && <div className="grid gap-1.5">
-              {rows.map((r, i) => {
-                const error = rowError(r)
-                return (
-                  <div key={r.id} className="grid grid-cols-[1fr_1fr_1.75rem] items-start gap-2">
-                    <div className="grid gap-1">
-                      <Input aria-label="Build arg name" placeholder="NAME" className="font-mono text-xs md:text-xs" value={r.name} disabled={disabled} aria-invalid={!!error}
-                        onChange={(e) => setArgs(rows.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
-                      {error && <span className="text-destructive text-xs">{error}</span>}
-                    </div>
-                    <Input aria-label="Build arg value" placeholder="value" className="font-mono text-xs md:text-xs" value={r.value} disabled={disabled}
-                      onChange={(e) => setArgs(rows.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))} />
-                    <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${r.name || "build arg"}`} disabled={disabled}
-                      onClick={() => { setArgs(rows.filter((_, j) => j !== i)); onRowRemoved?.() }}>
-                      <Trash2 />
-                    </Button>
-                  </div>
-                )
-              })}
-            </div>}
-          </div>
+          <BuildArgRows value={buildArgs} onChange={(next) => onChange({ ...options, buildArgs: next })} disabled={disabled} onRowRemoved={onRowRemoved}
+            noun="build arg" title="Build args" tip="Read them with ARG in the Dockerfile. The app's E_* variables are passed too, and every build gets:" />
         </div>
       )}
     </div>

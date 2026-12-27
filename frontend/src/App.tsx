@@ -20,6 +20,7 @@ import { ClusterPage, ClustersPage, NewClusterPage } from "@/pages/clusters"
 import { DomainsPage } from "@/pages/domains"
 import { FeedbackPage } from "@/pages/feedback"
 import { GitPage } from "@/pages/git"
+import { PackageRegistriesPage } from "@/pages/package-registries"
 import { RegistriesPage } from "@/pages/registries"
 import { LoginPage } from "@/pages/login"
 import { OAuthAuthorizePage, rememberAuthorize, takeAuthorize } from "@/pages/oauth-authorize"
@@ -78,6 +79,7 @@ export default function App() {
         {can(user, "domain:manage") && <Route path="/domains" element={<DomainsPage />} />}
         {can(user, "git:connect") && <Route path="/git" element={<GitPage />} />}
         {can(user, "registry:manage") && <Route path="/registries" element={<RegistriesPage />} />}
+        {can(user, "registry:manage") && <Route path="/package-registries" element={<PackageRegistriesPage />} />}
         {can(user, "user:manage") && <Route path="/users" element={<UsersPage me={user} />} />}
         {can(user, "role:manage") && <Route path="/roles" element={<RolesPage />} />}
         <Route path="/teams" element={<TeamsPage me={user} />} />

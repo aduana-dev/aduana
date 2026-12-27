@@ -347,6 +347,7 @@ export function VulnerabilitiesTab({ base, fromRepo, canScan, canSecure }: { bas
 }
 
 const gateLevels: { value: SecurityGate["minSeverity"]; label: string }[] = [
+  { value: "critical", label: "Critical only" },
   { value: "high", label: "High or worse" },
   { value: "medium", label: "Medium or worse" },
   { value: "low", label: "Low or worse" },
@@ -367,7 +368,7 @@ function GateSettings({ base, canSecure }: { base: string; canSecure: boolean })
   })
   const g = gate.data
   const set = (patch: Partial<Omit<SecurityGate, "available">>) => g && save.mutate({
-    blockVulnerabilities: g.blockVulnerabilities, minSeverity: g.minSeverity, blockSecrets: g.blockSecrets, ...patch,
+    blockVulnerabilities: g.blockVulnerabilities, minSeverity: g.minSeverity, blockSecrets: g.blockSecrets, ignoreUnfixed: g.ignoreUnfixed, ...patch,
   })
   const locked = !canSecure || !g?.available || save.isPending
   return (
@@ -397,6 +398,13 @@ function GateSettings({ base, canSecure }: { base: string; canSecure: boolean })
                 </SelectGroup>
               </SelectContent>
             </Select>
+          </div>
+          <div className="flex items-start gap-3">
+            <Switch id="gate-unfixed" className="mt-0.5" checked={g.ignoreUnfixed} disabled={locked || !g.blockVulnerabilities} onCheckedChange={(v) => set({ ignoreUnfixed: v })} />
+            <Label htmlFor="gate-unfixed" className="grid gap-1 font-normal">
+              <span className="font-medium">Ignore vulnerabilities with no fix</span>
+              <span className="text-muted-foreground text-xs">They&apos;re still listed below, and count again once a fix is out.</span>
+            </Label>
           </div>
           <div className="flex items-center gap-3">
             <Switch id="gate-secrets" checked={g.blockSecrets} disabled={locked} onCheckedChange={(v) => set({ blockSecrets: v })} />

@@ -1034,6 +1034,14 @@ export interface RepoSource {
   context?: string // The build context, relative to the repo root; "." is the root
   target?: string // The Dockerfile stage to build; empty builds the last one
   buildArgs?: Record<string, string> // The app's own build args, besides GIT_* and E_*
+  builder?: "dockerfile" | "buildpacks" // With buildpacks, the Dockerfile and target aren't used
+  staticSite?: StaticSite | null // Only with buildpacks
+}
+
+// StaticSite is a site a package.json script builds and a web server serves.
+export interface StaticSite {
+  script: string
+  output: string // The folder the script writes, relative to the source folder
 }
 
 export interface LatestBuild {
@@ -1216,6 +1224,20 @@ export interface RegistrySource {
   updatedAt: string
 }
 
+// PackageRegistry is a private registry that builds without a Dockerfile install packages
+// from, or an internal certificate authority they trust. The secret is never returned.
+export interface PackageRegistry {
+  id: string
+  name: string
+  kind: "npm" | "maven" | "nuget" | "go" | "pypi" | "cargo" | "certificate"
+  address: string
+  scope: string // An npm scope, or the name repos give a Cargo registry
+  username: string
+  certificate: string
+  createdAt: string
+  updatedAt: string
+}
+
 // ImageUse is one app's use of an image: what it runs, or what waits for its next deploy.
 export interface ImageUse {
   image: string // As typed in the app's settings
@@ -1286,8 +1308,9 @@ export interface Build {
 // is off on the platform.
 export interface SecurityGate {
   blockVulnerabilities: boolean
-  minSeverity: "high" | "medium" | "low"
+  minSeverity: "critical" | "high" | "medium" | "low"
   blockSecrets: boolean
+  ignoreUnfixed: boolean // Vulnerabilities with no fix yet don't count
   available: boolean
 }
 
@@ -1467,7 +1490,7 @@ export interface TemplateService {
   image?: string
   tagInput?: boolean // People choose the image's tag when they deploy
   // An empty branch is asked for at deploy. The build options are checked then too.
-  repo?: { url: string; branch: string; dockerfile: string; context?: string; target?: string; buildArgs?: Record<string, string> }
+  repo?: { url: string; branch: string; dockerfile: string; context?: string; target?: string; buildArgs?: Record<string, string>; builder?: "dockerfile" | "buildpacks"; staticSite?: StaticSite | null }
   spec: AppSpec // Its image, variables and routes aren't used
   variables: TemplateVariable[]
   position: { x: number; y: number }
