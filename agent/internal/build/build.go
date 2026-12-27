@@ -161,8 +161,6 @@ const (
 // and the result goes to reportScan.
 func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, secrets map[string][]byte, report func(*agentv1.BuildUpdate), reportScan func(*agentv1.ScanResult)) {
 	name := jobName(p.BuildId)
-	fail := func(msg string) { report(&agentv1.BuildUpdate{BuildId: p.BuildId, Phase: "failed", Message: msg}) }
-
 	creds := []*corev1.Secret{{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Data:       map[string][]byte{"git_token": secrets["git_token"], "config.json": secrets["registry_config"]},
@@ -181,6 +179,21 @@ func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, 
 	}
 	addScan(j, p, p.TrivyImage != "" && scanCache(ctx, cs))
 
+	run(ctx, cs, p.BuildId, j, creds, digestAndBase, report, func(pod string) {
+		if p.TrivyImage != "" {
+			reportScan(scan(ctx, cs, pod, p.BuildId))
+		}
+	})
+}
+
+// run creates a build's Job and the Secrets it reads, streams its log through report and
+// says how it ended. read takes the image's digest and its base image from what the step
+// that pushes the image left. Once the image is pushed, then follows what the pod still
+// does, such as its scan. The clean-up comes last: it would take the Job from under a scan
+// that hasn't started.
+func run(ctx context.Context, cs kubernetes.Interface, id string, j *batchv1.Job, creds []*corev1.Secret, read func(said string) (digest, base string),
+	report func(*agentv1.BuildUpdate), then func(pod string)) {
+	fail := func(msg string) { report(&agentv1.BuildUpdate{BuildId: id, Phase: "failed", Message: msg}) }
 	// Only what this build created is removed: a Secret that was already there belongs to a
 	// build under way.
 	var created []*corev1.Secret
@@ -188,11 +201,11 @@ func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, 
 		for _, c := range created {
 			err := cs.CoreV1().Secrets(namespace).Delete(context.WithoutCancel(ctx), c.Name, metav1.DeleteOptions{})
 			if err != nil && !apierrors.IsNotFound(err) {
-				report(&agentv1.BuildUpdate{BuildId: p.BuildId, Phase: "running", Log: "warning: build credentials were not removed\n"})
+				report(&agentv1.BuildUpdate{BuildId: id, Phase: "running", Log: "warning: build credentials were not removed\n"})
 			}
 		}
 		if len(created) == len(creds) {
-			dropUnstarted(context.WithoutCancel(ctx), cs, name)
+			dropUnstarted(context.WithoutCancel(ctx), cs, j.Name)
 		}
 	}()
 	for _, c := range creds {
@@ -206,19 +219,25 @@ func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, 
 		fail("The build couldn't start: " + err.Error())
 		return
 	}
-
-	pod, err := waitForPod(ctx, cs, name)
+	pod, err := waitForPod(ctx, cs, j.Name)
 	if err != nil {
 		fail(err.Error())
 		return
 	}
 	steps := stepNames(j)
 	for _, c := range steps {
-		streamLogs(ctx, cs, pod, c, p.BuildId, report)
+		streamLogs(ctx, cs, pod, c, id, report)
 	}
-	if finish(ctx, cs, pod, p.BuildId, steps[len(steps)-1], report) && p.TrivyImage != "" {
-		reportScan(scan(ctx, cs, pod, p.BuildId))
+	if finish(ctx, cs, pod, id, steps[len(steps)-1], read, report) {
+		then(pod)
 	}
+}
+
+// digestAndBase reads what a build's last step leaves: the digest and, for buildpacks, the
+// base image on a second line.
+func digestAndBase(said string) (digest, base string) {
+	digest, base, _ = strings.Cut(strings.TrimSpace(said), "\n")
+	return strings.TrimSpace(digest), strings.TrimSpace(base)
 }
 
 // buildID is the form of a build's id. Anything else names no build Job.
@@ -453,8 +472,8 @@ func streamLogs(ctx context.Context, cs kubernetes.Interface, pod, container, id
 }
 
 // finish reports how the build ended, and says whether it succeeded. last is the step that
-// pushes the image: it leaves the digest and, for buildpacks, the base image on a second line.
-func finish(ctx context.Context, cs kubernetes.Interface, pod, id, last string, report func(*agentv1.BuildUpdate)) bool {
+// pushes the image, and read takes the digest and the base image from what it left.
+func finish(ctx context.Context, cs kubernetes.Interface, pod, id, last string, read func(said string) (digest, base string), report func(*agentv1.BuildUpdate)) bool {
 	for range 60 {
 		p, err := cs.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
 		if err == nil {
@@ -468,8 +487,8 @@ func finish(ctx context.Context, cs kubernetes.Interface, pod, id, last string, 
 					return false
 				}
 				if c.Name == last {
-					digest, base, _ := strings.Cut(strings.TrimSpace(t.Message), "\n")
-					report(&agentv1.BuildUpdate{BuildId: id, Phase: "succeeded", Digest: strings.TrimSpace(digest), BaseImage: strings.TrimSpace(base)})
+					digest, base := read(t.Message)
+					report(&agentv1.BuildUpdate{BuildId: id, Phase: "succeeded", Digest: digest, BaseImage: base})
 					return true
 				}
 			}

@@ -37,7 +37,7 @@ import (
 )
 
 const (
-	version    = "0.17.0"
+	version    = "0.18.0"
 	maxMessage = 32 << 20
 	maxBackoff = 60 * time.Second
 	// An unreachable registry must not hold up the rest of a bundle for long.
@@ -258,6 +258,8 @@ func (a *agent) session(ctx context.Context) error {
 			a.stopLogs(m.StopLogs.StreamId)
 		case *agentv1.ServerMessage_StartBuild:
 			a.handleBuild(ctx, m.StartBuild)
+		case *agentv1.ServerMessage_StartRebase:
+			a.handleRebase(ctx, m.StartRebase)
 		case *agentv1.ServerMessage_StopBuild:
 			a.stopBuild(ctx, m.StopBuild.BuildId)
 		case *agentv1.ServerMessage_TelemetryQuery:
@@ -380,28 +382,47 @@ func (a *agent) handleBuild(ctx context.Context, b *agentv1.StartBuild) {
 		return
 	}
 	slog.Info("starting build", "build", p.BuildId, "commit", p.Commit)
+	a.runBuild(ctx, p.BuildId, func(buildCtx context.Context, report func(*agentv1.BuildUpdate)) {
+		build.Run(buildCtx, a.kube.Typed, p, secrets, report, func(r *agentv1.ScanResult) {
+			slog.Info("scan finished", "build", p.BuildId, "phase", r.Phase, "message", r.Message)
+			if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_ScanResult{ScanResult: r}}); err != nil {
+				slog.Warn("reporting scan", "error", err)
+			}
+		})
+	})
+}
+
+func (a *agent) handleRebase(ctx context.Context, m *agentv1.StartRebase) {
+	p, secrets, err := bundle.VerifyRebase(a.id, m)
+	if err != nil {
+		slog.Error("refusing base image update", "error", err)
+		return
+	}
+	slog.Info("starting base image update", "build", p.BuildId, "base", p.BaseImage)
+	a.runBuild(ctx, p.BuildId, func(buildCtx context.Context, report func(*agentv1.BuildUpdate)) {
+		build.Rebase(buildCtx, a.kube.Typed, p, secrets, report)
+	})
+}
+
+// runBuild follows a build in the background, in a way stopBuild can end.
+func (a *agent) runBuild(ctx context.Context, id string, start func(context.Context, func(*agentv1.BuildUpdate))) {
 	buildCtx, cancel := context.WithCancel(ctx)
 	a.mu.Lock()
 	if a.builds == nil {
 		a.builds = map[string]context.CancelFunc{}
 	}
-	a.builds[p.BuildId] = cancel
+	a.builds[id] = cancel
 	a.mu.Unlock()
 	go func() {
 		defer func() {
 			a.mu.Lock()
-			delete(a.builds, p.BuildId)
+			delete(a.builds, id)
 			a.mu.Unlock()
 			cancel()
 		}()
-		build.Run(buildCtx, a.kube.Typed, p, secrets, func(u *agentv1.BuildUpdate) {
+		start(buildCtx, func(u *agentv1.BuildUpdate) {
 			if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_BuildUpdate{BuildUpdate: u}}); err != nil {
 				slog.Warn("reporting build", "error", err)
-			}
-		}, func(r *agentv1.ScanResult) {
-			slog.Info("scan finished", "build", p.BuildId, "phase", r.Phase, "message", r.Message)
-			if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_ScanResult{ScanResult: r}}); err != nil {
-				slog.Warn("reporting scan", "error", err)
 			}
 		})
 	}()

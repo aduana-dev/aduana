@@ -335,7 +335,7 @@ func TestExportSaysTheDigestAndBase(t *testing.T) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: namespace}, Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{
 		{Name: exportStep, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: digest + "\n" + base + "\n"}}}}}}
 	var got *agentv1.BuildUpdate
-	if !finish(context.Background(), fake.NewSimpleClientset(pod), "p", "b", exportStep, func(u *agentv1.BuildUpdate) { got = u }) || got.Digest != digest || got.BaseImage != base {
+	if !finish(context.Background(), fake.NewSimpleClientset(pod), "p", "b", exportStep, digestAndBase, func(u *agentv1.BuildUpdate) { got = u }) || got.Digest != digest || got.BaseImage != base {
 		t.Fatalf("reported %+v", got)
 	}
 }

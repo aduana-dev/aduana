@@ -356,6 +356,8 @@ func failure(step, said string) string {
 		return "We couldn't tell which language this app uses. Check the source folder, or add a Dockerfile."
 	case "addons", "analyze", "restore":
 		return "The build couldn't reach an image it needs. Check the build log, or ask your Platform team."
+	case rebaseStep:
+		return "The base image couldn't be updated. Check the log, or ask your Platform team."
 	case exportStep:
 		return "The built image couldn't be stored. Check the build log, or ask your Platform team."
 	}
