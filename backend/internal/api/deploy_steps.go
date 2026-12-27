@@ -718,7 +718,7 @@ func (s *Server) approvalStep(ctx context.Context, q *store.Queries, in stepsInp
 	}
 	if req == nil {
 		// A build's deploy in an environment that needs approval will ask for it.
-		if in.dep == nil && in.build != nil && in.env.RequireApproval && in.app.DeployedRevision != nil {
+		if in.dep == nil && in.build != nil && in.env.RequireApproval && in.app.DeployedRevision != nil && (in.build.Kind != buildKindRebase || in.env.ApproveBaseUpdates) {
 			st.State, st.Summary = stepWaiting, "Asked for once the build is ready"
 			if ended {
 				st.State, st.Summary = stepSkipped, "Not reached"

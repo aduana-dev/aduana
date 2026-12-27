@@ -79,8 +79,9 @@ SELECT commit_message FROM builds WHERE app_id = $1 AND commit_sha = $2 AND comm
 ORDER BY created_at DESC LIMIT 1;
 
 -- name: ClaimQueuedBuild :one
+-- New code goes before base image updates.
 UPDATE builds SET status = 'dispatched', dispatched_at = now()
-WHERE builds.id = (SELECT n.id FROM builds n WHERE n.status = 'queued' AND n.cluster_id = $1 ORDER BY n.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+WHERE builds.id = (SELECT n.id FROM builds n WHERE n.status = 'queued' AND n.cluster_id = $1 ORDER BY (n.kind = 'rebase'), n.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
 RETURNING *;
 
 -- name: GetBuild :one

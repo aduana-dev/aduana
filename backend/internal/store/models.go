@@ -101,6 +101,16 @@ type AppAutoDeploy struct {
 	UpdatedAt      time.Time  `json:"updatedAt"`
 }
 
+type AppBaseUpdate struct {
+	AppID         uuid.UUID  `json:"appId"`
+	Mode          string     `json:"mode"`
+	SkippedDigest string     `json:"skippedDigest"`
+	SkippedReason string     `json:"skippedReason"`
+	SkippedAt     *time.Time `json:"skippedAt"`
+	UpdatedBy     *uuid.UUID `json:"updatedBy"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+}
+
 type AppFindingIgnore struct {
 	ID        uuid.UUID  `json:"id"`
 	AppID     uuid.UUID  `json:"appId"`
@@ -201,6 +211,8 @@ type BaseImage struct {
 	Arch       string     `json:"arch"`
 	CheckedAt  time.Time  `json:"checkedAt"`
 	ChangedAt  *time.Time `json:"changedAt"`
+	PausedAt   *time.Time `json:"pausedAt"`
+	ResumedAt  *time.Time `json:"resumedAt"`
 }
 
 type Build struct {
@@ -225,6 +237,9 @@ type Build struct {
 	BaseImage     string     `json:"baseImage"`
 	Kind          string     `json:"kind"`
 	RebasedFrom   string     `json:"rebasedFrom"`
+	Automatic     bool       `json:"automatic"`
+	Outcome       string     `json:"outcome"`
+	OutcomeAt     *time.Time `json:"outcomeAt"`
 }
 
 type BuildGate struct {
@@ -425,6 +440,7 @@ type Environment struct {
 	RequireApproval      bool        `json:"requireApproval"`
 	AllowSelfApproval    bool        `json:"allowSelfApproval"`
 	DefaultEgressApplied []uuid.UUID `json:"defaultEgressApplied"`
+	ApproveBaseUpdates   bool        `json:"approveBaseUpdates"`
 }
 
 type EnvironmentAccess struct {

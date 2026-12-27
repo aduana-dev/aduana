@@ -1,5 +1,5 @@
 -- name: SetEnvironmentApproval :exec
-UPDATE environments SET require_approval = $2, allow_self_approval = $3, updated_at = now() WHERE id = $1;
+UPDATE environments SET require_approval = $2, allow_self_approval = $3, approve_base_updates = $4, updated_at = now() WHERE id = $1;
 
 -- name: CreateDeployRequest :one
 INSERT INTO deploy_requests (environment_id, app_id, fingerprint, summary, requested_by, message, build_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *;

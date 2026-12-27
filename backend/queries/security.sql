@@ -6,6 +6,10 @@ VALUES (@id, @kind, @subject, @build_id, @cluster_id, @status, @message,
 -- name: BuildHasScan :one
 SELECT EXISTS (SELECT 1 FROM scans WHERE build_id = $1);
 
+-- name: SBOMCluster :one
+-- The cluster whose scan listed an image's packages.
+SELECT s.cluster_id FROM sboms b JOIN scans s ON s.id = b.scan_id WHERE b.digest = $1;
+
 -- name: UpsertSBOM :exec
 INSERT INTO sboms (digest, scan_id, sbom, package_count) VALUES ($1, $2, $3, $4)
 ON CONFLICT (digest) DO UPDATE SET scan_id = EXCLUDED.scan_id, sbom = EXCLUDED.sbom,

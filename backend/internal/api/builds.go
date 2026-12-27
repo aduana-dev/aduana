@@ -1291,7 +1291,8 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 		if err := q.FinishBuild(ctx, store.FinishBuildParams{ID: id, Status: status, ImageDigest: u.Digest, Message: truncate(u.Message, 1000)}); err != nil {
 			return err
 		}
-		if ok && u.BaseImage != "" {
+		// A rebase keeps the base image the platform chose, whatever the cluster says.
+		if ok && u.BaseImage != "" && b.Kind != buildKindRebase {
 			if err := q.SetBuildBaseImage(ctx, store.SetBuildBaseImageParams{ID: id, BaseImage: truncate(u.BaseImage, 512)}); err != nil {
 				return err
 			}
@@ -1576,6 +1577,12 @@ func stopOpenBuild(ctx context.Context, q *store.Queries, appID, id uuid.UUID, e
 		return err
 	}
 	ev.Changes = map[string]any{"commit": b.CommitSha, "status": b.Status}
+	if b.Kind == buildKindRebase {
+		// Stopping an update turns it down. It must not start again by itself.
+		if err := skipBase(ctx, q, appID, b.BaseImage, skipStopped); err != nil {
+			return err
+		}
+	}
 	return cancelOnCluster(ctx, q, b)
 }
 
@@ -1628,7 +1635,7 @@ func (s *Server) restartBuild(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			_, err = s.queueRebase(ctx, q, env, app.ID, &by, ev)
+			_, err = s.queueRebase(ctx, q, env, app.ID, &by, false, ev)
 			return err
 		}
 		ev.Changes = map[string]any{"commit": b.CommitSha}

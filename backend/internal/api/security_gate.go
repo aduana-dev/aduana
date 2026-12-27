@@ -497,6 +497,11 @@ func (s *Server) releaseHeldBuild(ctx context.Context, id uuid.UUID) error {
 					return err
 				}
 			}
+			if b.Kind == buildKindRebase {
+				if err := skipBase(ctx, q, b.AppID, b.BaseImage, skipBlocked); err != nil {
+					return err
+				}
+			}
 			return q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: "blocked", Message: msg})
 		case gateDropped:
 			ev.Changes = map[string]any{"commit": b.CommitSha, "outcome": "dropped", "reason": v.message}

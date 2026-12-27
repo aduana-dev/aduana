@@ -10,7 +10,8 @@ SELECT jsonb_build_object(
   'rollouts', COALESCE((SELECT jsonb_agg(to_jsonb(o)) FROM app_rollouts o WHERE o.app_id = @app_id), '[]'::jsonb),
   'autoDeploy', COALESCE((SELECT jsonb_agg(to_jsonb(d)) FROM app_auto_deploy d WHERE d.app_id = @app_id), '[]'::jsonb),
   'securityGate', COALESCE((SELECT jsonb_agg(to_jsonb(g)) FROM app_security_gates g WHERE g.app_id = @app_id), '[]'::jsonb),
-  'findingIgnores', COALESCE((SELECT jsonb_agg(to_jsonb(i)) FROM app_finding_ignores i WHERE i.app_id = @app_id), '[]'::jsonb)
+  'findingIgnores', COALESCE((SELECT jsonb_agg(to_jsonb(i)) FROM app_finding_ignores i WHERE i.app_id = @app_id), '[]'::jsonb),
+  'baseUpdates', COALESCE((SELECT jsonb_agg(to_jsonb(u)) FROM app_base_updates u WHERE u.app_id = @app_id), '[]'::jsonb)
 )::jsonb AS snapshot;
 
 -- name: SaveDeletedApp :exec

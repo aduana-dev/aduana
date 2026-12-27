@@ -89,6 +89,9 @@ func (s *Server) shipAppAs(ctx context.Context, q *store.Queries, env store.Envi
 		}
 		gate = checked[app.ID]
 	}
+	if err := s.noteBaseRollback(ctx, q, app, app.LatestRevision); err != nil {
+		return store.Bundle{}, err
+	}
 	if err := prepareRollout(ctx, q, app, app.LatestRevision); err != nil {
 		return store.Bundle{}, err
 	}
@@ -209,6 +212,9 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 	names := []string{}
 	for _, a := range apps {
 		if a.DeployedRevision == nil || *a.DeployedRevision != a.LatestRevision {
+			if err := s.noteBaseRollback(ctx, q, a, a.LatestRevision); err != nil {
+				return none, out, err
+			}
 			if err := prepareRollout(ctx, q, a, a.LatestRevision); err != nil {
 				return none, out, err
 			}
@@ -513,7 +519,7 @@ func (s *Server) listDeployRequests(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"requests": rows, "requested": requested, "requireApproval": env.RequireApproval, "allowSelfApproval": env.AllowSelfApproval})
+	writeJSON(w, http.StatusOK, map[string]any{"requests": rows, "requested": requested, "requireApproval": env.RequireApproval, "allowSelfApproval": env.AllowSelfApproval, "approveBaseUpdates": env.ApproveBaseUpdates})
 }
 
 var errStaleRequest = conflict("this changed after it was requested. Ask for a new deploy")
@@ -645,6 +651,15 @@ func (s *Server) rejectDeploy(w http.ResponseWriter, r *http.Request) {
 		if err := q.DecideDeployRequest(ctx, store.DecideDeployRequestParams{ID: id, Status: "rejected", DecidedBy: &by}); err != nil {
 			return err
 		}
+		if req.BuildID != nil {
+			b, err := q.GetBuildByID(ctx, *req.BuildID)
+			if err != nil {
+				return err
+			}
+			if err := skipBase(ctx, q, b.AppID, b.BaseImage, skipRejected); err != nil {
+				return err
+			}
+		}
 		return notifyAgent(ctx, q, agentEvent{Env: env.ID})
 	})
 	if err != nil {
@@ -657,6 +672,8 @@ func (s *Server) rejectDeploy(w http.ResponseWriter, r *http.Request) {
 type approvalSettings struct {
 	RequireApproval   bool `json:"requireApproval"`
 	AllowSelfApproval bool `json:"allowSelfApproval"`
+	// ApproveBaseUpdates makes base image updates wait for approval too. Omitted keeps it.
+	ApproveBaseUpdates *bool `json:"approveBaseUpdates,omitempty"`
 }
 
 func (s *Server) setApproval(w http.ResponseWriter, r *http.Request) {
@@ -671,10 +688,14 @@ func (s *Server) setApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	base := env.ApproveBaseUpdates
+	if req.ApproveBaseUpdates != nil {
+		base = *req.ApproveBaseUpdates
+	}
 	ev := audit.Event{Action: "environment.approval_update", TargetType: "environment", TargetID: env.ID.String(), ProjectID: &env.ProjectID,
-		Changes: map[string]any{"requireApproval": req.RequireApproval, "allowSelfApproval": req.AllowSelfApproval}}
+		Changes: map[string]any{"requireApproval": req.RequireApproval, "allowSelfApproval": req.AllowSelfApproval, "approveBaseUpdates": base}}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
-		return q.SetEnvironmentApproval(ctx, store.SetEnvironmentApprovalParams{ID: env.ID, RequireApproval: req.RequireApproval, AllowSelfApproval: req.AllowSelfApproval})
+		return q.SetEnvironmentApproval(ctx, store.SetEnvironmentApprovalParams{ID: env.ID, RequireApproval: req.RequireApproval, AllowSelfApproval: req.AllowSelfApproval, ApproveBaseUpdates: base})
 	})
 	if err != nil {
 		s.fail(w, r, err)

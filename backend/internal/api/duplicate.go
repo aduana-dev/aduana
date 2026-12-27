@@ -117,6 +117,9 @@ func (s *Server) copyApp(ctx context.Context, q *store.Queries, eff *authz.Effec
 	if err := copyAppSecurity(ctx, q, src.ID, created.ID, &by); err != nil {
 		return store.App{}, err
 	}
+	if err := q.CopyBaseUpdateMode(ctx, store.CopyBaseUpdateModeParams{ToAppID: created.ID, FromAppID: src.ID, UpdatedBy: &by}); err != nil {
+		return store.App{}, err
+	}
 	if fromRepo {
 		err = q.CreateRepoLink(ctx, store.CreateRepoLinkParams{
 			AppID: created.ID, GitConnectionID: link.GitConnectionID, Repo: link.Repo, Branch: link.Branch, DockerfilePath: link.DockerfilePath, WaitForCi: link.WaitForCi,
