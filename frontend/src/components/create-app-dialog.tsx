@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { Container, GitBranch, LayoutTemplate, Package } from "lucide-react"
 import { useEffect, useState, type FormEvent, type ReactNode } from "react"
 
@@ -10,10 +10,11 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { AutoDeployFields } from "@/components/auto-deploy-settings"
-import { AdvancedBuildSettings, defaultBuildOptions, type BuildOptions } from "@/components/build-options"
+import { BuildMethodFields, defaultBuildSettings, type BuildSettings } from "@/components/build-method"
 import { InfoTip } from "@/components/info-tip"
 import { RegistryMatch } from "@/components/registry-match"
 import { RepoPicker } from "@/components/repo-picker"
+import { useDebounced } from "@/hooks/use-debounced"
 import { api, defaultAutoDeploy, type AutoDeployPolicy, type Environment } from "@/lib/api"
 import { emptyRepoPick, type RepoPick } from "@/lib/repo-pick"
 import { cn } from "@/lib/utils"
@@ -66,8 +67,24 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
   useEffect(() => { if (open) setStep(initialStep) }, [open, initialStep])
   const [repo, setRepo] = useState<RepoPick>(emptyRepoPick)
   const [branch, setBranch] = useState("")
-  const [dockerfile, setDockerfile] = useState("Dockerfile")
-  const [build, setBuild] = useState<BuildOptions>(defaultBuildOptions)
+  const [build, setBuild] = useState<BuildSettings>(defaultBuildSettings)
+  const [methodPicked, setMethodPicked] = useState(false) // Chosen by hand, so it's left alone
+  // Whether the branch has a Dockerfile, to start with the build method that fits.
+  const typed = `${repo.connectionId}|${repo.repo}|${branch.trim()}`
+  const lookAt = useDebounced(typed, 400) // Once the branch is typed, not at every key
+  const hasDockerfile = useQuery({
+    queryKey: ["repo-dockerfile", projectId, env.id, lookAt],
+    queryFn: () => {
+      const [connection, path, on] = lookAt.split("|")
+      return api.get<{ dockerfile: boolean }>(`/projects/${projectId}/environments/${env.id}/git-sources/${connection}/dockerfile?${new URLSearchParams({ repo: path, branch: on })}`).then((r) => r.dockerfile)
+    },
+    enabled: open && step === "repo" && !!repo.connectionId && !!repo.repo && lookAt === typed,
+    retry: false, // A half-typed branch isn't there; the choice then stays with the person
+  })
+  const found = hasDockerfile.data
+  useEffect(() => {
+    if (found !== undefined && !methodPicked) setBuild((b) => ({ ...b, builder: found ? "dockerfile" : "buildpacks" }))
+  }, [found, methodPicked])
   const [name, setName] = useState("")
   const [image, setImage] = useState("")
   // Image apps only: repo apps deploy on every push already.
@@ -83,7 +100,8 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
     setAutoDeploy(false)
     setPolicy(defaultAutoDeploy)
     setWaitForCi(true)
-    setBuild(defaultBuildOptions)
+    setBuild(defaultBuildSettings)
+    setMethodPicked(false)
     setRepo(emptyRepoPick)
     setBranch("")
     create.reset()
@@ -93,7 +111,7 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
     mutationFn: () => api.post<{ id: string }>(`/projects/${projectId}/environments/${env.id}/apps`, {
       name,
       spec: { image, port: 0, routes: [] },
-      ...(step === "repo" ? { repo: { connectionId: repo.connectionId, repo: repo.repo, branch, dockerfile, waitForCi, ...build } } : {}),
+      ...(step === "repo" ? { repo: { connectionId: repo.connectionId, repo: repo.repo, branch, waitForCi, ...build } } : {}),
       ...(step === "image" && autoDeploy ? { autoDeploy: { enabled: true, ...policy } } : {}),
     }),
     onSuccess: (app) => {
@@ -173,15 +191,9 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
                     </div>
                     </Field>
                   </FormSection>
-                  <FormSection icon={Container} title="Docker build">
-                    <Field>
-                      <div className="flex items-center gap-1.5">
-                        <FieldLabel htmlFor="app-dockerfile" className="w-auto">Dockerfile path</FieldLabel>
-                        <InfoTip>Relative to the repo root. The built image must run as a normal user, not root.</InfoTip>
-                      </div>
-                      <Input id="app-dockerfile" required value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />
-                    </Field>
-                    <AdvancedBuildSettings value={build} onChange={setBuild} />
+                  <FormSection icon={Container} title="Build">
+                    <BuildMethodFields value={build} note={found === false && !methodPicked ? "This branch has no Dockerfile, so Buildpacks is selected." : undefined}
+                      onChange={(next) => { if (next.builder !== build.builder) setMethodPicked(true); setBuild(next) }} />
                   </FormSection>
                 </>
               )}

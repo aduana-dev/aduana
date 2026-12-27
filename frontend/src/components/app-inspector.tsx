@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, 
 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
 import { AutoDeploySettings } from "@/components/auto-deploy-settings"
-import { AdvancedBuildSettings, sameBuildOptions, type BuildOptions } from "@/components/build-options"
+import { BuildMethodFields, buildSettingsOf, sameBuildSettings, type BuildSettings } from "@/components/build-method"
 import { RegistryMatch } from "@/components/registry-match"
 import { AvailabilitySettings } from "@/components/availability-settings"
 import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
@@ -419,7 +419,7 @@ export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, aut
 
   const sections: SettingsSection[] = [
     {
-      id: "source", title: "Source", icon: Code, keywords: "repository repo branch dockerfile context target build args advanced image auto deploy update upgrade version tag semver",
+      id: "source", title: "Source", icon: Code, keywords: "repository repo branch dockerfile buildpacks static site context target build args advanced image auto deploy update upgrade version tag semver",
       content: (
         <>
           {source ? (!repoSettings &&
@@ -1676,15 +1676,14 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
 // RepoSettings saves when focus leaves its fields or on Enter, not while typing: saving
 // checks the Dockerfile exists in the repo. Wait for CI saves as soon as it's switched.
 function RepoSettings({ base, repo, canEdit, onSaved }: { base: string; repo: RepoSource; canEdit: boolean; onSaved: () => void }) {
-  const saved = { branch: repo.branch, dockerfile: repo.dockerfile, context: repo.context || ".", target: repo.target ?? "", buildArgs: repo.buildArgs ?? {} }
-  const [branch, setBranch] = useState(saved.branch)
-  const [dockerfile, setDockerfile] = useState(saved.dockerfile)
-  const [build, setBuild] = useState<BuildOptions>({ context: saved.context, target: saved.target, buildArgs: saved.buildArgs })
+  const saved = buildSettingsOf(repo)
+  const [branch, setBranch] = useState(repo.branch)
+  const [build, setBuild] = useState<BuildSettings>(saved)
   const [waitForCi, setWaitForCi] = useState(repo.waitForCi)
   const fields = useRef<HTMLDivElement>(null)
-  const dirty = branch !== saved.branch || dockerfile !== saved.dockerfile || !sameBuildOptions(build, saved)
+  const dirty = branch !== repo.branch || !sameBuildSettings(build, saved)
   const save = useMutation({
-    mutationFn: (wait: boolean) => api.put(`${base}/repo`, { ...(dirty ? { branch, dockerfile, ...build } : saved), waitForCi: wait }),
+    mutationFn: (wait: boolean) => api.put(`${base}/repo`, { ...(dirty ? { branch, ...build } : { branch: repo.branch, ...saved }), waitForCi: wait }),
     onSuccess: (_, wait) => {
       if (wait !== repo.waitForCi) toast.success(wait ? "New commits now wait for CI." : "New commits build without waiting for CI.")
       else toast.success("Saved. The next build uses these settings.")
@@ -1717,15 +1716,8 @@ function RepoSettings({ base, repo, canEdit, onSaved }: { base: string; repo: Re
             <Input id="repo-branch" value={branch} onChange={(e) => setBranch(e.target.value)} />
           </div>
         </div>
-        <div className="grid gap-2">
-          <Label htmlFor="repo-dockerfile">Dockerfile path</Label>
-          <Input id="repo-dockerfile" placeholder="Dockerfile" value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />
-          <p className="text-muted-foreground text-xs leading-relaxed">
-            Relative to the repo root, such as docker/api.Dockerfile.
-            {save.isPending && " Saving…"}
-          </p>
-        </div>
-        <AdvancedBuildSettings value={build} onChange={setBuild} disabled={!canEdit} onRowRemoved={() => setRemoved((n) => n + 1)} />
+        <BuildMethodFields value={build} onChange={setBuild} disabled={!canEdit} onRowRemoved={() => setRemoved((n) => n + 1)} />
+        {save.isPending && <p role="status" className="text-muted-foreground text-xs">Saving…</p>}
       </div>
       <div className="flex items-start gap-3 border-t pt-4">
         <Switch id="repo-wait-for-ci" checked={waitForCi} disabled={save.isPending} onCheckedChange={toggleWait} className="mt-0.5" />
@@ -1863,7 +1855,7 @@ function BuildsTab({ base, canBuild, deployed }: { base: string; canBuild: boole
   const queryClient = useQueryClient()
   const builds = useQuery({
     queryKey: ["builds", base],
-    queryFn: () => api.get<{ builds: Build[]; repo: { repo: string; branch: string; dockerfile: string; waitForCi: boolean } | null }>(`${base}/builds`),
+    queryFn: () => api.get<{ builds: Build[]; repo: { repo: string; branch: string; dockerfile: string; builder?: string; waitForCi: boolean } | null }>(`${base}/builds`),
     refetchInterval: 2000,
   })
   const rebuild = useMutation({
@@ -1888,7 +1880,7 @@ function BuildsTab({ base, canBuild, deployed }: { base: string; canBuild: boole
       <div className="text-muted-foreground flex items-center justify-between gap-4 text-sm">
         <span className="flex min-w-0 items-center gap-2">
           <GitBranch className="size-4 shrink-0" />
-          {repo ? <span className="truncate font-mono text-xs"><span className="text-foreground">{repo.branch}</span> · {repo.dockerfile || "Dockerfile"}</span> : <span className="text-xs">Repository</span>}
+          {repo ? <span className="truncate font-mono text-xs"><span className="text-foreground">{repo.branch}</span> · {repo.builder === "buildpacks" ? "Buildpacks" : repo.dockerfile || "Dockerfile"}</span> : <span className="text-xs">Repository</span>}
           {repo?.waitForCi && <span className="shrink-0 text-xs" title="New commits build once their CI checks pass">· waits for CI</span>}
         </span>
         {canBuild && released && <Button variant="outline" size="sm" disabled={rebuild.isPending} onClick={() => rebuild.mutate()}><Hammer />Build now</Button>}

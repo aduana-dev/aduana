@@ -2,7 +2,7 @@ import { Box, GitBranch, HardDrive, KeyRound, Package, Plus, Trash2, TriangleAle
 import { useCallback, useEffect, useState, type FormEvent } from "react"
 
 import { SettingsTab } from "@/components/app-inspector"
-import { AdvancedBuildSettings } from "@/components/build-options"
+import { BuildMethodFields, buildSettingsOf } from "@/components/build-method"
 import { AvailabilitySettings } from "@/components/availability-settings"
 import { DeployStrategySettings } from "@/components/deploy-strategy-settings"
 import { RefTextarea } from "@/components/ref-textarea"
@@ -185,11 +185,11 @@ function ServiceSettings({ templateId, service: s, onChange, onDelete, onOpenVol
     const { image, ...rest } = next
     onChange({ ...s, image: s.source === "image" ? image : s.image, spec: { ...rest, image: "", routes: [], variables: {} } })
   }
-  const repo = s.repo ?? { url: "", branch: "", dockerfile: "Dockerfile" }
+  const repo: NonNullable<TemplateService["repo"]> = s.repo ?? { url: "", branch: "", dockerfile: "Dockerfile" }
   const setRepo = (r: Partial<typeof repo>) => onChange({ ...s, repo: { ...repo, ...r } })
   return (
     <SettingsTab spec={spec} setSpec={setSpec} canWrite
-      source={s.source === "repo" ? { url: repo.url || "No repository yet", branch: repo.branch, dockerfile: repo.dockerfile, waitForCi: false } : undefined}
+      source={s.source === "repo" ? { url: repo.url || "No repository yet", branch: repo.branch, dockerfile: repo.dockerfile, builder: repo.builder, waitForCi: false } : undefined}
       repoSettings={s.source === "repo" && (
         <div className="grid gap-4">
           <TemplateRepoField key={s.key} templateId={templateId} url={repo.url} onUrl={(url) => setRepo({ url })} />
@@ -197,11 +197,7 @@ function ServiceSettings({ templateId, service: s, onChange, onDelete, onOpenVol
             <Label htmlFor="tpl-branch">Branch</Label>
             <Input id="tpl-branch" className="sm:w-1/2" value={repo.branch} placeholder="Asked at deploy" onChange={(e) => setRepo({ branch: e.target.value })} />
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor="tpl-dockerfile">Dockerfile path</Label>
-            <Input id="tpl-dockerfile" value={repo.dockerfile} onChange={(e) => setRepo({ dockerfile: e.target.value })} />
-          </div>
-          <AdvancedBuildSettings key={s.key} value={{ context: repo.context || ".", target: repo.target ?? "", buildArgs: repo.buildArgs ?? {} }} onChange={(b) => setRepo(b)} />
+          <BuildMethodFields key={s.key} value={buildSettingsOf(repo)} onChange={(b) => setRepo(b)} />
         </div>
       )}
       autoDeploy={s.source === "image" && (
