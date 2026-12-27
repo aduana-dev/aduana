@@ -77,6 +77,16 @@ config:
     trivyDbRepository: ""
     storageRequest: 2Gi
     storageLimit: 10Gi
+  # Buildpacks: what apps without a Dockerfile are built with, on every cluster. The images
+  # are public. To use a mirror, list its registry under Image registries in aduana too.
+  buildpacks:
+    # Holds the language toolchains. Clusters download it once per node, about 1.6 GB.
+    builder: paketobuildpacks/ubuntu-noble-builder:latest
+    # What built apps run on. Empty uses the image the builder names.
+    baseImage: ""
+    # Images with more buildpacks, tried before the builder's own. An empty list uses none.
+    addons:
+      - paketocommunity/rust:latest
   auditRetentionMonths: ""
   # MCP: lets developers connect Claude Code to aduana at <publicUrl>/mcp. It needs the
   # public URL on HTTPS and without a path.

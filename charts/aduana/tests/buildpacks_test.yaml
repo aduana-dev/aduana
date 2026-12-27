@@ -1,0 +1,24 @@
+suite: Building without a Dockerfile
+values: [../ci/default-values.yaml]
+release: {name: aduana}
+templates: [backend-deployment.yaml]
+tests:
+  - it: uses the public builder, and Rust as an add-on
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BUILDPACK_BUILDER, value: "paketobuildpacks/ubuntu-noble-builder:latest"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BUILDPACK_ADDONS, value: "paketocommunity/rust:latest"}}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BUILDPACK_BASE_IMAGE}, any: true}
+
+  - it: can use a mirror for all of them
+    set:
+      config.buildpacks: {builder: "mirror/builder:1", baseImage: "mirror/run:1", addons: ["mirror/rust:1", "mirror/other:2"]}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BUILDPACK_BUILDER, value: "mirror/builder:1"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BUILDPACK_BASE_IMAGE, value: "mirror/run:1"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BUILDPACK_ADDONS, value: "mirror/rust:1,mirror/other:2"}}
+
+  # The backend reads an unset variable as the default add-ons.
+  - it: tells the backend when there are no add-ons
+    set: {config.buildpacks.addons: []}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BUILDPACK_ADDONS, value: ""}}

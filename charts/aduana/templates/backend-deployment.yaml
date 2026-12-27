@@ -95,6 +95,15 @@ spec:
             - name: ADUANA_SCANNING
               value: "off"
             {{- end }}
+            - name: ADUANA_BUILDPACK_BUILDER
+              value: {{ $c.buildpacks.builder | quote }}
+            {{- with $c.buildpacks.baseImage }}
+            - name: ADUANA_BUILDPACK_BASE_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
+            # Set even when empty: unset means the default add-ons.
+            - name: ADUANA_BUILDPACK_ADDONS
+              value: {{ join "," $c.buildpacks.addons | quote }}
             - name: ADUANA_OBI_IMAGE
               value: {{ $c.telemetry.obiImage | quote }}
             - name: ADUANA_OTELCOL_IMAGE
