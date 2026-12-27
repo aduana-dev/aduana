@@ -194,13 +194,16 @@ func (s *Server) checkImage(ctx context.Context, q *store.Queries, env store.Env
 	if scanned && busyScan(latest.Status) {
 		return hold(checking)
 	}
+	if !scanned || latest.Status == "failed" {
+		// Building the same commit again can make the very same image, whose earlier scan failed.
+		if expected, err := q.BuildScanExpected(ctx, digest); err == nil && expected {
+			return hold(checking) // Its build's own scan is on its way.
+		}
+	}
 	// What the image still needs, if anything.
 	var redo string
 	switch {
 	case !scanned:
-		if expected, err := q.BuildScanExpected(ctx, digest); err == nil && expected {
-			return hold(checking) // Its build's own scan is on its way.
-		}
 	case latest.Status == "failed":
 		redo = fmt.Sprintf("The last scan of %s's image failed: %s", app, latest.Message)
 	case g.BlockSecrets && !searched:

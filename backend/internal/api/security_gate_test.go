@@ -467,3 +467,35 @@ func TestDeployingAnEnvironmentQueuesEveryNewImageAtOnce(t *testing.T) {
 		t.Fatalf("queued scans: %d, want one per new image", n)
 	}
 }
+
+// Builds can be reproducible: building again after a scan failed makes the same image, by
+// digest. The old failure says nothing about the new build's own scan, which is on its way.
+func TestBuildingAgainWaitsForItsOwnScan(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	s := e.setupBuilds(admin)
+	e.trivyReports(cleanReport)
+	s.deploy(admin)
+	e.tick()
+	digest := "sha256:" + strings.Repeat("8", 64)
+	p, _ := s.agent.readBuild()
+	s.agent.finishBuild(p.BuildId, digest)
+	s.agent.reportScan(&agentv1.ScanResult{ScanId: p.BuildId, Kind: "image", Phase: "failed", Message: "The scan ended without a result."})
+	e.waitFor("the failed scan", "SELECT count(*) FROM scans WHERE status = 'failed'")
+	e.srv.scanTick(context.Background())
+	if n := e.count("SELECT count(*) FROM build_gates WHERE status = 'blocked'"); n != 1 {
+		t.Fatal("an image nobody could scan was let through")
+	}
+
+	admin.must(202, "POST", s.appPath+"/builds/"+p.BuildId+"/restart", nil)
+	e.tick()
+	again, _ := s.agent.readBuild()
+	s.agent.finishBuild(again.BuildId, digest)
+	e.waitFor("the second build to be held", "SELECT count(*) FROM build_gates WHERE status = 'waiting'")
+	s.agent.reportScan(&agentv1.ScanResult{ScanId: again.BuildId, Kind: "image", Phase: "succeeded", Report: gzipped(t, testSBOM), SecretsScanned: true})
+	e.waitFor("the second scan", "SELECT count(*) FROM scans WHERE status = 'pending'")
+	e.srv.scanTick(context.Background())
+	if n := e.count("SELECT count(*) FROM deployments"); n != 1 {
+		t.Fatalf("deployments: %d", n)
+	}
+}
