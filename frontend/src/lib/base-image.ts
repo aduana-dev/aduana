@@ -9,6 +9,22 @@ export function baseImageFixes(b: Pick<BaseImage, "compared" | "fixes" | "adds" 
   return `Fixes ${b.fixes} ${b.fixes === 1 ? "vulnerability" : "vulnerabilities"}${worst.length ? `, ${worst.join(" and ")}` : ""}.${own}`
 }
 
+const skips: Record<NonNullable<BaseImage["skipped"]>, string> = {
+  rollback: "Someone rolled it back, so it won't come by itself again.",
+  unhealthy: "This app became unhealthy on it, so it won't come by itself again.",
+  not_applied: "The cluster didn't apply it in time, so it won't come by itself again.",
+  blocked: "The security gate stopped it, so it won't come by itself again.",
+  rejected: "Someone turned it down, so it won't come by itself again.",
+  stopped: "Someone stopped it, so it won't come by itself again.",
+}
+
+// baseImageSchedule says whether an update comes by itself, or why it won't.
+export function baseImageSchedule(b: Pick<BaseImage, "automatic" | "skipped" | "paused">): string {
+  if (b.skipped) return `${skips[b.skipped]} You can still update by hand.`
+  if (b.paused) return "Automatic updates to it are paused, because it broke other apps."
+  return b.automatic ? "It comes by itself. A few apps update at a time." : ""
+}
+
 const fixes: Record<NonNullable<Finding["fixedBy"]>, string> = {
   base_update: "Fixed by the base image update",
   base: "Fixed by a later base image update",

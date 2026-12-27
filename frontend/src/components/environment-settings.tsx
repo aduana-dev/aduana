@@ -10,6 +10,15 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { api, type Environment } from "@/lib/api"
 
+export interface Approval {
+  requireApproval: boolean
+  allowSelfApproval: boolean
+  approveBaseUpdates: boolean
+}
+
+// values are the settings alone: what's read also holds the waiting requests.
+const values = (a: Approval): Approval => ({ requireApproval: a.requireApproval, allowSelfApproval: a.allowSelfApproval, approveBaseUpdates: a.approveBaseUpdates })
+
 function Locked({ permission }: { permission: string }) {
   return (
     <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
@@ -21,12 +30,12 @@ function Locked({ permission }: { permission: string }) {
 // EnvironmentGeneral holds deploy approval and deleting the environment, for people who
 // manage it. Others see how approval is set.
 export function EnvironmentGeneral({ base, env, approval, canManage, appCount, onDelete }: {
-  base: string; env: Environment; approval?: { requireApproval: boolean; allowSelfApproval: boolean }
+  base: string; env: Environment; approval?: Approval
   canManage: boolean; appCount?: number; onDelete: () => Promise<unknown>
 }) {
   const queryClient = useQueryClient()
   const save = useMutation({
-    mutationFn: (v: { requireApproval: boolean; allowSelfApproval: boolean }) => api.put(`${base}/approval`, v),
+    mutationFn: (v: Approval) => api.put(`${base}/approval`, v),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["requests", base] }),
     onError: (e) => toast.error(e.message),
   })
@@ -47,14 +56,24 @@ export function EnvironmentGeneral({ base, env, approval, canManage, appCount, o
           <fieldset disabled={!canManage || save.isPending} className="grid gap-3">
             <div className="flex items-center gap-3">
               <Switch id="req-approval" checked={approval.requireApproval}
-                onCheckedChange={(v) => save.mutate({ requireApproval: v, allowSelfApproval: approval.allowSelfApproval })} />
+                onCheckedChange={(v) => save.mutate({ ...values(approval), requireApproval: v })} />
               <Label htmlFor="req-approval">Require deploy approval</Label>
             </div>
             <div className="flex items-center gap-3">
               <Switch id="self-approval" checked={approval.allowSelfApproval} disabled={!approval.requireApproval}
-                onCheckedChange={(v) => save.mutate({ requireApproval: approval.requireApproval, allowSelfApproval: v })} />
+                onCheckedChange={(v) => save.mutate({ ...values(approval), allowSelfApproval: v })} />
               <Label htmlFor="self-approval">Let people approve their own deploys</Label>
             </div>
+            {approval.requireApproval && (
+              <div className="flex items-start gap-3">
+                <Switch id="base-approval" className="mt-0.5" checked={approval.approveBaseUpdates}
+                  onCheckedChange={(v) => save.mutate({ ...values(approval), approveBaseUpdates: v })} />
+                <Label htmlFor="base-approval" className="grid gap-1 font-normal">
+                  <span className="font-medium">Base image updates need approval</span>
+                  <span className="text-muted-foreground text-xs">Turn it off to let newer operating system packages go out without one. New code still needs it.</span>
+                </Label>
+              </div>
+            )}
           </fieldset>
         )}
         {!canManage && <Locked permission="environment:manage" />}

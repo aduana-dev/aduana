@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, type ReactNode } from "react"
 import { useSearchParams } from "react-router-dom"
 
 import { AccessSettings } from "@/components/access-settings"
-import { EnvironmentGeneral } from "@/components/environment-settings"
+import { EnvironmentGeneral, type Approval } from "@/components/environment-settings"
 import { EnvironmentWebhooks } from "@/components/environment-webhooks"
 import { PREnvironmentSettings } from "@/components/pr-environments"
 import { SettingsPane } from "@/components/settings-pane"
@@ -19,7 +19,7 @@ type Item = { id: SectionId; label: string; icon: LucideIcon }
 // including who has access. A side menu picks one page at a time, kept in the URL.
 export function ProjectSettings({ me, projectId, env, approval, appCount, onDeleteEnvironment }: {
   me: Me; projectId: string; env?: Environment
-  approval?: { requireApproval: boolean; allowSelfApproval: boolean }; appCount?: number
+  approval?: Approval; appCount?: number
   onDeleteEnvironment: () => Promise<unknown>
 }) {
   const [params, setParams] = useSearchParams()

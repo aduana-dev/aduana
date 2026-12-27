@@ -6,8 +6,8 @@ import { useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
-import { api, type App, type BaseImage } from "@/lib/api"
-import { baseImageFixes } from "@/lib/base-image"
+import { api, type App, type AppBaseImage, type BaseImage } from "@/lib/api"
+import { baseImageFixes, baseImageSchedule } from "@/lib/base-image"
 
 const underWay: Record<NonNullable<BaseImage["update"]>["state"], { title: string; text: string }> = {
   updating: { title: "Updating the base image", text: "This usually takes less than a minute." },
@@ -24,7 +24,7 @@ export function BaseImageNotice({ base, app, canDeploy, onChanged }: { base: str
   const image = useQuery({
     queryKey: ["base-image", base],
     enabled,
-    queryFn: () => api.get<{ baseImage: BaseImage | null }>(`${base}/base-update`),
+    queryFn: () => api.get<AppBaseImage>(`${base}/base-update`),
     refetchInterval: (q) => (q.state.data?.baseImage?.update ? 3000 : 30000),
   })
   const done = (message: string) => {
@@ -64,7 +64,7 @@ export function BaseImageNotice({ base, app, canDeploy, onChanged }: { base: str
     <>
       <Notice icon={<ArrowUpCircle className="text-primary size-4" />} title="Base image update available"
         action={canDeploy && <Button size="sm" disabled={update.isPending || !!app.stoppedAt} title={app.stoppedAt ? "Start the app first" : undefined} onClick={() => setConfirming(true)}>Update base image</Button>}>
-        {baseImageFixes(b)}
+        {baseImageFixes(b)} {baseImageSchedule(b)}
         {b.failed && <span className="text-destructive mt-1 block break-words">The last try didn&apos;t go out. {b.failed}</span>}
       </Notice>
       <Dialog open={confirming} onOpenChange={setConfirming}>
