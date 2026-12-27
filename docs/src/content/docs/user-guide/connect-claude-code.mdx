@@ -44,6 +44,8 @@ Then ask Claude things like:
 
 Saving settings never deploys. Changes wait, as they do in the web app, until someone deploys them. When Claude deploys or rolls back, aduana first returns the plan: every change that would ship, with its current and new value. Claude shows it to you and only deploys once you agree. If the changes are different by then, nothing ships and you get the new plan.
 
+Updating the [base image](/docs/user-guide/build-without-a-dockerfile/#update-the-base-image) of an app works the same way: Claude shows what it fixes, and starts it once you agree.
+
 A deploy of a whole environment ships everyone's pending changes, not only yours. If the environment needs approval, the deploy becomes a request that someone approves in the web app.
 
 ## What Claude can't do

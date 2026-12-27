@@ -32,7 +32,7 @@ These backend settings shape the install manifest and the expected agent version
 | `ADUANA_AGENT_URL` | `ADUANA_PUBLIC_URL` | Where agents dial. Written into each install manifest as `ADUANA_PLATFORM_URL`. Set it when clusters reach aduana by another address. |
 | `ADUANA_AGENT_IMAGE` | `aduana-agent:dev` | The agent image written into install manifests. The default only exists in local development clusters. Set it to an image you've pushed. |
 | `ADUANA_AGENT_PULL_SECRET` | None | A `.dockerconfigjson` document for pulling a private agent image. When set, install manifests add it as the Secret `aduana-agent-pull` in `aduana-system` and the agent pod uses it. Use a token that can only read packages. |
-| `ADUANA_AGENT_VERSION` | `0.17.0` | The agent version this backend expects. Clusters reporting a different version show **Update available**. Keep it the same as the agent image's version. |
+| `ADUANA_AGENT_VERSION` | `0.18.0` | The agent version this backend expects. Clusters reporting a different version show **Update available**. Keep it the same as the agent image's version. |
 
 The agent itself reads only these. It has no flags and no config file.
 
@@ -77,8 +77,9 @@ What [Buildpacks](/docs/operator/architecture/builds-and-scanning/#buildpacks) b
 | `ADUANA_BUILDPACK_BUILDER` | `paketobuildpacks/ubuntu-noble-builder:latest` | The builder, which holds the language toolchains. About 1.6 GB; each node downloads it once per version. |
 | `ADUANA_BUILDPACK_BASE_IMAGE` | Named by the builder | The image built apps run on. Set it when you mirror the builder. |
 | `ADUANA_BUILDPACK_ADDONS` | `paketocommunity/rust:latest` | Images with more buildpacks, separated by commas and tried before the builder's own. Set it to an empty value for none. |
+| `ADUANA_BUILDPACK_LIFECYCLE` | `buildpacksio/lifecycle:0.21.32` | The tool that puts a newer base image under apps already built. About 30 MB. |
 
-aduana follows these tags: it looks up what each one points at, at most every 30 minutes, and builds with that exact version. Pin a version tag to stay on it. To use a mirror, list its registry under [Image registries](/docs/operator/deployment/connections/#image-registries) and point the three variables to it.
+aduana follows these tags: it looks up what each one points at, at most every 30 minutes, and builds with that exact version. Pin a version tag to stay on it. To use a mirror, list its registry under [Image registries](/docs/operator/deployment/connections/#image-registries) and point these variables to it. The backend itself also reads the base image's manifest, so it needs access to that registry.
 
 Other builders must support platform API 0.15 and run as user 1001. The **Static site** setting, and passing on Python and Java versions, rely on Paketo's settings.
 

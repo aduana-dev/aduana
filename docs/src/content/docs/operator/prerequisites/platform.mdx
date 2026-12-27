@@ -88,7 +88,7 @@ The backend only needs inbound traffic through your reverse proxy. Clusters neve
 | Git servers | Public URL, `/api/v1/git/webhook/*` | Optional push and pull request webhooks |
 | Backend | PostgreSQL | All state |
 | Backend | Your Git servers' HTTPS APIs | Commit polling, build statuses, pull requests |
-| Backend | Image registries over HTTPS | Listing tags every 30 seconds for apps that follow new versions, image digests and sizes, ECR tokens |
+| Backend | Image registries over HTTPS | Listing tags every 30 seconds for apps that follow new versions, image digests and sizes, the current base image for [Buildpacks](/docs/operator/architecture/builds-and-scanning/#base-image-updates) every hour, ECR tokens |
 | Backend | Your Trivy server (`ADUANA_TRIVY_SERVER`) | Matching scans |
 | Trivy server | Trivy's vulnerability database (or your mirror) | Downloading the database |
 | Backend | Your OIDC issuer (required) | Sign-in |

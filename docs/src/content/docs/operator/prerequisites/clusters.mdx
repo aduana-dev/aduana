@@ -145,7 +145,7 @@ The ports above are for a default install. If you serve aduana on another port, 
 | --- | --- | --- |
 | Agent pod | aduana's agent URL (HTTPS and WebSocket) | Enrollment and its connection |
 | Agent pod | Image registries | Pinning image tags to digests before applying |
-| Nodes | Image registries, including Docker Hub | Pulling app images, the agent image, `alpine/git:v2.47.2`, `moby/buildkit:v0.35.1-rootless` and the Trivy image (`aquasec/trivy:0.77.0` by default). For Buildpacks, `paketobuildpacks/ubuntu-noble-builder` and `gcr.io/go-containerregistry/crane/debug:v0.22.1` |
+| Nodes | Image registries, including Docker Hub | Pulling app images, the agent image, `alpine/git:v2.47.2`, `moby/buildkit:v0.35.1-rootless` and the Trivy image (`aquasec/trivy:0.77.0` by default). For Buildpacks, `paketobuildpacks/ubuntu-noble-builder`, `buildpacksio/lifecycle` and `gcr.io/go-containerregistry/crane/debug:v0.22.1` |
 | Build pods | Your Git servers | Cloning repos |
 | Build pods | Registries used by Dockerfiles, and the build registry | Base images and pushing results |
 | Build pods, with Buildpacks | Docker Hub, and the sites language toolchains and packages come from, or your [package registries](/docs/operator/deployment/connections/#package-registries) | The base image, add-ons, compilers, runtimes and packages |

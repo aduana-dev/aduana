@@ -59,6 +59,18 @@ A repo app set to build with **Buildpacks** needs no Dockerfile. The Job then ru
 
 Buildpack builds need agent 0.17.0.
 
+### Base image updates
+
+A buildpack image keeps the OS packages in layers of their own, which nothing else in the image depends on. aduana can replace those layers without the app's source, which Buildpacks calls a rebase.
+
+- **Finding one.** Once an app was built with Buildpacks, the backend reads the base image's digest every hour. It never downloads the image. The base image is the one in `ADUANA_BUILDPACK_BASE_IMAGE`, or the one the builder names. A new one is scanned once, on the cluster that last built with Buildpacks.
+- **Comparing.** For each app, the backend compares the package lists and findings of the running image and of the base image. A finding counts as fixed when the base image doesn't have it and has another version of its package.
+- **Running it.** A Job in `aduana-builds` with one container, the lifecycle image (`ADUANA_BUILDPACK_LIFECYCLE`), writes a new image to the registry. It has the registry login and no Git token or package registry logins, and runs none of the app's code. It runs as user 1001 with no capabilities and a read-only filesystem, and may take 10 minutes. The app's cluster then scans the image.
+- **Tags.** The new image is tagged `<commit>-r<base image>-<unique suffix>`. Each update has a tag of its own, so cleaning up untagged images never removes one that a rollback needs.
+- **Another OS version.** The base image must hold the same OS version as the app's image. Otherwise the app must be built again. A base image from another address, such as a mirror, is fine: the backend compares the versions before it lets the Job use it.
+
+The message that starts an update is signed like a build's. The agent refuses one whose images aren't pinned by digest. Base image updates need agent 0.18.0 on the build cluster.
+
 ### Build clusters
 
 By default a cluster builds its own apps. On the Clusters page, **Run builds on** can name another cluster instead. Builds then run there, but images still go to the registry of the app's cluster.
@@ -92,6 +104,7 @@ flowchart LR
 
 - **Images aduana builds** are scanned by the last step of the build Job, right after the push (agent 0.4.0 and later). The scan doesn't delay the deploy unless the app's security gate is on.
 - **Other images** are scanned once per digest, by a separate Job in `aduana-builds`, using the app's pull credentials (agent 0.5.0 and later). A scan may run for 45 minutes.
+- **Base image updates**, and the base images themselves, are scanned the same way as other images.
 - Secret search needs agent 0.6.1.
 - The backend matches every deployed image's SBOM again once its last match is 6 hours old, so new vulnerabilities show up without a new scan. A failed scan is tried again after 6 hours.
 

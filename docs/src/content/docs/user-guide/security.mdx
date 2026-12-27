@@ -37,6 +37,17 @@ Expand the findings to list them, and narrow the list with:
 - **Has a fix** or **No fix yet**;
 - **Ignored** or **Not ignored**.
 
+For an app built [without a Dockerfile](/docs/user-guide/build-without-a-dockerfile/), each vulnerability also says what fixes it:
+
+| Label | What to do |
+| --- | --- |
+| Fixed by the base image update | Choose **Update base image**. See [Update the base image](/docs/user-guide/build-without-a-dockerfile/#update-the-base-image). |
+| Fixed by a later base image update | A fix exists, but no base image has it yet. aduana offers the update once one does. |
+| Fixed by a rebuild | It's in the language's runtime, or in a helper program the build adds. Build the app again: a build uses the newest ones. |
+| Fixed in your dependencies | Upgrade the package in your repo. |
+
+**Not blocking** marks a vulnerability severe enough for the security gate to block that the gate passes over, because it has no fix yet or is in a helper program. Hover over it for the reason.
+
 Remove leaked secrets from the image and rotate them: anyone who can pull the image can read them.
 
 The app's network policies are in its **Settings** tab, under **Network Policies**. See [Networking](/docs/user-guide/networking/#edit-network-policies).
@@ -59,10 +70,12 @@ The gate checks a new image before the app deploys it, when:
 
 - someone deploys changes;
 - someone requests a deploy, and again when it's approved;
-- a repo app's build finishes;
+- a repo app's build or base image update finishes;
 - an image app follows a new tag.
 
 In images built [without a Dockerfile](/docs/user-guide/build-without-a-dockerfile/), it skips vulnerabilities in the small helper programs the build adds, under `layers/…/helper` and `cnb/`. Building again picks up their fixes.
+
+When you [update the base image](/docs/user-guide/build-without-a-dockerfile/#update-the-base-image) under such an app, findings that the running image has too don't stop the update. The deploy says which ones remain.
 
 It does **not** check rollbacks, restarts, or changes that only touch settings, so you can always go back to what ran before.
 
