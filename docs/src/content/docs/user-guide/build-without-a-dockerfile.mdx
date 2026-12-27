@@ -1,0 +1,69 @@
+---
+title: Build without a Dockerfile
+description: Let aduana detect your app's language and build it with Buildpacks, set the version it uses, and serve static sites.
+sidebar:
+  order: 4.5
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+A [repo app](/docs/user-guide/apps-from-repos/) can build without a Dockerfile. Choose **Buildpacks** under **Build with**, and aduana detects the language, installs your packages, compiles the app and makes an image that runs as a normal user.
+
+It works for Go, Node, .NET, Python, Rust, Java, PHP and Ruby. A repo that already has a Dockerfile keeps using it unless you change this.
+
+## Settings
+
+- **Source folder**: the app's folder, relative to the repo root, for a repo that holds several apps.
+- **Static site**: for a site that a script builds and the browser runs, such as a Vite app. Set the **Build script** in `package.json` and the **Output folder** it writes. A web server serves the files, and unknown addresses get `index.html`.
+- **Build variables**: name and value pairs available while the app builds, not when it runs. Every build also gets the `GIT_*` variables listed in [Apps from repos](/docs/user-guide/apps-from-repos/#advanced-settings) and the app's `E_*` ones.
+
+<Aside type="caution">
+Don't put secrets in build variables. For private packages, ask your platform team to add the registry under **Package registries**: builds then sign in to it on their own.
+</Aside>
+
+## Choose the language version
+
+| Language | Where to say it |
+| --- | --- |
+| Node | `engines.node` in `package.json` |
+| Python | `.python-version`, such as `3.13` |
+| Java | `.java-version`, or `java.version` in `pom.xml` |
+| .NET | The target framework in the project file |
+| Go | `go.mod`. It's a minimum: a newer Go may be used. |
+| Rust | `rust-toolchain.toml` |
+
+Without one, the build picks a recent version, which can change from one build to the next. The build log shows the version it used.
+
+A build variable wins over all of these, such as `BP_JVM_VERSION` for Java or `BP_CPYTHON_VERSION` for Python. See the [Paketo docs](https://paketo.io/docs/howto/configuration/) for others.
+
+## How the app starts
+
+The build works out how to start most apps. When it can't, add a `Procfile` to the source folder:
+
+```
+web: gunicorn --bind 0.0.0.0:$PORT app:app
+```
+
+Or set the **Start command** in the app's **Settings**, which wins over it.
+
+aduana sets `PORT` to the app's port, from **Settings** > **Networking**, unless the app has a variable of that name. The app must listen on it, on all addresses.
+
+## What isn't supported
+
+- **pnpm.** Its lockfile would be ignored, so versions could change without anyone noticing. The build stops and says so. Use a Dockerfile.
+- **System packages**, such as `ffmpeg`. Use a Dockerfile to install them.
+
+## When a build fails
+
+| Message | What to do |
+| --- | --- |
+| We couldn't tell which language this app uses | Check that the **Source folder** holds the app's `package.json`, `go.mod` or similar. Python needs a `requirements.txt` or `pyproject.toml`, and Rust a `Cargo.lock`. |
+| The source folder … isn't in the repo | Fix the **Source folder**. It's relative to the repo root, and case matters. |
+| The build step failed | Open **View log**. The end shows the error from your language's own tools. |
+| The build couldn't reach an image it needs | Ask your platform team. The cluster can't reach a registry. |
+| Building without a Dockerfile needs the build cluster's agent at version … | Ask your platform team to upgrade the cluster's agent. |
+
+## Related
+
+- [Apps from repos](/docs/user-guide/apps-from-repos/): builds, waiting for CI, and following a branch.
+- [Security](/docs/user-guide/security/): how the built image is scanned before it deploys.

@@ -34,6 +34,31 @@ sequenceDiagram
 - The image goes to the registry set on the app's cluster, under `<host>/<project slug>/<app name>:<commit>`. Apps then pull it with a pull Secret named `aduana-registry` that aduana adds to their namespace.
 - Build arguments, a build context folder and a target stage are passed to BuildKit. Context and target need agent 0.10.0. Build-time variables need agent 0.8.0.
 
+### Buildpacks
+
+A repo app set to build with **Buildpacks** needs no Dockerfile. The Job then runs the Cloud Native Buildpacks lifecycle instead of BuildKit, one container per step:
+
+| Step | What it does | Registry login | Package registry logins |
+| --- | --- | --- | --- |
+| `clone` | Clones the commit | No | No |
+| `addons` | Downloads the add-on buildpacks, for the node's architecture | Download only | No |
+| `prepare` | Removes the Git history, passes on language versions, writes the build's variables | No | Copies them |
+| `analyze` | Checks access to the registry | Yes | No |
+| `detect` | Finds the language | No | Yes |
+| `restore` | Loads the app's build cache | Yes | No |
+| `build` | Installs packages and compiles. The app's own code runs here. | No | Yes |
+| `export` | Pushes the image and the cache | Yes | No |
+| `scan-image` | The same scan as other builds | Yes | No |
+
+- **Isolation.** An install script, such as npm's `postinstall`, runs in `build`. It never shares a container with the registry login, which can push to every project's images.
+- **Privileges.** The steps up to `export` run as user 1001 with no capabilities, no privilege escalation and the default seccomp profile. They'd run in a namespace at the `restricted` Pod Security level.
+- **Images.** The builder and base image are Paketo's public ones, and Rust comes from the Paketo community's buildpack. See [Building without a Dockerfile](/docs/operator/configuration/#building-without-a-dockerfile). The build's record keeps the exact versions used.
+- **Cache.** Each app keeps its cache beside its images, tagged `cache-<app id>`: 80 to 400 MB for small apps. A copy of an app, such as in a PR environment, has its own, so a pull request can't change what production builds from. Every build overwrites it, so the registry must allow tags to be replaced. Purging an app doesn't delete its cache image.
+- **Starting the app.** A custom start command, or a command health check, runs through `/cnb/lifecycle/launcher`, which sets up the language's runtime first. aduana also sets `PORT` to the app's port, unless the app defines it.
+- **Certificates.** The steps that use the registry trust the certificate authorities listed under [Package registries](/docs/operator/deployment/connections/#package-registries).
+
+Buildpack builds need agent 0.17.0.
+
 ### Build clusters
 
 By default a cluster builds its own apps. On the Clusters page, **Run builds on** can name another cluster instead. Builds then run there, but images still go to the registry of the app's cluster.
@@ -88,7 +113,7 @@ Each scan pod asks for `ADUANA_SCAN_STORAGE_REQUEST` (2Gi) of ephemeral storage,
 
 ### The security gate
 
-Each app has a security gate, on by default. It refuses deploys of images with known vulnerabilities at or above a severity (high by default), and images with secrets in their files. People with `environment:security` change it, and ignore findings that don't apply for up to 30 days, on the app's **Vulnerabilities** tab. An ignore ends by itself on its date. See [Security](/docs/user-guide/security/).
+Each app has a security gate, on by default. It refuses deploys of images with known vulnerabilities at or above a severity (critical by default), and images with secrets in their files. By default it leaves out vulnerabilities with no fix yet. In images built with Buildpacks, it always leaves out the ones in the small helper programs that buildpacks add, which only a newer builder can fix. People with `environment:security` change it, and ignore findings that don't apply for up to 30 days, on the app's **Vulnerabilities** tab. An ignore ends by itself on its date. See [Security](/docs/user-guide/security/).
 
 What operators should know:
 

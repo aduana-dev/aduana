@@ -1,15 +1,15 @@
 ---
 title: Connect Git servers and registries
-description: Set up the Git servers aduana builds from and the image registries apps may run images from.
+description: Set up the Git servers aduana builds from, the image registries apps may run images from, and the private package registries builds install from.
 sidebar:
   order: 6
 ---
 
 import { Aside, Steps } from "@astrojs/starlight/components"
 
-Git servers and image registries are connections shared by the whole installation. They're under **Connections** in the sidebar: **Git Sources** needs the `git:connect` permission, and **Image Registries** needs `registry:manage`.
+Git servers and image registries are connections shared by the whole installation. They're under **Connections** in the sidebar: **Git Sources** needs the `git:connect` permission, and **Image Registries** and **Package registries** need `registry:manage`.
 
-Credentials for both are always encrypted in Postgres with keys derived from the master key. They're never shown again after you save them.
+Credentials for all of them are always encrypted in Postgres with keys derived from the master key. They're never shown again after you save them.
 
 ## Git servers
 
@@ -137,3 +137,28 @@ Removing a registry, or narrowing its address, doesn't stop running apps. Apps w
 ### Build registries are separate
 
 The registry a cluster pushes built images to is set on the cluster itself, under **Builds**. See [Register a cluster](/docs/operator/deployment/register-a-cluster/#builds). It doesn't need an entry under **Image Registries**.
+
+## Package registries
+
+Apps that build with [Buildpacks](/docs/user-guide/build-without-a-dockerfile/) can install packages from private registries, such as npm or Maven repositories on Nexus or Artifactory. List each one once under **Package registries**. Every buildpack build then uses it, in every project, and developers never see its login. Dockerfile builds don't use them.
+
+| Packages | What to enter as the address | Effect |
+| --- | --- | --- |
+| **npm and Yarn** | The repository's URL | Replaces the public registry, or only for one **Scope** such as `@acme` |
+| **Maven** | The repository's URL | Every download goes through it |
+| **NuGet** | The `index.json` URL | Replaces nuget.org |
+| **Python (pip and uv)** | The `/simple` URL | Replaces the public index |
+| **Go modules** | The module proxy's URL | Replaces the public proxy |
+| **Rust (Cargo)** | The sparse index's URL, and the **Registry name** repos use for it | Used for crates that name it |
+| **Internal certificate authority** | The certificate, in PEM | Builds trust servers it signed for, including the image registry |
+
+- A registry that replaces a public one must also serve the public packages your apps need, as Nexus group and Artifactory virtual repositories do.
+- There's one entry per kind, or per scope for npm and per name for Rust.
+- Go and Python find their login by host, so both need the same login when they're on the same server.
+- Poetry, Gradle and pnpm aren't supported.
+
+<Aside type="caution">
+Use a login that can only read. An app's own code runs while it builds, so anyone who can push to a repo that builds with Buildpacks could read these logins.
+</Aside>
+
+Enter the login in its own fields. aduana refuses an address with a login inside, because build tools copy addresses into the images they make.

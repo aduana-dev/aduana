@@ -47,7 +47,8 @@ The app's network policies are in its **Settings** tab, under **Network Policies
 
 Each app has its own gate, on by default, so turning a check off for one app leaves the others in the environment gated. Open the app, choose **Vulnerabilities**, and set **Security gate**:
 
-- **Block known vulnerabilities**, with the lowest severity to block: **High or worse** (default), **Medium or worse** or **Low or worse**. Critical alone isn't a choice: high vulnerabilities matter too.
+- **Block known vulnerabilities**, with the lowest severity to block: **Critical only** (default), **High or worse**, **Medium or worse** or **Low or worse**.
+- **Ignore vulnerabilities with no fix** (on by default). They're still listed, and count again once a fix is out.
 - **Block images with secrets in their files** (on by default).
 
 Anyone who can see the app can read its gate. Changing it needs the `environment:security` permission. A copied app or environment, and a PR environment, keeps each app's gate and its active ignores.
@@ -60,6 +61,8 @@ The gate checks a new image before the app deploys it, when:
 - someone requests a deploy, and again when it's approved;
 - a repo app's build finishes;
 - an image app follows a new tag.
+
+In images built [without a Dockerfile](/docs/user-guide/build-without-a-dockerfile/), it skips vulnerabilities in the small helper programs the build adds, under `layers/…/helper` and `cnb/`. Building again picks up their fixes.
 
 It does **not** check rollbacks, restarts, or changes that only touch settings, so you can always go back to what ran before.
 
