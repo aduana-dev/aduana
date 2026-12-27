@@ -50,7 +50,7 @@ Leave room on each cluster for what aduana runs besides your apps.
 | Component | Namespace | CPU request | Memory request | Memory limit | Storage |
 | --- | --- | --- | --- | --- | --- |
 | Agent (two pods, one active) | `aduana-system` | 50m | 64Mi | 256Mi | None |
-| Build Job (one per running build) | `aduana-builds` | Not set | Not set | Not set | Node disk for BuildKit's layers |
+| Build Job (one per running build) | `aduana-builds` | Not set | Not set | Not set | Node disk for BuildKit's layers. Nodes that build with Buildpacks also keep the builder image, about 4 GB unpacked. |
 | Scan Job (one per running scan) | `aduana-builds` | Not set | Not set | Not set | Ephemeral storage: 2Gi request, 10Gi limit (`ADUANA_SCAN_STORAGE_REQUEST`, `ADUANA_SCAN_STORAGE_LIMIT`) |
 | Scanner cache | `aduana-builds` | — | — | — | 10Gi claim `trivy-cache`, if there is a default StorageClass |
 
@@ -145,9 +145,10 @@ The ports above are for a default install. If you serve aduana on another port, 
 | --- | --- | --- |
 | Agent pod | aduana's agent URL (HTTPS and WebSocket) | Enrollment and its connection |
 | Agent pod | Image registries | Pinning image tags to digests before applying |
-| Nodes | Image registries, including Docker Hub | Pulling app images, the agent image, `alpine/git:v2.47.2`, `moby/buildkit:v0.35.1-rootless` and the Trivy image (`aquasec/trivy:0.77.0` by default) |
+| Nodes | Image registries, including Docker Hub | Pulling app images, the agent image, `alpine/git:v2.47.2`, `moby/buildkit:v0.35.1-rootless` and the Trivy image (`aquasec/trivy:0.77.0` by default). For Buildpacks, `paketobuildpacks/ubuntu-noble-builder` and `gcr.io/go-containerregistry/crane/debug:v0.22.1` |
 | Build pods | Your Git servers | Cloning repos |
 | Build pods | Registries used by Dockerfiles, and the build registry | Base images and pushing results |
+| Build pods, with Buildpacks | Docker Hub, and the sites language toolchains and packages come from, or your [package registries](/docs/operator/deployment/connections/#package-registries) | The base image, add-ons, compilers, runtimes and packages |
 | Scan pods | Registries of scanned images, and Trivy's Java index | Producing package lists |
 
-aduana doesn't restrict what build pods can reach. Only the Trivy image can be changed (`ADUANA_TRIVY_IMAGE`). The Git and BuildKit images are fixed in the agent, so an air-gapped cluster needs a registry mirror for them.
+aduana doesn't restrict what build pods can reach. The Trivy image (`ADUANA_TRIVY_IMAGE`) and the [Buildpacks images](/docs/operator/configuration/#building-without-a-dockerfile) can be changed. The Git, BuildKit and `crane` images are fixed in the agent, so an air-gapped cluster needs a registry mirror for them. Buildpacks also download toolchains from the internet, so they don't work in an air-gapped cluster.

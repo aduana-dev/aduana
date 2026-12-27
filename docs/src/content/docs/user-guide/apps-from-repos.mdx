@@ -7,7 +7,7 @@ sidebar:
 
 import { Aside, Steps } from "@astrojs/starlight/components"
 
-A repo app is built from your code. aduana clones a branch, builds its Dockerfile, and deploys the image. Each new commit on the branch builds and deploys again.
+A repo app is built from your code. aduana clones a branch, builds it with its Dockerfile or [without one](/docs/user-guide/build-without-a-dockerfile/), and deploys the image. Each new commit on the branch builds and deploys again.
 
 You need the `app:write` permission in the environment, and your platform team must have connected the Git server under **Git Sources**. Bitbucket Data Center and GitHub are supported.
 
@@ -27,9 +27,11 @@ You need the `app:write` permission in the environment, and your platform team m
 
 4. Enter the **Branch**, or leave it empty for the repo's default branch. For GitHub repos, the field shows which branch that is.
 
-5. Check the **Dockerfile path**, relative to the repo root. It defaults to `Dockerfile`.
+5. Choose what to **Build with**. aduana looks for a Dockerfile on the branch, and selects **Dockerfile** or **Buildpacks** to match.
+   - **Dockerfile**: check the **Dockerfile path**, relative to the repo root. It defaults to `Dockerfile`.
+   - **Buildpacks**: aduana detects the language. See [Build without a Dockerfile](/docs/user-guide/build-without-a-dockerfile/).
 
-6. Optionally open **Advanced settings** (see below).
+6. With a Dockerfile, optionally open **Advanced build settings** (see below).
 
 7. Leave **Wait for CI** on, or turn it off (see below).
 
@@ -40,10 +42,12 @@ You need the `app:write` permission in the environment, and your platform team m
 Deploying a new repo app starts its first build. It goes live once the build succeeds and its image passes the security scan.
 
 <Aside type="caution">
-The built image must run as a normal user, not as root. Add a `USER` line with a non-root user to your Dockerfile.
+The image your Dockerfile builds must run as a normal user, not as root. Add a `USER` line with a non-root user to your Dockerfile.
 </Aside>
 
 ## Advanced settings
+
+These are for apps that build with a Dockerfile.
 
 - **Context**: the folder the build sees, relative to the repo root. `.` is the root.
 - **Target**: the Dockerfile stage to build. Empty builds the last stage.
@@ -81,7 +85,7 @@ When the security gate holds or refuses a build's image, the builds list says wh
 
 ## Change the repo settings
 
-Open the app's **Settings** > **Source** to change the **Branch**, **Dockerfile path**, advanced settings and **Wait for CI**. They save straight away and take effect from the next build. The **Repository** is shown but can't be changed; to build from another repo, add a new app.
+Open the app's **Settings** > **Source** to change the **Branch**, what it's **built with**, that method's settings and **Wait for CI**. They save straight away and take effect from the next build. The **Repository** is shown but can't be changed; to build from another repo, add a new app.
 
 ## How quickly new commits show up
 
