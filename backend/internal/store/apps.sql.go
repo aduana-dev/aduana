@@ -1068,10 +1068,12 @@ func (q *Queries) ListDeployMarkers(ctx context.Context, arg ListDeployMarkersPa
 const listDeployments = `-- name: ListDeployments :many
 SELECT d.id, d.app_revision, d.status, d.error, d.message, d.created_at, d.finished_at, d.in_place, u.email AS triggered_by_email,
   COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message,
-  COALESCE(run.id::text, '')::text AS run_id, COALESCE(run.kind, '')::text AS kind, COALESCE(run.status, '')::text AS run_status
+  COALESCE(run.id::text, '')::text AS run_id, COALESCE(run.kind, '')::text AS kind, COALESCE(run.status, '')::text AS run_status,
+  COALESCE(run.base_update, false)::boolean AS base_update
 FROM deployments d LEFT JOIN users u ON u.id = d.triggered_by
 LEFT JOIN LATERAL (
-  SELECT x.id, x.kind, x.status FROM deploy_runs x WHERE x.app_id = d.app_id AND x.deployment_id = d.id
+  SELECT x.id, x.kind, x.status, EXISTS (SELECT 1 FROM builds rb WHERE rb.id = x.build_id AND rb.kind = 'rebase') AS base_update
+  FROM deploy_runs x WHERE x.app_id = d.app_id AND x.deployment_id = d.id
   ORDER BY x.started_at DESC LIMIT 1
 ) run ON true
 LEFT JOIN app_revisions r ON r.app_id = d.app_id AND r.number = d.app_revision
@@ -1099,6 +1101,7 @@ type ListDeploymentsRow struct {
 	RunID            string     `json:"runId"`
 	Kind             string     `json:"kind"`
 	RunStatus        string     `json:"runStatus"`
+	BaseUpdate       bool       `json:"baseUpdate"`
 }
 
 // A repo app's revision runs the image a build made, pinned by digest, and later revisions
@@ -1130,6 +1133,7 @@ func (q *Queries) ListDeployments(ctx context.Context, appID uuid.UUID) ([]ListD
 			&i.RunID,
 			&i.Kind,
 			&i.RunStatus,
+			&i.BaseUpdate,
 		); err != nil {
 			return nil, err
 		}

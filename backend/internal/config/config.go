@@ -100,6 +100,7 @@ type Buildpacks struct {
 	Builder   string   // Holds the language toolchains
 	BaseImage string   // What built apps sit on; empty uses the one the builder names
 	Addons    []string // Images with more buildpacks, tried before the builder's own
+	Rebaser   string   // The tool that puts a newer base image under a built app
 }
 
 // Telemetry names what observed clusters run on every node: OBIImage is the eBPF engine and
@@ -190,7 +191,7 @@ func Load() (Config, error) {
 		AgentURL:           strings.TrimRight(os.Getenv("ADUANA_AGENT_URL"), "/"),
 		AgentImage:         env("ADUANA_AGENT_IMAGE", "aduana-agent:dev"),
 		AgentPullSecret:    os.Getenv("ADUANA_AGENT_PULL_SECRET"),
-		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.17.0"),
+		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.18.0"),
 		OIDC: OIDC{
 			Issuer:       os.Getenv("ADUANA_OIDC_ISSUER"),
 			ClientID:     os.Getenv("ADUANA_OIDC_CLIENT_ID"),
@@ -211,6 +212,7 @@ func Load() (Config, error) {
 			Builder:   env("ADUANA_BUILDPACK_BUILDER", "paketobuildpacks/ubuntu-noble-builder:latest"),
 			BaseImage: strings.TrimSpace(os.Getenv("ADUANA_BUILDPACK_BASE_IMAGE")),
 			Addons:    addons(),
+			Rebaser:   env("ADUANA_BUILDPACK_LIFECYCLE", "buildpacksio/lifecycle:0.21.32"),
 		},
 		Telemetry: Telemetry{
 			OBIImage:       env("ADUANA_OBI_IMAGE", "otel/ebpf-instrument:v1.0.0"),

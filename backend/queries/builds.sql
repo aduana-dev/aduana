@@ -106,7 +106,7 @@ WHERE status IN ('dispatched', 'running') AND dispatched_at < now() - interval '
 RETURNING id, app_id;
 
 -- name: ListBuilds :many
-SELECT b.id, b.commit_sha, b.commit_message, b.status, b.image_digest, b.message, b.log, b.ci_checks, b.created_at, b.finished_at, u.email AS triggered_by_email
+SELECT b.id, b.kind, b.commit_sha, b.commit_message, b.status, b.image_digest, b.message, b.log, b.ci_checks, b.created_at, b.finished_at, u.email AS triggered_by_email
 FROM builds b LEFT JOIN users u ON u.id = b.triggered_by
 WHERE b.app_id = $1 ORDER BY b.created_at DESC LIMIT 10;
 
@@ -150,10 +150,10 @@ FROM apps a WHERE a.id = $1;
 -- name: EnvironmentLatestBuilds :many
 -- Each app's latest build, with how the deploy of what it built went: a build can succeed
 -- and its deploy still fail, such as when the security gate refuses the image.
-SELECT b.app_id, b.commit_sha, b.status, b.message, b.created_at,
+SELECT b.app_id, b.kind, b.commit_sha, b.status, b.message, b.created_at,
   COALESCE(r.status, '')::text AS run_status, COALESCE(r.error, '')::text AS run_error
 FROM (
-  SELECT DISTINCT ON (lb.app_id) lb.id, lb.app_id, lb.commit_sha, lb.status, lb.message, lb.created_at
+  SELECT DISTINCT ON (lb.app_id) lb.id, lb.app_id, lb.kind, lb.commit_sha, lb.status, lb.message, lb.created_at
   FROM builds lb JOIN apps a ON a.id = lb.app_id
   WHERE a.environment_id = $1
   ORDER BY lb.app_id, lb.created_at DESC

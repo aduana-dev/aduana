@@ -39,7 +39,7 @@ func (q *Queries) CopyRevision(ctx context.Context, arg CopyRevisionParams) erro
 }
 
 const createDeployRequest = `-- name: CreateDeployRequest :one
-INSERT INTO deploy_requests (environment_id, app_id, fingerprint, summary, requested_by, message) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, environment_id, app_id, fingerprint, summary, status, requested_by, decided_by, created_at, decided_at, message
+INSERT INTO deploy_requests (environment_id, app_id, fingerprint, summary, requested_by, message, build_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, environment_id, app_id, fingerprint, summary, status, requested_by, decided_by, created_at, decided_at, message, build_id
 `
 
 type CreateDeployRequestParams struct {
@@ -49,6 +49,7 @@ type CreateDeployRequestParams struct {
 	Summary       string     `json:"summary"`
 	RequestedBy   *uuid.UUID `json:"requestedBy"`
 	Message       string     `json:"message"`
+	BuildID       *uuid.UUID `json:"buildId"`
 }
 
 func (q *Queries) CreateDeployRequest(ctx context.Context, arg CreateDeployRequestParams) (DeployRequest, error) {
@@ -59,6 +60,7 @@ func (q *Queries) CreateDeployRequest(ctx context.Context, arg CreateDeployReque
 		arg.Summary,
 		arg.RequestedBy,
 		arg.Message,
+		arg.BuildID,
 	)
 	var i DeployRequest
 	err := row.Scan(
@@ -73,6 +75,7 @@ func (q *Queries) CreateDeployRequest(ctx context.Context, arg CreateDeployReque
 		&i.CreatedAt,
 		&i.DecidedAt,
 		&i.Message,
+		&i.BuildID,
 	)
 	return i, err
 }
@@ -93,7 +96,7 @@ func (q *Queries) DecideDeployRequest(ctx context.Context, arg DecideDeployReque
 }
 
 const getDeployRequest = `-- name: GetDeployRequest :one
-SELECT id, environment_id, app_id, fingerprint, summary, status, requested_by, decided_by, created_at, decided_at, message FROM deploy_requests WHERE id = $1 AND environment_id = $2 FOR UPDATE
+SELECT id, environment_id, app_id, fingerprint, summary, status, requested_by, decided_by, created_at, decided_at, message, build_id FROM deploy_requests WHERE id = $1 AND environment_id = $2 FOR UPDATE
 `
 
 type GetDeployRequestParams struct {
@@ -116,6 +119,7 @@ func (q *Queries) GetDeployRequest(ctx context.Context, arg GetDeployRequestPara
 		&i.CreatedAt,
 		&i.DecidedAt,
 		&i.Message,
+		&i.BuildID,
 	)
 	return i, err
 }

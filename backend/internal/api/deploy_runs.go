@@ -101,7 +101,7 @@ func trackDeployment(ctx context.Context, q *store.Queries, dep store.Deployment
 	}
 	var continued *store.DeployRun
 	if opts.buildID != nil {
-		run, err := q.BuildingRun(ctx, opts.buildID)
+		run, err := q.BuildRun(ctx, opts.buildID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -110,7 +110,7 @@ func trackDeployment(ctx context.Context, q *store.Queries, dep store.Deployment
 		}
 	}
 	if continued == nil {
-		awaiting, err := q.AwaitingRuns(ctx, dep.AppID)
+		awaiting, err := q.AwaitingRuns(ctx, store.AwaitingRunsParams{AppID: dep.AppID})
 		if err != nil {
 			return err
 		}
@@ -131,9 +131,10 @@ func trackDeployment(ctx context.Context, q *store.Queries, dep store.Deployment
 }
 
 // awaitApproval marks a build's run as waiting for someone to approve its deploy. Only the
-// newest one waits: an older request went stale with it.
-func awaitApproval(ctx context.Context, q *store.Queries, appID, buildID uuid.UUID) error {
-	awaiting, err := q.AwaitingRuns(ctx, appID)
+// newest one waits: an older request went stale with it. Base image updates (rebase) and the
+// deploys of new code are asked for apart, so neither ends the other's wait.
+func awaitApproval(ctx context.Context, q *store.Queries, appID, buildID uuid.UUID, rebase bool) error {
+	awaiting, err := q.AwaitingRuns(ctx, store.AwaitingRunsParams{AppID: appID, Rebase: rebase})
 	if err != nil {
 		return err
 	}
@@ -223,6 +224,17 @@ func runOutcome(ctx context.Context, q *store.Queries, run store.DeployRun, now 
 		}
 		return "", "", nil
 	case runAwaiting:
+		if run.BuildID != nil {
+			if b, err := q.RunBuild(ctx, *run.BuildID); err == nil && b.Kind == buildKindRebase {
+				pending, err := q.BuildHasPendingRequest(ctx, run.BuildID)
+				if err != nil || pending {
+					return "", "", err
+				}
+				return runFailed, "The update wasn't approved.", nil
+			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return "", "", err
+			}
+		}
 		pending, err := q.AppHasPendingRequest(ctx, store.AppHasPendingRequestParams{EnvironmentID: run.EnvironmentID, AppID: &run.AppID})
 		if err != nil || pending {
 			return "", "", err

@@ -24,7 +24,7 @@ SELECT id, status, message, created_at FROM scans WHERE subject = $1 ORDER BY cr
 -- An image's open findings of both kinds, most severe first, leaving out the ones the app
 -- ignores for now. helper tells apart the helper programs that buildpacks add, only in
 -- images aduana built with buildpacks: any other image could hold a file at that path.
-SELECT f.kind, f.rule_id, f.package, f.installed, f.severity, f.fixed,
+SELECT f.kind, f.rule_id, f.package, f.installed, f.severity, f.fixed, f.origin,
   (f.origin = 'helper' AND EXISTS (SELECT 1 FROM builds b WHERE b.image_digest = f.subject AND b.builder = 'buildpacks'))::boolean AS helper
 FROM findings f
 WHERE f.subject = @subject AND f.resolved_at IS NULL
@@ -67,8 +67,9 @@ SELECT build_id, status, message, updated_at FROM build_gates WHERE build_id = $
 SELECT g.build_id, g.status, g.message FROM build_gates g JOIN builds b ON b.id = g.build_id WHERE b.app_id = $1;
 
 -- name: NewerSucceededBuild :one
--- Whether an app has a succeeded build newer than the given one.
-SELECT EXISTS (SELECT 1 FROM builds n WHERE n.app_id = @app_id AND n.status = 'succeeded'
+-- Whether an app has a succeeded build newer than the given one. A rebase isn't one: it
+-- patches what runs, and must not replace new code that is still held.
+SELECT EXISTS (SELECT 1 FROM builds n WHERE n.app_id = @app_id AND n.status = 'succeeded' AND n.kind = 'build'
   AND n.created_at > (SELECT b.created_at FROM builds b WHERE b.id = @build_id));
 
 -- name: GetBuildByID :one

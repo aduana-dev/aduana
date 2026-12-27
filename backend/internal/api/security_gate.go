@@ -59,6 +59,31 @@ func defaultGate() securityGate {
 
 func (g securityGate) on() bool { return g.BlockVulnerabilities || g.BlockSecrets }
 
+// blocks tells whether a vulnerability is severe enough for the gate to stop a deploy.
+func (g securityGate) blocks(severity string) bool {
+	return g.BlockVulnerabilities && severityRank[severity] >= severityRank[g.MinSeverity] && severityRank[severity] > 0
+}
+
+// Why the gate passes over a vulnerability it would otherwise block.
+const (
+	passedNoFix  = "no_fix" // Nothing fixes it yet
+	passedHelper = "helper" // It's in a program buildpacks add, which only they can fix
+)
+
+// passesOver says why the gate leaves out a vulnerability that is severe enough to block, or
+// "" when it doesn't. Nobody deploying the app could fix those. They still show.
+func (g securityGate) passesOver(severity, fixed string, helper bool) string {
+	switch {
+	case !g.blocks(severity):
+		return ""
+	case helper:
+		return passedHelper
+	case g.IgnoreUnfixed && fixed == "":
+		return passedNoFix
+	}
+	return ""
+}
+
 func gateOf(ctx context.Context, q *store.Queries, appID uuid.UUID) (securityGate, error) {
 	row, err := q.GetAppSecurityGate(ctx, appID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -85,6 +110,7 @@ const (
 	gatePass  gateState = iota
 	gateWait            // The image is being scanned
 	gateBlock           // The image may not go out
+	gateDropped         // The deploy isn't wanted anymore
 )
 
 type gateVerdict struct {
@@ -252,14 +278,20 @@ func (s *Server) judgeFindings(ctx context.Context, q *store.Queries, g security
 	if err != nil {
 		return refuse(fmt.Sprintf("%s can't deploy: the security gate couldn't read the image's findings (%v).", app, err))
 	}
-	var vulns, secrets []string
+	known, err := inherited(ctx, q, appID, digest)
+	if err != nil {
+		return refuse(fmt.Sprintf("%s can't deploy: the security gate couldn't read the image's findings (%v).", app, err))
+	}
+	var vulns, secrets, remain []string
 	for _, f := range rows {
 		switch {
+		case known != nil && known(f):
+			if f.Kind == "secret" && g.BlockSecrets || f.Kind == "vulnerability" && g.blocks(f.Severity) && g.passesOver(f.Severity, f.Fixed, f.Helper) == "" {
+				remain = append(remain, fmt.Sprintf("%s in %s", f.RuleID, f.Package))
+			}
 		case f.Kind == "secret" && g.BlockSecrets:
 			secrets = append(secrets, fmt.Sprintf("%s in %s:%s", f.RuleID, f.Package, f.Installed))
-		case f.Kind == "vulnerability" && (f.Helper || g.IgnoreUnfixed && f.Fixed == ""):
-			// Nobody deploying the app could fix it. It still shows among the findings.
-		case f.Kind == "vulnerability" && g.BlockVulnerabilities && severityRank[f.Severity] >= severityRank[g.MinSeverity]:
+		case f.Kind == "vulnerability" && g.blocks(f.Severity) && g.passesOver(f.Severity, f.Fixed, f.Helper) == "":
 			vulns = append(vulns, fmt.Sprintf("%s in %s", f.RuleID, f.Package))
 		}
 	}
@@ -275,6 +307,10 @@ func (s *Server) judgeFindings(ctx context.Context, q *store.Queries, g security
 		reasons = append(reasons, fmt.Sprintf("%d %s %s (%s)", len(vulns), level, plural(len(vulns), "vulnerability", "vulnerabilities"), sample(vulns)))
 	}
 	if len(reasons) == 0 {
+		if len(remain) > 0 {
+			return gateVerdict{gatePass, fmt.Sprintf("%d %s this gate blocks: %s. The image it replaces has %s too, so the update can go out.", len(remain),
+				plural(len(remain), "finding remains that", "findings remain that"), sample(remain), plural(len(remain), "it", "them"))}
+		}
 		return allow()
 	}
 	return refuse(fmt.Sprintf("%s can't deploy: the security gate blocks its image, which has %s. Fix the image, or ask your security team to ignore the findings that don't affect it.",
@@ -437,11 +473,15 @@ func (s *Server) releaseHeldBuild(ctx context.Context, id uuid.UUID) error {
 		ev.ProjectID = &env.ProjectID
 		if newer, err := q.NewerSucceededBuild(ctx, store.NewerSucceededBuildParams{AppID: b.AppID, BuildID: b.ID}); err != nil {
 			return err
-		} else if newer {
+		} else if newer && b.Kind != buildKindRebase {
 			ev.Changes = map[string]any{"commit": b.CommitSha, "outcome": "dropped", "reason": "a newer build replaced it"}
 			return q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: "dropped", Message: "A newer build replaced it."})
 		}
-		v, err := s.deployBuildGated(ctx, q, envID, b, b.ImageDigest)
+		deploy := s.deployBuildGated
+		if b.Kind == buildKindRebase {
+			deploy = s.deployRebaseGated
+		}
+		v, err := deploy(ctx, q, envID, b, b.ImageDigest)
 		if err != nil {
 			return err
 		}
@@ -458,6 +498,8 @@ func (s *Server) releaseHeldBuild(ctx context.Context, id uuid.UUID) error {
 				}
 			}
 			return q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: "blocked", Message: msg})
+		case gateDropped:
+			ev.Changes = map[string]any{"commit": b.CommitSha, "outcome": "dropped", "reason": v.message}
 		case gateBlock:
 			ev.Changes = map[string]any{"commit": b.CommitSha, "outcome": "blocked", "reason": v.message}
 		default:

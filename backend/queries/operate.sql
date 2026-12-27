@@ -2,7 +2,7 @@
 UPDATE environments SET require_approval = $2, allow_self_approval = $3, updated_at = now() WHERE id = $1;
 
 -- name: CreateDeployRequest :one
-INSERT INTO deploy_requests (environment_id, app_id, fingerprint, summary, requested_by, message) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *;
+INSERT INTO deploy_requests (environment_id, app_id, fingerprint, summary, requested_by, message, build_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *;
 
 -- name: GetDeployRequest :one
 SELECT * FROM deploy_requests WHERE id = $1 AND environment_id = $2 FOR UPDATE;

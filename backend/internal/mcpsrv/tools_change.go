@@ -27,6 +27,8 @@ const (
 	routeDeployments = "GET /projects/{projectID}/environments/{environmentID}/apps/{appID}/deployments"
 	routeDeploySteps = "GET /projects/{projectID}/environments/{environmentID}/apps/{appID}/deploy-steps"
 	routeBuilds      = "GET /projects/{projectID}/environments/{environmentID}/apps/{appID}/builds"
+	routeBaseUpdate  = "GET /projects/{projectID}/environments/{environmentID}/apps/{appID}/base-update"
+	routeRebase      = "POST /projects/{projectID}/environments/{environmentID}/apps/{appID}/base-update"
 	routeRequests    = "GET /projects/{projectID}/environments/{environmentID}/requests"
 )
 
@@ -294,6 +296,13 @@ type RollbackIn struct {
 	Environment  string `json:"environment"`
 	App          string `json:"app"`
 	Revision     int32  `json:"revision" jsonschema:"the revision to go back to; list_deployments shows them"`
+	Confirmation string `json:"confirmation,omitempty" jsonschema:"the code from the plan, after the person agreed to it. Leave empty to get the plan"`
+}
+
+type BaseUpdateIn struct {
+	Project      string `json:"project"`
+	Environment  string `json:"environment"`
+	App          string `json:"app"`
 	Confirmation string `json:"confirmation,omitempty" jsonschema:"the code from the plan, after the person agreed to it. Leave empty to get the plan"`
 }
 
@@ -885,6 +894,55 @@ func init() {
 			} else {
 				out.Next = "Use get_deploy_status with waitSeconds to follow it."
 			}
+			return out, nil
+		})
+
+	define(&mcp.Tool{Name: "update_base_image", Title: "Update an app's base image",
+		Description: "Replaces the operating system packages under an app that was built with buildpacks by the latest ones, without building its code again. get_app says when an update is available and what it fixes. Only what runs is patched: changes saved but not deployed stay pending. The first call does nothing and returns the plan with a confirmation code; show it to the person and call again with the code once they agree.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}},
+		true, with(routeBaseUpdate, routeRebase, routeChanges), func(ctx context.Context, c *call, in BaseUpdateIn) (PlanOut, error) {
+			a, err := c.resolveApp(ctx, AppIn{in.Project, in.Environment, in.App})
+			if err != nil {
+				return PlanOut{}, err
+			}
+			base, err := c.baseImage(ctx, a)
+			if err != nil {
+				return PlanOut{}, err
+			}
+			if base == nil {
+				return PlanOut{}, fmt.Errorf("%s has no base image aduana can update: only apps it built with buildpacks, and that run, have one", a.app.Name)
+			}
+			if base.Update != nil || base.Status != "available" {
+				return PlanOut{}, errors.New(base.summary())
+			}
+			p, err := c.pending(ctx, a.env)
+			if err != nil {
+				return PlanOut{}, err
+			}
+			out := PlanOut{Environment: a.env.project + "/" + a.env.environment, RequiresApproval: p.RequireApproval}
+			out.Notes = append(out.Notes, "Update the base image of "+a.app.Name+". "+base.summary(),
+				"Its instances are replaced by new ones on the patched image. Its code and settings stay as they are, and changes that aren't deployed stay pending.")
+			if p.RequireApproval {
+				out.Notes = append(out.Notes, "This environment requires approval: once the new image is ready and scanned, a request is filed that someone approves in the web app.")
+			}
+			running := 0
+			if a.app.DeployedRevision != nil {
+				running = *a.app.DeployedRevision
+			}
+			code := confirmationCode("update_base_image", a.app.ID, base.Target, fmt.Sprint(running))
+			if in.Confirmation != code {
+				out.Status, out.Confirmation, out.Instructions = "needs_confirmation", code, confirmIntro
+				if in.Confirmation != "" {
+					out.Status = "plan_changed"
+					out.Instructions = "The app or the base image changed since that code was made, so nothing was updated. " + confirmIntro
+				}
+				return out, nil
+			}
+			if err := c.do(ctx, routeRebase, a.params(), nil, map[string]any{}, nil); err != nil {
+				return PlanOut{}, err
+			}
+			out.Notes = nil
+			out.Status, out.Building, out.Next = "deploying", []string{a.app.Name}, "Use get_deploy_status with waitSeconds to follow it. It deploys by itself once its image is scanned."
 			return out, nil
 		})
 

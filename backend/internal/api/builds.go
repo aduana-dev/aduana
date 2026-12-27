@@ -1154,6 +1154,9 @@ type buildRefused string
 func (e buildRefused) Error() string { return string(e) }
 
 func (s *Server) sendBuild(ctx context.Context, clusterID uuid.UUID, b store.Build) error {
+	if b.Kind == buildKindRebase {
+		return s.sendRebase(ctx, clusterID, b)
+	}
 	link, err := s.q.GetRepoLink(ctx, b.AppID)
 	if err != nil {
 		return err
@@ -1260,7 +1263,8 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 		action = "build.failed"
 	}
 	ev := audit.Event{Action: action, TargetType: "build", TargetID: id.String()}
-	return s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+	rebased := false
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		// The query matches the sender's cluster, so one cluster can't finish another's build.
 		// A build whose app is gone, such as with its PR environment, is gone too.
 		b, err := q.GetBuild(ctx, store.GetBuildParams{ID: id, ClusterID: cluster.ID})
@@ -1292,7 +1296,11 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 				return err
 			}
 		}
-		ev.Changes = map[string]any{"commit": b.CommitSha, "digest": u.Digest, "triggeredBy": b.TriggeredBy}
+		changes := map[string]any{"commit": b.CommitSha, "digest": u.Digest, "triggeredBy": b.TriggeredBy}
+		if b.Kind == buildKindRebase {
+			changes["baseImageUpdate"] = true
+		}
+		ev.Changes = changes
 		envID, err := q.EnvironmentOfApp(ctx, b.AppID)
 		if err != nil {
 			return err
@@ -1303,8 +1311,24 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 		if !ok {
 			return nil
 		}
+		if b.Kind == buildKindRebase {
+			env, err := q.GetEnvironmentByID(ctx, envID)
+			if err != nil {
+				return err
+			}
+			if err := s.scanRebase(ctx, q, env, b, u.Digest); err != nil {
+				return err
+			}
+			rebased = true
+			_, err = s.deployRebaseGated(ctx, q, envID, b, u.Digest)
+			return err
+		}
 		return s.deployBuild(ctx, q, envID, b, u.Digest)
 	})
+	if err == nil && rebased {
+		s.kickScans()
+	}
+	return err
 }
 
 func (s *Server) touchBuild(ctx context.Context, cluster store.Cluster, id uuid.UUID, chunk string) error {
@@ -1373,7 +1397,7 @@ func (s *Server) deployBuildGated(ctx context.Context, q *store.Queries, envID u
 		if err := requestApp(ctx, q, locked, app, fmt.Sprintf("Deploy %s at %s", app.Name, b.CommitSha[:min(12, len(b.CommitSha))]), b.TriggeredBy); err != nil {
 			return v, err
 		}
-		return v, awaitApproval(ctx, q, app.ID, b.ID)
+		return v, awaitApproval(ctx, q, app.ID, b.ID, false)
 	}
 	_, err = s.shipAppAs(ctx, q, locked, app, b.TriggeredBy, "", runOpts{kind: kindDeploy, buildID: &b.ID})
 	return v, err
@@ -1596,6 +1620,15 @@ func (s *Server) restartBuild(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if b.Kind == buildKindRebase {
+			// Trying again updates to whatever base image is current now.
+			env, err := q.GetEnvironmentByID(ctx, app.EnvironmentID)
+			if err != nil {
+				return err
+			}
+			_, err = s.queueRebase(ctx, q, env, app.ID, &by, ev)
 			return err
 		}
 		ev.Changes = map[string]any{"commit": b.CommitSha}

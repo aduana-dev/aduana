@@ -422,6 +422,11 @@ func ciStep(b store.Build) *deployStep {
 func buildStep(b store.Build, ended bool) *deployStep {
 	sha := b.CommitSha[:min(12, len(b.CommitSha))]
 	st := &deployStep{Key: "build", Label: "Build", StartedAt: b.DispatchedAt, FinishedAt: b.FinishedAt, Log: tail(b.Log, stepLogLimit)}
+	doing, done, failed := "Building", "Built "+sha, "The build failed"
+	if b.Kind == buildKindRebase {
+		st.Label = "Update base image"
+		doing, done, failed = "Updating", "Updated", "The base image couldn't be updated"
+	}
 	if subject := commitSubject(b.CommitMessage); subject != "" {
 		st.line(&b.CreatedAt, "info", "Commit %s: %s", sha, subject)
 	} else {
@@ -436,9 +441,9 @@ func buildStep(b store.Build, ended bool) *deployStep {
 	case "dispatched":
 		st.State, st.Summary = stepRunning, "Starting on the cluster"
 	case "running":
-		st.State, st.Summary = stepRunning, "Building"
+		st.State, st.Summary = stepRunning, doing
 	case "succeeded":
-		st.State, st.Summary = stepDone, "Built "+sha
+		st.State, st.Summary = stepDone, done
 		if b.DispatchedAt != nil && b.FinishedAt != nil {
 			st.Summary += " in " + b.FinishedAt.Sub(*b.DispatchedAt).Round(time.Second).String()
 		}
@@ -450,12 +455,20 @@ func buildStep(b store.Build, ended bool) *deployStep {
 			st.State, st.Summary = stepSkipped, "Not reached"
 			break
 		}
-		st.State, st.Summary = stepFailed, orDefault(b.Message, "The build failed")
-		st.line(b.FinishedAt, "error", "%s", orDefault(b.Message, "The build failed."))
+		st.State, st.Summary = stepFailed, orDefault(b.Message, failed)
+		st.line(b.FinishedAt, "error", "%s", orDefault(b.Message, failed+"."))
 	case "skipped":
 		st.State, st.Summary = stepSkipped, orDefault(b.Message, "Skipped")
 	}
 	return st
+}
+
+// rebaseID is a base image update's ID, and nil for any other build.
+func rebaseID(b *store.Build) *uuid.UUID {
+	if b == nil || b.Kind != buildKindRebase {
+		return nil
+	}
+	return &b.ID
 }
 
 // tail is the end of s, at most n bytes, starting on a whole line.
@@ -513,7 +526,7 @@ func (s *Server) scanStep(ctx context.Context, q *store.Queries, in stepsInput, 
 		if in.dep != nil {
 			return nil, nil // An image run by tag the agent hasn't pinned: nothing to say
 		}
-		st.State, st.Summary = stepWaiting, "Scanned once the image is built"
+		st.State, st.Summary = stepWaiting, "Scanned once the image is ready"
 		r := notReached(*st)
 		return &r, nil
 	}
@@ -641,6 +654,10 @@ func (s *Server) gateStep(ctx context.Context, q *store.Queries, in stepsInput, 
 				return st, nil
 			}
 			st.State, st.Summary = stepDone, "Passed"
+			if g.Message != "" {
+				st.line(&g.UpdatedAt, "warn", "%s", g.Message)
+				return st, nil
+			}
 			st.line(&g.UpdatedAt, "success", "No findings the app's gate blocks.")
 			return st, nil
 		} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -692,7 +709,7 @@ func (s *Server) approvalStep(ctx context.Context, q *store.Queries, in stepsInp
 			return nil, err
 		}
 	} else if in.run != nil {
-		row, err := q.RunApproval(ctx, store.RunApprovalParams{EnvironmentID: in.env.ID, AppID: &in.app.ID, Since: in.run.StartedAt})
+		row, err := q.RunApproval(ctx, store.RunApprovalParams{EnvironmentID: in.env.ID, AppID: &in.app.ID, Since: in.run.StartedAt, RebaseID: rebaseID(in.build)})
 		if err == nil {
 			req = &row
 		} else if !errors.Is(err, pgx.ErrNoRows) {

@@ -65,7 +65,8 @@ SELECT e.id::text, e.name, e.name, e.id
 FROM environments e
 WHERE e.project_id = ANY(@project_ids::uuid[]);
 
--- Finished builds since a time, by project and environment. Skipped builds don't count.
+-- Finished builds since a time, by project and environment. Skipped builds and base image
+-- updates don't count.
 -- name: AnalyticsBuildOutcomes :many
 SELECT e.project_id, e.name AS environment_name,
   (count(*) FILTER (WHERE b.status = 'succeeded'))::bigint AS succeeded,
@@ -73,7 +74,7 @@ SELECT e.project_id, e.name AS environment_name,
 FROM builds b
 JOIN apps a ON a.id = b.app_id
 JOIN environments e ON e.id = a.environment_id
-WHERE b.created_at >= @since AND b.status IN ('succeeded', 'failed')
+WHERE b.created_at >= @since AND b.status IN ('succeeded', 'failed') AND b.kind = 'build'
 GROUP BY 1, 2;
 
 -- Every deployed app with the latest scan of its deployed image and that image's open

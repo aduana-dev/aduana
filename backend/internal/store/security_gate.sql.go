@@ -106,7 +106,7 @@ func (q *Queries) GetAppSecurityGate(ctx context.Context, appID uuid.UUID) (GetA
 }
 
 const getBuildByID = `-- name: GetBuildByID :one
-SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image FROM builds WHERE id = $1
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from FROM builds WHERE id = $1
 `
 
 func (q *Queries) GetBuildByID(ctx context.Context, id uuid.UUID) (Build, error) {
@@ -132,6 +132,8 @@ func (q *Queries) GetBuildByID(ctx context.Context, id uuid.UUID) (Build, error)
 		&i.Builder,
 		&i.BuilderImage,
 		&i.BaseImage,
+		&i.Kind,
+		&i.RebasedFrom,
 	)
 	return i, err
 }
@@ -193,7 +195,7 @@ func (q *Queries) LatestImageScan(ctx context.Context, subject string) (LatestIm
 }
 
 const newerSucceededBuild = `-- name: NewerSucceededBuild :one
-SELECT EXISTS (SELECT 1 FROM builds n WHERE n.app_id = $1 AND n.status = 'succeeded'
+SELECT EXISTS (SELECT 1 FROM builds n WHERE n.app_id = $1 AND n.status = 'succeeded' AND n.kind = 'build'
   AND n.created_at > (SELECT b.created_at FROM builds b WHERE b.id = $2))
 `
 
@@ -202,7 +204,8 @@ type NewerSucceededBuildParams struct {
 	BuildID uuid.UUID `json:"buildId"`
 }
 
-// Whether an app has a succeeded build newer than the given one.
+// Whether an app has a succeeded build newer than the given one. A rebase isn't one: it
+// patches what runs, and must not replace new code that is still held.
 func (q *Queries) NewerSucceededBuild(ctx context.Context, arg NewerSucceededBuildParams) (bool, error) {
 	row := q.db.QueryRow(ctx, newerSucceededBuild, arg.AppID, arg.BuildID)
 	var exists bool
@@ -211,7 +214,7 @@ func (q *Queries) NewerSucceededBuild(ctx context.Context, arg NewerSucceededBui
 }
 
 const openFindings = `-- name: OpenFindings :many
-SELECT f.kind, f.rule_id, f.package, f.installed, f.severity, f.fixed,
+SELECT f.kind, f.rule_id, f.package, f.installed, f.severity, f.fixed, f.origin,
   (f.origin = 'helper' AND EXISTS (SELECT 1 FROM builds b WHERE b.image_digest = f.subject AND b.builder = 'buildpacks'))::boolean AS helper
 FROM findings f
 WHERE f.subject = $1 AND f.resolved_at IS NULL
@@ -233,6 +236,7 @@ type OpenFindingsRow struct {
 	Installed string `json:"installed"`
 	Severity  string `json:"severity"`
 	Fixed     string `json:"fixed"`
+	Origin    string `json:"origin"`
 	Helper    bool   `json:"helper"`
 }
 
@@ -255,6 +259,7 @@ func (q *Queries) OpenFindings(ctx context.Context, arg OpenFindingsParams) ([]O
 			&i.Installed,
 			&i.Severity,
 			&i.Fixed,
+			&i.Origin,
 			&i.Helper,
 		); err != nil {
 			return nil, err

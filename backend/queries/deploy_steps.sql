@@ -9,7 +9,7 @@ UPDATE deployments SET gate = $2 WHERE id = $1;
 -- approved it, or a newer build replaced it).
 SELECT r.id, r.kind, r.status, r.error, r.started_at, r.finished_at, r.build_id, u.email AS triggered_by_email,
   COALESCE(b.commit_sha, '')::text AS commit_sha, COALESCE(b.commit_message, '')::text AS commit_message,
-  COALESCE(b.status, '')::text AS build_status
+  COALESCE(b.status, '')::text AS build_status, COALESCE(b.kind = 'rebase', false)::boolean AS base_update
 FROM deploy_runs r
 LEFT JOIN users u ON u.id = r.triggered_by
 LEFT JOIN builds b ON b.id = r.build_id
@@ -18,7 +18,8 @@ ORDER BY r.started_at DESC LIMIT 20;
 
 -- name: UnstartedBuilds :many
 -- Builds of an app that haven't started a run yet: waiting for CI, or queued for a cluster.
-SELECT b.id, b.status, b.message, b.created_at, u.email AS triggered_by_email, b.commit_sha, b.commit_message
+SELECT b.id, b.status, b.message, b.created_at, u.email AS triggered_by_email, b.commit_sha, b.commit_message,
+  (b.kind = 'rebase')::boolean AS base_update
 FROM builds b LEFT JOIN users u ON u.id = b.triggered_by
 WHERE b.app_id = $1 AND b.status IN ('waiting', 'queued')
   AND NOT EXISTS (SELECT 1 FROM deploy_runs r WHERE r.build_id = b.id)
@@ -58,13 +59,14 @@ WHERE q.environment_id = @environment_id AND (q.app_id = @app_id OR q.app_id IS 
 ORDER BY q.created_at DESC LIMIT 1;
 
 -- name: RunApproval :one
--- The newest request to deploy an app made since a run started.
+-- The newest request to deploy an app made since a run started. A rebase's names it.
 SELECT q.status, q.summary, q.created_at, q.decided_at,
   COALESCE(ru.email, '')::text AS requested_by_email, COALESCE(du.email, '')::text AS decided_by_email
 FROM deploy_requests q
 LEFT JOIN users ru ON ru.id = q.requested_by
 LEFT JOIN users du ON du.id = q.decided_by
 WHERE q.environment_id = @environment_id AND (q.app_id = @app_id OR q.app_id IS NULL) AND q.created_at >= @since
+  AND q.build_id IS NOT DISTINCT FROM sqlc.narg(rebase_id)::uuid
 ORDER BY q.created_at DESC LIMIT 1;
 
 -- name: ImageScanCounts :one

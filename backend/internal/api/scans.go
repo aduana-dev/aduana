@@ -372,6 +372,18 @@ func (s *Server) matchScan(ctx context.Context, sc store.Scan) (string, error) {
 	} else if err := s.q.SetImageTech(ctx, store.SetImageTechParams{Digest: sc.Subject, Tech: tech}); err != nil {
 		slog.Warn("scans: storing what the image runs", "digest", sc.Subject, "error", err)
 	}
+	// Its OS and packages are what a base image is compared by.
+	facts, err := scan.ReadFacts(raw)
+	if err != nil {
+		return "", err
+	}
+	versions, err := json.Marshal(facts.OSVersions)
+	if err != nil {
+		return "", err
+	}
+	if err := s.q.SetImageOS(ctx, store.SetImageOSParams{Digest: sc.Subject, Os: facts.OS, Arch: facts.Arch, OsPackages: versions}); err != nil {
+		return "", err
+	}
 	dir, err := os.MkdirTemp("", "aduana-sbom-")
 	if err != nil {
 		return "", err
@@ -524,6 +536,10 @@ func (s *Server) appSecurity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		findings = findingViews(rows)
+		if err := s.explainFindings(r.Context(), app, sc.Digest, findings); err != nil {
+			s.internal(w, r, err)
+			return
+		}
 	}
 	out := map[string]any{"scan": sc, "findings": findings}
 	if next, err := s.nextImageSecurity(r.Context(), app); err != nil {
@@ -566,7 +582,11 @@ func (s *Server) nextImageSecurity(ctx context.Context, app store.App) (map[stri
 	}
 	sc := &scanSummary{Status: row.Status, Message: row.Message, FinishedAt: row.FinishedAt, Fixable: row.Fixable, Secrets: row.Secrets, Ignored: row.Ignored, Digest: digest,
 		Counts: map[string]int64{"critical": row.Critical, "high": row.High, "medium": row.Medium, "low": row.Low, "unknown": row.Unknown}}
-	return map[string]any{"image": image, "scan": sc, "findings": findingViews(findings)}, nil
+	views := findingViews(findings)
+	if err := s.explainFindings(ctx, app, digest, views); err != nil {
+		return nil, err
+	}
+	return map[string]any{"image": image, "scan": sc, "findings": views}, nil
 }
 
 func (s *Server) buildScans(ctx context.Context, appID uuid.UUID) (map[uuid.UUID]*scanSummary, error) {
@@ -602,7 +622,17 @@ func (s *Server) listBuildFindings(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"findings": buildFindingViews(rows)})
+	views := buildFindingViews(rows)
+	if b, err := s.q.GetAppBuild(r.Context(), store.GetAppBuildParams{ID: id, AppID: app.ID}); err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			s.internal(w, r, err)
+			return
+		}
+	} else if err := s.explainFindings(r.Context(), app, b.ImageDigest, views); err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"findings": views})
 }
 
 // scanAppNow checks an app's deployed image again on request. An image whose packages are

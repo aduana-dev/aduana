@@ -171,3 +171,42 @@ func TestOriginOfFindings(t *testing.T) {
 		}
 	}
 }
+
+// Comparing an app with a base image needs the OS, the architecture and the packages'
+// versions, written as findings write them.
+func TestReadFactsForComparingImages(t *testing.T) {
+	f, err := ReadFacts([]byte(`{"bomFormat":"CycloneDX","components":[
+		{"type":"operating-system","name":"ubuntu","version":"24.04"},
+		{"type":"library","name":"adduser","version":"3.137ubuntu1","purl":"pkg:deb/ubuntu/adduser@3.137ubuntu1?arch=all&distro=ubuntu-24.04"},
+		{"type":"library","name":"passwd","version":"1:4.13+dfsg1-4ubuntu3.2","purl":"pkg:deb/ubuntu/passwd@4.13%2Bdfsg1-4ubuntu3.2?arch=arm64&distro=ubuntu-24.04&epoch=1"},
+		{"type":"library","name":"express","version":"4.0.0","purl":"pkg:npm/express@4.0.0"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.OS != "ubuntu 24.04" || f.Arch != "arm64" || len(f.OSVersions) != 2 || f.OSVersions["passwd"] != "1:4.13+dfsg1-4ubuntu3.2" {
+		t.Errorf("got %+v", f)
+	}
+}
+
+// Locations from real images.
+func TestWhatCameWithTheBuildpack(t *testing.T) {
+	for location, want := range map[string]bool{
+		"layers/paketo-buildpacks_node-engine/node/lib/node_modules/npm/node_modules/tar/package.json":                                                        true,
+		"layers/paketo-buildpacks_dotnet-core-aspnet-runtime/dotnet-core-aspnet-runtime/shared/Microsoft.NETCore.App/10.0.16/Microsoft.NETCore.App.deps.json": true,
+		"layers/paketo-buildpacks_npm-install/launch-modules/node_modules/qs/package.json":                                                                    false,
+		"layers/paketo-buildpacks_pip-install/packages/lib/python3.11/site-packages/flask-3.1.0.dist-info/METADATA":                                           false,
+		"layers/paketo-buildpacks_go-build/targets/bin/demo":                                                                                                  false,
+		"layers/sbom/launch/paketo-buildpacks_go-build/targets/sbom.cdx.json":                                                                                 false,
+		"layers/sbom/launch/paketo-community_cargo/Cargo/sbom.cdx.json":                                                                                       false,
+		"layers/sbom/launch/paketo-buildpacks_composer-install/composer-packages/sbom.cdx.json":                                                               false,
+		"workspace/BOOT-INF/lib/spring-core-6.1.0.jar":                                                                                                        false,
+		"Node.js": false,
+	} {
+		if got := FromBuildpack("lib", location); got != want {
+			t.Errorf("%s: %v", location, got)
+		}
+	}
+	if !FromBuildpack("stdlib", "layers/paketo-buildpacks_go-build/targets/bin/demo") {
+		t.Error("Go's own library is as new as the compiler, which the app doesn't choose")
+	}
+}

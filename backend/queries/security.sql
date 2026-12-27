@@ -25,6 +25,9 @@ SELECT sbom FROM sboms WHERE digest = $1;
 -- name: SetImageTech :exec
 UPDATE sboms SET tech = @tech::text WHERE digest = @digest;
 
+-- name: SetImageOS :exec
+UPDATE sboms SET os = @os::text, arch = @arch, os_packages = @os_packages WHERE digest = @digest;
+
 -- name: FinishScan :exec
 UPDATE scans SET status = @status, message = @message, trivy_version = @trivy_version, finished_at = now() WHERE id = @id;
 
@@ -65,7 +68,7 @@ ORDER BY s.build_id, s.created_at DESC;
 
 -- name: BuildFindings :many
 -- The open findings of a build's image, most severe first, each with the app's active ignore of it.
-SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen,
+SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen, f.origin,
   ig.id AS ignore_id, ig.reason AS ignore_reason, ig.expires_at AS ignore_expires_at,
   ig.created_at AS ignore_created_at, u.email AS ignored_by_email
 FROM findings f
@@ -135,7 +138,7 @@ GROUP BY s.status, s.message, s.finished_at;
 
 -- name: SubjectFindings :many
 -- The open findings of one image, most severe first, each with the app's active ignore of it.
-SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen,
+SELECT f.kind, f.rule_id, f.package, f.installed, f.fixed, f.severity, f.title, f.location, f.url, f.first_seen, f.origin,
   ig.id AS ignore_id, ig.reason AS ignore_reason, ig.expires_at AS ignore_expires_at,
   ig.created_at AS ignore_created_at, u.email AS ignored_by_email
 FROM findings f
@@ -182,13 +185,16 @@ WHERE status = 'scanning' AND dispatched_at < now() - interval '10 minutes';
 
 -- name: RematchDeployedScans :exec
 -- Matches the SBOMs of deployed images again once their last match is 6 hours old, so new
--- CVEs show up without pulling the images again.
+-- CVEs show up without pulling the images again, and those of the base images apps can move
+-- to. One matched before its OS was kept is matched at once.
 UPDATE scans s SET status = 'pending'
-WHERE s.status = 'succeeded' AND s.finished_at < now() - interval '6 hours'
+WHERE s.status = 'succeeded' AND (s.finished_at < now() - interval '6 hours'
+    OR EXISTS (SELECT 1 FROM sboms b WHERE b.digest = s.subject AND b.os IS NULL))
   AND s.id = (SELECT n.id FROM scans n WHERE n.subject = s.subject ORDER BY n.created_at DESC LIMIT 1)
   AND EXISTS (SELECT 1 FROM sboms b WHERE b.digest = s.subject)
-  AND EXISTS (SELECT 1 FROM apps a JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
-    WHERE split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2) = s.subject);
+  AND (EXISTS (SELECT 1 FROM apps a JOIN app_revisions r ON r.app_id = a.id AND r.number = a.deployed_revision
+      WHERE split_part(coalesce(r.resolved_image, r.spec->>'image'), '@', 2) = s.subject)
+    OR EXISTS (SELECT 1 FROM base_images i WHERE i.scan_digest = s.subject));
 
 -- name: AppDeployedImage :one
 -- The image an app has deployed, once pinned by digest, and the cluster it runs on.
@@ -209,6 +215,10 @@ SELECT EXISTS (SELECT 1 FROM sboms WHERE digest = $1);
 
 -- name: CreateImageScan :exec
 INSERT INTO scans (id, kind, subject, cluster_id, status, image) VALUES ($1, 'image', $2, $3, $4, $5);
+
+-- name: CreateBuildScan :exec
+-- A scan of a build's image that the build's own Job doesn't do.
+INSERT INTO scans (id, kind, subject, build_id, cluster_id, status, image) VALUES ($1, 'image', $2, $3, $4, 'queued', $5);
 
 -- name: EnvironmentsRunningDigest :many
 -- The environments with an app deployed at an image digest, so their canvases can refresh.
