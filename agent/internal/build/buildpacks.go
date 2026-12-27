@@ -33,6 +33,11 @@ const (
 	pullSuffix    = "-pull"
 
 	exportStep = "export"
+
+	// analyzedFile names the base image. It's kept from the build step, which runs the app's
+	// code: export builds on whatever image it names, and has the registry login.
+	analyzedFile = "/analyzed/analyzed.toml"
+	analyzedFlag = "-analyzed " + analyzedFile
 )
 
 // Keys of the sealed values that hold the logins of private package registries.
@@ -73,10 +78,8 @@ done
 //
 // Its arguments are the variables, as NAME=value. What the developer set wins.
 const prepareScript = `set -e
-say() { echo "$1"; printf '%s' "$1" > /dev/termination-log; exit 1; }
-rm -rf /workspace/.git
-app="/workspace/${CONTEXT:-.}"
-[ -d "$app" ] || say "The source folder ${CONTEXT} isn't in the repo."
+` + insideScript + `rm -rf /workspace/.git
+app=$(inside "/workspace/${CONTEXT:-.}") || say "The source folder ${CONTEXT} isn't in the repo."
 cd "$app"
 if [ -f pnpm-lock.yaml ]; then
   say "This app uses pnpm, which can't be built without a Dockerfile yet. Add a Dockerfile, and choose Dockerfile under Build with."
@@ -132,24 +135,27 @@ fi
 // detectScript tries the add-ons first, then the builder's own buildpacks. What the add-ons
 // said is shown only when one of them fits.
 const detectScript = `app="/workspace/${CONTEXT:-.}"
-if [ -s /extras/order.toml ] && /cnb/lifecycle/detector -app "$app" -buildpacks /extras/cnb/buildpacks -order /extras/order.toml > /tmp/detect.log 2>&1; then
+if [ -s /extras/order.toml ] && /cnb/lifecycle/detector ` + analyzedFlag + ` -app "$app" -buildpacks /extras/cnb/buildpacks -order /extras/order.toml > /tmp/detect.log 2>&1; then
   cat /tmp/detect.log
   touch /extras/use
   exit 0
 fi
-exec /cnb/lifecycle/detector -app "$app"
+exec /cnb/lifecycle/detector ` + analyzedFlag + ` -app "$app"
 `
 
-const buildpackScript = `set -- -app "/workspace/${CONTEXT:-.}"
+const buildpackScript = `set -- ` + analyzedFlag + ` -app "/workspace/${CONTEXT:-.}"
 if [ -f /extras/use ]; then set -- "$@" -buildpacks /extras/cnb/buildpacks; fi
 exec /cnb/lifecycle/builder "$@"
 `
 
-// exportScript pushes the image, then says its digest and the base image it used.
+// exportScript pushes the image, then says its digest and the base image it used. The build
+// step ran the app's code, which can have replaced the source folder by a link since it was
+// first checked. Nothing of it runs anymore, so what's checked here stays that way.
 const exportScript = `set -e
-/cnb/lifecycle/exporter -app "/workspace/${CONTEXT:-.}" "$@"
+` + insideScript + `app=$(inside "/workspace/${CONTEXT:-.}") || say "The source folder ${CONTEXT} isn't in the repo."
+/cnb/lifecycle/exporter ` + analyzedFlag + ` -app "$app" "$@"
 sed -n 's/^ *digest = "\(sha256:[0-9a-f]\{64\}\)".*/\1/p' /layers/report.toml | head -n 1 > /tmp/digest
-base=$(sed -n '/^\[run-image\]/,/^\[/s/^ *reference = "\(.*\)"/\1/p' /layers/analyzed.toml | head -n 1)
+base=$(sed -n '/^\[run-image\]/,/^\[/s/^ *reference = "\(.*\)"/\1/p' ` + analyzedFile + ` | head -n 1)
 { cat /tmp/digest; echo "$base"; } > /dev/termination-log
 if [ -d /out ]; then cp /tmp/digest /out/digest; fi
 `
@@ -240,7 +246,7 @@ func buildpackJob(name string, p *agentv1.BuildPayload, packages []corev1.KeyToP
 	readOnly := func(n, at string) corev1.VolumeMount {
 		return corev1.VolumeMount{Name: n, MountPath: at, ReadOnly: true}
 	}
-	spec.Volumes = append(spec.Volumes, dir("layers"), dir("platform"), dir("extras"))
+	spec.Volumes = append(spec.Volumes, dir("layers"), dir("platform"), dir("extras"), dir("analyzed"))
 	hasCA := false
 	if len(packages) > 0 {
 		spec.Volumes = append(spec.Volumes, corev1.Volume{Name: "packages", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: name, Items: packages}}})
@@ -296,7 +302,8 @@ func buildpackJob(name string, p *agentv1.BuildPayload, packages []corev1.KeyToP
 	if p.CacheImage != "" {
 		cache = []string{"-cache-image", p.CacheImage}
 	}
-	analyze := append([]string{}, cache...)
+	analyzed := readOnly("analyzed", "/analyzed")
+	analyze := append([]string{"-analyzed", analyzedFile}, cache...)
 	if p.BaseImage != "" {
 		analyze = append(analyze, "-run-image", p.BaseImage)
 	}
@@ -321,12 +328,12 @@ func buildpackJob(name string, p *agentv1.BuildPayload, packages []corev1.KeyToP
 		prepare.VolumeMounts = append(prepare.VolumeMounts, readOnly("packages", "/packages"))
 	}
 	steps = append(steps, prepare,
-		certificates(step("analyze", []string{"/cnb/lifecycle/analyzer"}, append(analyze, p.Image), registry, layers, login)),
-		step("detect", []string{"sh", "-c", detectScript, "detect"}, nil, nil, workspace, layers, platform, mount("extras", "/extras")),
-		certificates(step("restore", []string{"/cnb/lifecycle/restorer"}, cache, registry, layers, login)),
-		step("build", []string{"sh", "-c", buildpackScript, "build"}, nil, nil, workspace, layers, platform, readOnly("extras", "/extras")),
+		certificates(step("analyze", []string{"/cnb/lifecycle/analyzer"}, append(analyze, p.Image), registry, layers, login, mount("analyzed", "/analyzed"))),
+		step("detect", []string{"sh", "-c", detectScript, "detect"}, nil, nil, workspace, layers, platform, mount("extras", "/extras"), analyzed),
+		certificates(step("restore", []string{"/cnb/lifecycle/restorer"}, append([]string{"-analyzed", analyzedFile}, cache...), registry, layers, login, mount("analyzed", "/analyzed"))),
+		step("build", []string{"sh", "-c", buildpackScript, "build"}, nil, nil, workspace, layers, platform, readOnly("extras", "/extras"), analyzed),
 	)
-	export := certificates(step(exportStep, []string{"sh", "-c", exportScript, exportStep}, append(append([]string{}, cache...), p.Image), registry, workspace, layers, login))
+	export := certificates(step(exportStep, []string{"sh", "-c", exportScript, exportStep}, append(append([]string{}, cache...), p.Image), registry, workspace, layers, login, analyzed))
 	spec.InitContainers, spec.Containers = steps, []corev1.Container{export}
 	return j
 }
@@ -348,7 +355,7 @@ var colors = regexp.MustCompile("\x1b\\[[0-9;]*m")
 // failure says in plain words why a step stopped a build. said is what the step left as its
 // own explanation.
 func failure(step, said string) string {
-	if said = strings.TrimSpace(said); step == "prepare" && said != "" {
+	if said = strings.TrimSpace(said); said != "" && (step == "prepare" || step == "build" || step == exportStep) {
 		return said
 	}
 	switch step {
