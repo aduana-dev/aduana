@@ -57,8 +57,8 @@ func (q *Queries) BuildScanExpected(ctx context.Context, imageDigest string) (bo
 }
 
 const copyAppSecurityGate = `-- name: CopyAppSecurityGate :exec
-INSERT INTO app_security_gates (app_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
-SELECT $1::uuid, src.block_vulnerabilities, src.min_severity, src.block_secrets, $2::uuid
+INSERT INTO app_security_gates (app_id, block_vulnerabilities, min_severity, block_secrets, ignore_unfixed, updated_by)
+SELECT $1::uuid, src.block_vulnerabilities, src.min_severity, src.block_secrets, src.ignore_unfixed, $2::uuid
 FROM app_security_gates src WHERE src.app_id = $3::uuid
 ON CONFLICT (app_id) DO NOTHING
 `
@@ -76,18 +76,29 @@ func (q *Queries) CopyAppSecurityGate(ctx context.Context, arg CopyAppSecurityGa
 }
 
 const getAppSecurityGate = `-- name: GetAppSecurityGate :one
-SELECT app_id, block_vulnerabilities, min_severity, block_secrets, updated_by, updated_at
+SELECT app_id, block_vulnerabilities, min_severity, block_secrets, ignore_unfixed, updated_by, updated_at
 FROM app_security_gates WHERE app_id = $1
 `
 
-func (q *Queries) GetAppSecurityGate(ctx context.Context, appID uuid.UUID) (AppSecurityGate, error) {
+type GetAppSecurityGateRow struct {
+	AppID                uuid.UUID  `json:"appId"`
+	BlockVulnerabilities bool       `json:"blockVulnerabilities"`
+	MinSeverity          string     `json:"minSeverity"`
+	BlockSecrets         bool       `json:"blockSecrets"`
+	IgnoreUnfixed        bool       `json:"ignoreUnfixed"`
+	UpdatedBy            *uuid.UUID `json:"updatedBy"`
+	UpdatedAt            time.Time  `json:"updatedAt"`
+}
+
+func (q *Queries) GetAppSecurityGate(ctx context.Context, appID uuid.UUID) (GetAppSecurityGateRow, error) {
 	row := q.db.QueryRow(ctx, getAppSecurityGate, appID)
-	var i AppSecurityGate
+	var i GetAppSecurityGateRow
 	err := row.Scan(
 		&i.AppID,
 		&i.BlockVulnerabilities,
 		&i.MinSeverity,
 		&i.BlockSecrets,
+		&i.IgnoreUnfixed,
 		&i.UpdatedBy,
 		&i.UpdatedAt,
 	)
@@ -95,7 +106,7 @@ func (q *Queries) GetAppSecurityGate(ctx context.Context, appID uuid.UUID) (AppS
 }
 
 const getBuildByID = `-- name: GetBuildByID :one
-SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message FROM builds WHERE id = $1
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image FROM builds WHERE id = $1
 `
 
 func (q *Queries) GetBuildByID(ctx context.Context, id uuid.UUID) (Build, error) {
@@ -118,6 +129,9 @@ func (q *Queries) GetBuildByID(ctx context.Context, id uuid.UUID) (Build, error)
 		&i.CiChecks,
 		&i.CiCheckedAt,
 		&i.CommitMessage,
+		&i.Builder,
+		&i.BuilderImage,
+		&i.BaseImage,
 	)
 	return i, err
 }
@@ -197,7 +211,8 @@ func (q *Queries) NewerSucceededBuild(ctx context.Context, arg NewerSucceededBui
 }
 
 const openFindings = `-- name: OpenFindings :many
-SELECT f.kind, f.rule_id, f.package, f.installed, f.severity
+SELECT f.kind, f.rule_id, f.package, f.installed, f.severity, f.fixed,
+  (f.origin = 'helper' AND EXISTS (SELECT 1 FROM builds b WHERE b.image_digest = f.subject AND b.builder = 'buildpacks'))::boolean AS helper
 FROM findings f
 WHERE f.subject = $1 AND f.resolved_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM app_finding_ignores ig WHERE ig.app_id = $2 AND ig.kind = f.kind AND ig.rule_id = f.rule_id
@@ -217,10 +232,13 @@ type OpenFindingsRow struct {
 	Package   string `json:"package"`
 	Installed string `json:"installed"`
 	Severity  string `json:"severity"`
+	Fixed     string `json:"fixed"`
+	Helper    bool   `json:"helper"`
 }
 
 // An image's open findings of both kinds, most severe first, leaving out the ones the app
-// ignores for now.
+// ignores for now. helper tells apart the helper programs that buildpacks add, only in
+// images aduana built with buildpacks: any other image could hold a file at that path.
 func (q *Queries) OpenFindings(ctx context.Context, arg OpenFindingsParams) ([]OpenFindingsRow, error) {
 	rows, err := q.db.Query(ctx, openFindings, arg.Subject, arg.AppID)
 	if err != nil {
@@ -236,6 +254,8 @@ func (q *Queries) OpenFindings(ctx context.Context, arg OpenFindingsParams) ([]O
 			&i.Package,
 			&i.Installed,
 			&i.Severity,
+			&i.Fixed,
+			&i.Helper,
 		); err != nil {
 			return nil, err
 		}
@@ -275,11 +295,11 @@ func (q *Queries) ResolveSecretFindings(ctx context.Context, subject string) err
 }
 
 const setAppSecurityGate = `-- name: SetAppSecurityGate :exec
-INSERT INTO app_security_gates (app_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO app_security_gates (app_id, block_vulnerabilities, min_severity, block_secrets, updated_by, ignore_unfixed)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (app_id) DO UPDATE SET block_vulnerabilities = EXCLUDED.block_vulnerabilities,
   min_severity = EXCLUDED.min_severity, block_secrets = EXCLUDED.block_secrets,
-  updated_by = EXCLUDED.updated_by, updated_at = now()
+  ignore_unfixed = EXCLUDED.ignore_unfixed, updated_by = EXCLUDED.updated_by, updated_at = now()
 `
 
 type SetAppSecurityGateParams struct {
@@ -288,6 +308,7 @@ type SetAppSecurityGateParams struct {
 	MinSeverity          string     `json:"minSeverity"`
 	BlockSecrets         bool       `json:"blockSecrets"`
 	UpdatedBy            *uuid.UUID `json:"updatedBy"`
+	IgnoreUnfixed        bool       `json:"ignoreUnfixed"`
 }
 
 func (q *Queries) SetAppSecurityGate(ctx context.Context, arg SetAppSecurityGateParams) error {
@@ -297,6 +318,7 @@ func (q *Queries) SetAppSecurityGate(ctx context.Context, arg SetAppSecurityGate
 		arg.MinSeverity,
 		arg.BlockSecrets,
 		arg.UpdatedBy,
+		arg.IgnoreUnfixed,
 	)
 	return err
 }

@@ -156,6 +156,49 @@ func (s *Server) listGitSourceRepos(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"repos": repos})
 }
 
+// checkGitSourceDockerfile says whether a branch holds a Dockerfile, so the New app dialog
+// can offer the build method that fits. An empty branch is the repo's default one.
+func (s *Server) checkGitSourceDockerfile(w http.ResponseWriter, r *http.Request) {
+	c, p, err := s.gitSourceProvider(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	q := r.URL.Query()
+	repo, branch := strings.TrimSpace(q.Get("repo")), strings.TrimSpace(q.Get("branch"))
+	if !repoPathPattern.MatchString(repo) {
+		if repo, err = gitprovider.RepoFromURL(c.Provider, c.BaseUrl, repo); err != nil {
+			s.fail(w, r, badRequest(err.Error()))
+			return
+		}
+	}
+	if !gitprovider.OwnerAllowed(c.AllowedOwners, repo) {
+		s.fail(w, r, badRequest(gitprovider.OwnerOf(repo)+" isn't allowed on "+c.Name))
+		return
+	}
+	file, err := cleanDockerfile(q.Get("path"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), gitListTimeout)
+	defer cancel()
+	if branch == "" {
+		info, err := p.Repo(ctx, repo)
+		if err != nil {
+			s.gitListFailed(w, "the repo", err)
+			return
+		}
+		branch = info.DefaultBranch
+	}
+	found, err := p.HasFile(ctx, repo, branch, file)
+	if err != nil {
+		s.gitListFailed(w, "the repo's files", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dockerfile": found})
+}
+
 // maxRepoSearch is the most repos one search returns.
 const maxRepoSearch = 50
 

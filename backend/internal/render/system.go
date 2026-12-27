@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -81,6 +82,15 @@ func systemValue(e Environment, a App, name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// portEnv tells an app built with buildpacks which port to listen on: what they start by
+// default reads PORT. The app's own PORT wins.
+func portEnv(a App) []obj {
+	if a.Spec.ImageBuilder != BuilderBuildpacks || !a.Spec.Networking() || a.definesOwn("PORT") {
+		return nil
+	}
+	return []obj{{"name": "PORT", "value": strconv.Itoa(int(a.Spec.Port))}}
 }
 
 func (a App) definesOwn(name string) bool {

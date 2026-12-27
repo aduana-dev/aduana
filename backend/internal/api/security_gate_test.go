@@ -78,7 +78,7 @@ func TestTheGateIsOnByDefault(t *testing.T) {
 	_, _, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("0", 64))
 	var g securityGateView
 	admin.must(200, "GET", appPath+"/security-gate", nil).json(t, &g)
-	if !g.BlockVulnerabilities || !g.BlockSecrets || g.MinSeverity != "high" || !g.Available {
+	if !g.BlockVulnerabilities || !g.BlockSecrets || g.MinSeverity != "critical" || !g.IgnoreUnfixed || !g.Available {
 		t.Fatalf("defaults: %+v", g)
 	}
 }
@@ -121,10 +121,10 @@ func TestTheGateRefusesBlockedVulnerabilities(t *testing.T) {
 	e.scanAs(agent, nil)
 
 	msg := gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
-	if !strings.Contains(msg, "1 high or worse vulnerability") || !strings.Contains(msg, "CVE-2021-23337 in lodash") {
+	if !strings.Contains(msg, "1 critical vulnerability") || !strings.Contains(msg, "CVE-2021-23337 in lodash") {
 		t.Fatalf("message: %s", msg)
 	}
-	// The default bar, high, finds only the critical one; medium finds two.
+	// The default bar finds only the critical one; medium finds two.
 	admin.must(200, "PUT", appPath+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "medium", "blockSecrets": true})
 	msg = gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	if !strings.Contains(msg, "2 medium or worse vulnerabilities") {
@@ -239,10 +239,8 @@ func TestChangingTheGateNeedsItsPermission(t *testing.T) {
 	if r := user.do("PUT", appPath+"/security-gate", off); r.Status != 403 {
 		t.Fatalf("changed the gate without environment:security: %d", r.Status)
 	}
-	for _, sev := range []string{"severe", "critical"} {
-		if r := admin.do("PUT", appPath+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": sev, "blockSecrets": true}); r.Status != 400 {
-			t.Fatalf("accepted %s as the lowest severity: %d", sev, r.Status)
-		}
+	if r := admin.do("PUT", appPath+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "severe", "blockSecrets": true}); r.Status != 400 {
+		t.Fatalf("accepted a severity that doesn't exist: %d", r.Status)
 	}
 	ops, opsID := e.addUser("sec@test.local")
 	e.addTeam(admin, "Security", []uuid.UUID{c.Project.ID}, opsID, "app:read", "environment:security")

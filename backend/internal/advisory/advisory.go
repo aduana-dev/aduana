@@ -63,6 +63,10 @@ type Image struct {
 	SizeFailed bool
 	Layers     int
 	Platform   string
+
+	// Buildpacks says aduana built the image without a Dockerfile, so advice about writing
+	// one doesn't apply.
+	Buildpacks bool
 }
 
 // LogStats is the shape of an app's recent log lines.
@@ -76,6 +80,10 @@ type LogStats struct {
 
 // Check runs every check on one app.
 func Check(img Image, sec render.SecuritySpec, logs LogStats) []Advice {
+	if img.Buildpacks {
+		// Its base image brings a shell, and nobody deploying the app can take it out.
+		return []Advice{Sudo(img, sec), Size(img), Logs(logs)}
+	}
 	return []Advice{Shell(img), Sudo(img, sec), Size(img), Logs(logs)}
 }
 
@@ -209,11 +217,17 @@ func Size(img Image) Advice {
 	if os := strings.ToLower(img.OS); slices.ContainsFunc(fullDistros, func(d string) bool { return strings.HasPrefix(os, d) }) {
 		detail += " The image is based on " + img.OS + ": a slim variant or a distroless image of the same family is usually a fraction of the size."
 	}
+	snippets := []Snippet{{Label: "A two-stage build", Language: "dockerfile", Code: distrolessStage}}
+	if img.Buildpacks {
+		snippets = nil
+		detail = "Every node that starts an instance has to download the image first, so a large one slows down deploys, scaling and recovery after a node fails. " +
+			"Check that development dependencies aren't installed for production, and keep large files the app doesn't need out of its source folder."
+	}
 	return Advice{
 		ID: id, Title: title, Status: Fail, Severity: severity,
 		Summary:  fmt.Sprintf("%s. Under %s is a good target.", summary, humanSize(sizeLow)),
 		Detail:   detail,
-		Snippets: []Snippet{{Label: "A two-stage build", Language: "dockerfile", Code: distrolessStage}},
+		Snippets: snippets,
 		Evidence: evidence,
 	}
 }

@@ -74,6 +74,9 @@ type AppSpec struct {
 	Health HealthSpec `json:"health"`
 	// Command replaces the image's entrypoint and arguments when set, in exec form.
 	Command []string `json:"command,omitempty"`
+	// ImageBuilder is how aduana built Image, when that changes how it starts:
+	// BuilderBuildpacks, or empty. Builds set it, and it follows the image into rollbacks.
+	ImageBuilder string `json:"imageBuilder,omitempty"`
 	// Security is the workload security the app runs with. Deploys fill it in from the
 	// defaults and AppSecurity; what a revision stores is ignored.
 	Security SecuritySpec `json:"security"`

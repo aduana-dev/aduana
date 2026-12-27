@@ -525,7 +525,7 @@ func (s *Server) createPREnvironment(ctx context.Context, base store.Environment
 				if err != nil {
 					return badRequest("this cluster needs a registry before it can build apps")
 				}
-				spec.Image = reg.Host + "/building/" + src.Name + ":first-build"
+				spec.Image, spec.ImageBuilder = reg.Host+"/building/"+src.Name+":first-build", ""
 				building = append(building, src.Name)
 			} else {
 				spec.Image = w.Image // By digest once the agent resolved it
@@ -564,6 +564,7 @@ func (s *Server) createPREnvironment(ctx context.Context, base store.Environment
 				if err := q.CreateRepoLink(ctx, store.CreateRepoLinkParams{
 					AppID: created.ID, GitConnectionID: link.GitConnectionID, Repo: link.Repo, Branch: branch, DockerfilePath: link.DockerfilePath,
 					WaitForCi: link.WaitForCi, BuildContext: link.BuildContext, BuildTarget: link.BuildTarget, BuildArgs: link.BuildArgs,
+					Builder: link.Builder, StaticSite: link.StaticSite, StaticScript: link.StaticScript, StaticOutput: link.StaticOutput,
 				}); err != nil {
 					return err
 				}

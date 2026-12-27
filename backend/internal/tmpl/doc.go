@@ -57,6 +57,15 @@ type Repo struct {
 	Context   string            `json:"context,omitempty"`
 	Target    string            `json:"target,omitempty"`
 	BuildArgs map[string]string `json:"buildArgs,omitempty"`
+	// Builder is "buildpacks" to build without a Dockerfile; empty uses the Dockerfile.
+	Builder    string      `json:"builder,omitempty"`
+	StaticSite *StaticSite `json:"staticSite,omitempty"` // Only with buildpacks
+}
+
+// StaticSite is a site a package.json script builds and a web server serves.
+type StaticSite struct {
+	Script string `json:"script"`
+	Output string `json:"output"`
 }
 
 // Variable is one variable of a service. A value can be text, references to other
@@ -138,6 +147,9 @@ func (d *Doc) Normalize() {
 			}
 			s.Repo.Context = strings.TrimSpace(s.Repo.Context)
 			s.Repo.Target = strings.TrimSpace(s.Repo.Target)
+			if s.Repo.Builder != render.BuilderBuildpacks {
+				s.Repo.Builder, s.Repo.StaticSite = "", nil
+			}
 		} else {
 			s.Repo = nil
 		}
@@ -154,7 +166,7 @@ func (d *Doc) Normalize() {
 		spec := &s.Spec
 		spec.Image = s.imageForSpec()
 		spec.Variables, spec.Routes = nil, nil
-		spec.Security = render.SecuritySpec{}
+		spec.Security, spec.ImageBuilder = render.SecuritySpec{}, ""
 		spec.Normalize()
 		spec.Image, spec.Variables = "", nil
 	}

@@ -145,3 +145,29 @@ func TestReadFacts(t *testing.T) {
 		t.Errorf("got %+v", f)
 	}
 }
+
+// The gate leaves buildpack helpers out, so the app's own copy of the same library must be
+// the one that's kept.
+func TestOriginOfFindings(t *testing.T) {
+	raw := `{"Results":[
+  {"Target":"ubuntu 24.04","Class":"os-pkgs","Vulnerabilities":[{"VulnerabilityID":"A","PkgName":"openssl","InstalledVersion":"3","Severity":"HIGH"}]},
+  {"Target":"layers/paketo-buildpacks_ca-certificates/helper/helper","Class":"lang-pkgs","Vulnerabilities":[
+    {"VulnerabilityID":"B","PkgName":"stdlib","InstalledVersion":"1.27.4","Severity":"HIGH"},{"VulnerabilityID":"C","PkgName":"stdlib","InstalledVersion":"1.27.4","Severity":"HIGH"}]},
+  {"Target":"layers/paketo-buildpacks_go-build/targets/bin/app","Class":"lang-pkgs","Vulnerabilities":[{"VulnerabilityID":"B","PkgName":"stdlib","InstalledVersion":"1.27.4","Severity":"HIGH"}]}]}`
+	got, err := ParseReport([]byte(raw), "sbom.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origins := map[string]string{}
+	for _, f := range got {
+		origins[f.RuleID] = f.Origin
+	}
+	if len(got) != 3 || origins["A"] != OriginOS || origins["B"] != OriginLibrary || origins["C"] != OriginHelper {
+		t.Fatalf("origins: %v", origins)
+	}
+	for _, loc := range []string{"workspace/layers/x/helper/helper", "layers/x/helper/helper/other", "app/cnb/lifecycle/launcher", "layers/x/bin/helper", "layers/sbom/launch/x/targets/sbom.cdx.json"} {
+		if origin("lang-pkgs", loc) == OriginHelper {
+			t.Errorf("%s counts as a buildpack's helper", loc)
+		}
+	}
+}

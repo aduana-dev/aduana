@@ -40,7 +40,7 @@ func (q *Queries) CheckWaitingNow(ctx context.Context, gitConnectionID uuid.UUID
 const claimQueuedBuild = `-- name: ClaimQueuedBuild :one
 UPDATE builds SET status = 'dispatched', dispatched_at = now()
 WHERE builds.id = (SELECT n.id FROM builds n WHERE n.status = 'queued' AND n.cluster_id = $1 ORDER BY n.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message
+RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image
 `
 
 func (q *Queries) ClaimQueuedBuild(ctx context.Context, clusterID uuid.UUID) (Build, error) {
@@ -63,6 +63,9 @@ func (q *Queries) ClaimQueuedBuild(ctx context.Context, clusterID uuid.UUID) (Bu
 		&i.CiChecks,
 		&i.CiCheckedAt,
 		&i.CommitMessage,
+		&i.Builder,
+		&i.BuilderImage,
+		&i.BaseImage,
 	)
 	return i, err
 }
@@ -120,7 +123,7 @@ func (q *Queries) CountGitConnectionApps(ctx context.Context, gitConnectionID uu
 }
 
 const createBuild = `-- name: CreateBuild :one
-INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, triggered_by, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message
+INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, triggered_by, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image
 `
 
 type CreateBuildParams struct {
@@ -161,6 +164,9 @@ func (q *Queries) CreateBuild(ctx context.Context, arg CreateBuildParams) (Build
 		&i.CiChecks,
 		&i.CiCheckedAt,
 		&i.CommitMessage,
+		&i.Builder,
+		&i.BuilderImage,
+		&i.BaseImage,
 	)
 	return i, err
 }
@@ -221,8 +227,9 @@ func (q *Queries) CreateGitConnection(ctx context.Context, arg CreateGitConnecti
 }
 
 const createRepoLink = `-- name: CreateRepoLink :exec
-INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path, wait_for_ci, build_context, build_target, build_args)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO repo_links (app_id, git_connection_id, repo, branch, dockerfile_path, wait_for_ci, build_context, build_target, build_args,
+  builder, static_site, static_script, static_output)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 `
 
 type CreateRepoLinkParams struct {
@@ -235,6 +242,10 @@ type CreateRepoLinkParams struct {
 	BuildContext    string    `json:"buildContext"`
 	BuildTarget     string    `json:"buildTarget"`
 	BuildArgs       []byte    `json:"buildArgs"`
+	Builder         string    `json:"builder"`
+	StaticSite      bool      `json:"staticSite"`
+	StaticScript    string    `json:"staticScript"`
+	StaticOutput    string    `json:"staticOutput"`
 }
 
 func (q *Queries) CreateRepoLink(ctx context.Context, arg CreateRepoLinkParams) error {
@@ -248,6 +259,10 @@ func (q *Queries) CreateRepoLink(ctx context.Context, arg CreateRepoLinkParams) 
 		arg.BuildContext,
 		arg.BuildTarget,
 		arg.BuildArgs,
+		arg.Builder,
+		arg.StaticSite,
+		arg.StaticScript,
+		arg.StaticOutput,
 	)
 	return err
 }
@@ -262,7 +277,7 @@ func (q *Queries) DeleteGitConnection(ctx context.Context, id uuid.UUID) error {
 }
 
 const dueRepoLinks = `-- name: DueRepoLinks :many
-SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, l.wait_for_ci, l.build_context, l.build_target, l.build_args, l.follow, c.provider, c.base_url, c.token_cipher, c.token_dek, c.github_app_id, c.skip_tls_verify
+SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, l.wait_for_ci, l.build_context, l.build_target, l.build_args, l.follow, l.builder, l.static_site, l.static_script, l.static_output, c.provider, c.base_url, c.token_cipher, c.token_dek, c.github_app_id, c.skip_tls_verify
 FROM repo_links l JOIN git_connections c ON c.id = l.git_connection_id
 WHERE l.follow AND (l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds))
 `
@@ -280,6 +295,10 @@ type DueRepoLinksRow struct {
 	BuildTarget     string     `json:"buildTarget"`
 	BuildArgs       []byte     `json:"buildArgs"`
 	Follow          bool       `json:"follow"`
+	Builder         string     `json:"builder"`
+	StaticSite      bool       `json:"staticSite"`
+	StaticScript    string     `json:"staticScript"`
+	StaticOutput    string     `json:"staticOutput"`
 	Provider        string     `json:"provider"`
 	BaseUrl         string     `json:"baseUrl"`
 	TokenCipher     []byte     `json:"tokenCipher"`
@@ -310,6 +329,10 @@ func (q *Queries) DueRepoLinks(ctx context.Context) ([]DueRepoLinksRow, error) {
 			&i.BuildTarget,
 			&i.BuildArgs,
 			&i.Follow,
+			&i.Builder,
+			&i.StaticSite,
+			&i.StaticScript,
+			&i.StaticOutput,
 			&i.Provider,
 			&i.BaseUrl,
 			&i.TokenCipher,
@@ -430,7 +453,8 @@ func (q *Queries) EnvironmentRepoApps(ctx context.Context, environmentID uuid.UU
 }
 
 const environmentRepoSources = `-- name: EnvironmentRepoSources :many
-SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, l.wait_for_ci, l.build_context, l.build_target, l.build_args, c.provider, c.base_url
+SELECT l.app_id, l.repo, l.branch, l.dockerfile_path, l.wait_for_ci, l.build_context, l.build_target, l.build_args,
+  l.builder, l.static_site, l.static_script, l.static_output, c.provider, c.base_url
 FROM repo_links l JOIN apps a ON a.id = l.app_id JOIN git_connections c ON c.id = l.git_connection_id
 WHERE a.environment_id = $1
 `
@@ -444,6 +468,10 @@ type EnvironmentRepoSourcesRow struct {
 	BuildContext   string    `json:"buildContext"`
 	BuildTarget    string    `json:"buildTarget"`
 	BuildArgs      []byte    `json:"buildArgs"`
+	Builder        string    `json:"builder"`
+	StaticSite     bool      `json:"staticSite"`
+	StaticScript   string    `json:"staticScript"`
+	StaticOutput   string    `json:"staticOutput"`
 	Provider       string    `json:"provider"`
 	BaseUrl        string    `json:"baseUrl"`
 }
@@ -466,6 +494,10 @@ func (q *Queries) EnvironmentRepoSources(ctx context.Context, environmentID uuid
 			&i.BuildContext,
 			&i.BuildTarget,
 			&i.BuildArgs,
+			&i.Builder,
+			&i.StaticSite,
+			&i.StaticScript,
+			&i.StaticOutput,
 			&i.Provider,
 			&i.BaseUrl,
 		); err != nil {
@@ -532,7 +564,7 @@ func (q *Queries) FinishBuild(ctx context.Context, arg FinishBuildParams) error 
 }
 
 const getAppBuild = `-- name: GetAppBuild :one
-SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message FROM builds WHERE id = $1 AND app_id = $2
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image FROM builds WHERE id = $1 AND app_id = $2
 `
 
 type GetAppBuildParams struct {
@@ -560,12 +592,15 @@ func (q *Queries) GetAppBuild(ctx context.Context, arg GetAppBuildParams) (Build
 		&i.CiChecks,
 		&i.CiCheckedAt,
 		&i.CommitMessage,
+		&i.Builder,
+		&i.BuilderImage,
+		&i.BaseImage,
 	)
 	return i, err
 }
 
 const getBuild = `-- name: GetBuild :one
-SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message FROM builds WHERE id = $1 AND cluster_id = $2 FOR UPDATE
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image FROM builds WHERE id = $1 AND cluster_id = $2 FOR UPDATE
 `
 
 type GetBuildParams struct {
@@ -593,6 +628,9 @@ func (q *Queries) GetBuild(ctx context.Context, arg GetBuildParams) (Build, erro
 		&i.CiChecks,
 		&i.CiCheckedAt,
 		&i.CommitMessage,
+		&i.Builder,
+		&i.BuilderImage,
+		&i.BaseImage,
 	)
 	return i, err
 }
@@ -683,7 +721,7 @@ func (q *Queries) GetRegistry(ctx context.Context, clusterID uuid.UUID) (GetRegi
 }
 
 const getRepoLink = `-- name: GetRepoLink :one
-SELECT app_id, git_connection_id, repo, branch, dockerfile_path, last_seen_commit, last_polled_at, wait_for_ci, build_context, build_target, build_args, follow FROM repo_links WHERE app_id = $1
+SELECT app_id, git_connection_id, repo, branch, dockerfile_path, last_seen_commit, last_polled_at, wait_for_ci, build_context, build_target, build_args, follow, builder, static_site, static_script, static_output FROM repo_links WHERE app_id = $1
 `
 
 func (q *Queries) GetRepoLink(ctx context.Context, appID uuid.UUID) (RepoLink, error) {
@@ -702,6 +740,10 @@ func (q *Queries) GetRepoLink(ctx context.Context, appID uuid.UUID) (RepoLink, e
 		&i.BuildTarget,
 		&i.BuildArgs,
 		&i.Follow,
+		&i.Builder,
+		&i.StaticSite,
+		&i.StaticScript,
+		&i.StaticOutput,
 	)
 	return i, err
 }
@@ -965,6 +1007,36 @@ func (q *Queries) RepoAppReleased(ctx context.Context, id uuid.UUID) (bool, erro
 	return released, err
 }
 
+const setBuildBaseImage = `-- name: SetBuildBaseImage :exec
+UPDATE builds SET base_image = $2 WHERE id = $1
+`
+
+type SetBuildBaseImageParams struct {
+	ID        uuid.UUID `json:"id"`
+	BaseImage string    `json:"baseImage"`
+}
+
+func (q *Queries) SetBuildBaseImage(ctx context.Context, arg SetBuildBaseImageParams) error {
+	_, err := q.db.Exec(ctx, setBuildBaseImage, arg.ID, arg.BaseImage)
+	return err
+}
+
+const setBuildBuilder = `-- name: SetBuildBuilder :exec
+UPDATE builds SET builder = $2, builder_image = $3 WHERE id = $1
+`
+
+type SetBuildBuilderParams struct {
+	ID           uuid.UUID `json:"id"`
+	Builder      string    `json:"builder"`
+	BuilderImage string    `json:"builderImage"`
+}
+
+// How a build is made, kept from when it's sent: the app's settings may change meanwhile.
+func (q *Queries) SetBuildBuilder(ctx context.Context, arg SetBuildBuilderParams) error {
+	_, err := q.db.Exec(ctx, setBuildBuilder, arg.ID, arg.Builder, arg.BuilderImage)
+	return err
+}
+
 const setClusterBuildTarget = `-- name: SetClusterBuildTarget :exec
 UPDATE clusters SET role = $2, build_cluster_id = $3, updated_at = now() WHERE id = $1
 `
@@ -1157,6 +1229,7 @@ func (q *Queries) UpdateGitConnection(ctx context.Context, arg UpdateGitConnecti
 
 const updateRepoLink = `-- name: UpdateRepoLink :exec
 UPDATE repo_links SET dockerfile_path = $3, build_context = $4, build_target = $5, build_args = $6,
+  builder = $7, static_site = $8, static_script = $9, static_output = $10,
   last_seen_commit = CASE WHEN branch = $2 THEN last_seen_commit ELSE NULL END,
   branch = $2
 WHERE app_id = $1
@@ -1169,6 +1242,10 @@ type UpdateRepoLinkParams struct {
 	BuildContext   string    `json:"buildContext"`
 	BuildTarget    string    `json:"buildTarget"`
 	BuildArgs      []byte    `json:"buildArgs"`
+	Builder        string    `json:"builder"`
+	StaticSite     bool      `json:"staticSite"`
+	StaticScript   string    `json:"staticScript"`
+	StaticOutput   string    `json:"staticOutput"`
 }
 
 // A new branch starts fresh, so the poller builds its latest commit.
@@ -1180,6 +1257,10 @@ func (q *Queries) UpdateRepoLink(ctx context.Context, arg UpdateRepoLinkParams) 
 		arg.BuildContext,
 		arg.BuildTarget,
 		arg.BuildArgs,
+		arg.Builder,
+		arg.StaticSite,
+		arg.StaticScript,
+		arg.StaticOutput,
 	)
 	return err
 }

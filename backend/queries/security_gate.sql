@@ -1,18 +1,18 @@
 -- name: GetAppSecurityGate :one
-SELECT app_id, block_vulnerabilities, min_severity, block_secrets, updated_by, updated_at
+SELECT app_id, block_vulnerabilities, min_severity, block_secrets, ignore_unfixed, updated_by, updated_at
 FROM app_security_gates WHERE app_id = $1;
 
 -- name: SetAppSecurityGate :exec
-INSERT INTO app_security_gates (app_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO app_security_gates (app_id, block_vulnerabilities, min_severity, block_secrets, updated_by, ignore_unfixed)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (app_id) DO UPDATE SET block_vulnerabilities = EXCLUDED.block_vulnerabilities,
   min_severity = EXCLUDED.min_severity, block_secrets = EXCLUDED.block_secrets,
-  updated_by = EXCLUDED.updated_by, updated_at = now();
+  ignore_unfixed = EXCLUDED.ignore_unfixed, updated_by = EXCLUDED.updated_by, updated_at = now();
 
 -- name: CopyAppSecurityGate :exec
 -- An app copied from another keeps its gate. Without a row the copy keeps the defaults.
-INSERT INTO app_security_gates (app_id, block_vulnerabilities, min_severity, block_secrets, updated_by)
-SELECT @to_app_id::uuid, src.block_vulnerabilities, src.min_severity, src.block_secrets, sqlc.narg(updated_by)::uuid
+INSERT INTO app_security_gates (app_id, block_vulnerabilities, min_severity, block_secrets, ignore_unfixed, updated_by)
+SELECT @to_app_id::uuid, src.block_vulnerabilities, src.min_severity, src.block_secrets, src.ignore_unfixed, sqlc.narg(updated_by)::uuid
 FROM app_security_gates src WHERE src.app_id = @from_app_id::uuid
 ON CONFLICT (app_id) DO NOTHING;
 
@@ -22,8 +22,10 @@ SELECT id, status, message, created_at FROM scans WHERE subject = $1 ORDER BY cr
 
 -- name: OpenFindings :many
 -- An image's open findings of both kinds, most severe first, leaving out the ones the app
--- ignores for now.
-SELECT f.kind, f.rule_id, f.package, f.installed, f.severity
+-- ignores for now. helper tells apart the helper programs that buildpacks add, only in
+-- images aduana built with buildpacks: any other image could hold a file at that path.
+SELECT f.kind, f.rule_id, f.package, f.installed, f.severity, f.fixed,
+  (f.origin = 'helper' AND EXISTS (SELECT 1 FROM builds b WHERE b.image_digest = f.subject AND b.builder = 'buildpacks'))::boolean AS helper
 FROM findings f
 WHERE f.subject = @subject AND f.resolved_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM app_finding_ignores ig WHERE ig.app_id = @app_id AND ig.kind = f.kind AND ig.rule_id = f.rule_id

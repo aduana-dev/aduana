@@ -455,7 +455,7 @@ func reviveSecret(ctx context.Context, q *store.Queries, appID uuid.UUID, pin re
 func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
 	switch key {
 	case "image":
-		spec.Image = from.Image
+		spec.Image, spec.ImageBuilder = from.Image, from.ImageBuilder
 	case "command":
 		spec.Command = from.Command
 	case "port":

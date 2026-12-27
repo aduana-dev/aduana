@@ -85,7 +85,9 @@ func setIf[T any](dst *T, v *T) {
 }
 
 func (p patchAppRequest) apply(spec *render.AppSpec) {
-	setIf(&spec.Image, p.Image)
+	if p.Image != nil && *p.Image != spec.Image {
+		spec.Image, spec.ImageBuilder = *p.Image, "" // How it was built went with the old image
+	}
 	setIf(&spec.Command, p.Command)
 	setIf(&spec.Port, p.Port)
 	setIf(&spec.Ports, p.Ports)

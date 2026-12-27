@@ -156,6 +156,21 @@ type RepoIn struct {
 	Context    string `json:"context,omitempty" jsonschema:"build context folder relative to the repo root; default ."`
 	Target     string `json:"target,omitempty" jsonschema:"the Dockerfile stage to build; default the last one"`
 	WaitForCI  bool   `json:"waitForCi,omitempty" jsonschema:"build each commit only after its CI checks pass"`
+	Builder    string `json:"builder,omitempty" jsonschema:"dockerfile (the default), or buildpacks to build without a Dockerfile: the language is detected. Buildpacks can't build pnpm apps"`
+	// Static site settings only apply with buildpacks.
+	StaticScript string `json:"staticScript,omitempty" jsonschema:"with buildpacks, for a static site such as a Vite app: the package.json script that builds it"`
+	StaticOutput string `json:"staticOutput,omitempty" jsonschema:"with buildpacks, for a static site: the folder the script writes, such as dist. Setting either one makes the app a static site"`
+}
+
+// builder is how the repo is built, as the API takes it.
+func (r RepoIn) builder(into map[string]any) map[string]any {
+	if r.Builder != "" {
+		into["builder"] = r.Builder
+	}
+	if r.StaticScript != "" || r.StaticOutput != "" {
+		into["staticSite"] = map[string]any{"script": r.StaticScript, "output": r.StaticOutput}
+	}
+	return into
 }
 
 type InstancesIn struct {
@@ -559,8 +574,8 @@ func init() {
 				if dockerfile == "" {
 					dockerfile = "Dockerfile"
 				}
-				body["repo"] = map[string]any{"repo": r.URL, "branch": r.Branch, "dockerfile": dockerfile, "waitForCi": r.WaitForCI,
-					"context": r.Context, "target": r.Target}
+				body["repo"] = r.builder(map[string]any{"repo": r.URL, "branch": r.Branch, "dockerfile": dockerfile, "waitForCi": r.WaitForCI,
+					"context": r.Context, "target": r.Target})
 			}
 			var created struct {
 				ID string `json:"id"`

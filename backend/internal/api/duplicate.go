@@ -98,7 +98,7 @@ func (s *Server) copyApp(ctx context.Context, q *store.Queries, eff *authz.Effec
 		if err != nil {
 			return store.App{}, badRequest("this cluster needs a registry before it can build apps. Ask your Platform team")
 		}
-		spec.Image = reg.Host + "/building/" + name + ":first-build"
+		spec.Image, spec.ImageBuilder = reg.Host+"/building/"+name+":first-build", ""
 	}
 	if err := s.checkSpec(ctx, q, to, uuid.Nil, &spec); err != nil {
 		return store.App{}, err
@@ -121,6 +121,7 @@ func (s *Server) copyApp(ctx context.Context, q *store.Queries, eff *authz.Effec
 		err = q.CreateRepoLink(ctx, store.CreateRepoLinkParams{
 			AppID: created.ID, GitConnectionID: link.GitConnectionID, Repo: link.Repo, Branch: link.Branch, DockerfilePath: link.DockerfilePath, WaitForCi: link.WaitForCi,
 			BuildContext: link.BuildContext, BuildTarget: link.BuildTarget, BuildArgs: link.BuildArgs,
+			Builder: link.Builder, StaticSite: link.StaticSite, StaticScript: link.StaticScript, StaticOutput: link.StaticOutput,
 		})
 		return created, err
 	}

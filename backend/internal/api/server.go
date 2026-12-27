@@ -54,6 +54,7 @@ type Server struct {
 	checkLogin  func(context.Context, string, imagewatch.Auth) error
 	getECRToken func(ctx context.Context, host, accessKey, secretKey string) (ecr.Token, error)
 	ecr         ecrTokens
+	pins        digestCache // What the tags of build images point at
 	runTrivy    func(ctx context.Context, args ...string) ([]byte, error)
 	scanKick    chan struct{}
 	tel         *telemetryState
@@ -247,6 +248,10 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: "/registry-sources/{sourceID}", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.updateRegistrySource},
 		{Method: "DELETE", Path: "/registry-sources/{sourceID}", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.deleteRegistrySource},
 		{Method: "GET", Path: "/registries", Access: accessPerm, Perm: authz.ClusterRead, Handler: s.listRegistries},
+		{Method: "GET", Path: "/package-registries", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.listPackageRegistries},
+		{Method: "POST", Path: "/package-registries", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.createPackageRegistry},
+		{Method: "PUT", Path: "/package-registries/{registryID}", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.updatePackageRegistry},
+		{Method: "DELETE", Path: "/package-registries/{registryID}", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.deletePackageRegistry},
 		{Method: "PUT", Path: "/clusters/{clusterID}/registry", Access: accessPerm, Perm: authz.RegistryManage, Handler: s.setRegistry},
 
 		{Method: "GET", Path: "/clusters", Access: accessPerm, Perm: authz.ClusterRead, Handler: s.listClusters},
@@ -326,6 +331,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: envPath + "/git-sources", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.listGitSources},
 		{Method: "GET", Path: envPath + "/git-sources/{connectionID}/owners", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.listGitSourceOwners},
 		{Method: "GET", Path: envPath + "/git-sources/{connectionID}/repos", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.listGitSourceRepos},
+		{Method: "GET", Path: envPath + "/git-sources/{connectionID}/dockerfile", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.checkGitSourceDockerfile},
 		{Method: "PUT", Path: appPath, Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateApp},
 		{Method: "PATCH", Path: appPath, Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", MCP: mcpWrite, Handler: s.patchApp}, // Some settings; keeps the rest
 		{Method: "POST", Path: appPath + "/duplicate", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.duplicateApp},

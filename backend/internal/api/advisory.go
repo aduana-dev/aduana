@@ -118,12 +118,13 @@ func (s *Server) advisoryImages(ctx context.Context, envID uuid.UUID, apps []sto
 	}
 	for _, a := range apps {
 		var spec struct {
-			Image string `json:"image"`
+			Image        string `json:"image"`
+			ImageBuilder string `json:"imageBuilder"`
 		}
 		if err := json.Unmarshal(a.Spec, &spec); err != nil {
 			return nil, err
 		}
-		var img advisory.Image
+		img := advisory.Image{Buildpacks: spec.ImageBuilder == render.BuilderBuildpacks}
 		if sz, ok := sizeOf[sizeRef(spec.Image, a.ResolvedImage)]; ok {
 			img.SizeBytes, img.SizeFailed, img.Layers, img.Platform = sz.SizeBytes, sz.Error != "", int(sz.Layers), sz.Platform
 			if sz.Error != "" {

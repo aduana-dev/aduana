@@ -94,6 +94,14 @@ type Scan struct {
 	StorageRequest, StorageLimit string
 }
 
+// Buildpacks names what builds without a Dockerfile use, for the whole installation. The
+// images are public, and aduana maintains none of them.
+type Buildpacks struct {
+	Builder   string   // Holds the language toolchains
+	BaseImage string   // What built apps sit on; empty uses the one the builder names
+	Addons    []string // Images with more buildpacks, tried before the builder's own
+}
+
 // Telemetry names what observed clusters run on every node: OBIImage is the eBPF engine and
 // CollectorImage the collector beside it. Where a cluster stores what they gather is set
 // per cluster, not here.
@@ -128,6 +136,7 @@ type Config struct {
 	AllowInternalWebhooks bool
 	AuditRetentionMonths  int
 	Scan                  Scan
+	Buildpacks            Buildpacks
 	Telemetry             Telemetry
 	PeerAddr              string // Where other replicas reach this one, for forwarded logs; empty listens nowhere
 	PeerURL               string // How other replicas address this one; empty turns forwarding off
@@ -181,7 +190,7 @@ func Load() (Config, error) {
 		AgentURL:           strings.TrimRight(os.Getenv("ADUANA_AGENT_URL"), "/"),
 		AgentImage:         env("ADUANA_AGENT_IMAGE", "aduana-agent:dev"),
 		AgentPullSecret:    os.Getenv("ADUANA_AGENT_PULL_SECRET"),
-		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.16.1"),
+		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.17.0"),
 		OIDC: OIDC{
 			Issuer:       os.Getenv("ADUANA_OIDC_ISSUER"),
 			ClientID:     os.Getenv("ADUANA_OIDC_CLIENT_ID"),
@@ -197,6 +206,11 @@ func Load() (Config, error) {
 			ServerToken:    os.Getenv("ADUANA_TRIVY_SERVER_TOKEN"),
 			StorageRequest: env("ADUANA_SCAN_STORAGE_REQUEST", "2Gi"),
 			StorageLimit:   env("ADUANA_SCAN_STORAGE_LIMIT", "10Gi"),
+		},
+		Buildpacks: Buildpacks{
+			Builder:   env("ADUANA_BUILDPACK_BUILDER", "paketobuildpacks/ubuntu-noble-builder:latest"),
+			BaseImage: strings.TrimSpace(os.Getenv("ADUANA_BUILDPACK_BASE_IMAGE")),
+			Addons:    addons(),
 		},
 		Telemetry: Telemetry{
 			OBIImage:       env("ADUANA_OBI_IMAGE", "otel/ebpf-instrument:v1.0.0"),
@@ -271,6 +285,22 @@ func Load() (Config, error) {
 	}
 	c.MCP.ConnectionDays = days
 	return c, errors.Join(errs...)
+}
+
+// addons are the images with more buildpacks. Rust is one because no public builder holds
+// it. An empty variable, unlike an unset one, means none.
+func addons() []string {
+	v, set := os.LookupEnv("ADUANA_BUILDPACK_ADDONS")
+	if !set {
+		v = "paketocommunity/rust:latest"
+	}
+	out := []string{}
+	for _, a := range strings.Split(v, ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // peer works out the replica-to-replica listener. In Kubernetes, POD_IP is enough: the
