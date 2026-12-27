@@ -49,6 +49,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - `make watch`: runs the whole stack in Docker Compose and reloads on save.
 - `make test`: backend tests against the Compose Postgres. Tests create and drop their own throwaway databases.
 - `make generate`: after changing queries or the protocol.
+- `make check-buildpacks`: builds, runs and updates the sample apps with today's public buildpack images, in a throwaway cluster. CI runs it weekly.
 - `make cluster`, `make registry`, `make agent-image`, `make tunnel`: set up and use the local minikube cluster.
 
 ## Rules for working here
@@ -320,6 +321,11 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - **Skips** also come from a rollback (`noteBaseRollback`, called wherever the deployed revision changes), a refused request, a stopped update and a gate refusal.
 - **Approval:** `environments.approve_base_updates`, on by default, matters only where deploys need approval.
 - **UI:** `components/base-update-settings.tsx` (app Settings, and the paused warning on Clusters), the switch in the environment's settings.
+
+**Weekly check of the public buildpack images (2026-12-27).** `.github/workflows/buildpacks.yml`, on Intel and ARM machines, and on pull requests that touch the agent's build code.
+- **What runs:** `TestSampleApps` (`agent/internal/build/sample_apps_test.go`) calls the agent's own `Run` and `Rebase` in a kind cluster made by `deploy/ci/buildpacks/check.sh`. The test serves the Git repo and the registry itself, both with a login.
+- **Per app:** built on the base image before the current one, run and called, moved to the current one, run and called again. The images come from the chart's defaults, so changing a default is checked too.
+- **Not covered:** the backend's part (looking up base images, comparing, gate, automatic updates), which its own tests cover, and the scan step.
 
 **Security review of 2026-12-27.** `docs/.../security/review-2026-12.md`, second part: seven findings, all fixed with tests. Finding 1 is in every release up to 0.15.0: a build context that is a symbolic link let BuildKit read the registry login into the image. The fix is in the agent (0.18.0), so clusters stay exposed until their agent is upgraded.
 - Scripts that hold the registry login must resolve any folder the repo names with `inside` (`insideScript`).

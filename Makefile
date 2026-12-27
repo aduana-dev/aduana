@@ -1,4 +1,4 @@
-.PHONY: watch deps backend frontend docs test cover cover-backend cover-agent generate cluster cluster-prod cluster-min registry tunnel tunnel-prod tunnel-min agent-image scan chart clean
+.PHONY: watch deps backend frontend docs test cover cover-backend cover-agent generate cluster cluster-prod cluster-min registry tunnel tunnel-prod tunnel-min agent-image scan chart check-buildpacks clean
 
 # The local clusters. On the Clusters page, mark PROD_CLUSTER as a production cluster; it
 # then runs each project's prod environment.
@@ -98,6 +98,9 @@ scan: ## Build the images and scan them with Trivy, as CI does before publishing
 
 chart: ## Lint and render the Helm chart, and run its tests. Needs helm
 	sh deploy/ci/chart.sh
+
+check-buildpacks: ## Build, run and update the sample apps with today's public buildpack images, in a throwaway cluster. APP=go runs one
+	sh deploy/ci/buildpacks/check.sh $(APP)
 
 generate: ## Regenerate code after changing queries or the agent protocol
 	cd backend && go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate

@@ -1,0 +1,50 @@
+# Builds, runs and updates a sample app per language with the public images that building
+# without a Dockerfile uses. Those images change without aduana changing, so this runs every
+# week. GitHub emails whoever last changed the schedule when a run fails.
+#
+# It also runs on pull requests that change how the agent builds, or the chart's defaults,
+# which name the images. It takes too long to be part
+# of `ci`, and an outage of a public registry fails it, so don't require it before merging.
+name: Buildpacks
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - agent/internal/build/**
+      - deploy/ci/buildpacks/**
+      - charts/aduana/values.yaml
+      - .github/workflows/buildpacks.yml
+
+concurrency:
+  group: buildpacks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  samples:
+    # Copies of this repository would only repeat the same check.
+    if: github.event_name != 'schedule' || github.repository == 'aduana-dev/aduana'
+    name: samples (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.sum
+      - name: Build, run and update the sample apps
+        run: make check-buildpacks
