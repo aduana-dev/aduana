@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, 
 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
 import { AutoDeploySettings } from "@/components/auto-deploy-settings"
+import { BaseImageNotice } from "@/components/base-image"
 import { BuildMethodFields, buildSettingsOf, sameBuildSettings, type BuildSettings } from "@/components/build-method"
 import { RegistryMatch } from "@/components/registry-match"
 import { AvailabilitySettings } from "@/components/availability-settings"
@@ -1549,7 +1550,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
       <Row key={x.id}
         status={<StatusBadge tone={tone}>{label}</StatusBadge>}
         who={<Who email={x.triggeredByEmail} icon={app.fromRepo ? <GitBranch /> : <Package />} />}
-        title={<span title={x.commitMessage}>{subject || (x.commitSha ? `Commit ${x.commitSha.slice(0, 7)}` : "Deploy")}</span>}
+        title={<span title={x.commitMessage}>{x.baseUpdate ? "Base image update" : subject || (x.commitSha ? `Commit ${x.commitSha.slice(0, 7)}` : "Deploy")}</span>}
         meta={<>
           {timeAgo(x.startedAt)}{x.triggeredByEmail ? ` by ${x.triggeredByEmail}` : ""}
           {x.commitSha && <> · <code className="font-mono" title={x.commitSha}>{x.commitSha.slice(0, 7)}</code></>}
@@ -1557,7 +1558,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
         actions={<>
           {x.status === "building" && x.buildId && stopButton(x.buildId, x.buildStatus)}
           {onViewBuilds && (
-            <Button variant="outline" size="sm" onClick={onViewBuilds}><Hammer />{x.status === "building" ? "Follow build" : "Build logs"}</Button>
+            <Button variant="outline" size="sm" onClick={onViewBuilds}><Hammer />{x.status === "building" && !x.baseUpdate ? "Follow build" : x.baseUpdate ? "View log" : "Build logs"}</Button>
           )}
         </>}>
         {x.error && <p className="text-destructive border-t px-4 py-3 text-xs break-words">{x.error}</p>}
@@ -1574,13 +1575,13 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
       <Row key={b.id}
         status={<StatusBadge tone={b.status === "waiting" ? "progress" : "muted"}>{b.status === "waiting" ? "Waiting for CI" : "Queued"}</StatusBadge>}
         who={<Who email={b.triggeredByEmail} icon={<GitBranch />} />}
-        title={<span title={b.commitMessage}>{subject || `Commit ${b.commitSha.slice(0, 7)}`}</span>}
+        title={<span title={b.commitMessage}>{b.baseUpdate ? "Base image update" : subject || `Commit ${b.commitSha.slice(0, 7)}`}</span>}
         meta={<>
           {timeAgo(b.createdAt)}{b.triggeredByEmail ? ` by ${b.triggeredByEmail}` : ""} · <code className="font-mono" title={b.commitSha}>{b.commitSha.slice(0, 7)}</code>
         </>}
         actions={stopButton(b.id, b.status)}>
         <DeploySteps base={base} target={{ build: b.id }} defaultOpen fallbackStatus="building"
-          header={b.status === "waiting" ? ["progress", "Waiting for CI"] : ["muted", "Queued for a build"]} />
+          header={b.status === "waiting" ? ["progress", "Waiting for CI"] : ["muted", b.baseUpdate ? "Queued" : "Queued for a build"]} />
       </Row>
     )
   }
@@ -1631,6 +1632,8 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
       </div>
 
       {app.stoppedAt && <StoppedPanel base={base} app={app} canDeploy={canDeploy} onChanged={() => { onChanged(); void deployments.refetch() }} />}
+
+      <BaseImageNotice base={base} app={app} canDeploy={canDeploy} onChanged={() => { onChanged(); void deployments.refetch() }} />
 
       {app.rollout && app.rollout.phase !== "idle" && (
         <RolloutPanel base={base} app={app} canDeploy={canDeploy} onChanged={() => { onChanged(); void deployments.refetch() }}
@@ -1759,9 +1762,10 @@ function commitSubject(message: string | undefined) {
 }
 
 function buildTone(b: Build): [Tone, string] {
-  if (b.status === "succeeded") return ["success", "Built"]
+  const update = b.kind === "rebase"
+  if (b.status === "succeeded") return ["success", update ? "Updated" : "Built"]
   if (b.status === "failed") return ["danger", "Failed"]
-  if (b.status === "running") return ["progress", "Building"]
+  if (b.status === "running") return ["progress", update ? "Updating" : "Building"]
   if (b.status === "waiting") return ["progress", "Waiting for CI"]
   if (b.status === "skipped") return ["muted", "Skipped"]
   return ["muted", "Queued"]
@@ -1814,16 +1818,18 @@ function BuildGate({ gate }: { gate: Build["gate"] }) {
 function BuildRow({ base, b, defaultOpen, canBuild, onStop, onRestart }: { base: string; b: Build; defaultOpen: boolean; canBuild: boolean; onStop: () => void; onRestart: () => void }) {
   const [open, setOpen] = useState(defaultOpen)
   const [tone, label] = buildTone(b)
+  const update = b.kind === "rebase"
+  // An update that went out isn't run again: the app's panel offers the next one.
   const menu = !canBuild ? [] : [
-    ...(isOpenBuild(b.status) ? [{ label: "Stop build", icon: <Square />, onSelect: onStop }] : []),
-    { label: "Restart build", icon: <RotateCw />, onSelect: onRestart },
+    ...(isOpenBuild(b.status) ? [{ label: update ? "Stop update" : "Stop build", icon: <Square />, onSelect: onStop }] : []),
+    ...(!update ? [{ label: "Restart build", icon: <RotateCw />, onSelect: onRestart }] : b.status === "failed" ? [{ label: "Try again", icon: <RotateCw />, onSelect: onRestart }] : []),
   ]
   return (
     <Row status={<StatusBadge tone={tone}>{label}</StatusBadge>}
       who={<Who email={b.triggeredByEmail} icon={<GitCommitHorizontal />} />}
       title={<span className="flex min-w-0 items-baseline gap-2" title={b.commitMessage || b.commitSha}>
         <code className="shrink-0 font-mono text-[13px]">{b.commitSha.slice(0, 7)}</code>
-        {commitSubject(b.commitMessage) && <span className="truncate">{commitSubject(b.commitMessage)}</span>}
+        {update ? <span className="truncate">Base image update</span> : commitSubject(b.commitMessage) && <span className="truncate">{commitSubject(b.commitMessage)}</span>}
       </span>}
       meta={<>{timeAgo(b.createdAt)}{b.triggeredByEmail ? ` by ${b.triggeredByEmail}` : " on a new commit"}</>}
       actions={<>
@@ -2161,6 +2167,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
                 onViewBuilds={app.fromRepo ? () => setBuildsOpen(true) : undefined} />
             </TabsContent>
             <TabsContent value="vulnerabilities" className="grid min-w-0 grid-cols-1 gap-8">
+              <BaseImageNotice base={base} app={app} canDeploy={can(me, "app:deploy", projectId, env?.name)} onChanged={onChanged} />
               <VulnerabilitiesTab base={base} fromRepo={!!app.fromRepo} canScan={can(me, "app:deploy", projectId, env?.name)}
                 canSecure={can(me, "environment:security", projectId, env?.name)} />
             </TabsContent>

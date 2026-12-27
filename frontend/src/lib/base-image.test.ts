@@ -1,0 +1,19 @@
+import { describe, expect, it } from "vitest"
+
+import { baseImageFixes, fixLabel } from "./base-image"
+
+describe("baseImageFixes", () => {
+  it("counts what the update fixes, naming only the severe ones", () => {
+    expect(baseImageFixes({ compared: true, fixes: 102, adds: 0, counts: { critical: 2, high: 14, medium: 60, low: 26 } })).toBe("Fixes 102 vulnerabilities, 2 critical and 14 high.")
+    expect(baseImageFixes({ compared: true, fixes: 1, adds: 5, counts: { low: 1 } })).toBe("Fixes 1 vulnerability. The newer packages have 5 of their own.")
+  })
+  it("doesn't claim a fix it can't show", () => {
+    expect(baseImageFixes({ compared: true, fixes: 0, adds: 0, counts: {} })).toContain("no known vulnerabilities")
+    expect(baseImageFixes({ compared: false, fixes: 0, adds: 0, counts: {} })).not.toContain("vulnerabilities")
+  })
+})
+
+it("says nothing about a finding nothing fixes", () => {
+  expect(fixLabel({})).toBe("")
+  expect(fixLabel({ fixedBy: "rebuild" })).toBe("Fixed by a rebuild")
+})

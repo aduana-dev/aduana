@@ -16,6 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { api, severities, type Build, type Finding, type FindingIgnoreRecord, type ScanSummary, type SecurityGate, type Severity } from "@/lib/api"
+import { fixLabel, notBlockingReason } from "@/lib/base-image"
 import { cn, timeAgo } from "@/lib/utils"
 
 export const severityStyle: Record<Severity, string> = {
@@ -191,6 +192,12 @@ function IgnoredBadge({ ignore }: { ignore: NonNullable<Finding["ignore"]> }) {
   )
 }
 
+// NotBlockingBadge marks a finding the security gate passes over, with why on hover.
+function NotBlockingBadge({ reason }: { reason: NonNullable<Finding["notBlocking"]> }) {
+  const label = `Not blocking. ${notBlockingReason[reason]}`
+  return <span className="text-muted-foreground inline-flex h-5 shrink-0 items-center rounded border border-dashed px-1.5 text-[11px]" title={label} aria-label={label}>Not blocking</span>
+}
+
 // FindingList lists findings, secrets and vulnerabilities alike. action adds a control to
 // each row, such as ignoring it.
 function FindingList({ findings, className, action }: { findings: Finding[]; className?: string; action?: (f: Finding) => ReactNode }) {
@@ -198,9 +205,11 @@ function FindingList({ findings, className, action }: { findings: Finding[]; cla
     <ul className={cn("divide-y text-xs", className)}>
       {findings.map((f) => {
         const act = action?.(f)
-        const side = (f.ignore || act) && (
+        const passedOver = !f.ignore && f.notBlocking
+        const side = (f.ignore || passedOver || act) && (
           <div className="col-start-3 row-span-3 row-start-1 flex items-start gap-1.5 self-start">
             {f.ignore && <IgnoredBadge ignore={f.ignore} />}
+            {passedOver && <NotBlockingBadge reason={passedOver} />}
             {act}
           </div>
         )
@@ -233,7 +242,13 @@ function FindingList({ findings, className, action }: { findings: Finding[]; cla
               ) : <span className="text-foreground shrink-0">{f.ruleId}</span>}
               {f.title && <span className="truncate" title={f.title}>{f.title}</span>}
             </div>
-            {f.location && <div className={cn("text-muted-foreground col-start-2 truncate font-mono text-[11px]", f.ignore && "opacity-60")} title={f.location}>{f.location}</div>}
+            {(f.location || fixLabel(f)) && (
+              <div className={cn("text-muted-foreground col-start-2 flex min-w-0 items-baseline gap-1.5 text-[11px]", f.ignore && "opacity-60")}>
+                {fixLabel(f) && <span className="shrink-0">{fixLabel(f)}</span>}
+                {fixLabel(f) && f.location && <span aria-hidden>·</span>}
+                {f.location && <span className="truncate font-mono" title={f.location}>{f.location}</span>}
+              </div>
+            )}
           </li>
         )
       })}
