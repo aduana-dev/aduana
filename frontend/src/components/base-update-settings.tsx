@@ -5,7 +5,9 @@ import { TriangleAlert } from "lucide-react"
 import { RadioCards } from "@/components/deploy-strategy-settings"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
 import { api, type AppBaseImage, type BaseImageStatus, type BaseUpdateMode } from "@/lib/api"
 import { timeAgo } from "@/lib/utils"
 
@@ -17,7 +19,7 @@ const modes: { value: BaseUpdateMode; title: string; description: string }[] = [
 
 // BaseUpdateSettings choose when an app gets newer operating system packages by itself. It
 // saves at once: it isn't one of the app's settings that wait for a deploy.
-export function BaseUpdateSettings({ base, canWrite }: { base: string; canWrite: boolean }) {
+export function BaseUpdateSettings({ base, canWrite, fromRepo }: { base: string; canWrite: boolean; fromRepo: boolean }) {
   const queryClient = useQueryClient()
   const key = ["base-image", base]
   const image = useQuery({ queryKey: key, queryFn: () => api.get<AppBaseImage>(`${base}/base-update`) })
@@ -27,9 +29,17 @@ export function BaseUpdateSettings({ base, canWrite }: { base: string; canWrite:
     onError: (e) => toast.error(e.message),
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   })
+  const rebuild = useMutation({
+    mutationFn: (enabled: boolean) => api.put(`${base}/automatic-rebuild`, { enabled }),
+    onSuccess: () => toast.success("Saved."),
+    onError: (e) => toast.error(e.message),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
+  })
   if (image.isError) return <p className="text-destructive text-sm">{image.error.message}</p>
   if (!image.data) return <Skeleton className="h-24" />
   const mode = save.isPending ? save.variables : image.data.mode
+  const manual = mode === "manual"
+  const rebuilds = !manual && (rebuild.isPending ? rebuild.variables : image.data.rebuild)
   return (
     <div className="grid gap-3">
       <p className="text-muted-foreground text-xs leading-relaxed">
@@ -37,6 +47,17 @@ export function BaseUpdateSettings({ base, canWrite }: { base: string; canWrite:
       </p>
       <RadioCards label="Base image updates" value={mode} onChange={(v) => v !== mode && save.mutate(v)}
         options={modes.map((m) => ({ ...m, disabled: !canWrite || save.isPending }))} />
+      {fromRepo && <div className="flex items-start gap-3">
+        <Switch id="automatic-rebuild" className="mt-0.5" checked={rebuilds} disabled={!canWrite || manual || rebuild.isPending} onCheckedChange={(v) => rebuild.mutate(v)} />
+        <Label htmlFor="automatic-rebuild" className="grid gap-1 font-normal">
+          <span className="font-medium">Rebuild to fix the language runtime</span>
+          <span className="text-muted-foreground text-xs leading-relaxed">
+            {manual
+              ? "Off, because Manual means the app only restarts when someone says so."
+              : "A base image update can't fix the runtime itself, such as Node.js or Java. When it has vulnerabilities and newer build tools are out, aduana builds the commit that runs again, and deploys it only if that fixes any."}
+          </span>
+        </Label>
+      </div>}
       <p className="text-muted-foreground text-xs leading-relaxed">
         If the app becomes unhealthy after an update that came by itself, it goes back to the image it had. Where deploys need approval, updates can too.
       </p>
@@ -44,27 +65,39 @@ export function BaseUpdateSettings({ base, canWrite }: { base: string; canWrite:
   )
 }
 
-// PausedBaseUpdates warns the people who run the platform that a base image broke several
-// apps, and lets them have the others move to it again.
+// PausedBaseUpdates warns the people who run the platform that a base image or a builder broke
+// several apps, and lets them have the others move to it again.
 export function PausedBaseUpdates() {
+  const image = useQuery({
+    queryKey: ["platform-base-image"],
+    queryFn: () => api.get<{ baseImage: BaseImageStatus | null; builder: BaseImageStatus | null }>("/base-image"),
+    refetchInterval: 30000,
+  })
+  return (
+    <>
+      <Paused what="base image updates" status={image.data?.baseImage} resumePath="/base-image/resume" newer="A newer base image ends the pause." />
+      <Paused what="rebuilds" status={image.data?.builder} resumePath="/builder/resume" newer="A newer builder ends the pause." />
+    </>
+  )
+}
+
+function Paused({ what, status: b, resumePath, newer }: { what: string; status?: BaseImageStatus | null; resumePath: string; newer: string }) {
   const queryClient = useQueryClient()
-  const image = useQuery({ queryKey: ["platform-base-image"], queryFn: () => api.get<{ baseImage: BaseImageStatus | null }>("/base-image"), refetchInterval: 30000 })
   const resume = useMutation({
-    mutationFn: () => api.post("/base-image/resume"),
-    onSuccess: () => { toast.success("Automatic updates resumed."); void queryClient.invalidateQueries({ queryKey: ["platform-base-image"] }) },
+    mutationFn: () => api.post(resumePath),
+    onSuccess: () => { toast.success(`Automatic ${what} resumed.`); void queryClient.invalidateQueries({ queryKey: ["platform-base-image"] }) },
     onError: (e) => toast.error(e.message),
   })
-  const b = image.data?.baseImage
   if (!b?.pausedAt) return null
   return (
     <Alert variant="destructive">
       <TriangleAlert />
       <AlertDescription className="flex flex-wrap items-center gap-3">
         <span className="grid min-w-0 flex-1 basis-80 gap-1">
-          <span className="font-medium">Automatic base image updates are paused on every cluster</span>
+          <span className="font-medium">Automatic {what} are paused on every cluster</span>
           <span className="text-muted-foreground text-xs leading-relaxed">
             {b.broken.length} {b.broken.length === 1 ? "app" : "apps"} became unhealthy on <code>{b.image}</code> ({b.digest}): {b.broken.map((a) => `${a.project} / ${a.environment} / ${a.app}`).join(", ")}.
-            Paused {timeAgo(b.pausedAt)}. A newer base image ends the pause. If you resume, these apps still skip this one.
+            Paused {timeAgo(b.pausedAt)}. {newer} If you resume, these apps still skip this one.
           </span>
         </span>
         <Button size="sm" variant="outline" disabled={resume.isPending} onClick={() => resume.mutate()}>Resume</Button>

@@ -335,8 +335,8 @@ function buildState(app: App): AppState | null {
   if (!b) return null
   const sha = b.commitSha.slice(0, 7)
   if (b.status === "waiting") return { badge: "Waiting for CI", tone: "progress", detail: sha }
-  if (b.status === "queued") return { badge: "Queued", tone: "muted", detail: b.kind === "rebase" ? "to update its base image" : `to build ${sha}` }
-  if (b.status === "dispatched" || b.status === "running") return { badge: b.kind === "rebase" ? "Updating base image" : "Building", tone: "progress", detail: sha }
+  if (b.status === "queued") return { badge: "Queued", tone: "muted", detail: b.kind === "rebase" ? "to update its base image" : `to ${b.kind === "rebuild" ? "rebuild" : "build"} ${sha}` }
+  if (b.status === "dispatched" || b.status === "running") return { badge: b.kind === "rebase" ? "Updating base image" : b.kind === "rebuild" ? "Rebuilding" : "Building", tone: "progress", detail: sha }
   if (app.deployedRevision !== null) return null
   if (b.status === "failed") return { badge: "Build failed", tone: "bad", detail: b.message }
   if (b.status === "skipped") return { badge: "Skipped", tone: "muted", detail: b.message || sha }

@@ -496,8 +496,8 @@ export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, aut
   ]
   if (baseUpdates) {
     sections.splice(1, 0, {
-      id: "base-image", title: "Base image updates", icon: Layers,
-      keywords: "base image operating system os packages patch security vulnerabilities automatic update rebase buildpacks",
+      id: "base-image", title: "Security updates", icon: Layers,
+      keywords: "base image operating system os packages patch security vulnerabilities automatic update rebase rebuild runtime buildpacks",
       content: baseUpdates,
     })
   }
@@ -1558,7 +1558,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
       <Row key={x.id}
         status={<StatusBadge tone={tone}>{label}</StatusBadge>}
         who={<Who email={x.triggeredByEmail} icon={app.fromRepo ? <GitBranch /> : <Package />} />}
-        title={<span title={x.commitMessage}>{x.baseUpdate ? "Base image update" : subject || (x.commitSha ? `Commit ${x.commitSha.slice(0, 7)}` : "Deploy")}</span>}
+        title={<span title={x.commitMessage}>{x.baseUpdate ? "Base image update" : x.rebuild ? "Automatic rebuild" : subject || (x.commitSha ? `Commit ${x.commitSha.slice(0, 7)}` : "Deploy")}</span>}
         meta={<>
           {timeAgo(x.startedAt)}{x.triggeredByEmail ? ` by ${x.triggeredByEmail}` : ""}
           {x.commitSha && <> · <code className="font-mono" title={x.commitSha}>{x.commitSha.slice(0, 7)}</code></>}
@@ -1583,7 +1583,7 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
       <Row key={b.id}
         status={<StatusBadge tone={b.status === "waiting" ? "progress" : "muted"}>{b.status === "waiting" ? "Waiting for CI" : "Queued"}</StatusBadge>}
         who={<Who email={b.triggeredByEmail} icon={<GitBranch />} />}
-        title={<span title={b.commitMessage}>{b.baseUpdate ? "Base image update" : subject || `Commit ${b.commitSha.slice(0, 7)}`}</span>}
+        title={<span title={b.commitMessage}>{b.baseUpdate ? "Base image update" : b.rebuild ? "Automatic rebuild" : subject || `Commit ${b.commitSha.slice(0, 7)}`}</span>}
         meta={<>
           {timeAgo(b.createdAt)}{b.triggeredByEmail ? ` by ${b.triggeredByEmail}` : ""} · <code className="font-mono" title={b.commitSha}>{b.commitSha.slice(0, 7)}</code>
         </>}
@@ -1837,9 +1837,9 @@ function BuildRow({ base, b, defaultOpen, canBuild, onStop, onRestart }: { base:
       who={<Who email={b.triggeredByEmail} icon={<GitCommitHorizontal />} />}
       title={<span className="flex min-w-0 items-baseline gap-2" title={b.commitMessage || b.commitSha}>
         <code className="shrink-0 font-mono text-[13px]">{b.commitSha.slice(0, 7)}</code>
-        {update ? <span className="truncate">Base image update</span> : commitSubject(b.commitMessage) && <span className="truncate">{commitSubject(b.commitMessage)}</span>}
+        {update ? <span className="truncate">Base image update</span> : b.kind === "rebuild" ? <span className="truncate">Automatic rebuild</span> : commitSubject(b.commitMessage) && <span className="truncate">{commitSubject(b.commitMessage)}</span>}
       </span>}
-      meta={<>{timeAgo(b.createdAt)}{b.triggeredByEmail ? ` by ${b.triggeredByEmail}` : " on a new commit"}</>}
+      meta={<>{timeAgo(b.createdAt)}{b.triggeredByEmail ? ` by ${b.triggeredByEmail}` : b.kind === "build" ? " on a new commit" : " by aduana"}</>}
       actions={<>
         {b.log && (
           <Button variant="ghost" size="sm" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
@@ -2192,7 +2192,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
                 deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite={canWrite} base={base} savedWorkload={app.spec.deploy?.workload} savedStartOrder={app.spec.deploy?.startOrder} />}
                 repoSettings={app.source && <RepoSettings key={JSON.stringify(app.source)} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
                 autoDeploy={!app.fromRepo && <AutoDeploySettings key={app.id} base={base} status={app.autoDeploy} canWrite={canWrite} canDeploy={can(me, "app:deploy", projectId, env?.name)} onSaved={onChanged} />}
-                baseUpdates={(app.spec.imageBuilder === "buildpacks" || app.source?.builder === "buildpacks") && !env.pullRequest && <BaseUpdateSettings key={app.id} base={base} canWrite={canWrite} />}
+                baseUpdates={(app.spec.imageBuilder === "buildpacks" || app.source?.builder === "buildpacks") && !env.pullRequest && <BaseUpdateSettings key={app.id} base={base} canWrite={canWrite} fromRepo={app.source?.builder === "buildpacks"} />}
                 danger={can(me, "app:delete", projectId, env?.name) && (
                   <div className="border-destructive/30 flex items-center justify-between gap-4 rounded-lg border p-4">
                     <div className="grid gap-1">
