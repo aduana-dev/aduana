@@ -5,6 +5,7 @@ import { useState, type FormEvent, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
 
+import { PausedBaseUpdates } from "@/components/base-update-settings"
 import { CheckList } from "@/components/check-list"
 import { ConfirmDialog } from "@/components/name-dialog"
 import { DestinationsEditor } from "@/components/telemetry-destinations"
@@ -1074,6 +1075,7 @@ export function ClustersPage({ me }: { me: Me }) {
   const register = manage ? <Button asChild><Link to="/clusters/new"><Plus /> Register cluster</Link></Button> : undefined
   return (
     <Page title="Clusters" description="Existing clusters that apps can run on." action={register}>
+      {manage && <PausedBaseUpdates />}
       {clusters.isPending && <Skeleton className="h-40" role="status" aria-busy="true" aria-label="Loading clusters" />}
       {clusters.isError && <ErrorNotice error={clusters.error} onRetry={() => list.refetch()} />}
       {clusters.data?.length === 0 && (

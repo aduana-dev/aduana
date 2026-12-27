@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { baseImageFixes, fixLabel } from "./base-image"
+import { baseImageFixes, baseImageSchedule, fixLabel } from "./base-image"
 
 describe("baseImageFixes", () => {
   it("counts what the update fixes, naming only the severe ones", () => {
@@ -16,4 +16,11 @@ describe("baseImageFixes", () => {
 it("says nothing about a finding nothing fixes", () => {
   expect(fixLabel({})).toBe("")
   expect(fixLabel({ fixedBy: "rebuild" })).toBe("Fixed by a rebuild")
+})
+
+it("says why an update doesn't come by itself", () => {
+  expect(baseImageSchedule({ automatic: true })).toContain("by itself")
+  expect(baseImageSchedule({ automatic: false })).toBe("")
+  expect(baseImageSchedule({ automatic: false, skipped: "rollback", paused: true })).toContain("rolled it back")
+  expect(baseImageSchedule({ automatic: false, paused: true })).toContain("paused")
 })

@@ -1398,6 +1398,24 @@ export interface Finding {
   notBlocking?: "no_fix" | "helper" // Why the security gate passes over it although it's severe enough
 }
 
+// BaseUpdateMode is when an app moves to a new base image by itself.
+export type BaseUpdateMode = "fixes" | "every" | "manual"
+
+export interface AppBaseImage {
+  baseImage: BaseImage | null
+  mode: BaseUpdateMode
+}
+
+// BaseImageStatus is the base image apps move to, for the people who run the platform.
+export interface BaseImageStatus {
+  image: string
+  digest: string
+  checkedAt: string
+  changedAt: string | null
+  pausedAt: string | null
+  broken: { app: string; environment: string; project: string }[]
+}
+
 // BaseImage is how the image under an app compares with the current one. Only apps built
 // without a Dockerfile have one that aduana can update.
 export interface BaseImage {
@@ -1407,6 +1425,11 @@ export interface BaseImage {
   adds: number // Vulnerabilities the newer packages have and the old ones didn't
   counts: Partial<Record<Severity, number>>
   update?: { buildId: string; state: "updating" | "scanning" | "approval" } // Under way
+  automatic: boolean // It comes by itself
+  // Why it won't, although the app's settings ask for it: this app skips it, or it's paused
+  // for every app.
+  skipped?: "rollback" | "unhealthy" | "not_applied" | "blocked" | "rejected" | "stopped"
+  paused?: boolean
   failed?: string // Why the last try didn't go out
   rebuildId?: string // The build to run again
 }

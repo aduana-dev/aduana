@@ -1026,7 +1026,7 @@ function useLiveEvents(projectId: string, envId: string) {
   }, [projectId, envId, queryClient])
 }
 
-type Requests = { requests: DeployRequest[]; requested: boolean; requireApproval: boolean; allowSelfApproval: boolean }
+type Requests = { requests: DeployRequest[]; requested: boolean; requireApproval: boolean; allowSelfApproval: boolean; approveBaseUpdates: boolean }
 
 // useRequests also follows the app list, since an edit changes whether the changes are
 // already waiting for approval.

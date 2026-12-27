@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { LayoutTemplate, ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldBan, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
+import { LayoutTemplate, ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, Layers, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldBan, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
 import { AppMark } from "@/components/app-mark"
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, 
 import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
 import { AutoDeploySettings } from "@/components/auto-deploy-settings"
 import { BaseImageNotice } from "@/components/base-image"
+import { BaseUpdateSettings } from "@/components/base-update-settings"
 import { BuildMethodFields, buildSettingsOf, sameBuildSettings, type BuildSettings } from "@/components/build-method"
 import { RegistryMatch } from "@/components/registry-match"
 import { AvailabilitySettings } from "@/components/availability-settings"
@@ -404,9 +405,9 @@ function SettingItem({ title, description, htmlFor, children }: { title: string;
 
 // SettingsTab lays the settings out as a timeline of sections, with a filter and a
 // side navigation that follows the section being read.
-export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy, routes, internal, availability, deployment, networkPolicies, danger, focus, revealPolicies }: {
+export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy, baseUpdates, routes, internal, availability, deployment, networkPolicies, danger, focus, revealPolicies }: {
   spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean; source?: App["source"]
-  repoSettings?: ReactNode; autoDeploy?: ReactNode; routes?: ReactNode; internal?: ReactNode; availability?: ReactNode; deployment?: ReactNode
+  repoSettings?: ReactNode; autoDeploy?: ReactNode; baseUpdates?: ReactNode; routes?: ReactNode; internal?: ReactNode; availability?: ReactNode; deployment?: ReactNode
   networkPolicies?: ReactNode; danger?: ReactNode
   focus?: { id: string; nonce: number } // A section to scroll to, such as Networking from "View routes"
   // Changes when the canvas points at a network rule. The rules scroll to it themselves;
@@ -493,6 +494,13 @@ export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, aut
       content: <fieldset disabled={!canWrite}><AppSecurityFields spec={spec} setSpec={setSpec} /></fieldset>,
     },
   ]
+  if (baseUpdates) {
+    sections.splice(1, 0, {
+      id: "base-image", title: "Base image updates", icon: Layers,
+      keywords: "base image operating system os packages patch security vulnerabilities automatic update rebase buildpacks",
+      content: baseUpdates,
+    })
+  }
   if (networkPolicies) {
     sections.push({
       id: "network-policies", title: "Network Policies", icon: ShieldBan,
@@ -2184,6 +2192,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
                 deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite={canWrite} base={base} savedWorkload={app.spec.deploy?.workload} savedStartOrder={app.spec.deploy?.startOrder} />}
                 repoSettings={app.source && <RepoSettings key={JSON.stringify(app.source)} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
                 autoDeploy={!app.fromRepo && <AutoDeploySettings key={app.id} base={base} status={app.autoDeploy} canWrite={canWrite} canDeploy={can(me, "app:deploy", projectId, env?.name)} onSaved={onChanged} />}
+                baseUpdates={(app.spec.imageBuilder === "buildpacks" || app.source?.builder === "buildpacks") && !env.pullRequest && <BaseUpdateSettings key={app.id} base={base} canWrite={canWrite} />}
                 danger={can(me, "app:delete", projectId, env?.name) && (
                   <div className="border-destructive/30 flex items-center justify-between gap-4 rounded-lg border p-4">
                     <div className="grid gap-1">
