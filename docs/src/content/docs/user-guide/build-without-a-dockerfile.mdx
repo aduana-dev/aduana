@@ -1,11 +1,11 @@
 ---
 title: Build without a Dockerfile
-description: Let aduana detect your app's language and build it with Buildpacks, set the version it uses, and serve static sites.
+description: Let aduana detect your app's language and build it with Buildpacks, set the version it uses, serve static sites, and patch the operating system under the app without building it again.
 sidebar:
   order: 4.5
 ---
 
-import { Aside } from "@astrojs/starlight/components"
+import { Aside, Steps } from "@astrojs/starlight/components"
 
 A [repo app](/docs/user-guide/apps-from-repos/) can build without a Dockerfile. Choose **Buildpacks** under **Build with**, and aduana detects the language, installs your packages, compiles the app and makes an image that runs as a normal user.
 
@@ -48,6 +48,33 @@ Or set the **Start command** in the app's **Settings**, which wins over it.
 
 aduana sets `PORT` to the app's port, from **Settings** > **Networking**, unless the app has a variable of that name. The app must listen on it, on all addresses.
 
+## Update the base image
+
+Your app's image sits on a base image that holds the operating system's packages, such as OpenSSL. When a newer one is published, aduana can put it under your app without building your code again. It takes about a minute, most of it for the security scan.
+
+aduana checks for a new base image every hour. When there is one, the app's **Deployments** and **Vulnerabilities** tabs show **Base image update available**, and how many of the app's known vulnerabilities it fixes.
+
+<Steps>
+
+1. Open the app and choose **Update base image**. You need `app:deploy`.
+
+2. Confirm. aduana makes the new image and scans it, and the app's security gate checks it.
+
+3. The app deploys on the new image, and its instances restart as in any deploy. In an environment that requires approval, a request is filed instead.
+
+</Steps>
+
+- **Only what runs is patched.** Changes you saved but didn't deploy stay pending, on the new image.
+- **New code wins.** If the app deploys another image in the meantime, the update is dropped.
+- **It never makes things worse.** The security gate lets the update through when the vulnerabilities it would block are already in the running image. It refuses one that adds any.
+- **You can undo it.** Roll back from **Deployments**, as with any other deploy.
+
+PR environments don't offer updates: each new commit builds on the latest base image.
+
+### Needs a rebuild
+
+When the base image moves to another version of the operating system, it can't go under an app built for the old one. The app then shows **Needs a rebuild**. Choose **Rebuild** to build the commit that runs again.
+
 ## What isn't supported
 
 - **pnpm.** Its lockfile would be ignored, so versions could change without anyone noticing. The build stops and says so. Use a Dockerfile.
@@ -62,6 +89,7 @@ aduana sets `PORT` to the app's port, from **Settings** > **Networking**, unless
 | The build step failed | Open **View log**. The end shows the error from your language's own tools. |
 | The build couldn't reach an image it needs | Ask your platform team. The cluster can't reach a registry. |
 | Building without a Dockerfile needs the build cluster's agent at version … | Ask your platform team to upgrade the cluster's agent. |
+| The base image couldn't be updated | Open **View log**, then try again from the app's panel. If it keeps failing, build the app again: a build uses the latest base image too. |
 
 ## Related
 

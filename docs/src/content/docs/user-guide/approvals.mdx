@@ -44,6 +44,7 @@ Automatic deploys become requests too:
 - A new commit on a deployed repo app builds as usual, then waits for approval. Its request reads **From a new commit**.
 - An image app set to **Deploy right away** on a new tag asks for approval instead.
 - A rollback is sent for approval.
+- A [base image update](/docs/user-guide/build-without-a-dockerfile/#update-the-base-image) asks for approval once its image is ready. It's a request of its own: approving it doesn't ship the app's other pending changes.
 
 The security gate checks the image when the deploy is requested, and again when it's approved.
 

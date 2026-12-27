@@ -69,6 +69,7 @@ sequenceDiagram
 | Server → agent | `Bundle` | The requested revision, signed |
 | Server → agent | `FetchFailed` | The bundle couldn't be built, for example because the database is unreachable. The agent asks again after 30 seconds. |
 | Server → agent | `StartBuild` | A signed build, with the Git token and registry credentials sealed to the agent |
+| Server → agent | `StartRebase` | A signed base image update of an app built with Buildpacks, with the registry credentials sealed to the agent. The agent reports it with `BuildUpdate` |
 | Server → agent | `StartScan` | A signed scan of one image, pinned by digest |
 | Server → agent | `StreamLogs`, `StopLogs` | Start and stop following an app's logs |
 | Agent → server | `Hello` | Answer to the challenge |
@@ -99,7 +100,7 @@ Before applying a bundle, the agent (`agent/internal/bundle/verify.go`) checks t
 4. The revision is newer than the one already applied.
 5. Sealed secrets, if any, are signed over `aduana-secrets-v1` + the bundle's digest + the sealed bytes, so they can't be paired with another bundle. They are a NaCl sealed box that only this agent's private key opens.
 
-Builds and scans are signed the same way, with `aduana-build-v1` and `aduana-scan-v1`. A scan must name an image pinned by digest.
+Builds, base image updates and scans are signed the same way, with `aduana-build-v1`, `aduana-rebase-v1` and `aduana-scan-v1`. A scan must name an image pinned by digest, and so must both images of a base image update.
 
 ## What the agent applies
 
