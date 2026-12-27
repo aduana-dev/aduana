@@ -59,11 +59,24 @@ if [ -d /meta ]; then
 fi
 `
 
+// insideScript gives the scripts that hold the registry login a way to check a folder the repo
+// names. A repo can hold links: followed out of the clone, one would lead to the login itself,
+// and the image would carry it. inside prints where a folder really is, and fails when that
+// isn't in the clone.
+const insideScript = `say() { echo "$1"; printf '%s' "$1" > /dev/termination-log; exit 1; }
+inside() {
+  dir=$(cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+  case "$dir/" in /workspace/*) printf '%s' "$dir" ;; *) return 1 ;; esac
+}
+`
+
 // buildScript passes the payload's build args, given as its arguments, and the GIT_*
 // variables as build args, so a Dockerfile reads them with ARG. The clone step's files win
 // over the variables, which only know the payload. CONTEXT is a folder of the repo, and the
 // Dockerfile path stays relative to the repo root. TARGET, when set, picks the stage.
 const buildScript = `set -e
+` + insideScript + `context=$(inside "/workspace/${CONTEXT:-.}") || say "The build context ${CONTEXT} isn't a folder in the repo."
+folder=$(inside "$(dirname "/workspace/$DOCKERFILE")") || say "The folder of $DOCKERFILE isn't in the repo."
 if [ -n "${TARGET:-}" ]; then set -- "$@" --opt "target=$TARGET"; fi
 # The arguments are the --opt build-arg pairs the payload names; the GIT_* ones follow.
 for name in ` + gitArgs + `; do
@@ -72,7 +85,7 @@ for name in ` + gitArgs + `; do
   set -- "$@" --opt "build-arg:$name=$value"
 done
 buildctl-daemonless.sh build --frontend dockerfile.v0 \
-  --local context="/workspace/${CONTEXT:-.}" --local dockerfile="/workspace/$(dirname "$DOCKERFILE")" --opt filename="$(basename "$DOCKERFILE")" \
+  --local context="$context" --local dockerfile="$folder" --opt filename="$(basename "$DOCKERFILE")" \
   --output "type=image,name=$IMAGE,push=true,registry.insecure=$INSECURE" --metadata-file /tmp/meta.json "$@"
 grep -o '"containerimage.digest": *"sha256:[0-9a-f]\{64\}"' /tmp/meta.json | grep -o 'sha256:[0-9a-f]\{64\}' > /tmp/digest
 cat /tmp/digest > /dev/termination-log

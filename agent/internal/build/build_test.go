@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -118,7 +119,7 @@ func TestBuildPassesGitBuildArgs(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	script := strings.ReplaceAll(buildScript, "/meta/", meta+"/")
+	script := strings.ReplaceAll(inClone(t, buildScript, ""), "/meta/", meta+"/")
 	extra := buildArgs(&agentv1.BuildPayload{BuildArgs: map[string]string{"E_APP_NAME": "shop", "E_PROJECT_NAME": "My $(project)", "bad name": "x", "GIT_BRANCH": "spoofed"}})
 	cmd := exec.Command("sh", append([]string{"-c", script, "build"}, extra...)...)
 	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "DOCKERFILE=Dockerfile", "IMAGE=r/x:1", "INSECURE=false",
@@ -180,8 +181,10 @@ func TestBuildUsesContextAndTarget(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	script := inClone(t, buildScript, "services/api", "docker")
+	clone := cloneOf(script)
 	run := func(env ...string) map[string]bool {
-		cmd := exec.Command("sh", "-c", buildScript, "build")
+		cmd := exec.Command("sh", "-c", script, "build")
 		cmd.Env = append([]string{"PATH=" + dir + ":/usr/bin:/bin", "DOCKERFILE=docker/api.Dockerfile", "IMAGE=r/x:1", "INSECURE=false"}, env...)
 		out, _ := cmd.Output()
 		args := map[string]bool{}
@@ -191,13 +194,13 @@ func TestBuildUsesContextAndTarget(t *testing.T) {
 		return args
 	}
 	args := run("CONTEXT=services/api", "TARGET=runtime")
-	for _, want := range []string{"context=/workspace/services/api", "dockerfile=/workspace/docker", "filename=api.Dockerfile", "target=runtime"} {
+	for _, want := range []string{"context=" + clone + "/services/api", "dockerfile=" + clone + "/docker", "filename=api.Dockerfile", "target=runtime"} {
 		if !args[want] {
 			t.Errorf("missing %q in %v", want, args)
 		}
 	}
 	args = run("CONTEXT=.", "TARGET=")
-	if !args["context=/workspace/."] {
+	if !args["context="+clone] {
 		t.Errorf("the default context isn't the repo root: %v", args)
 	}
 	for a := range args {
@@ -234,5 +237,72 @@ func TestStopDeletesTheBuildJob(t *testing.T) {
 	// Anything that isn't a build id names no Job.
 	if err := Stop(context.Background(), cs, "../other"); err == nil {
 		t.Fatal("stopped something that isn't a build")
+	}
+}
+
+// inClone makes a script work on a clone with some folders, in place of /workspace.
+func inClone(t *testing.T, script string, folders ...string) string {
+	t.Helper()
+	// The scripts compare real paths, and the temporary folder can be behind a link itself.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range folders {
+		if err := os.MkdirAll(filepath.Join(root, "workspace", f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return strings.NewReplacer("/workspace", root+"/workspace", "/dev/termination-log", root+"/said").Replace(script)
+}
+
+var cloneIn = regexp.MustCompile(`in (/\S+/workspace)/\*\)`)
+
+// cloneOf is the folder inClone put in place of /workspace.
+func cloneOf(script string) string { return cloneIn.FindStringSubmatch(script)[1] }
+
+// A repo can hold a link where its source folder or its Dockerfile's folder should be. The
+// steps that read those folders also hold the registry login, which can push to every
+// project's images: following the link would build the login into the image.
+func TestALinkedFolderNeverReachesTheLogin(t *testing.T) {
+	login := t.TempDir()
+	if err := os.WriteFile(filepath.Join(login, "config.json"), []byte("login"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		script, tool string
+		link, to     string // A link in the clone, and where it leads
+		env          []string
+		refused      bool
+	}{
+		"context":               {buildScript, "buildctl-daemonless.sh", "web", login, []string{"CONTEXT=web", "DOCKERFILE=Dockerfile"}, true},
+		"folder in the context": {buildScript, "buildctl-daemonless.sh", "x", filepath.Dir(login), []string{"CONTEXT=x/" + filepath.Base(login), "DOCKERFILE=Dockerfile"}, true},
+		"Dockerfile's folder":   {buildScript, "buildctl-daemonless.sh", "x", login, []string{"CONTEXT=.", "DOCKERFILE=x/config.json"}, true},
+		"above the clone":       {buildScript, "buildctl-daemonless.sh", "web", "..", []string{"CONTEXT=web", "DOCKERFILE=Dockerfile"}, true},
+		"within the clone":      {buildScript, "buildctl-daemonless.sh", "web", "real", []string{"CONTEXT=web", "DOCKERFILE=Dockerfile"}, false},
+		"export":                {exportScript, "exporter", "x", filepath.Dir(login), []string{"CONTEXT=x/" + filepath.Base(login)}, true},
+		"export of the clone":   {exportScript, "exporter", "x", login, []string{"CONTEXT=real"}, false},
+		"prepare":               {prepareScript, "none", "web", login, []string{"CONTEXT=web"}, true},
+	} {
+		script := inClone(t, c.script, "real")
+		clone := cloneOf(script)
+		if err := os.Symlink(c.to, filepath.Join(clone, c.link)); err != nil {
+			t.Fatal(err)
+		}
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, c.tool), []byte("#!/bin/sh\ntouch "+bin+"/ran\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", strings.ReplaceAll(script, "/cnb/lifecycle/", bin+"/"), "step")
+		cmd.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin", "IMAGE=r/x:1", "INSECURE=false"}, c.env...)
+		out, err := cmd.CombinedOutput()
+		_, ran := os.Stat(filepath.Join(bin, "ran"))
+		said, _ := os.ReadFile(filepath.Join(filepath.Dir(clone), "said"))
+		if c.refused && (err == nil || ran == nil || !strings.Contains(string(said), "in the repo")) {
+			t.Errorf("%s: not refused; ran the tool: %v, said %q, %s", name, ran == nil, said, out)
+		}
+		if !c.refused && ran != nil {
+			t.Errorf("%s: refused: %s", name, out)
+		}
 	}
 }

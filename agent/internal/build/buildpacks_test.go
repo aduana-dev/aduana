@@ -76,6 +76,15 @@ func TestLoginsStayOutOfTheStepsThatRunAppCode(t *testing.T) {
 		if slices.Contains(mounts, "creds") != (name == "clone") {
 			t.Errorf("%s: Git token mounted", name)
 		}
+		// export builds on whatever image this file names, so the app's code must not write it.
+		for _, m := range c.VolumeMounts {
+			if m.Name == "analyzed" && m.ReadOnly == (name == "analyze" || name == "restore") {
+				t.Errorf("%s: the file naming the base image is read-only = %v", name, m.ReadOnly)
+			}
+		}
+		if slices.Contains(mounts, "analyzed") != slices.Contains([]string{"analyze", "detect", "restore", "build", exportStep}, name) {
+			t.Errorf("%s: sees which base image was chosen: %v", name, mounts)
+		}
 		if slices.Contains(mounts, "pull") != (name == "addons") {
 			t.Errorf("%s: download login mounted", name)
 		}
@@ -137,7 +146,10 @@ func sortedKeys(m map[string]corev1.Container) []string {
 // prep runs the real prepare script on a clone holding files.
 func prep(t *testing.T, files, packages map[string]string, env []string, vars ...string) (dir, said string, ok bool) {
 	t.Helper()
-	dir = t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // The script compares real paths
+	if err != nil {
+		t.Fatal(err)
+	}
 	write := func(base string, m map[string]string) {
 		for name, body := range m {
 			p := filepath.Join(dir, base, name)
@@ -315,7 +327,10 @@ fi
 }
 
 func TestExportSaysTheDigestAndBase(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	digest, base := "sha256:"+strings.Repeat("a", 64), "docker.io/paketo/run@sha256:"+strings.Repeat("b", 64)
 	for name, body := range map[string]string{
 		"report.toml":   "[image]\n  tags = [\"r/x:1\"]\n  digest = \"" + digest + "\"\n  manifest-size = 10\n",
@@ -325,7 +340,10 @@ func TestExportSaysTheDigestAndBase(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	script := strings.NewReplacer("/cnb/lifecycle/exporter", "true", "/layers/", dir+"/", "/tmp/digest", dir+"/digest", "/dev/termination-log", dir+"/said", "/out", dir+"/none").Replace(exportScript)
+	if err := os.MkdirAll(filepath.Join(dir, "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer("/cnb/lifecycle/exporter", "true", "/workspace", dir+"/workspace", "/analyzed/", dir+"/", "/layers/", dir+"/", "/tmp/digest", dir+"/digest", "/dev/termination-log", dir+"/said", "/out", dir+"/none").Replace(exportScript)
 	if out, err := exec.Command("sh", "-c", script, "export").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
