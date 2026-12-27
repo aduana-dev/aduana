@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path"
 	"regexp"
 	"sort"
@@ -162,22 +163,46 @@ func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, 
 	name := jobName(p.BuildId)
 	fail := func(msg string) { report(&agentv1.BuildUpdate{BuildId: p.BuildId, Phase: "failed", Message: msg}) }
 
-	secret := &corev1.Secret{
+	creds := []*corev1.Secret{{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Data:       map[string][]byte{"git_token": secrets["git_token"], "config.json": secrets["registry_config"]},
-	}
-	if _, err := cs.CoreV1().Secrets(namespace).Create(ctx, secret, metav1.CreateOptions{}); err != nil {
-		fail("The build couldn't start: " + err.Error())
-		return
-	}
-	defer func() {
-		err := cs.CoreV1().Secrets(namespace).Delete(context.WithoutCancel(ctx), name, metav1.DeleteOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
-			report(&agentv1.BuildUpdate{BuildId: p.BuildId, Phase: "running", Log: "warning: build credentials were not removed\n"})
+	}}
+	var j *batchv1.Job
+	if p.Builder == builderBuildpacks {
+		data, items := packageItems(secrets)
+		maps.Copy(creds[0].Data, data)
+		pull := pullSecret(name, secrets)
+		if pull != nil {
+			creds = append(creds, pull)
 		}
-		dropUnstarted(context.WithoutCancel(ctx), cs, name)
+		j = buildpackJob(name, p, items, pull != nil)
+	} else {
+		j = dockerfileJob(name, p)
+	}
+	addScan(j, p, p.TrivyImage != "" && scanCache(ctx, cs))
+
+	// Only what this build created is removed: a Secret that was already there belongs to a
+	// build under way.
+	var created []*corev1.Secret
+	defer func() {
+		for _, c := range created {
+			err := cs.CoreV1().Secrets(namespace).Delete(context.WithoutCancel(ctx), c.Name, metav1.DeleteOptions{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				report(&agentv1.BuildUpdate{BuildId: p.BuildId, Phase: "running", Log: "warning: build credentials were not removed\n"})
+			}
+		}
+		if len(created) == len(creds) {
+			dropUnstarted(context.WithoutCancel(ctx), cs, name)
+		}
 	}()
-	if _, err := cs.BatchV1().Jobs(namespace).Create(ctx, job(name, p, p.TrivyImage != "" && scanCache(ctx, cs)), metav1.CreateOptions{}); err != nil {
+	for _, c := range creds {
+		if _, err := cs.CoreV1().Secrets(namespace).Create(ctx, c, metav1.CreateOptions{}); err != nil {
+			fail("The build couldn't start: " + err.Error())
+			return
+		}
+		created = append(created, c)
+	}
+	if _, err := cs.BatchV1().Jobs(namespace).Create(ctx, j, metav1.CreateOptions{}); err != nil {
 		fail("The build couldn't start: " + err.Error())
 		return
 	}
@@ -187,10 +212,11 @@ func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, 
 		fail(err.Error())
 		return
 	}
-	for _, c := range []string{"clone", "build"} {
+	steps := stepNames(j)
+	for _, c := range steps {
 		streamLogs(ctx, cs, pod, c, p.BuildId, report)
 	}
-	if finish(ctx, cs, pod, p.BuildId, report) && p.TrivyImage != "" {
+	if finish(ctx, cs, pod, p.BuildId, steps[len(steps)-1], report) && p.TrivyImage != "" {
 		reportScan(scan(ctx, cs, pod, p.BuildId))
 	}
 }
@@ -214,7 +240,14 @@ func Stop(ctx context.Context, cs kubernetes.Interface, id string) error {
 	return err
 }
 
+// job is a Dockerfile build, with its scan when the payload names a scanner.
 func job(name string, p *agentv1.BuildPayload, cached bool) *batchv1.Job {
+	j := dockerfileJob(name, p)
+	addScan(j, p, cached)
+	return j
+}
+
+func dockerfileJob(name string, p *agentv1.BuildPayload) *batchv1.Job {
 	user, group := int64(1000), int64(1000)
 	noBackoff, deadlineSeconds, ttl := int32(0), deadline, cleanup
 	noToken := false
@@ -224,7 +257,7 @@ func job(name string, p *agentv1.BuildPayload, cached bool) *batchv1.Job {
 	if p.InsecureRegistry {
 		insecure = "true"
 	}
-	j := &batchv1.Job{
+	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: &noBackoff, ActiveDeadlineSeconds: &deadlineSeconds, TTLSecondsAfterFinished: &ttl,
@@ -265,11 +298,16 @@ func job(name string, p *agentv1.BuildPayload, cached bool) *batchv1.Job {
 			},
 		},
 	}
+}
+
+// addScan adds the scan of the pushed image when the payload names a scanner. The step that
+// pushes the image becomes the last init container and passes the digest on through /out,
+// and the scan is the Job's only container.
+func addScan(j *batchv1.Job, p *agentv1.BuildPayload, cached bool) {
 	if p.TrivyImage == "" {
-		return j
+		return
 	}
-	// With a scan, the build becomes the last init container and passes the digest on
-	// through /out, and the scan is the Job's only container.
+	insecure := strconv.FormatBool(p.InsecureRegistry)
 	spec := &j.Spec.Template.Spec
 	out := corev1.VolumeMount{Name: "out", MountPath: "/out"}
 	spec.Volumes = append(spec.Volumes, corev1.Volume{Name: "out", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
@@ -287,7 +325,6 @@ func job(name string, p *agentv1.BuildPayload, cached bool) *batchv1.Job {
 	if cached {
 		useScanCache(spec, &spec.Containers[0])
 	}
-	return j
 }
 
 // repository drops the tag from an image reference, keeping a registry port.
@@ -401,7 +438,7 @@ func streamLogs(ctx context.Context, cs kubernetes.Interface, pod, container, id
 		scanner := bufio.NewScanner(stream)
 		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 		for scanner.Scan() {
-			chunk.WriteString(scanner.Text() + "\n")
+			chunk.WriteString(colors.ReplaceAllString(scanner.Text(), "") + "\n")
 			if time.Since(last) > time.Second || chunk.Len() > 16*1024 {
 				report(&agentv1.BuildUpdate{BuildId: id, Phase: "running", Log: chunk.String()})
 				chunk.Reset()
@@ -415,8 +452,9 @@ func streamLogs(ctx context.Context, cs kubernetes.Interface, pod, container, id
 	}
 }
 
-// finish reports how the build ended, and says whether it succeeded.
-func finish(ctx context.Context, cs kubernetes.Interface, pod, id string, report func(*agentv1.BuildUpdate)) bool {
+// finish reports how the build ended, and says whether it succeeded. last is the step that
+// pushes the image: it leaves the digest and, for buildpacks, the base image on a second line.
+func finish(ctx context.Context, cs kubernetes.Interface, pod, id, last string, report func(*agentv1.BuildUpdate)) bool {
 	for range 60 {
 		p, err := cs.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
 		if err == nil {
@@ -426,11 +464,12 @@ func finish(ctx context.Context, cs kubernetes.Interface, pod, id string, report
 					continue
 				}
 				if t.ExitCode != 0 {
-					report(&agentv1.BuildUpdate{BuildId: id, Phase: "failed", Message: fmt.Sprintf("The %s step failed. Check the build log.", c.Name)})
+					report(&agentv1.BuildUpdate{BuildId: id, Phase: "failed", Message: failure(c.Name, t.Message)})
 					return false
 				}
-				if c.Name == "build" {
-					report(&agentv1.BuildUpdate{BuildId: id, Phase: "succeeded", Digest: strings.TrimSpace(t.Message)})
+				if c.Name == last {
+					digest, base, _ := strings.Cut(strings.TrimSpace(t.Message), "\n")
+					report(&agentv1.BuildUpdate{BuildId: id, Phase: "succeeded", Digest: strings.TrimSpace(digest), BaseImage: strings.TrimSpace(base)})
 					return true
 				}
 			}
