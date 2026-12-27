@@ -43,10 +43,11 @@ For an app built [without a Dockerfile](/docs/user-guide/build-without-a-dockerf
 | --- | --- |
 | Fixed by the base image update | Choose **Update base image**. See [Update the base image](/docs/user-guide/build-without-a-dockerfile/#update-the-base-image). |
 | Fixed by a later base image update | A fix exists, but no base image has it yet. aduana offers the update once one does. |
-| Fixed by a rebuild | It's in the language's runtime, or in a helper program the build adds. Build the app again: a build uses the newest ones. |
+| Fixed by a rebuild | It's in the language's runtime, or in a helper program the build adds. For the runtime, aduana [rebuilds the app by itself](/docs/user-guide/build-without-a-dockerfile/#keep-the-language-runtime-up-to-date). You can also build it again: a build uses the newest ones. |
+| Fixed in another version, which your repo chooses | Move to a newer release line of the language, such as from Python 3.13 to 3.14. |
 | Fixed in your dependencies | Upgrade the package in your repo. |
 
-**Not blocking** marks a vulnerability severe enough for the security gate to block that the gate passes over, because it has no fix yet or is in a helper program. Hover over it for the reason.
+**Not blocking** marks a vulnerability severe enough for the security gate to block that the gate passes over, because it has no fix yet, or is in the language's runtime or a helper program. Hover over it for the reason.
 
 Remove leaked secrets from the image and rotate them: anyone who can pull the image can read them.
 
@@ -70,12 +71,12 @@ The gate checks a new image before the app deploys it, when:
 
 - someone deploys changes;
 - someone requests a deploy, and again when it's approved;
-- a repo app's build or base image update finishes;
+- a repo app's build, automatic rebuild or base image update finishes;
 - an image app follows a new tag.
 
-In images built [without a Dockerfile](/docs/user-guide/build-without-a-dockerfile/), it skips vulnerabilities in the small helper programs the build adds, under `layers/…/helper` and `cnb/`. Building again picks up their fixes.
+In images built [without a Dockerfile](/docs/user-guide/build-without-a-dockerfile/), it skips vulnerabilities that only newer build tools can fix, because refusing the image would also hold up your own fixes: the ones in the language's runtime, and in the small helper programs the build adds under `layers/…/helper` and `cnb/`. Building again picks up their fixes. A vulnerability in the runtime that's only fixed in another release line still counts, since your repo chooses that.
 
-When you [update the base image](/docs/user-guide/build-without-a-dockerfile/#update-the-base-image) under such an app, findings that the running image has too don't stop the update. The deploy says which ones remain.
+When you [update the base image](/docs/user-guide/build-without-a-dockerfile/#update-the-base-image) under such an app, or aduana rebuilds it, findings that the running image has too don't stop the update. The deploy says which ones remain.
 
 It does **not** check rollbacks, restarts, or changes that only touch settings, so you can always go back to what ran before.
 

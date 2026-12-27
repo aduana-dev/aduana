@@ -64,6 +64,7 @@ Keep the Secret `aduana-system/aduana-agent-enrollment`. The Deployment reads it
 | 0.16.1 | Waits for a scan's or build's pod to get a node before reading its log. Before, the first scan on a new cluster failed with "The scan ended without a result.", and the first build lost its log | |
 | 0.17.0 | Builds apps without a Dockerfile, with Buildpacks | |
 | 0.18.0 | Updates the base image under apps built with Buildpacks | |
+| 0.19.0 | Reports the language runtimes in images built with Buildpacks, so their vulnerabilities show. Builds commits older than the last 50 on their branch | |
 
 If you skip versions, apply the manifest of the newest one. It includes every earlier permission.
 

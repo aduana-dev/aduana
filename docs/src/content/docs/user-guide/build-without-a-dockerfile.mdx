@@ -1,6 +1,6 @@
 ---
 title: Build without a Dockerfile
-description: Let aduana detect your app's language and build it with Buildpacks, set the version it uses, serve static sites, and patch the operating system under the app without building it again.
+description: Let aduana detect your app's language and build it with Buildpacks, set the version it uses, serve static sites, patch the operating system under the app without building it again, and have the language runtime kept up to date.
 sidebar:
   order: 4.5
 ---
@@ -60,13 +60,13 @@ aduana checks for a new base image every hour. When there is one, the app's **De
 
 ### Choose when it happens
 
-Open the app's **Settings** > **Base image updates**. You need `app:write`, and it saves right away.
+Open the app's **Settings** > **Security updates**. You need `app:write`, and it saves right away.
 
 | Choice | What happens |
 | --- | --- |
 | **When it fixes vulnerabilities** (default) | The app updates by itself, only when known vulnerabilities go away. It needs scanning, which your platform team can turn off. |
 | **Every update** | The app updates by itself on every new base image. |
-| **Manual** | Nothing happens until someone chooses **Update base image**. |
+| **Manual** | Nothing happens until someone chooses **Update base image**. It also turns [automatic rebuilds](#keep-the-language-runtime-up-to-date) off. |
 
 An update restarts the app's instances, as any deploy does. Choose **Manual** for an app that must only restart when you say so.
 
@@ -101,6 +101,34 @@ PR environments don't offer updates: each new commit builds on the latest base i
 ### Needs a rebuild
 
 When the base image moves to another version of the operating system, it can't go under an app built for the old one. The app then shows **Needs a rebuild**. Choose **Rebuild** to build the commit that runs again.
+
+## Keep the language runtime up to date
+
+A base image update replaces the operating system's packages. It can't fix the language's runtime, such as Node.js, Java, Python, PHP or Ruby, or the web server of a static site: those come with the build. Only building the app again brings a newer one.
+
+aduana does that for you. When the runtime has known vulnerabilities with a fix, and newer build tools are out, it:
+
+1. Builds the commit that runs again. New commits and changes you haven't deployed aren't included.
+2. Scans the new image. If no vulnerability in the runtime is gone, it isn't deployed and your app doesn't restart.
+3. Deploys it, once the security gate lets it through.
+
+The app's **Deployments** and **Vulnerabilities** tabs show **Vulnerabilities in the language runtime** while there are any, and why the last rebuild didn't go out if it didn't. In the history, these deploys are called **Automatic rebuild**.
+
+### Turn it off
+
+Open the app's **Settings** > **Security updates** and turn off **Rebuild to fix the language runtime**. You need `app:write`. It's on by default, and off while the app is set to **Manual**. aduana still shows the vulnerabilities, and **Restart build** on the app's last build fixes them by hand.
+
+### Good to know
+
+- **A rebuild can bring newer libraries** when your repo doesn't pin them with a lockfile. The security gate checks the new image, and refuses one with new vulnerabilities that it blocks.
+- **It always needs approval where deploys do**, even where base image updates don't.
+- **It follows the same rules as base image updates otherwise**: three apps try new build tools first, only healthy apps are rebuilt, and an app that becomes unhealthy goes back to the image it had.
+- **Pin a release line, not an exact version.** With `"node": "24.x"`, a rebuild brings the latest 24. With `"node": "24.22.0"`, there's nothing newer to bring, and the build fails once the build tools drop that version. aduana gives up on such an app after three failed tries, and starts again a week later or on your next commit.
+- **Another release line is yours to choose.** A vulnerability that's only fixed in Python 3.14 doesn't go away by rebuilding an app on 3.13. The **Vulnerabilities** tab says so.
+- **Build settings you changed** since the last build aren't tried out by a rebuild. The app waits for your next build instead.
+- **Go and Rust** compile into your app. Go's own library is covered. The scan can't see Rust's.
+
+PR environments, and apps built with a Dockerfile, aren't rebuilt.
 
 ## What isn't supported
 

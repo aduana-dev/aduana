@@ -77,9 +77,33 @@ A buildpack image keeps the OS packages in layers of their own, which nothing el
 - Broken apps of a single project don't count toward a pause once the base image works for another project, and neither do updates that people started.
 - After three apps became unhealthy on the same base image, automatic updates to it pause on every cluster. The **Clusters** page names the apps and lets someone with `cluster:manage` **Resume**. A newer base image ends the pause too.
 
-The audit log records automatic updates as the system's: `build.rebase`, `app.base_update.skip`, `base_update.pause` and `base_update.resume`.
+The audit log records each step. See [What the audit log records](#what-the-audit-log-records).
 
 The message that starts an update is signed like a build's. The agent refuses one whose images aren't pinned by digest. Base image updates need agent 0.18.0 on the build cluster.
+
+### Automatic rebuilds
+
+A language's runtime, such as Node.js, sits in a layer that a base image update doesn't touch. When an app's runtime has known vulnerabilities that newer buildpacks could fix, aduana builds the running commit again, unless the app [opted out](/docs/user-guide/build-without-a-dockerfile/#turn-it-off).
+
+- **When.** The backend reads the builder's digest every hour, once an app was built with Buildpacks. Every minute it looks for healthy apps whose image was made with another builder and whose runtime has an open vulnerability with a fix. If you pin `ADUANA_BUILDPACK_BUILDER` to a version, apps are only rebuilt when you change it.
+- **What.** An ordinary build of the running commit, tagged `<commit>-b<builder>-<unique suffix>`. It's skipped while the app's build settings differ from the ones the running image was built with.
+- **Whether it ships.** The new image is always scanned first, even without a security gate. It's dropped when no runtime vulnerability is gone, and the app then waits a week, unless a new vulnerability is found. After three failed builds of a commit in a week, the app waits too.
+- **How many.** Three apps try a new builder first, across all clusters, then at most two per cluster at once, because a build takes far more than a base image update. Failed deploys are undone, and three broken apps pause rebuilds everywhere, as with base image updates. The two are paused and resumed apart, on the **Clusters** page.
+
+Rebuilds need scanning. They work best with agent 0.19.0: see [Language runtimes](#language-runtimes).
+
+### What the audit log records
+
+Everything aduana does by itself has an entry, marked `"automatic": true`. Entries about an app name it and its project:
+
+| Action | By | When |
+| --- | --- | --- |
+| `build.rebase`, `build.rebuild` | aduana | An update starts. A rebuild names the vulnerabilities that led to it |
+| `build.succeeded`, `build.failed` | The cluster's agent, or aduana when the cluster didn't answer | The new image was made, or why it wasn't |
+| `build.gate` | aduana | The image was scanned: `outcome` is `passed`, `blocked` or `dropped`, with the reason. `deployed` or `approval` says what followed, and `fixed` names what a rebuild fixed |
+| `app.base_update.skip`, `app.rebuild.skip` | aduana | The app became unhealthy. `undone` says whether it went back to its previous image |
+| `base_update.pause`, `rebuild.pause` | aduana | Updates stopped on every cluster, with the apps that broke |
+| `base_update.resume`, `rebuild.resume`, `app.base_update.set`, `app.rebuild.set` | A person | Someone resumed updates, or changed an app's settings |
 
 ### Build clusters
 
@@ -118,6 +142,10 @@ flowchart LR
 - Secret search needs agent 0.6.1.
 - The backend matches every deployed image's SBOM again once its last match is 6 hours old, so new vulnerabilities show up without a new scan. A failed scan is tried again after 6 hours.
 
+### Language runtimes
+
+Trivy lists no package for the runtimes that Buildpacks installs, so on its own it would miss a vulnerability in Node.js itself. Builds therefore report which runtimes they put in the image (agent 0.19.0 and later): Node.js, Java, Python, PHP, Ruby, nginx and the Apache HTTP Server. The backend adds them to the package list before it matches it, against the advisories Bitnami publishes, which are part of Trivy's database. Trivy finds .NET and Go by itself. An image built by an older agent shows its runtime's vulnerabilities after its next build.
+
 ### Trivy versions
 
 The two Trivy installations must agree. The SBOM written by the cluster's Trivy must be readable by the backend's Trivy, so the backend's binary must be the same version as the scanner image, or newer. The backend logs a warning at startup when they differ. A match that fails because of it shows:
@@ -136,7 +164,7 @@ Each scan pod asks for `ADUANA_SCAN_STORAGE_REQUEST` (2Gi) of ephemeral storage,
 
 ### The security gate
 
-Each app has a security gate, on by default. It refuses deploys of images with known vulnerabilities at or above a severity (critical by default), and images with secrets in their files. By default it leaves out vulnerabilities with no fix yet. In images built with Buildpacks, it always leaves out the ones in the small helper programs that buildpacks add, which only a newer builder can fix. People with `environment:security` change it, and ignore findings that don't apply for up to 30 days, on the app's **Vulnerabilities** tab. An ignore ends by itself on its date. See [Security](/docs/user-guide/security/).
+Each app has a security gate, on by default. It refuses deploys of images with known vulnerabilities at or above a severity (critical by default), and images with secrets in their files. By default it leaves out vulnerabilities with no fix yet. In images built with Buildpacks, it always leaves out the ones that only a newer builder can fix: in the language's runtime, unless another release line is what fixes them, and in the small helper programs that buildpacks add. People with `environment:security` change it, and ignore findings that don't apply for up to 30 days, on the app's **Vulnerabilities** tab. An ignore ends by itself on its date. See [Security](/docs/user-guide/security/).
 
 What operators should know:
 
