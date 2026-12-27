@@ -69,6 +69,16 @@ A buildpack image keeps the OS packages in layers of their own, which nothing el
 - **Tags.** The new image is tagged `<commit>-r<base image>-<unique suffix>`. Each update has a tag of its own, so cleaning up untagged images never removes one that a rollback needs.
 - **Another OS version.** The base image must hold the same OS version as the app's image. Otherwise the app must be built again. A base image from another address, such as a mirror, is fine: the backend compares the versions before it lets the Job use it.
 
+**Automatic updates.** Every minute the backend looks for apps to update, according to each app's setting. An app waits while it is unhealthy, shut down, being deployed or built, or already waiting for approval of the same update.
+
+- Three apps try a new base image first, across all clusters. Once three run healthy on it, at most five apps per cluster go through an update at once, counted from queued until healthy. New builds are sent first.
+- An update whose Job fails, such as when the registry is down, is tried again after an hour, three times in all.
+- An app has to stay healthy for 5 minutes after an update for it to count as working. One that keeps crashing, or is unhealthy after that, goes back to its previous image and skips that base image. An update that someone started isn't undone.
+- Broken apps of a single project don't count toward a pause once the base image works for another project, and neither do updates that people started.
+- After three apps became unhealthy on the same base image, automatic updates to it pause on every cluster. The **Clusters** page names the apps and lets someone with `cluster:manage` **Resume**. A newer base image ends the pause too.
+
+The audit log records automatic updates as the system's: `build.rebase`, `app.base_update.skip`, `base_update.pause` and `base_update.resume`.
+
 The message that starts an update is signed like a build's. The agent refuses one whose images aren't pinned by digest. Base image updates need agent 0.18.0 on the build cluster.
 
 ### Build clusters
