@@ -2445,10 +2445,13 @@ func (x *ObservedNetworkPolicy) GetSpecJson() string {
 
 // StartBuild is signed like a bundle, so that only the platform can make an agent run one.
 type StartBuild struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Payload       []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`     // Serialized BuildPayload, exactly as signed
-	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519 over "aduana-build-v1" + SHA-256 of payload
-	Secrets       *SealedSecrets         `protobuf:"bytes,3,opt,name=secrets,proto3" json:"secrets,omitempty"`     // Holds "git_token" and "registry_config"
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Payload   []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`     // Serialized BuildPayload, exactly as signed
+	Signature []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519 over "aduana-build-v1" + SHA-256 of payload
+	// Holds "git_token" and "registry_config". A buildpack build may also hold "pull_config",
+	// the Docker config that downloads the builder and add-ons, and the logins of private
+	// package registries: "binding/<name>/<file>", "env/<NAME>", "netrc" and "ca.pem".
+	Secrets       *SealedSecrets `protobuf:"bytes,3,opt,name=secrets,proto3" json:"secrets,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2537,7 +2540,19 @@ type BuildPayload struct {
 	// Dockerfile path stays relative to the repo root. Agents before 0.10.0 ignore it.
 	BuildContext string `protobuf:"bytes,19,opt,name=build_context,json=buildContext,proto3" json:"build_context,omitempty"`
 	// The Dockerfile stage to build; empty builds the last one. Agents before 0.10.0 ignore it.
-	Target        string `protobuf:"bytes,20,opt,name=target,proto3" json:"target,omitempty"`
+	Target string `protobuf:"bytes,20,opt,name=target,proto3" json:"target,omitempty"`
+	// How the image is built: "buildpacks" for Cloud Native Buildpacks, anything else for the
+	// Dockerfile. The fields below are for buildpacks. Agents before 0.17.0 ignore all of
+	// them and would look for a Dockerfile, so the platform doesn't send them such a build.
+	Builder      string `protobuf:"bytes,21,opt,name=builder,proto3" json:"builder,omitempty"`
+	BuilderImage string `protobuf:"bytes,22,opt,name=builder_image,json=builderImage,proto3" json:"builder_image,omitempty"` // Holds the language toolchains; by digest when the platform could resolve it
+	// The base image under the built app. Empty uses the one the builder names.
+	BaseImage string `protobuf:"bytes,23,opt,name=base_image,json=baseImage,proto3" json:"base_image,omitempty"`
+	// Images holding more buildpacks. A build tries them before the builder's own.
+	AddonImages []string `protobuf:"bytes,24,rep,name=addon_images,json=addonImages,proto3" json:"addon_images,omitempty"`
+	CacheImage  string   `protobuf:"bytes,25,opt,name=cache_image,json=cacheImage,proto3" json:"cache_image,omitempty"` // Where the app's build cache is kept; empty builds without one
+	// Variables the build sees, such as BP_* settings. Never a secret: those come sealed.
+	BuildEnv      map[string]string `protobuf:"bytes,26,rep,name=build_env,json=buildEnv,proto3" json:"build_env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2712,13 +2727,57 @@ func (x *BuildPayload) GetTarget() string {
 	return ""
 }
 
+func (x *BuildPayload) GetBuilder() string {
+	if x != nil {
+		return x.Builder
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetBuilderImage() string {
+	if x != nil {
+		return x.BuilderImage
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetBaseImage() string {
+	if x != nil {
+		return x.BaseImage
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetAddonImages() []string {
+	if x != nil {
+		return x.AddonImages
+	}
+	return nil
+}
+
+func (x *BuildPayload) GetCacheImage() string {
+	if x != nil {
+		return x.CacheImage
+	}
+	return ""
+}
+
+func (x *BuildPayload) GetBuildEnv() map[string]string {
+	if x != nil {
+		return x.BuildEnv
+	}
+	return nil
+}
+
 type BuildUpdate struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	BuildId       string                 `protobuf:"bytes,1,opt,name=build_id,json=buildId,proto3" json:"build_id,omitempty"`
-	Phase         string                 `protobuf:"bytes,2,opt,name=phase,proto3" json:"phase,omitempty"`   // running, succeeded, failed
-	Digest        string                 `protobuf:"bytes,3,opt,name=digest,proto3" json:"digest,omitempty"` // sha256:..., set on success
-	Log           string                 `protobuf:"bytes,4,opt,name=log,proto3" json:"log,omitempty"`       // New log text
-	Message       string                 `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	BuildId string                 `protobuf:"bytes,1,opt,name=build_id,json=buildId,proto3" json:"build_id,omitempty"`
+	Phase   string                 `protobuf:"bytes,2,opt,name=phase,proto3" json:"phase,omitempty"`   // running, succeeded, failed
+	Digest  string                 `protobuf:"bytes,3,opt,name=digest,proto3" json:"digest,omitempty"` // sha256:..., set on success
+	Log     string                 `protobuf:"bytes,4,opt,name=log,proto3" json:"log,omitempty"`       // New log text
+	Message string                 `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	// The base image a buildpack build used, as repo@sha256:..., set on success.
+	BaseImage     string `protobuf:"bytes,6,opt,name=base_image,json=baseImage,proto3" json:"base_image,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2784,6 +2843,13 @@ func (x *BuildUpdate) GetLog() string {
 func (x *BuildUpdate) GetMessage() string {
 	if x != nil {
 		return x.Message
+	}
+	return ""
+}
+
+func (x *BuildUpdate) GetBaseImage() string {
+	if x != nil {
+		return x.BaseImage
 	}
 	return ""
 }
@@ -3789,7 +3855,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"StartBuild\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x128\n" +
-	"\asecrets\x18\x03 \x01(\v2\x1e.aduana.agent.v1.SealedSecretsR\asecrets\"\x86\x06\n" +
+	"\asecrets\x18\x03 \x01(\v2\x1e.aduana.agent.v1.SealedSecretsR\asecrets\"\xaf\b\n" +
 	"\fBuildPayload\x12\x19\n" +
 	"\bbuild_id\x18\x01 \x01(\tR\abuildId\x12\x1d\n" +
 	"\n" +
@@ -3817,16 +3883,29 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"build_args\x18\x12 \x03(\v2,.aduana.agent.v1.BuildPayload.BuildArgsEntryR\tbuildArgs\x12#\n" +
 	"\rbuild_context\x18\x13 \x01(\tR\fbuildContext\x12\x16\n" +
-	"\x06target\x18\x14 \x01(\tR\x06target\x1a<\n" +
+	"\x06target\x18\x14 \x01(\tR\x06target\x12\x18\n" +
+	"\abuilder\x18\x15 \x01(\tR\abuilder\x12#\n" +
+	"\rbuilder_image\x18\x16 \x01(\tR\fbuilderImage\x12\x1d\n" +
+	"\n" +
+	"base_image\x18\x17 \x01(\tR\tbaseImage\x12!\n" +
+	"\faddon_images\x18\x18 \x03(\tR\vaddonImages\x12\x1f\n" +
+	"\vcache_image\x18\x19 \x01(\tR\n" +
+	"cacheImage\x12H\n" +
+	"\tbuild_env\x18\x1a \x03(\v2+.aduana.agent.v1.BuildPayload.BuildEnvEntryR\bbuildEnv\x1a<\n" +
 	"\x0eBuildArgsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x82\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a;\n" +
+	"\rBuildEnvEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa1\x01\n" +
 	"\vBuildUpdate\x12\x19\n" +
 	"\bbuild_id\x18\x01 \x01(\tR\abuildId\x12\x14\n" +
 	"\x05phase\x18\x02 \x01(\tR\x05phase\x12\x16\n" +
 	"\x06digest\x18\x03 \x01(\tR\x06digest\x12\x10\n" +
 	"\x03log\x18\x04 \x01(\tR\x03log\x12\x18\n" +
-	"\amessage\x18\x05 \x01(\tR\amessage\"}\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\x12\x1d\n" +
+	"\n" +
+	"base_image\x18\x06 \x01(\tR\tbaseImage\"}\n" +
 	"\tStartScan\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x128\n" +
@@ -3906,7 +3985,7 @@ func file_agent_v1_agent_proto_rawDescGZIP() []byte {
 	return file_agent_v1_agent_proto_rawDescData
 }
 
-var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
+var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 53)
 var file_agent_v1_agent_proto_goTypes = []any{
 	(*ServerMessage)(nil),         // 0: aduana.agent.v1.ServerMessage
 	(*AgentMessage)(nil),          // 1: aduana.agent.v1.AgentMessage
@@ -3959,7 +4038,8 @@ var file_agent_v1_agent_proto_goTypes = []any{
 	nil,                           // 48: aduana.agent.v1.NamespaceLabels.LabelsEntry
 	nil,                           // 49: aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
 	nil,                           // 50: aduana.agent.v1.BuildPayload.BuildArgsEntry
-	nil,                           // 51: aduana.agent.v1.TelemetryQueryPayload.ParamsEntry
+	nil,                           // 51: aduana.agent.v1.BuildPayload.BuildEnvEntry
+	nil,                           // 52: aduana.agent.v1.TelemetryQueryPayload.ParamsEntry
 }
 var file_agent_v1_agent_proto_depIdxs = []int32{
 	2,  // 0: aduana.agent.v1.ServerMessage.challenge:type_name -> aduana.agent.v1.Challenge
@@ -4007,14 +4087,15 @@ var file_agent_v1_agent_proto_depIdxs = []int32{
 	49, // 42: aduana.agent.v1.ObservedNetworkPolicy.namespace_labels:type_name -> aduana.agent.v1.ObservedNetworkPolicy.NamespaceLabelsEntry
 	13, // 43: aduana.agent.v1.StartBuild.secrets:type_name -> aduana.agent.v1.SealedSecrets
 	50, // 44: aduana.agent.v1.BuildPayload.build_args:type_name -> aduana.agent.v1.BuildPayload.BuildArgsEntry
-	13, // 45: aduana.agent.v1.StartScan.secrets:type_name -> aduana.agent.v1.SealedSecrets
-	36, // 46: aduana.agent.v1.ScanResult.secrets:type_name -> aduana.agent.v1.SecretFinding
-	51, // 47: aduana.agent.v1.TelemetryQueryPayload.params:type_name -> aduana.agent.v1.TelemetryQueryPayload.ParamsEntry
-	48, // [48:48] is the sub-list for method output_type
-	48, // [48:48] is the sub-list for method input_type
-	48, // [48:48] is the sub-list for extension type_name
-	48, // [48:48] is the sub-list for extension extendee
-	0,  // [0:48] is the sub-list for field type_name
+	51, // 45: aduana.agent.v1.BuildPayload.build_env:type_name -> aduana.agent.v1.BuildPayload.BuildEnvEntry
+	13, // 46: aduana.agent.v1.StartScan.secrets:type_name -> aduana.agent.v1.SealedSecrets
+	36, // 47: aduana.agent.v1.ScanResult.secrets:type_name -> aduana.agent.v1.SecretFinding
+	52, // 48: aduana.agent.v1.TelemetryQueryPayload.params:type_name -> aduana.agent.v1.TelemetryQueryPayload.ParamsEntry
+	49, // [49:49] is the sub-list for method output_type
+	49, // [49:49] is the sub-list for method input_type
+	49, // [49:49] is the sub-list for extension type_name
+	49, // [49:49] is the sub-list for extension extendee
+	0,  // [0:49] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }
@@ -4057,7 +4138,7 @@ func file_agent_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_v1_agent_proto_rawDesc), len(file_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   52,
+			NumMessages:   53,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

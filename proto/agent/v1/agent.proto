@@ -279,7 +279,10 @@ message ObservedNetworkPolicy {
 message StartBuild {
   bytes payload = 1;    // Serialized BuildPayload, exactly as signed
   bytes signature = 2;  // Ed25519 over "aduana-build-v1" + SHA-256 of payload
-  SealedSecrets secrets = 3;  // Holds "git_token" and "registry_config"
+  // Holds "git_token" and "registry_config". A buildpack build may also hold "pull_config",
+  // the Docker config that downloads the builder and add-ons, and the logins of private
+  // package registries: "binding/<name>/<file>", "env/<NAME>", "netrc" and "ca.pem".
+  SealedSecrets secrets = 3;
 }
 
 message BuildPayload {
@@ -315,6 +318,18 @@ message BuildPayload {
   string build_context = 19;
   // The Dockerfile stage to build; empty builds the last one. Agents before 0.10.0 ignore it.
   string target = 20;
+  // How the image is built: "buildpacks" for Cloud Native Buildpacks, anything else for the
+  // Dockerfile. The fields below are for buildpacks. Agents before 0.17.0 ignore all of
+  // them and would look for a Dockerfile, so the platform doesn't send them such a build.
+  string builder = 21;
+  string builder_image = 22;  // Holds the language toolchains; by digest when the platform could resolve it
+  // The base image under the built app. Empty uses the one the builder names.
+  string base_image = 23;
+  // Images holding more buildpacks. A build tries them before the builder's own.
+  repeated string addon_images = 24;
+  string cache_image = 25;  // Where the app's build cache is kept; empty builds without one
+  // Variables the build sees, such as BP_* settings. Never a secret: those come sealed.
+  map<string, string> build_env = 26;
 }
 
 message BuildUpdate {
@@ -323,6 +338,8 @@ message BuildUpdate {
   string digest = 3;  // sha256:..., set on success
   string log = 4;     // New log text
   string message = 5;
+  // The base image a buildpack build used, as repo@sha256:..., set on success.
+  string base_image = 6;
 }
 
 // StartScan asks for one image to be scanned. It's signed like a build, so only the
