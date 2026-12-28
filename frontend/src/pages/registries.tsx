@@ -99,96 +99,103 @@ function SourceDialog({ existing, trigger }: { existing?: RegistrySource; trigge
   return (
     <Dialog open={open} onOpenChange={(v) => { setOpen(v); save.reset(); if (v) { setForm(initial()); setTestImage(""); test.reset() } }}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
-      <DialogContent className="max-h-[90svh] overflow-y-auto">
-        <form onSubmit={submit} className="grid gap-4">
+      {/* The heading and the buttons stay put; only the fields scroll, on screens too short for them. */}
+      <DialogContent className="max-h-[90dvh] overflow-hidden sm:max-w-3xl">
+        <form onSubmit={submit} className="flex min-h-0 max-h-[calc(90dvh-2rem)] flex-col gap-4">
           <DialogHeader>
             <DialogTitle>{existing ? `Edit ${existing.name}` : "Add a registry"}</DialogTitle>
             <DialogDescription>
               Apps may run images under this address. With a sign-in, they also pull its private images, without developers entering credentials.
             </DialogDescription>
           </DialogHeader>
-          {save.error && <Alert variant="destructive"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
-          <div className="grid gap-2">
-            <Label htmlFor="reg-name">Name</Label>
-            <Input id="reg-name" required placeholder="Nexus production" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="reg-type">Type</Label>
-            <Select value={form.provider} onValueChange={pickProvider}>
-              <SelectTrigger id="reg-type"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {Object.entries(registryProviders).map(([k, v]) => <SelectItem key={k} value={k}>{v.label}</SelectItem>)}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="reg-address">Registry address</Label>
-            <Input id="reg-address" required {...tech} className="font-mono text-xs" placeholder={p.address || "registry.example.com"} value={form.address}
-              onChange={(e) => setForm({ ...form, address: e.target.value })} />
-            <p className="text-muted-foreground text-xs leading-relaxed">
-              Images starting with this address are allowed, such as {p.addressHint}. Add a path to allow only part of the registry. When two registries match, the longer address wins.
-            </p>
-          </div>
-          {form.provider !== "ecr" && (
-            <div className="flex items-start gap-3 rounded-lg border p-3">
-              <Switch id="reg-sign-in" className="mt-0.5" checked={!form.anonymous} onCheckedChange={(on) => { setForm({ ...form, anonymous: !on }); test.reset() }} />
-              <Label htmlFor="reg-sign-in" className="grid gap-1 font-normal">
-                <span>Sign in to this registry</span>
-                <span className="text-muted-foreground text-xs">
-                  {form.anonymous
+          <div className="-mx-4 grid min-h-0 content-start items-start gap-4 overflow-y-auto px-4 py-1 sm:grid-cols-2">
+            {save.error && <Alert variant="destructive" className="sm:col-span-2"><AlertDescription>{save.error.message}</AlertDescription></Alert>}
+            <div className="grid gap-2">
+              <Label htmlFor="reg-type">Type</Label>
+              <Select value={form.provider} onValueChange={pickProvider}>
+                <SelectTrigger id="reg-type" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {Object.entries(registryProviders).map(([k, v]) => <SelectItem key={k} value={k}>{v.label}</SelectItem>)}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="reg-name">Name</Label>
+              <Input id="reg-name" required placeholder="Nexus production" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            </div>
+            <div className="grid gap-2 sm:col-span-2">
+              <Label htmlFor="reg-address">Registry address</Label>
+              <Input id="reg-address" required {...tech} className="font-mono text-xs" placeholder={p.address || "registry.example.com"} value={form.address}
+                onChange={(e) => setForm({ ...form, address: e.target.value })} />
+              <p className="text-muted-foreground text-xs leading-relaxed">
+                Images starting with this address are allowed, such as {p.addressHint}. Add a path to allow only part of the registry. When two registries match, the longer address wins.
+              </p>
+            </div>
+            {form.provider !== "ecr" && (
+              <>
+                <Option id="reg-sign-in" checked={!form.anonymous} onChange={(on) => { setForm({ ...form, anonymous: !on }); test.reset() }}
+                  title="Sign in to this registry"
+                  hint={form.anonymous
                     ? "Off: only its public images can be pulled. No credentials are stored."
-                    : "Needed for private images. Turn it off to allow only the registry's public images."}
-                </span>
-              </Label>
-            </div>
-          )}
-          {!form.anonymous && (
-            <>
-              <div className="grid gap-2">
-                <Label htmlFor="reg-user">{p.user}</Label>
-                <Input id="reg-user" required {...tech} value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="reg-secret">{p.secret}</Label>
-                <Input id="reg-secret" type="password" {...tech} autoComplete="new-password" required={!hasSecret} value={form.secret}
-                  placeholder={hasSecret ? "Leave empty to keep the saved one" : undefined}
-                  onChange={(e) => setForm({ ...form, secret: e.target.value })} />
-                <p className="text-muted-foreground text-xs leading-relaxed">{p.hint} It's stored encrypted and never shown again.</p>
-              </div>
-            </>
-          )}
-          {form.provider !== "ecr" && (
-            <div className="flex items-start gap-3 rounded-lg border p-3">
-              <Switch id="reg-insecure" className="mt-0.5" checked={form.insecure} onCheckedChange={(insecure) => setForm({ ...form, insecure })} />
-              <Label htmlFor="reg-insecure" className="grid gap-1 font-normal">
-                <span>Plain HTTP or untrusted certificate</span>
-                <span className="text-muted-foreground text-xs">
-                  Lets aduana list tags from this registry. The cluster's nodes must also be set up to trust it, or they can't pull.
-                </span>
-              </Label>
-            </div>
-          )}
-          <div className="grid gap-2 rounded-lg border p-3">
-            <Label htmlFor="reg-test-image">Test these settings</Label>
-            <div className="flex gap-2">
-              <Input id="reg-test-image" aria-label="Image to test" {...tech} className="font-mono text-xs" aria-describedby={testBlocked ? "reg-test-why" : undefined} placeholder="Optional image to check it can be read"
-                value={testImage} onChange={(e) => setTestImage(e.target.value)} />
-              <Button type="button" variant="outline" disabled={test.isPending || !!testBlocked} onClick={() => test.mutate()}>
-                {test.isPending ? "Testing…" : "Test"}
-              </Button>
-            </div>
-            {testBlocked && <p id="reg-test-why" className="text-muted-foreground text-xs">{testBlocked}</p>}
-            {test.error && <p className="text-destructive text-xs">{test.error.message}</p>}
-            {test.data && (
-              <p role="status" className={test.data.ok ? "text-xs text-success" : "text-destructive text-xs break-words"}>{test.data.message}</p>
+                    : "Needed for private images. Turn it off to allow only the registry's public images."} />
+                <Option id="reg-insecure" checked={form.insecure} onChange={(insecure) => setForm({ ...form, insecure })}
+                  title="Plain HTTP or untrusted certificate"
+                  hint="Lets aduana list tags from it. The cluster's nodes must also be set up to trust it, or they can't pull." />
+              </>
             )}
+            {!form.anonymous && (
+              <>
+                <div className="grid gap-2">
+                  <Label htmlFor="reg-user">{p.user}</Label>
+                  <Input id="reg-user" required {...tech} value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="reg-secret">{p.secret}</Label>
+                  <Input id="reg-secret" type="password" {...tech} autoComplete="new-password" required={!hasSecret} value={form.secret} aria-describedby="reg-secret-hint"
+                    placeholder={hasSecret ? "Leave empty to keep the saved one" : undefined}
+                    onChange={(e) => setForm({ ...form, secret: e.target.value })} />
+                </div>
+                <p id="reg-secret-hint" className="text-muted-foreground -mt-2 text-xs leading-relaxed sm:col-span-2">{p.hint} It's stored encrypted and never shown again.</p>
+              </>
+            )}
+            <div className="grid gap-2 rounded-lg border p-3 sm:col-span-2">
+              <Label htmlFor="reg-test-image">Test these settings</Label>
+              <div className="flex gap-2">
+                <Input id="reg-test-image" aria-label="Image to test" {...tech} className="font-mono text-xs" aria-describedby={testBlocked ? "reg-test-why" : undefined} placeholder="Optional image to check it can be read"
+                  value={testImage} onChange={(e) => setTestImage(e.target.value)} />
+                <Button type="button" variant="outline" disabled={test.isPending || !!testBlocked} onClick={() => test.mutate()}>
+                  {test.isPending ? "Testing…" : "Test"}
+                </Button>
+              </div>
+              {testBlocked && <p id="reg-test-why" className="text-muted-foreground text-xs">{testBlocked}</p>}
+              {test.error && <p className="text-destructive text-xs">{test.error.message}</p>}
+              {test.data && (
+                <p role="status" className={test.data.ok ? "text-xs text-success" : "text-destructive text-xs break-words"}>{test.data.message}</p>
+              )}
+            </div>
           </div>
-          <DialogFooter><Button type="submit" disabled={save.isPending}>{existing ? "Save" : "Add registry"}</Button></DialogFooter>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={save.isPending}>{existing ? "Save" : "Add registry"}</Button>
+          </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+// Option is a switch with what it does, in a box.
+function Option({ id, checked, onChange, title, hint }: { id: string; checked: boolean; onChange: (on: boolean) => void; title: string; hint: string }) {
+  return (
+    <div className="flex h-full items-start gap-3 rounded-lg border p-3">
+      <Switch id={id} className="mt-0.5" checked={checked} onCheckedChange={onChange} />
+      <Label htmlFor={id} className="grid gap-1 font-normal">
+        <span>{title}</span>
+        <span className="text-muted-foreground text-xs">{hint}</span>
+      </Label>
+    </div>
   )
 }
 

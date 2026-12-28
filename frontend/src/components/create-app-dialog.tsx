@@ -6,7 +6,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { AutoDeployFields } from "@/components/auto-deploy-settings"
@@ -125,9 +125,17 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
     create.mutate()
   }
 
+  const nameField = (
+    <Field>
+      <FieldLabel htmlFor="app-name">Name</FieldLabel>
+      <Input id="app-name" autoFocus required maxLength={40} placeholder="checkout" value={name} onChange={(e) => setName(e.target.value)} />
+    </Field>
+  )
+
   return (
     <Dialog open={open} onOpenChange={(v) => { onOpenChange(v); if (!v) reset() }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+      {/* The heading and the buttons stay put; only the fields scroll, on screens too short for them. */}
+      <DialogContent className={cn("max-h-[90dvh] overflow-hidden", step === "source" ? "sm:max-w-xl" : step === "repo" ? "sm:max-w-4xl" : "sm:max-w-3xl")}>
         {step === "source" ? (
           <>
             <DialogHeader>
@@ -142,66 +150,70 @@ export function CreateAppDialog({ open, onOpenChange, projectId, env, onCreated,
             </div>
           </>
         ) : (
-          <form onSubmit={submit}>
-            <FieldGroup>
-              <DialogHeader>
-                <DialogTitle>{step === "repo" ? "From a repo" : "From an image"}</DialogTitle>
-                <DialogDescription>You can change everything here later.</DialogDescription>
-              </DialogHeader>
+          <form onSubmit={submit} className="flex min-h-0 max-h-[calc(90dvh-2rem)] flex-col gap-4">
+            <DialogHeader>
+              <DialogTitle>{step === "repo" ? "New app from a repo" : "New app from an image"}</DialogTitle>
+              <DialogDescription>You can change everything here later.</DialogDescription>
+            </DialogHeader>
+            <div className="-mx-4 grid min-h-0 content-start gap-4 overflow-y-auto px-4 py-1">
               {create.error && <Alert variant="destructive"><AlertDescription>{create.error.message}</AlertDescription></Alert>}
-              <Field>
-                <FieldLabel htmlFor="app-name">Name</FieldLabel>
-                <Input id="app-name" autoFocus required maxLength={40} placeholder="checkout" value={name} onChange={(e) => setName(e.target.value)} />
-              </Field>
               {step === "image" ? (
                 <>
-                  <Field>
-                    <div className="flex items-center gap-1.5">
-                      <FieldLabel htmlFor="app-image" className="w-auto">Image</FieldLabel>
-                      <InfoTip>Must run as a normal user, not root, and come from a registry your Platform team allows.</InfoTip>
-                    </div>
-                    <Input id="app-image" required placeholder="ghcr.io/acme/checkout:1.4.2" value={image} onChange={(e) => setImage(e.target.value)} />
-                    <RegistryMatch image={image} />
-                  </Field>
+                  <div className="grid items-start gap-4 sm:grid-cols-[1fr_2fr]">
+                    {nameField}
+                    <Field>
+                      <div className="flex items-center gap-1.5">
+                        <FieldLabel htmlFor="app-image" className="w-auto">Image</FieldLabel>
+                        <InfoTip>Must run as a normal user, not root, and come from a registry your Platform team allows.</InfoTip>
+                      </div>
+                      <Input id="app-image" required placeholder="ghcr.io/acme/checkout:1.4.2" value={image} onChange={(e) => setImage(e.target.value)} />
+                      <RegistryMatch image={image} />
+                    </Field>
+                  </div>
                   <div className="grid gap-4 rounded-lg border p-3">
                     <Field orientation="horizontal">
                       <Switch id="app-auto-deploy" checked={autoDeploy} onCheckedChange={setAutoDeploy} />
-                    <div className="flex flex-auto items-center gap-1.5">
-                      <FieldLabel htmlFor="app-auto-deploy" className="w-auto flex-none">Follow new image versions</FieldLabel>
-                      <InfoTip>When a newer tag is published, update the app to it.</InfoTip>
-                    </div>
+                      <div className="flex flex-auto items-center gap-1.5">
+                        <FieldLabel htmlFor="app-auto-deploy" className="w-auto flex-none">Follow new image versions</FieldLabel>
+                        <InfoTip>When a newer tag is published, update the app to it. It starts once the app is deployed.</InfoTip>
+                      </div>
                     </Field>
                     {autoDeploy && <AutoDeployFields value={policy} onChange={setPolicy} canDeploy={canDeploy} />}
                   </div>
                 </>
               ) : (
-                <>
-                  <FormSection icon={GitBranch} title="Repository">
-                    <RepoPicker base={`/projects/${projectId}/environments/${env.id}/git-sources`} value={repo} onChange={setRepo} />
-                    <Field>
-                      <FieldLabel htmlFor="app-branch">Branch</FieldLabel>
-                      <Input id="app-branch" className="sm:w-1/2" placeholder={repo.defaultBranch ? `${repo.defaultBranch} (default)` : "Default branch"}
-                        value={branch} onChange={(e) => setBranch(e.target.value)} />
-                    </Field>
-                    <Field orientation="horizontal">
-                      <Switch id="app-wait-for-ci" checked={waitForCi} onCheckedChange={setWaitForCi} />
-                    <div className="flex flex-auto items-center gap-1.5">
-                      <FieldLabel htmlFor="app-wait-for-ci" className="w-auto flex-none">Wait for CI</FieldLabel>
-                      <InfoTip>Build a commit only after its CI checks pass. Commits that fail are skipped.</InfoTip>
-                    </div>
-                    </Field>
-                  </FormSection>
+                <div className="grid items-start gap-4 md:grid-cols-2">
+                  <div className="grid gap-4">
+                    {nameField}
+                    <FormSection icon={GitBranch} title="Repository">
+                      <RepoPicker base={`/projects/${projectId}/environments/${env.id}/git-sources`} value={repo} onChange={setRepo} />
+                      <div className="grid items-end gap-3 sm:grid-cols-2">
+                        <Field>
+                          <FieldLabel htmlFor="app-branch">Branch</FieldLabel>
+                          <Input id="app-branch" placeholder={repo.defaultBranch ? `${repo.defaultBranch} (default)` : "Default branch"}
+                            value={branch} onChange={(e) => setBranch(e.target.value)} />
+                        </Field>
+                        <Field orientation="horizontal" className="h-8">
+                          <Switch id="app-wait-for-ci" checked={waitForCi} onCheckedChange={setWaitForCi} />
+                          <div className="flex flex-auto items-center gap-1.5">
+                            <FieldLabel htmlFor="app-wait-for-ci" className="w-auto flex-none">Wait for CI</FieldLabel>
+                            <InfoTip>Build a commit only after its CI checks pass. Commits that fail are skipped.</InfoTip>
+                          </div>
+                        </Field>
+                      </div>
+                    </FormSection>
+                  </div>
                   <FormSection icon={Container} title="Build">
                     <BuildMethodFields value={build} note={found === false && !methodPicked ? "This branch has no Dockerfile, so Buildpacks is selected." : undefined}
                       onChange={(next) => { if (next.builder !== build.builder) setMethodPicked(true); setBuild(next) }} />
                   </FormSection>
-                </>
+                </div>
               )}
-              <DialogFooter>
-                <Button type="button" variant="outline" onClick={() => setStep("source")}>Back</Button>
-                <Button type="submit" disabled={create.isPending || (step === "repo" && (!repo.connectionId || !repo.repo))}>Add to canvas</Button>
-              </DialogFooter>
-            </FieldGroup>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setStep("source")}>Back</Button>
+              <Button type="submit" disabled={create.isPending || (step === "repo" && (!repo.connectionId || !repo.repo))}>Add to canvas</Button>
+            </DialogFooter>
           </form>
         )}
       </DialogContent>
