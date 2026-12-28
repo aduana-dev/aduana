@@ -390,6 +390,12 @@
   --xy-controls-box-shadow: 0 0 0 1px var(--border);
 }
 
+/* React Flow lays a box over apps selected by dragging, which would swallow clicks and
+   right clicks on their cards. Each card shows its own outline, and dragging one moves all. */
+.react-flow__nodesselection {
+  display: none;
+}
+
 .react-flow__controls,
 .react-flow__minimap {
   overflow: hidden;

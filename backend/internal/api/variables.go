@@ -269,14 +269,15 @@ func systemMissing(string) string { return "its networking is off" }
 
 // checkNotReferenced stops an app from being deleted while another app reads its
 // variables or secrets, in its latest settings or in what is running.
-func checkNotReferenced(ctx context.Context, q *store.Queries, envID uuid.UUID, target store.App) error {
+// Apps in leaving are deleted in the same change, so what they read doesn't matter.
+func checkNotReferenced(ctx context.Context, q *store.Queries, envID uuid.UUID, target store.App, leaving map[uuid.UUID]bool) error {
 	apps, err := q.ListApps(ctx, envID)
 	if err != nil {
 		return err
 	}
 	var users []string
 	for _, a := range apps {
-		if a.ID == target.ID {
+		if a.ID == target.ID || leaving[a.ID] {
 			continue
 		}
 		numbers := []int32{a.LatestRevision}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -1072,29 +1073,97 @@ func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	ctx := r.Context()
-	ev := audit.Event{Action: "app.delete", TargetType: "app", TargetID: id.String(), ProjectID: &env.ProjectID}
-	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+	events, remove := s.removal(r.Context(), env, []uuid.UUID{id})
+	if err := s.audit.MutateEach(r.Context(), events, remove); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type appIDsRequest struct {
+	AppIDs []uuid.UUID `json:"appIds"`
+}
+
+// appIDs reads the apps a request names, each once.
+func appIDs(r *http.Request) ([]uuid.UUID, error) {
+	var req appIDsRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(req.AppIDs, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	ids := slices.Compact(req.AppIDs)
+	if len(ids) == 0 {
+		return nil, badRequest("name at least one app")
+	}
+	return ids, nil
+}
+
+// deleteApps deletes several apps at once. Apps that use each other's variables or secrets
+// go together, so nobody has to work out an order.
+func (s *Server) deleteApps(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ids, err := appIDs(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	events, remove := s.removal(r.Context(), env, ids)
+	if err := s.audit.MutateEach(r.Context(), events, remove); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// removal is the change that deletes apps, all of them or none, with a record for each.
+func (s *Server) removal(ctx context.Context, env store.Environment, ids []uuid.UUID) ([]audit.Event, func(*store.Queries) error) {
+	events := make([]audit.Event, len(ids))
+	leaving := map[uuid.UUID]bool{}
+	for i, id := range ids {
+		events[i] = audit.Event{Action: "app.delete", TargetType: "app", TargetID: id.String(), ProjectID: &env.ProjectID}
+		leaving[id] = true
+	}
+	return events, func(q *store.Queries) error {
 		locked, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: env.ID, ProjectID: env.ProjectID})
 		if err != nil {
 			return err
 		}
-		app, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: id, EnvironmentID: env.ID})
-		if err != nil {
-			return err
+		apps := make([]store.App, len(ids))
+		var held []string // Why apps can't go, all of it at once
+		for i, id := range ids {
+			if apps[i], err = q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: id, EnvironmentID: env.ID}); err != nil {
+				return err
+			}
+			events[i].Changes = map[string]any{"name": apps[i].Name, "restorableDays": deletedRetentionDays}
+			err := checkNotReferenced(ctx, q, env.ID, apps[i], leaving)
+			var refused *apiError
+			if errors.As(err, &refused) {
+				held = append(held, refused.Message)
+			} else if err != nil {
+				return err
+			}
 		}
-		ev.Changes = map[string]any{"name": app.Name, "restorableDays": deletedRetentionDays}
-		if err := checkNotReferenced(ctx, q, env.ID, app); err != nil {
-			return err
+		if len(held) > 0 {
+			slices.Sort(held)
+			return conflict(strings.Join(held, ". "))
 		}
-		// Kept for a while, so the deletion can be undone.
-		if err := snapshotApp(ctx, q, app, sessionFrom(ctx).UserID); err != nil {
-			return err
+		deployed := false
+		for _, app := range apps {
+			// Kept for a while, so the deletion can be undone.
+			if err := snapshotApp(ctx, q, app, sessionFrom(ctx).UserID); err != nil {
+				return err
+			}
+			if err := q.DeleteApp(ctx, app.ID); err != nil {
+				return err
+			}
+			deployed = deployed || app.DeployedRevision != nil
 		}
-		if err := q.DeleteApp(ctx, id); err != nil {
-			return err
-		}
-		if app.DeployedRevision == nil {
+		if !deployed {
 			return nil
 		}
 		project, err := q.GetProject(ctx, env.ProjectID)
@@ -1103,12 +1172,7 @@ func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request) {
 		}
 		_, err = s.buildEnvironmentBundle(ctx, q, locked, project)
 		return err
-	})
-	if err != nil {
-		s.fail(w, r, err)
-		return
 	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) listDeployments(w http.ResponseWriter, r *http.Request) {

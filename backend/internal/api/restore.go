@@ -71,87 +71,56 @@ func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	ctx := r.Context()
-	var restored store.App
-	ev := audit.Event{Action: "app.restore", TargetType: "app", TargetID: id.String(), ProjectID: &env.ProjectID}
-	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+	events, restored, restore := s.restoration(r.Context(), env, []uuid.UUID{id})
+	if err := s.audit.MutateEach(r.Context(), events, restore); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, restored[0])
+}
+
+// restoreApps undoes the deletion of several apps at once, which apps that use each
+// other's variables or secrets need: neither can come back alone.
+func (s *Server) restoreApps(w http.ResponseWriter, r *http.Request) {
+	env, err := s.environmentFrom(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ids, err := appIDs(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	events, restored, restore := s.restoration(r.Context(), env, ids)
+	if err := s.audit.MutateEach(r.Context(), events, restore); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": restored})
+}
+
+// restoration is the change that restores deleted apps and deploys what they ran. The
+// apps it returns are filled in once the change has run.
+func (s *Server) restoration(ctx context.Context, env store.Environment, ids []uuid.UUID) ([]audit.Event, []store.App, func(*store.Queries) error) {
+	restored := make([]store.App, len(ids))
+	events := make([]audit.Event, len(ids))
+	for i, id := range ids {
+		events[i] = audit.Event{Action: "app.restore", TargetType: "app", TargetID: id.String(), ProjectID: &env.ProjectID}
+	}
+	return events, restored, func(q *store.Queries) error {
 		locked, err := q.GetEnvironmentForUpdate(ctx, store.GetEnvironmentForUpdateParams{ID: env.ID, ProjectID: env.ProjectID})
 		if err != nil {
 			return err
 		}
-		raw, err := q.TakeDeletedApp(ctx, store.TakeDeletedAppParams{AppID: id, EnvironmentID: env.ID, RetentionDays: deletedRetentionDays})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return conflict(fmt.Sprintf("this app can't be restored anymore. Deleted apps are kept for %d days", deletedRetentionDays))
-		}
-		if err != nil {
-			return err
-		}
-		var snap appSnapshot
-		if err := json.Unmarshal(raw, &snap); err != nil {
-			return err
-		}
-		var row struct {
-			Name string `json:"name"`
-		}
-		if err := json.Unmarshal(snap.App, &row); err != nil {
-			return err
-		}
-		ev.Changes = map[string]any{"app": row.Name, "name": row.Name}
-		if apps, err := q.EnvironmentApps(ctx, env.ID); err != nil {
-			return err
-		} else {
-			for _, a := range apps {
-				if a.Name == row.Name {
-					return conflict(fmt.Sprintf("another app is called %s now. Rename or delete it to restore this one", row.Name))
-				}
-			}
-		}
-		if err := q.RestoreAppRow(ctx, snap.App); err != nil {
-			return err
-		}
-		for _, step := range []struct {
-			rows json.RawMessage
-			put  func(context.Context, []byte) error
-		}{
-			{snap.Revisions, q.RestoreRevisions},
-			{snap.Secrets, q.RestoreSecrets},
-			{snap.SecretVersions, q.RestoreSecretVersions},
-			{snap.RepoLinks, q.RestoreRepoLinks},
-			{snap.Deployments, q.RestoreDeployments},
-			{snap.Rollouts, q.RestoreRollouts},
-			{orEmpty(snap.AutoDeploy), q.RestoreAutoDeploy},
-			{orEmpty(snap.SecurityGate), q.RestoreSecurityGate},
-			{orEmpty(snap.FindingIgnores), q.RestoreFindingIgnores},
-			{orEmpty(snap.BaseUpdates), q.RestoreBaseUpdates},
-		} {
-			if err := step.put(ctx, step.rows); err != nil {
+		deployed := false
+		for i, id := range ids {
+			if restored[i], err = restoreRows(ctx, q, env, id, &events[i]); err != nil {
 				return err
 			}
+			deployed = deployed || restored[i].DeployedRevision != nil
 		}
-		restored, err = q.GetApp(ctx, store.GetAppParams{ID: id, EnvironmentID: env.ID})
-		if err != nil {
-			return err
-		}
-		// Another app may have taken one of its routes meanwhile.
-		for _, n := range []*int32{&restored.LatestRevision, restored.DeployedRevision} {
-			if n == nil {
-				continue
-			}
-			spec, err := latestSpec(ctx, q, id, *n)
-			if err != nil {
-				return err
-			}
-			if err := checkRouteCollisions(ctx, q, env.ClusterID, id, spec.ClaimedRoutes()); err != nil {
-				return err
-			}
-		}
-		// Its endpoints come back as new ones: under a domain that needs approval, they
-		// wait for it again.
-		by := sessionFrom(ctx).UserID
-		if err := reconcileApp(ctx, q, id, &by); err != nil {
-			return err
-		}
-		if restored.DeployedRevision == nil {
+		if !deployed {
 			return nil
 		}
 		project, err := q.GetProject(ctx, env.ProjectID)
@@ -160,12 +129,85 @@ func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request) {
 		}
 		_, err = s.buildEnvironmentBundle(ctx, q, locked, project)
 		return err
-	})
-	if err != nil {
-		s.fail(w, r, err)
-		return
 	}
-	writeJSON(w, http.StatusOK, restored)
+}
+
+// restoreRows puts a deleted app's rows back. The caller deploys it.
+func restoreRows(ctx context.Context, q *store.Queries, env store.Environment, id uuid.UUID, ev *audit.Event) (store.App, error) {
+	var none store.App
+	raw, err := q.TakeDeletedApp(ctx, store.TakeDeletedAppParams{AppID: id, EnvironmentID: env.ID, RetentionDays: deletedRetentionDays})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, conflict(fmt.Sprintf("this app can't be restored anymore. Deleted apps are kept for %d days", deletedRetentionDays))
+	}
+	if err != nil {
+		return none, err
+	}
+	var snap appSnapshot
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return none, err
+	}
+	var row struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(snap.App, &row); err != nil {
+		return none, err
+	}
+	ev.Changes = map[string]any{"app": row.Name, "name": row.Name}
+	if apps, err := q.EnvironmentApps(ctx, env.ID); err != nil {
+		return none, err
+	} else {
+		for _, a := range apps {
+			if a.Name == row.Name {
+				return none, conflict(fmt.Sprintf("another app is called %s now. Rename or delete it to restore this one", row.Name))
+			}
+		}
+	}
+	if err := q.RestoreAppRow(ctx, snap.App); err != nil {
+		return none, err
+	}
+	for _, step := range []struct {
+		rows json.RawMessage
+		put  func(context.Context, []byte) error
+	}{
+		{snap.Revisions, q.RestoreRevisions},
+		{snap.Secrets, q.RestoreSecrets},
+		{snap.SecretVersions, q.RestoreSecretVersions},
+		{snap.RepoLinks, q.RestoreRepoLinks},
+		{snap.Deployments, q.RestoreDeployments},
+		{snap.Rollouts, q.RestoreRollouts},
+		{orEmpty(snap.AutoDeploy), q.RestoreAutoDeploy},
+		{orEmpty(snap.SecurityGate), q.RestoreSecurityGate},
+		{orEmpty(snap.FindingIgnores), q.RestoreFindingIgnores},
+		{orEmpty(snap.BaseUpdates), q.RestoreBaseUpdates},
+	} {
+		if err := step.put(ctx, step.rows); err != nil {
+			return none, err
+		}
+	}
+	restored, err := q.GetApp(ctx, store.GetAppParams{ID: id, EnvironmentID: env.ID})
+	if err != nil {
+		return none, err
+	}
+	// Another app may have taken one of its routes meanwhile.
+	for _, n := range []*int32{&restored.LatestRevision, restored.DeployedRevision} {
+		if n == nil {
+			continue
+		}
+		spec, err := latestSpec(ctx, q, id, *n)
+		if err != nil {
+			return none, err
+		}
+		if err := checkRouteCollisions(ctx, q, env.ClusterID, id, spec.ClaimedRoutes()); err != nil {
+			return none, err
+		}
+	}
+	// Its endpoints come back as new ones: under a domain that needs approval, they
+	// wait for it again.
+	by := sessionFrom(ctx).UserID
+	if err := reconcileApp(ctx, q, id, &by); err != nil {
+		return none, err
+	}
+	return restored, nil
 }
 
 // PurgeDeletedApps removes deleted apps past their retention, and their secret values
