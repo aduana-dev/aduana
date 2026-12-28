@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tries out aduana on your own machine, in two Lima virtual machines:
 #
-#   aduana-platform  k3s with aduana, PostgreSQL, ClickHouse and Dex (sign-in)
+#   aduana-platform  k3s with aduana, PostgreSQL, ClickHouse, Dex (sign-in) and an image registry
 #   aduana-apps      k3s with Envoy Gateway, cert-manager and the aduana agent
 #
 #   curl -fsSL https://docs.aduana.dev/quick-install.sh | bash
@@ -21,6 +21,9 @@ CERT_MANAGER_VERSION=v1.21.3
 POSTGRES_IMAGE=postgres:18-alpine
 CLICKHOUSE_IMAGE=clickhouse/clickhouse-server:26.8-distroless
 DEX_IMAGE=ghcr.io/dexidp/dex:v2.46.1
+REGISTRY_IMAGE=registry:3.1.5
+PODINFO_IMAGE=ghcr.io/stefanprodan/podinfo:7.1.0
+VALKEY_IMAGE=docker.io/valkey/valkey:9.1.5-alpine
 K9S_VERSION=v0.60.0
 K9S_SHA256_ARM64=02f77292730706f30448a7ed30024558505b889a8d04d0a33fbb89ee9a1d3acc
 K9S_SHA256_AMD64=5a85507b091a02d5891c90c2265d94f3ceb87b37bd9104f463fb919e7d71c53d
@@ -41,7 +44,11 @@ REGISTRY=ghcr.io/aduana-dev
 UI_PORT=9080
 DEX_PORT=9556
 CLICKHOUSE_PORT=9123
+REGISTRY_PORT=9500
+# Whose public GitHub repos apps can be built from. Empty is everyone's.
+GITHUB_OWNERS=""
 GATEWAY_PORT=""
+EXAMPLE=1
 CPUS=4
 MEMORY=4G
 DISK=30G
@@ -52,7 +59,7 @@ usage() {
 Usage: quick-install.sh [command] [options]
 
 Commands:
-  install      Create both VMs and connect them (default)
+  install      Create both VMs, connect them and deploy an example project (default)
   start        Start them again, after a stop or a reboot
   stop         Stop them and keep their data
   uninstall    Remove them and all their data
@@ -63,9 +70,13 @@ Options for install:
   --ui-port <port>           Port for aduana (default: $UI_PORT)
   --dex-port <port>          Port for the sign-in page (default: $DEX_PORT)
   --clickhouse-port <port>   Port for ClickHouse (default: $CLICKHOUSE_PORT)
+  --registry-port <port>     Port for the image registry that builds push to (default: $REGISTRY_PORT)
   --gateway-port <port>      Port for your apps (default: 443, or 8443 where 443 needs root)
   --cpus <n>                 CPUs of each VM (default: $CPUS)
   --memory <size>            Memory of each VM (default: $MEMORY)
+  --github-owners <names>    Only build public repos of these GitHub users or organizations,
+                             separated by commas (default: all; up to 0.16.0, aduana-dev)
+  --no-example               Don't create the example project
   -h, --help                 Show this help
 EOF
 }
@@ -233,6 +244,11 @@ set -e
 # For kubectl and k9s in a login shell, without sudo. Only this VM's own user is in here.
 echo 'export KUBECONFIG=/etc/rancher/k3s/k3s.yaml' >/etc/profile.d/kubeconfig.sh
 curl -sfL https://get.k3s.io -o /tmp/install-k3s.sh
+# Containerd refuses plain HTTP unless told. Only the apps VM pulls from this registry.
+mkdir -p /etc/rancher/k3s
+cat >/etc/rancher/k3s/registries.yaml <<'YAML'
+mirrors: {"$HOST_ALIAS:$REGISTRY_PORT": {endpoint: ["http://$HOST_ALIAS:$REGISTRY_PORT"]}}
+YAML
 INSTALL_K3S_VERSION='$K3S_VERSION' INSTALL_K3S_EXEC='server --disable traefik --write-kubeconfig-mode 644' sh /tmp/install-k3s.sh
 EOF
 }
@@ -257,8 +273,19 @@ share_cas() { # <vm>
 
 # --- Platform cluster -------------------------------------------------------------------
 
+# registry_login: the registry's login as an htpasswd line. The VM hashes it, as hosts may
+# lack a tool that knows bcrypt. The password goes over stdin, out of `ps`.
+registry_login() {
+  # shellcheck disable=SC2016
+  printf '%s %s' "$REGISTRY_PW" "$(hex 10)" |
+    vm_sh "$PLATFORM" perl -e '($pw, $salt) = split / /, <STDIN>; print "aduana:", crypt($pw, "\$2b\$10\$$salt.O")'
+}
+
 install_platform() {
-  local owner_pw app_pw pg_pw oidc_secret trivy_token master_key
+  local owner_pw app_pw pg_pw oidc_secret trivy_token master_key registry_login
+  registry_login=$(registry_login)
+  # shellcheck disable=SC2016
+  [[ $registry_login == 'aduana:$2b$10$'* ]] || die "the image registry's password couldn't be hashed"
   owner_pw=$(hex 16) app_pw=$(hex 16) pg_pw=$(hex 16) oidc_secret=$(hex 16) trivy_token=$(hex 32)
   master_key=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
   # bcrypt of "admin" and "user".
@@ -361,6 +388,51 @@ apiVersion: v1
 kind: Service
 metadata: {name: clickhouse, namespace: aduana}
 spec: {type: LoadBalancer, selector: {app: clickhouse}, ports: [{port: 8123}]}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: registry, namespace: aduana}
+stringData: {password: $REGISTRY_PW, htpasswd: '$registry_login'}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: registry, namespace: aduana}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Gi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: registry, namespace: aduana}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: registry}}
+  template:
+    metadata: {labels: {app: registry}}
+    spec:
+      # Without this, Kubernetes sets REGISTRY_PORT and such from the Service's name, and the
+      # registry reads those as its own settings.
+      enableServiceLinks: false
+      containers:
+        - name: registry
+          image: $REGISTRY_IMAGE
+          env:
+            - {name: REGISTRY_AUTH, value: htpasswd}
+            - {name: REGISTRY_AUTH_HTPASSWD_REALM, value: aduana}
+            - {name: REGISTRY_AUTH_HTPASSWD_PATH, value: /auth/htpasswd}
+            - {name: OTEL_TRACES_EXPORTER, value: none}
+            - {name: REGISTRY_LOG_LEVEL, value: warn}
+          ports: [{containerPort: 5000}]
+          readinessProbe: {httpGet: {path: /, port: 5000}, periodSeconds: 2}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/registry}
+            - {name: auth, mountPath: /auth}
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: registry}}
+        - {name: auth, secret: {secretName: registry, items: [{key: htpasswd, path: htpasswd}]}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: registry, namespace: aduana}
+spec: {type: LoadBalancer, selector: {app: registry}, ports: [{port: 5000}]}
 ---
 apiVersion: v1
 kind: Secret
@@ -493,6 +565,20 @@ api() {
   case $code in 2*) ;; *) return 1 ;; esac
 }
 
+# send <method> <path> <body file>: prints the answer only when it's an error.
+send() {
+  local out
+  out=$(api "$@") || { printf '%s\n' "$out" >&2; return 1; }
+}
+
+# new_id <path> <body file>: creates something and prints its ID.
+new_id() {
+  local out id
+  out=$(api POST "$1" "$2") || { printf '%s\n' "$out" >&2; return 1; }
+  id=$(printf '%s' "$out" | sed -nE 's/^\{"id":"([0-9a-f-]{36})".*/\1/p')
+  [ -n "$id" ] && printf '%s' "$id"
+}
+
 sign_in() {
   local form
   rm -f "$TMP/cookies"
@@ -531,6 +617,38 @@ EOF
   apply "$APPS" <"$TMP/agent.yaml"
 }
 
+registry_answers() {
+  printf 'user = "aduana:%s"\n' "$REGISTRY_PW" >"$TMP/registry"
+  curl -fsS -m 5 --noproxy '*' -K "$TMP/registry" -o /dev/null "http://127.0.0.1:$REGISTRY_PORT/v2/"
+}
+
+# connect_registry: the cluster's builds push to the registry, and its nodes pull from it.
+# aduana, the builds and the nodes all have to know it by the same address.
+connect_registry() {
+  local source
+  cat >"$TMP/source.json" <<EOF
+{"name":"Quick install registry","provider":"generic","address":"$HOST_ALIAS:$REGISTRY_PORT",
+ "username":"aduana","secret":"$REGISTRY_PW","insecure":true}
+EOF
+  source=$(new_id /registry-sources "$TMP/source.json") || die "adding the image registry to aduana failed"
+  printf '{"sourceId":"%s"}' "$source" >"$TMP/cluster-registry.json"
+  send PUT "/clusters/$CLUSTER_ID/registry" "$TMP/cluster-registry.json" || die "setting the cluster's image registry failed"
+}
+
+# github_connection <owners>: without a token, so only public repos.
+github_connection() {
+  local owners=""
+  [ -z "$1" ] || owners="\"${1//,/\",\"}\""
+  printf '{"name":"GitHub","provider":"github","anonymous":true,"allowedOwners":[%s]}' "$owners" >"$TMP/github.json"
+  send POST /git-connections "$TMP/github.json"
+}
+
+# Releases up to 0.16.0 refuse a connection without a token that allows everyone.
+connect_github() {
+  if [ -z "$GITHUB_OWNERS" ] && github_connection "" 2>/dev/null; then return; fi
+  github_connection "${GITHUB_OWNERS:-aduana-dev}"
+}
+
 enable_observability() {
   local write_pw read_pw db=aduana_quick_install out sql
   write_pw=$(hex 16) read_pw=$(hex 16)
@@ -554,6 +672,93 @@ EOF
   out=$(api PUT "/clusters/$CLUSTER_ID/telemetry" "$TMP/telemetry.json") || die "turning on observability failed: $out"
 }
 
+# --- Example project --------------------------------------------------------------------
+
+# example_app <name>: creates an app from the spec on stdin, and prints its ID. Its security
+# gate is off: it would hold the first deploy for a scan, and refuse these images once
+# someone finds a serious vulnerability in them. Scans still run and show what they find.
+example_app() {
+  local id
+  printf '{"name":"%s","spec":%s}' "$1" "$(cat)" >"$TMP/app.json"
+  id=$(new_id "$EXAMPLE_PATH/apps" "$TMP/app.json") || return 1
+  echo '{"blockVulnerabilities":false,"minSeverity":"high","blockSecrets":false}' >"$TMP/gate.json"
+  send PUT "$EXAMPLE_PATH/apps/$id/security-gate" "$TMP/gate.json" || return 1
+  printf '%s' "$id"
+}
+
+# peer <app> <port>: a network rule for one app of the example. The port is always the one
+# on the receiving side: the other app's in an egress rule, its own in an ingress rule.
+peer() {
+  printf '{"peers":[{"kind":"workload","environment":"%s","app":"%s","ports":[{"protocol":"TCP","port":%s}]}]}' "$EXAMPLE_ENV" "$1" "$2"
+}
+
+# example_network <app ID> <ingress rule> <egress rule>
+example_network() {
+  printf '{"ingress":[%s],"egress":[%s]}' "$2" "$3" >"$TMP/network.json"
+  send PUT "$EXAMPLE_PATH/apps/$1/network" "$TMP/network.json"
+}
+
+# create_example: visitor -> web -> api -> cache, with web on a public address. Every step
+# returns on failure by itself, as `set -e` is off in a function called with ||.
+create_example() {
+  local project web api_app cache visitor
+  echo '{"name":"Example"}' >"$TMP/project.json"
+  project=$(new_id /projects "$TMP/project.json") || return 1
+  printf '{"name":"dev","clusterId":"%s"}' "$CLUSTER_ID" >"$TMP/environment.json"
+  EXAMPLE_ENV=$(new_id "/projects/$project/environments" "$TMP/environment.json") || return 1
+  EXAMPLE_PATH="/projects/$project/environments/$EXAMPLE_ENV"
+
+  # An app must exist before another one refers to it, so the last in line comes first.
+  cache=$(example_app cache <<EOF
+{"image":"$VALKEY_IMAGE","port":6379,
+ "resources":{"cpu":"50m","memory":"128Mi"},
+ "appSecurity":{"user":999,"group":1000,"fsGroup":1000},
+ "deploy":{"workload":"stateful"},"volume":{"mountPath":"/data","sizeGi":1},
+ "health":{"type":"tcp","initialDelaySeconds":1,"periodSeconds":10}}
+EOF
+  ) || return 1
+  api_app=$(example_app api <<EOF
+{"image":"$PODINFO_IMAGE","port":9898,
+ "resources":{"cpu":"50m","memory":"128Mi"},"appSecurity":{"user":100},
+ "variables":{"PODINFO_CACHE_SERVER":"redis://\${{ cache.E_PRIVATE_DOMAIN }}:6379"},
+ "health":{"type":"http","path":"/readyz","initialDelaySeconds":1,"periodSeconds":10}}
+EOF
+  ) || return 1
+  web=$(example_app web <<EOF
+{"image":"$PODINFO_IMAGE","port":9898,
+ "resources":{"cpu":"50m","memory":"128Mi"},"appSecurity":{"user":100},
+ "variables":{"PODINFO_BACKEND_URL":"http://\${{ api.E_PRIVATE_DOMAIN }}:9898/cache/greeting","PODINFO_UI_MESSAGE":"Hello from aduana"},
+ "routes":[{"host":"$EXAMPLE_HOST","path":"/"}],
+ "health":{"type":"http","path":"/readyz","initialDelaySeconds":1,"periodSeconds":10}}
+EOF
+  ) || return 1
+  visitor=$(example_app visitor <<EOF
+{"image":"$PODINFO_IMAGE","port":0,
+ "resources":{"cpu":"50m","memory":"64Mi"},"appSecurity":{"user":100},
+ "variables":{"WEB_URL":"http://\${{ web.E_PRIVATE_DOMAIN }}:9898/echo"},
+ "command":["sh","-c","trap exit TERM; while sleep 5; do if curl -fs -m 5 -o /dev/null -d hello \"\$WEB_URL\"; then echo web answered; else echo web did not answer; fi; done"]}
+EOF
+  ) || return 1
+
+  # Apps are closed until both sides allow a connection.
+  example_network "$visitor" "" "$(peer web 9898)" || return 1
+  example_network "$web" "$(peer visitor 9898)" "$(peer api 9898)" || return 1
+  example_network "$api_app" "$(peer web 9898)" "$(peer cache 6379)" || return 1
+  example_network "$cache" "$(peer api 6379)" "" || return 1
+  printf '{"positions":{"%s":{"x":0,"y":0},"%s":{"x":480,"y":0},"%s":{"x":960,"y":0},"%s":{"x":0,"y":260}}}' \
+    "$web" "$api_app" "$cache" "$visitor" >"$TMP/layout.json"
+  send PUT "$EXAMPLE_PATH/layout" "$TMP/layout.json" || return 1
+
+  echo '{"message":"Example from the quick install"}' >"$TMP/deploy.json"
+  send POST "$EXAMPLE_PATH/deploy" "$TMP/deploy.json"
+}
+
+# Through every app: web calls api, which writes to cache.
+example_answers() {
+  curl -fsk -m 5 --noproxy '*' --resolve "$EXAMPLE_HOST:$GATEWAY_PORT:127.0.0.1" -d hello "https://$EXAMPLE_HOST:$GATEWAY_PORT/echo" |
+    grep -q '"status": *202'
+}
+
 # --- Commands ---------------------------------------------------------------------------
 
 on_exit() {
@@ -570,23 +775,23 @@ EOF
 }
 
 cmd_install() {
-  local vm p url
+  local vm p url example="" EXAMPLE_HOST="example.$APPS_DOMAIN" EXAMPLE_PATH="" EXAMPLE_ENV=""
   for vm in "$PLATFORM" "$APPS"; do
     ! vm_exists "$vm" || die "the VM $vm already exists. Run this script with start to start it, or uninstall to remove it"
   done
   choose_gateway_port
-  for p in "$UI_PORT" "$DEX_PORT" "$CLICKHOUSE_PORT" "$GATEWAY_PORT"; do
+  for p in "$UI_PORT" "$DEX_PORT" "$CLICKHOUSE_PORT" "$REGISTRY_PORT" "$GATEWAY_PORT"; do
     [[ $p =~ ^[0-9]+$ ]] || die "\"$p\" isn't a port"
     ! port_in_use "$p" || die "port $p is in use. Pick another one: see --help"
   done
   resolve_release
   TMP=$(mktemp -d)
-  CLICKHOUSE_PW=$(hex 16)
+  CLICKHOUSE_PW=$(hex 16) REGISTRY_PW=$(hex 16)
 
   say "Creating two VMs for aduana $VERSION ($REGISTRY). The first time, this downloads Ubuntu (600 MB)"
   CREATED=1
   host_cas >"$TMP/cas.pem"
-  create_vm "$PLATFORM" "$UI_PORT:80" "$DEX_PORT:$DEX_PORT" "$CLICKHOUSE_PORT:8123"
+  create_vm "$PLATFORM" "$UI_PORT:80" "$DEX_PORT:$DEX_PORT" "$CLICKHOUSE_PORT:8123" "$REGISTRY_PORT:5000"
   create_vm "$APPS" "$GATEWAY_PORT:443"
   start_vms
 
@@ -617,11 +822,25 @@ cmd_install() {
   retry 300 agent_connected || die "the agent didn't connect in 5 minutes. See: limactl shell --workdir / $APPS kubectl -n aduana-system logs deploy/aduana-agent"
   retry 300 clickhouse_sql <<<"SELECT 1" || die "ClickHouse didn't start in 5 minutes"
   enable_observability
+  retry 300 registry_answers || die "the image registry didn't start in 5 minutes"
+  connect_registry
+  connect_github || warn "GitHub couldn't be connected. Add it in aduana, under Git sources"
   say "Waiting for the gateway"
   retry 300 gateway_answers || die "the gateway doesn't answer on port $GATEWAY_PORT"
 
   url="https://<name>.$APPS_DOMAIN"
   [ "$GATEWAY_PORT" = 443 ] || url="$url:$GATEWAY_PORT"
+  # aduana works without the example, so a problem with it doesn't fail the install.
+  if [ "$EXAMPLE" = 1 ]; then
+    say "Deploying the example project"
+    if ! create_example; then
+      warn "the example project couldn't be set up. Everything else works without it"
+    else
+      example="
+  Example     ${url/<name>/example}   (the project Example, in aduana)"
+      retry 300 example_answers || warn "the example doesn't answer yet. Open the project Example in aduana to see why"
+    fi
+  fi
   cat <<EOF
 
 aduana $VERSION is ready.
@@ -629,7 +848,7 @@ aduana $VERSION is ready.
   aduana      http://localhost:$UI_PORT
   Sign in     admin / admin   (Admin role)
               user / user     (User role)
-  Your apps   $url   (self-signed certificate)
+  Your apps   $url   (self-signed certificate)$example
 
   kubectl     limactl shell --workdir / $PLATFORM kubectl get pods -A
               limactl shell --workdir / $APPS kubectl get pods -A
@@ -678,8 +897,9 @@ main() {
   while [ $# -gt 0 ]; do
     case $1 in
       -h | --help) usage; exit 0 ;;
+      --no-example) EXAMPLE=0; shift; continue ;;
       --*=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
-      --version | --registry | --ui-port | --dex-port | --clickhouse-port | --gateway-port | --cpus | --memory)
+      --version | --registry | --ui-port | --dex-port | --clickhouse-port | --registry-port | --github-owners | --gateway-port | --cpus | --memory)
         [ -n "${2:-}" ] || die "$1 needs a value" ;;
       *) usage >&2; die "unknown argument: $1" ;;
     esac
@@ -689,6 +909,10 @@ main() {
       --ui-port) UI_PORT=$2 ;;
       --dex-port) DEX_PORT=$2 ;;
       --clickhouse-port) CLICKHOUSE_PORT=$2 ;;
+      --registry-port) REGISTRY_PORT=$2 ;;
+      --github-owners)
+        [[ $2 =~ ^[A-Za-z0-9-]+(,[A-Za-z0-9-]+)*$ ]] || die "--github-owners takes names separated by commas, such as octocat,my-org"
+        GITHUB_OWNERS=$2 ;;
       --gateway-port) GATEWAY_PORT=$2 ;;
       --cpus) CPUS=$2 ;;
       --memory) MEMORY=$2 ;;

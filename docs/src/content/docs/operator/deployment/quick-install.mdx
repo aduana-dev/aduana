@@ -7,7 +7,7 @@ sidebar:
 
 import { TabItem, Tabs } from "@astrojs/starlight/components"
 
-One script sets up aduana and a cluster for it to deploy to, each in its own [Lima](https://lima-vm.io/) virtual machine. Nothing is installed on your machine, and one command removes it all.
+One script sets up aduana and a cluster for it to deploy to, each in its own [Lima](https://lima-vm.io/) virtual machine, and deploys an example project to look around in. Nothing is installed on your machine, and one command removes it all.
 
 :::caution
 This is for trying aduana out. The sign-in passwords are public, and nothing is backed up. For a real install, see [Install with Helm](/docs/operator/deployment/helm/).
@@ -18,8 +18,8 @@ This is for trying aduana out. The sign-in passwords are public, and nothing is 
 - **Lima** 2.0 or later. See [Install Lima](#install-lima).
 - **`curl` and `bash`**.
 - **Memory.** Each VM can use up to 4 GB.
-- **Disk.** Keep about 20 GB free.
-- **Free ports** 9080, 9556, 9123 and 443 on `127.0.0.1`. You can pick others.
+- **Disk.** Keep about 25 GB free.
+- **Free ports** 9080, 9556, 9123, 9500 and 443 on `127.0.0.1`. You can pick others.
 
 ## Install Lima
 
@@ -109,7 +109,7 @@ To read the script first, open [quick-install.sh](https://docs.aduana.dev/quick-
 
 | VM | What runs in it |
 | --- | --- |
-| `aduana-platform` | aduana, PostgreSQL, ClickHouse, and Dex for sign-in |
+| `aduana-platform` | aduana, PostgreSQL, ClickHouse, Dex for sign-in, and an image registry |
 | `aduana-apps` | Envoy Gateway, cert-manager and the aduana agent, already connected as the cluster `quick-install` |
 
 Both run k3s. Everything is reachable from your machine, and only from it:
@@ -117,11 +117,34 @@ Both run k3s. Everything is reachable from your machine, and only from it:
 | Address | What it is |
 | --- | --- |
 | `http://localhost:9080` | aduana. Sign in as `admin` / `admin` for the Admin role, or `user` / `user` for the User role. |
+| `https://example.apps.127-0-0-1.sslip.io` | The [example project](#try-the-example). |
 | `https://<name>.apps.127-0-0-1.sslip.io` | Your apps. |
 | `http://dex.127-0-0-1.sslip.io:9556/dex` | The sign-in page. aduana sends you there. |
 | `http://127.0.0.1:9123` | ClickHouse. |
+| `http://127.0.0.1:9500` | The image registry that [builds](#build-from-a-repo) push to. |
 
 `sslip.io` is a public DNS service. Any name ending in `127-0-0-1.sslip.io` resolves to `127.0.0.1`, so each app gets an address without any DNS setup. The certificate is self-signed, so your browser asks you to accept it. With `curl`, use `-k`.
+
+## Try the example
+
+Sign in as `admin` and open the project **Example**. Its `dev` environment has four small apps, already running:
+
+| App | What it shows |
+| --- | --- |
+| `web` | A public address. Open it and choose **Ping** to send a request through all the apps. |
+| `api` | An app only `web` can reach. It finds `cache` through a [variable that refers to it](/docs/user-guide/variables-and-secrets/). |
+| `cache` | Valkey, which keeps its data on a [volume](/docs/user-guide/volumes-and-config-files/). Only `api` can reach it. |
+| `visitor` | A worker with networking off. It calls `web` every five seconds, so there is always some traffic to look at. |
+
+Some things to try:
+
+- **Close a path.** On the canvas, click the line from `web` to `api`, remove the rule it opens, and deploy. `web` can't reach `api` anymore. Drag from `web` onto `api` to open the path again. See [Networking](/docs/user-guide/networking/).
+- **Change something and take it back.** Set the variable `PODINFO_UI_MESSAGE` of `web` to another text, deploy, and reload its page. Then roll back from its **Deployments** tab. See [Deployments](/docs/user-guide/deployments/).
+- **Follow a request.** Open the project's **Observability** tab. See [below](#see-requests-and-traces).
+
+`web`, `api` and `visitor` run [podinfo](https://github.com/stefanprodan/podinfo). The four apps have their **Security gate** off, so they deploy without waiting for a scan. They're still scanned, and **Vulnerabilities** shows what was found.
+
+To stop the traffic, right-click `visitor` and choose **Shut down**. To install without the example, use [`--no-example`](#options).
 
 ## Deploy something
 
@@ -129,6 +152,28 @@ Follow [Getting started](/docs/user-guide/getting-started/), and give the app an
 
 - **The security gate** refuses images with high or critical vulnerabilities that have not been ignored. To try such an image anyway, open the app, choose **Vulnerabilities** and change its **Security gate**. See [Security](/docs/user-guide/security/#the-security-gate).
 - **Containers can't run as root.** Use an image that sets another user, such as `nginxinc/nginx-unprivileged:alpine` on port 8080.
+
+## Build from a repo
+
+Building from public GitHub repos is already set up: GitHub is connected, and the cluster pushes what it builds to an image registry that comes with the quick install. You don't need to enter any credentials.
+
+To try it, build a small Node.js app from aduana's own repo:
+
+1. On the canvas, press <kbd>N</kbd> and choose **From a repo**.
+2. Name it `hello`, and enter the repo `aduana-dev/aduana` and the branch `master`.
+3. Build with **Buildpacks**, and set **Source folder** to `deploy/ci/buildpacks/apps/node`.
+4. Turn **Wait for CI** off and choose **Add to canvas**.
+5. Add a route in its settings, as in [Getting started](/docs/user-guide/getting-started/#give-it-a-public-address), and deploy. The first build takes a couple of minutes.
+
+Any public GitHub repo works. aduana 0.16.0 and older only allow owners you name, and start with `aduana-dev`: add yours under **Platform** > **Git sources**, in the GitHub connection's **Allowed users and organizations**, or name them when you install:
+
+```sh
+curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --github-owners aduana-dev,your-name
+```
+
+Private repos need a token or a GitHub App. See [Connect Git servers and registries](/docs/operator/deployment/connections/).
+
+Old images aren't cleaned up, so the registry grows with every build.
 
 ## Look around the clusters
 
@@ -141,7 +186,9 @@ limactl shell --workdir / aduana-apps k9s
 
 ## See requests and traces
 
-Observability is already on. Send your app some requests, then open **Observability** in the sidebar. Traces and logs show up within a minute. Request metrics are added up by the minute, so keep the traffic going for a couple of minutes to see them.
+Observability is already on, and `visitor` keeps the example busy. Open the project **Example** and choose **Observability** at the top. To see your own app, send it some requests and open the same view in its project. Traces and logs show up within a minute. Request metrics are added up by the minute, so keep the traffic going for a couple of minutes to see them.
+
+**Observability** in the sidebar covers every project, and starts with production environments only. Pick `dev` there to see the example.
 
 ## Options
 
@@ -156,9 +203,12 @@ curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --ui-port 9090
 | `--ui-port` | 9080 | Port for aduana |
 | `--dex-port` | 9556 | Port for the sign-in page |
 | `--clickhouse-port` | 9123 | Port for ClickHouse |
+| `--registry-port` | 9500 | Port for the image registry |
+| `--github-owners` | All | Only build public repos of these GitHub users and organizations, separated by commas |
 | `--gateway-port` | 443, or 8443 | Port for your apps |
 | `--cpus` | 4 | CPUs of each VM |
 | `--memory` | 4G | Memory of each VM |
+| `--no-example` | | Leaves out the example project |
 
 The script uses 8443 for your apps when 443 is taken, and on Linux when your user can't open ports below 1024. aduana's links to apps carry no port, so add `:8443` to them yourself.
 
@@ -179,6 +229,7 @@ There is no upgrade command. To try another release, uninstall and install again
 - **`port … is in use`**: pick another port with the options above.
 - **`the VM aduana-platform already exists`**: run `start` to use it, or `uninstall` to begin again.
 - **An `sslip.io` address doesn't resolve**: some routers and DNS filters drop public names that point at `127.0.0.1`. Use another DNS server, or add the name to `/etc/hosts`.
+- **`the example project couldn't be set up`**, or **`the example doesn't answer yet`**: aduana itself works. If the project **Example** is there, open it to see which app has a problem. You can also carry on without it.
 - **A scan fails with `The scan ended without a result`**: agents before 0.16.1, which aduana 0.12.0 installs, do this on a cluster's first scan. Open the app, choose **Vulnerabilities** and click **Scan now**.
 - **Anything else**: look inside the VMs.
 
