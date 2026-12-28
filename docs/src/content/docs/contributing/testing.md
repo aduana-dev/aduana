@@ -107,7 +107,7 @@ make check-buildpacks          # every sample app
 make check-buildpacks APP=go   # one of them
 ```
 
-[Building without a Dockerfile](/docs/operator/architecture/builds-and-scanning/#buildpacks) uses public images that change without aduana changing. This check finds out when they stop working together. It takes the images aduana uses by default, as they are today, and does this for each app in `deploy/ci/buildpacks/apps`, one per language:
+[Building without a Dockerfile](/docs/operator/architecture/builds-and-scanning/#buildpacks) uses public images that change without aduana changing. This check finds out when they stop working together. It takes the images aduana uses by default, as they are today, and does this for each app in `deploy/ci/buildpacks/apps`, at least one per language:
 
 1. Builds the app on the previous version of the base image, with the agent's own code.
 2. Runs it with the limits aduana puts on every app, and calls it.

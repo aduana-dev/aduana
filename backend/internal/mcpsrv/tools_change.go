@@ -166,7 +166,7 @@ type RepoIn struct {
 	Context    string `json:"context,omitempty" jsonschema:"build context folder relative to the repo root; default ."`
 	Target     string `json:"target,omitempty" jsonschema:"the Dockerfile stage to build; default the last one"`
 	WaitForCI  bool   `json:"waitForCi,omitempty" jsonschema:"build each commit only after its CI checks pass"`
-	Builder    string `json:"builder,omitempty" jsonschema:"dockerfile (the default), or buildpacks for a repo that has no Dockerfile: the language is detected. Buildpacks can't build pnpm apps"`
+	Builder    string `json:"builder,omitempty" jsonschema:"dockerfile (the default), or buildpacks for a repo that has no Dockerfile: the language is detected. Buildpacks can't build an app of a pnpm workspace"`
 	// Static site settings only apply with buildpacks.
 	StaticScript string `json:"staticScript,omitempty" jsonschema:"with buildpacks, for a static site such as a Vite app: the package.json script that builds it"`
 	StaticOutput string `json:"staticOutput,omitempty" jsonschema:"with buildpacks, for a static site: the folder the script writes, such as dist. Setting either one makes the app a static site"`
@@ -189,7 +189,7 @@ type UpdateBuildIn struct {
 	Project      string   `json:"project"`
 	Environment  string   `json:"environment"`
 	App          string   `json:"app"`
-	Builder      string   `json:"builder,omitempty" jsonschema:"dockerfile, or buildpacks to build without a Dockerfile: the language is detected. Buildpacks can't build pnpm apps"`
+	Builder      string   `json:"builder,omitempty" jsonschema:"dockerfile, or buildpacks to build without a Dockerfile: the language is detected. Buildpacks can't build an app of a pnpm workspace"`
 	Branch       string   `json:"branch,omitempty" jsonschema:"the branch to build and follow"`
 	Dockerfile   string   `json:"dockerfile,omitempty" jsonschema:"path of the Dockerfile in the repo"`
 	Context      string   `json:"context,omitempty" jsonschema:"build context folder relative to the repo root; . for the root"`
@@ -264,7 +264,7 @@ func checkStatic(builder string, static bool) error {
 func buildpacksHint(err error) error {
 	var refused *apiError
 	if errors.As(err, &refused) && refused.code() == "no_dockerfile" {
-		return fmt.Errorf("%w. Check the branch and the path. Only if the repo has no Dockerfile at all, set builder to buildpacks to build it without one (not for pnpm apps)", err)
+		return fmt.Errorf("%w. Check the branch and the path. Only if the repo has no Dockerfile at all, set builder to buildpacks to build it without one (not for an app of a pnpm workspace)", err)
 	}
 	return err
 }

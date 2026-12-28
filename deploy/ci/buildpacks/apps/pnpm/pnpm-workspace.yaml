@@ -1,0 +1,3 @@
+# esbuild has an install script, which pnpm only runs once it's approved.
+allowBuilds:
+  esbuild: true

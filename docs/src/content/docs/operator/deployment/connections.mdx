@@ -144,7 +144,7 @@ Apps that build with [Buildpacks](/docs/user-guide/build-without-a-dockerfile/) 
 
 | Packages | What to enter as the address | Effect |
 | --- | --- | --- |
-| **npm and Yarn** | The repository's URL | Replaces the public registry, or only for one **Scope** such as `@acme` |
+| **npm, pnpm and Yarn** | The repository's URL | Replaces the public registry, or only for one **Scope** such as `@acme` |
 | **Maven** | The repository's URL | Every download goes through it |
 | **NuGet** | The `index.json` URL | Replaces nuget.org |
 | **Python (pip and uv)** | The `/simple` URL | Replaces the public index |
@@ -155,7 +155,7 @@ Apps that build with [Buildpacks](/docs/user-guide/build-without-a-dockerfile/) 
 - A registry that replaces a public one must also serve the public packages your apps need, as Nexus group and Artifactory virtual repositories do.
 - There's one entry per kind, or per scope for npm and per name for Rust.
 - Go and Python find their login by host, so both need the same login when they're on the same server.
-- Poetry, Gradle and pnpm aren't supported.
+- Poetry and Gradle aren't supported.
 
 <Aside type="caution">
 Use a login that can only read. An app's own code runs while it builds, so anyone who can push to a repo that builds with Buildpacks could read these logins.
