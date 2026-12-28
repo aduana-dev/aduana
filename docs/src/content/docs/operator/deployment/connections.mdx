@@ -34,7 +34,7 @@ aduana builds repo apps from Bitbucket Data Center (9.x) or GitHub. Support for 
 
 3. Click **Test these settings**. Optionally enter a clone URL to check the token or App can read that repo. The test also lists the projects (Bitbucket) or organizations (GitHub) the token can see, or the users and organizations a GitHub App is installed on.
 
-4. Optionally limit **Allowed projects** or **Allowed users and organizations**. With none chosen, apps may build from any repo the token or App can read. Without a token, type at least one name; separate several with commas.
+4. Optionally limit **Allowed projects** or **Allowed users and organizations**. With none chosen, apps may build from any repo the token or App can read, or from any public repo without a token. Without a token, type the names, separated by commas.
 
 5. Save. aduana shows a webhook URL and secret once.
 
@@ -81,7 +81,7 @@ Turn off **Sign in with an access token** to build public repos, such as open-so
 
 - Only public repos can be added. A private one is reported as not found.
 - PR environments still work, but can't comment on pull requests.
-- You must name the **Allowed users and organizations** (or Bitbucket projects), so that not every public repo on the server can be built. They can't be listed without a token, so type them in.
+- With **Allowed users and organizations** (or **Allowed projects**) empty, apps may build from any public repo on the server. On github.com that's anyone's code, so name the owners you trust if you want to limit it. They can't be listed without a token, so type them in. Releases up to 0.16.0 need at least one name.
 - GitHub allows 60 API requests an hour per address without a token, shared by everything aduana does with the connection. Each repo app uses about one request per check, so raise **Check for commits every (seconds)** or add the webhook.
 - On Bitbucket Data Center, the project or repo must have public access turned on.
 

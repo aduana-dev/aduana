@@ -361,19 +361,19 @@ function OwnerPicker({ provider, anonymous, app, owners, error, value, onChange 
   )
 }
 
-// TypedOwners takes comma-separated names, for connections that can't list them. At least
-// one is required, so an anonymous connection never allows every public repo.
+// TypedOwners takes comma-separated names, for connections that can't list them. With none,
+// every public repo on the server is allowed.
 function TypedOwners({ word, value, onChange }: { word: string; value: string[]; onChange: (v: string[]) => void }) {
   const [text, setText] = useState(value.join(", "))
   const parse = (t: string) => t.split(",").map((v) => v.trim()).filter(Boolean)
   return (
     <div className="grid gap-2 rounded-lg border p-3">
       <Label htmlFor="git-owners">Allowed {word}</Label>
-      <Input id="git-owners" required {...tech} placeholder="acme, another-org" value={text}
+      <Input id="git-owners" {...tech} placeholder="acme, another-org" value={text}
         onChange={(e) => { setText(e.target.value); onChange(parse(e.target.value)) }} />
       <p className="text-muted-foreground text-xs">
         {value.length === 0
-          ? `Required without a token, so not every public repo on the server can be built. Separate names with commas.`
+          ? "Apps may build from any public repo on the server. To limit that, enter names separated by commas."
           : `Apps may only build from public repos in ${value.join(", ")}.`}
       </p>
     </div>
