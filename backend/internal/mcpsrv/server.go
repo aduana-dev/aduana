@@ -50,7 +50,7 @@ type Backend interface {
 }
 
 // Servers holds one MCP server per kind of connection: a read-only connection never
-// lists a tool that changes something, other than the ones that send feedback.
+// lists a tool that changes something.
 type Servers struct {
 	Read  *mcp.Server
 	Write *mcp.Server
@@ -59,15 +59,15 @@ type Servers struct {
 // toolDef is one tool, the routes it calls, and whether it changes anything.
 type toolDef struct {
 	name   string
-	write  bool // Only for connections that may make changes
+	write  bool
 	routes []string
 	add    func(*mcp.Server, Backend)
 }
 
 var registry []toolDef
 
-// Routes maps every route a tool calls to whether that tool is only for connections that may
-// make changes. The API's tests check that each one is marked for MCP, and no more.
+// Routes maps every route a tool calls to whether that tool changes something. The API's
+// tests check that each one is marked for MCP, and no more.
 func Routes() map[string]bool {
 	out := map[string]bool{}
 	for _, t := range registry {
@@ -78,8 +78,7 @@ func Routes() map[string]bool {
 	return out
 }
 
-// ToolNames lists the tools every connection gets, or the ones only connections that may
-// make changes get.
+// ToolNames lists the tools that only read, or the ones that change something.
 func ToolNames(write bool) []string {
 	var out []string
 	for _, t := range registry {
@@ -105,20 +104,10 @@ func New(b Backend, instructions string) *Servers {
 
 // define registers a tool. h gets a call bound to the connection and the typed input.
 func define[In, Out any](t *mcp.Tool, write bool, routes []string, h func(ctx context.Context, c *call, in In) (Out, error)) {
-	register(t, !write, write, routes, h)
-}
-
-// defineFeedback registers a tool that sends feedback: it changes something, yet every
-// connection gets it, read-only ones too. The API lets those reach only feedback's routes.
-func defineFeedback[In, Out any](t *mcp.Tool, routes []string, h func(ctx context.Context, c *call, in In) (Out, error)) {
-	register(t, false, false, routes, h)
-}
-
-func register[In, Out any](t *mcp.Tool, readOnly, write bool, routes []string, h func(ctx context.Context, c *call, in In) (Out, error)) {
 	if t.Annotations == nil {
 		t.Annotations = &mcp.ToolAnnotations{}
 	}
-	t.Annotations.ReadOnlyHint = readOnly
+	t.Annotations.ReadOnlyHint = !write
 	closed := false
 	t.Annotations.OpenWorldHint = &closed
 	registry = append(registry, toolDef{name: t.Name, write: write, routes: routes, add: func(s *mcp.Server, b Backend) {

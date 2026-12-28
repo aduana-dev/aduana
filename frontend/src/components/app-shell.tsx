@@ -263,7 +263,16 @@ export function AppShell({ me }: { me: Me }) {
               </SidebarMenuButton>
               <ConnectClaudeDialog open={connectOpen} onOpenChange={setConnectOpen} />
             </SidebarMenuItem>
-            <NavItem to="/feedback" icon={MessageSquarePlus} label="Feedback" />
+            <SidebarMenuItem>
+              <SidebarMenuButton asChild className="h-9 gap-3 px-2.5" tooltip="Feedback on GitHub">
+                <a href="https://github.com/aduana-dev/aduana/issues" target="_blank" rel="noreferrer">
+                  <MessageSquarePlus />
+                  <span>Feedback on GitHub</span>
+                  <ExternalLink className="ml-auto size-3.5 opacity-60" aria-hidden />
+                  <span className="sr-only">(opens in a new tab)</span>
+                </a>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
             <SidebarMenuItem>
               <SidebarMenuButton asChild className="h-9 gap-3 px-2.5" tooltip="Documentation">
                 <a href="/docs/" target="_blank" rel="noreferrer">
