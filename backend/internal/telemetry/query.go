@@ -576,31 +576,60 @@ func Facets(ctx context.Context, run Runner, sc Scope, w Window, f LogFilter) (L
 	return out, nil
 }
 
-// UsagePoint is one step of an app's CPU and memory, across its instances: the mean and
-// the busiest one. Fields are nil in a step with no reading of that metric.
+// UsagePoint is one step of what a scope's instances use. Fields are nil in a step with no
+// reading of that metric. Totals add up every instance; the mean and the busiest one are
+// per instance, to hold against what each is given.
 type UsagePoint struct {
-	T         time.Time `json:"t"`
-	CPUAvg    *float64  `json:"cpuAvg"` // Millicores
-	CPUMax    *float64  `json:"cpuMax"`
-	MemoryAvg *float64  `json:"memoryAvg"` // Bytes
-	MemoryMax *float64  `json:"memoryMax"`
+	T           time.Time `json:"t"`
+	CPUTotal    *float64  `json:"cpuTotal"` // Millicores
+	CPUAvg      *float64  `json:"cpuAvg"`
+	CPUMax      *float64  `json:"cpuMax"`
+	MemoryTotal *float64  `json:"memoryTotal"` // Bytes
+	MemoryAvg   *float64  `json:"memoryAvg"`
+	MemoryMax   *float64  `json:"memoryMax"`
+	NetworkIn   *float64  `json:"networkIn"` // Bytes per second, over every instance
+	NetworkOut  *float64  `json:"networkOut"`
 }
 
-// Usage reads the CPU and memory of an app's containers over a window, one point per step
-// that has readings, in time order. cpuMetric and memoryMetric are the names the
-// collector stores them under.
-func Usage(ctx context.Context, run Runner, sc Scope, w Window, cpuMetric, memoryMetric string) ([]UsagePoint, error) {
+// UsageMetrics are the names the collector stores usage under: CPU and memory as gauges per
+// container, network as the bytes since the reading before, per pod and direction.
+type UsageMetrics struct {
+	CPU, Memory, Network string
+}
+
+// Usage reads what the scope's instances use over a window, one point per step that has
+// readings, in time order. Every instance is read once a minute, so totals are added up
+// minute by minute and a step shows its minutes' mean: an instance that ran for half a step
+// counts for half, and a rollout doesn't count its old and new instances both in full.
+func Usage(ctx context.Context, run Runner, sc Scope, w Window, m UsageMetrics) ([]UsagePoint, error) {
 	out := []UsagePoint{}
 	if len(sc.Apps) == 0 {
 		return out, nil
 	}
-	q := `SELECT toUnixTimestamp(toStartOfInterval(TimeUnix, toIntervalSecond({step:UInt32}))) AS t, MetricName, avg(Value), max(Value)
-FROM otel_metrics_gauge
-WHERE ServiceName IN {apps:Array(String)} AND MetricName IN ({cpu:String}, {memory:String})
-  AND TimeUnix >= fromUnixTimestamp64Nano({from:Int64}) AND TimeUnix < fromUnixTimestamp64Nano({to:Int64})
-GROUP BY t, MetricName ORDER BY t`
+	const step = `toUnixTimestamp(toStartOfInterval(minute, toIntervalSecond({step:UInt32})))`
+	const window = `TimeUnix >= fromUnixTimestamp64Nano({from:Int64}) AND TimeUnix < fromUnixTimestamp64Nano({to:Int64})`
+	q := `SELECT * FROM (
+  SELECT ` + step + ` AS t, metric, sum(added) / sum(readings) AS mean, max(peak) AS busiest, avg(used) AS total
+  FROM (
+    SELECT minute, metric, sum(podAdded) AS added, sum(podReadings) AS readings, max(podPeak) AS peak, sum(podAdded / podReadings) AS used
+    FROM (
+      SELECT toStartOfMinute(TimeUnix) AS minute, toString(MetricName) AS metric, sum(Value) AS podAdded, count() AS podReadings, max(Value) AS podPeak
+      FROM otel_metrics_gauge
+      WHERE ServiceName IN {apps:Array(String)} AND MetricName IN ({cpu:String}, {memory:String}) AND ` + window + `
+      GROUP BY minute, metric, ServiceName, ResourceAttributes['k8s.pod.name']
+    ) GROUP BY minute, metric
+  ) GROUP BY t, metric
+  UNION ALL
+  SELECT ` + step + ` AS t, direction AS metric, toFloat64(0) AS mean, toFloat64(0) AS busiest, avg(moved) / 60 AS total
+  FROM (
+    SELECT toStartOfMinute(TimeUnix) AS minute, Attributes['direction'] AS direction, sum(Value) AS moved
+    FROM otel_metrics_sum
+    WHERE ServiceName IN {apps:Array(String)} AND MetricName = {network:String} AND ` + window + `
+    GROUP BY minute, direction
+  ) GROUP BY t, direction
+) ORDER BY t`
 	raw, err := run(ctx, q, map[string]string{
-		"apps": sc.apps(), "step": strconv.Itoa(int(w.Step.Seconds())), "cpu": cpuMetric, "memory": memoryMetric,
+		"apps": sc.apps(), "step": strconv.Itoa(int(w.Step.Seconds())), "cpu": m.CPU, "memory": m.Memory, "network": m.Network,
 		"from": strconv.FormatInt(w.From.UnixNano(), 10), "to": strconv.FormatInt(w.To.UnixNano(), 10),
 	})
 	if err != nil {
@@ -611,21 +640,25 @@ GROUP BY t, MetricName ORDER BY t`
 		return nil, err
 	}
 	for _, row := range a.Data {
-		if len(row) != 4 {
-			return nil, fmt.Errorf("a row of %d columns, want 4", len(row))
+		if len(row) != 5 {
+			return nil, fmt.Errorf("a row of %d columns, want 5", len(row))
 		}
 		t := time.Unix(int64(integer(row[0])), 0).UTC()
 		if len(out) == 0 || !out[len(out)-1].T.Equal(t) {
 			out = append(out, UsagePoint{T: t})
 		}
 		p := &out[len(out)-1]
-		avg, peak := number(row[2]), number(row[3])
+		avg, peak, total := number(row[2]), number(row[3]), number(row[4])
 		switch text(row[1]) {
-		case cpuMetric:
-			avg, peak = avg*1000, peak*1000 // Cores to millicores
-			p.CPUAvg, p.CPUMax = &avg, &peak
-		case memoryMetric:
-			p.MemoryAvg, p.MemoryMax = &avg, &peak
+		case m.CPU:
+			avg, peak, total = avg*1000, peak*1000, total*1000 // Cores to millicores
+			p.CPUAvg, p.CPUMax, p.CPUTotal = &avg, &peak, &total
+		case m.Memory:
+			p.MemoryAvg, p.MemoryMax, p.MemoryTotal = &avg, &peak, &total
+		case "receive":
+			p.NetworkIn = &total
+		case "transmit":
+			p.NetworkOut = &total
 		}
 	}
 	return out, nil

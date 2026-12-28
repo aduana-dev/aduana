@@ -246,37 +246,62 @@ func (s *Server) deployMarkers(ctx context.Context, params store.ListDeployMarke
 	return out, nil
 }
 
-// observabilityUsage is one app's CPU and memory over time, across its instances, with
-// what each instance is given to compare against: its CPU request and memory limit.
-func (s *Server) observabilityUsage(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("app") == "" {
-		s.fail(w, r, badRequest("app is required"))
-		return
+// usageMetrics are where the collector keeps what instances use.
+var usageMetrics = telemetry.UsageMetrics{CPU: render.ContainerCPU, Memory: render.ContainerMemory, Network: render.PodNetwork}
+
+// usageWindow ends a window at the last minute every node has reported, or a total would end
+// with a dip that isn't real. Unlike counts, usage is a mean, so a step may be part done.
+func usageWindow(w telemetry.Window) telemetry.Window {
+	if last := time.Now().UTC().Add(-metricsLag).Truncate(time.Minute); last.Before(w.To) {
+		w.To = last
 	}
+	return w
+}
+
+// observabilityUsage is the CPU, memory and network traffic of an environment's apps over
+// time, or of one of them. One app comes with what each of its instances is given to
+// compare against: its CPU request and memory limit.
+func (s *Server) observabilityUsage(w http.ResponseWriter, r *http.Request) {
 	o, ok := s.observed(w, r)
 	if !ok {
 		return
 	}
-	ctx := r.Context()
-	points, err := telemetry.Usage(ctx, o.run, o.scope, o.window, render.ContainerCPU, render.ContainerMemory)
+	window := usageWindow(o.window)
+	points, err := telemetry.Usage(r.Context(), o.run, o.scope, window, usageMetrics)
 	if err != nil {
 		s.failQuery(w, r, err)
 		return
 	}
-	out := map[string]any{
-		"range": o.rng, "from": o.window.From, "to": o.window.To, "stepSeconds": int(o.window.Step.Seconds()), "points": points,
-		"cpuRequestMillicores": nil, "memoryLimitBytes": nil,
+	var app *uuid.UUID
+	if r.URL.Query().Get("app") != "" {
+		app = &o.scope.Apps[0]
 	}
-	app, err := s.q.GetApp(ctx, store.GetAppParams{ID: o.scope.Apps[0], EnvironmentID: o.env.ID})
+	out, err := s.usageAnswer(r.Context(), o.rng, window, points, o.env.ID, app)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	if app.DeployedRevision != nil {
-		spec, err := latestSpec(ctx, s.q, app.ID, *app.DeployedRevision)
+	writeJSON(w, http.StatusOK, out)
+}
+
+// usageAnswer is a usage response. With app, an app of env, it says what each of the app's
+// instances is given, once it has been deployed.
+func (s *Server) usageAnswer(ctx context.Context, rng string, w telemetry.Window, points []telemetry.UsagePoint, env uuid.UUID, app *uuid.UUID) (map[string]any, error) {
+	out := map[string]any{
+		"range": rng, "from": w.From, "to": w.To, "stepSeconds": int(w.Step.Seconds()), "points": points,
+		"cpuRequestMillicores": nil, "memoryLimitBytes": nil,
+	}
+	if app == nil {
+		return out, nil
+	}
+	a, err := s.q.GetApp(ctx, store.GetAppParams{ID: *app, EnvironmentID: env})
+	if err != nil {
+		return nil, err
+	}
+	if a.DeployedRevision != nil {
+		spec, err := latestSpec(ctx, s.q, a.ID, *a.DeployedRevision)
 		if err != nil {
-			s.internal(w, r, err)
-			return
+			return nil, err
 		}
 		if m := spec.Resources.Millicores(); m > 0 {
 			out["cpuRequestMillicores"] = m
@@ -285,7 +310,7 @@ func (s *Server) observabilityUsage(w http.ResponseWriter, r *http.Request) {
 			out["memoryLimitBytes"] = b
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 var logLevels = map[string]bool{"trace": true, "debug": true, "info": true, "warn": true, "error": true, "fatal": true, "unknown": true}

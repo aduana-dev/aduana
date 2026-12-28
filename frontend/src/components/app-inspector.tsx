@@ -2095,7 +2095,9 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
     // set their own, so clicks on the drawer would reach them. The style keeps the drawer solid.
     <Sheet open modal={false} onOpenChange={(v) => !v && onClose()}>
       <SheetContent showCloseButton={false}
-        className="flex flex-col gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-none data-[side=right]:md:w-[60vw] data-[side=right]:md:min-w-[36rem]"
+        // The Metrics tab shows three charts side by side, which takes more room.
+        className={cn("flex flex-col gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-none data-[side=right]:md:min-w-[36rem]",
+          currentTab === "observability" ? "data-[side=right]:md:w-[80vw]" : "data-[side=right]:md:w-[60vw]")}
         style={{ pointerEvents: "auto" }} onInteractOutside={(e) => e.preventDefault()}>
         <Tabs value={currentTab} onValueChange={setTab} className="min-h-0 flex-1 gap-0">
           <div className="px-6 pt-16 sm:px-8">{/* Room for the floating Apply bar */}

@@ -441,12 +441,14 @@ func belowLevel(min string) string {
 	return strings.Join(under, " or ")
 }
 
-// The container metrics the collector keeps, as kubeletstats names them, and how often it
-// reads them. CPU is in cores; memory is the working set, in bytes, which is what the
-// kernel counts against the memory limit.
+// The usage metrics the collector keeps, as kubeletstats names them, and how often it reads
+// them. CPU is in cores; memory is the working set, in bytes, which is what the kernel
+// counts against the memory limit. Network is the bytes a pod's containers received and
+// sent, which they share an interface for, so it is only known per pod.
 const (
 	ContainerCPU          = "container.cpu.usage"
 	ContainerMemory       = "container.memory.working_set"
+	PodNetwork            = "k8s.pod.network.io"
 	containerUsageSeconds = 60
 )
 
@@ -518,21 +520,22 @@ func collectorConfig(t Telemetry, masking []string) obj {
 		exporters := []string{"clickhouse/metrics"}
 		pipelines["metrics"] = obj{"receivers": []string{"otlp"}, "processors": []string{"memory_limiter", "filter/requests", "cumulative_to_delta", "batch"}, "exporters": exporters}
 
-		// How much CPU and memory each app container uses, read from the node's kubelet,
-		// which needs get on nodes/stats. Gauges, so they go apart from the request metrics.
+		// How much CPU and memory each app container uses and the traffic of its pod, read
+		// from the node's kubelet, which needs get on nodes/stats.
 		receivers["kubeletstats"] = obj{
 			"auth_type":            "serviceAccount",
 			"endpoint":             "https://${env:K8S_NODE_IP}:10250",
 			"insecure_skip_verify": true, // Kubelets usually serve a self-signed certificate
 			"collection_interval":  strconv.Itoa(containerUsageSeconds) + "s",
-			"metric_groups":        []string{"container"},
+			"metric_groups":        []string{"container", "pod"},
 		}
 		processors["filter/containers"] = obj{
 			"error_mode": "ignore",
 			"metrics": obj{"metric": []string{
-				`metric.name != "` + ContainerCPU + `" and metric.name != "` + ContainerMemory + `"`,
-				// Every app container is named "app"; anything else isn't an app's.
-				`resource.attributes["aduana.app_id"] == nil or resource.attributes["k8s.container.name"] != "app"`,
+				`metric.name != "` + ContainerCPU + `" and metric.name != "` + ContainerMemory + `" and metric.name != "` + PodNetwork + `"`,
+				// Every app container is named "app"; anything else isn't an app's. A pod's
+				// traffic has no container.
+				`resource.attributes["aduana.app_id"] == nil or (metric.name != "` + PodNetwork + `" and resource.attributes["k8s.container.name"] != "app")`,
 			}},
 		}
 		processors["transform/containers"] = obj{
@@ -540,8 +543,10 @@ func collectorConfig(t Telemetry, masking []string) obj {
 			"metric_statements": []obj{{"context": "resource", "statements": []string{`set(attributes["service.name"], attributes["aduana.app_id"])`}}},
 		}
 		pipelines["metrics/containers"] = obj{
-			"receivers":  []string{"kubeletstats"},
-			"processors": []string{"memory_limiter", "k8s_attributes", "filter/containers", "transform/containers", "batch"},
+			"receivers": []string{"kubeletstats"},
+			// The kubelet's traffic counters run from the pod's start. CPU and memory are gauges,
+			// which cumulative_to_delta leaves alone.
+			"processors": []string{"memory_limiter", "k8s_attributes", "filter/containers", "transform/containers", "cumulative_to_delta", "batch"},
 			"exporters":  exporters,
 		}
 	}

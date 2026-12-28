@@ -213,6 +213,7 @@ func (s *Server) Routes() []Route {
 		// Observability across projects: each handler keeps to the environments where the caller holds app:observability.
 		{Method: "GET", Path: "/observability/scope", Access: accessSelf, Handler: s.observabilityScope},
 		{Method: "GET", Path: "/observability/red", Access: accessSelf, Handler: s.globalObservabilityRed},
+		{Method: "GET", Path: "/observability/usage", Access: accessSelf, Handler: s.globalObservabilityUsage},
 		{Method: "GET", Path: "/observability/deployments", Access: accessSelf, Handler: s.globalObservabilityDeployments},
 		{Method: "GET", Path: "/observability/logs", Access: accessSelf, Handler: s.globalObservabilityLogs},
 		{Method: "GET", Path: "/observability/traces", Access: accessSelf, Handler: s.globalObservabilityTraces},

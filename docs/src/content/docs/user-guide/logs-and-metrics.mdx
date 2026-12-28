@@ -60,14 +60,18 @@ The same usage drives [automatic scaling](/docs/user-guide/deployments/#scale).
 
 When the app's cluster is observed, open the app and choose **Metrics** for its charts over a time range you pick:
 
-- **Requests**: how many the app served per second.
-- **Response time**: the 50th, 95th and 99th percentiles.
 - **CPU**: what the app's instances use, against the CPU each one requests.
 - **Memory**: what they use, against each instance's limit.
+- **Network**: the traffic in (ingress) and out (egress) of all the app's instances, per second.
+- **Response time**: the 50th, 95th and 99th percentiles.
+- **Requests**: how many the app served per second.
+- **Errors**: the share of requests that failed, answered with a 5xx or an RPC error.
 
-CPU and memory show the average across instances and the busiest one, read every minute. Dashed lines on the request charts mark deployments.
+CPU and memory show the average across instances and the busiest one. All three are read every minute. Dashed lines on the request charts mark deployments.
 
-Errors, routes, logs and traces are in the **Observability** view, next to the environment picker. You need the `app:observability` permission. Its logs use the same search bar as the drawer, over the stored lines, and also take `trace=<trace ID>` to show one request's lines. Its traces use the same kind of bar: words search request names and routes, and `method=`, `route=`, `status=`, `instance=`, `trace=`, `failed=true` or `false`, and `min_duration=500ms` (or `1s`, `2m`) filter the requests. Any other key matches an attribute of the request, such as `user.id=42`.
+Network counts everything the instances receive and send: requests and their answers, but also calls to databases, other apps and the internet.
+
+The **Observability** view, next to the environment picker, has the same charts for every app in the environment together, where CPU and memory are the total of all instances. Pick one app to see its instances against what they're given. Routes, logs and traces are there too. You need the `app:observability` permission. Its logs use the same search bar as the drawer, over the stored lines, and also take `trace=<trace ID>` to show one request's lines. Its traces use the same kind of bar: words search request names and routes, and `method=`, `route=`, `status=`, `instance=`, `trace=`, `failed=true` or `false`, and `min_duration=500ms` (or `1s`, `2m`) filter the requests. Any other key matches an attribute of the request, such as `user.id=42`.
 
 ### Your filters are remembered
 
@@ -90,7 +94,7 @@ Volumes have their own usage chart. See [Volumes and config files](/docs/user-gu
 
 ## Across projects
 
-**Observability** in the sidebar is the Observability view for every project at once. It has the same metrics, logs and traces, and lists open alerts. It shows only the environments where you hold `app:observability`.
+**Observability** in the sidebar is the Observability view for every project at once. It has the same metrics, logs and traces, with CPU, memory and network added up over the apps shown, and lists open alerts. It shows only the environments where you hold `app:observability`.
 
 - It starts on production environments. Use the pickers at the top to narrow it to some projects, to pick other environments (pull requests' copies included), or to pick one app.
 - Each app is named with its project, so lines and requests from different projects stay apart.

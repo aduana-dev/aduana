@@ -337,6 +337,41 @@ func (s *Server) globalObservabilityRed(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, out)
 }
 
+// globalObservabilityUsage is the CPU, memory and network traffic of the scope's apps over
+// time, added up across clusters.
+func (s *Server) globalObservabilityUsage(w http.ResponseWriter, r *http.Request) {
+	o, ok := s.globalObserved(w, r)
+	if !ok {
+		return
+	}
+	window := usageWindow(o.window)
+	sets := make([][]telemetry.UsagePoint, len(o.targets))
+	unavailable, err := eachCluster(r.Context(), o.targets, func(ctx context.Context, i int, t clusterTarget) error {
+		var err error
+		sets[i], err = telemetry.Usage(ctx, t.run, t.scope, window, usageMetrics)
+		return err
+	})
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	points := telemetry.MergeUsage(sets...)
+	if points == nil {
+		points = []telemetry.UsagePoint{} // The only cluster asked couldn't answer
+	}
+	var env uuid.UUID
+	if o.app != nil {
+		env = o.envs[0].ID // An app narrows the scope to its environment
+	}
+	out, err := s.usageAnswer(r.Context(), o.rng, window, points, env, o.app)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out["unavailable"] = unavailable
+	writeJSON(w, http.StatusOK, out)
+}
+
 // globalObservabilityDeployments lists the deployments across the scope in the time range,
 // for markers on the metrics charts.
 func (s *Server) globalObservabilityDeployments(w http.ResponseWriter, r *http.Request) {

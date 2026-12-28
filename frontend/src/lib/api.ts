@@ -1809,16 +1809,29 @@ export interface GlobalAlert extends Alert {
   appName: string
 }
 
-// ObservabilityUsage is one app's CPU and memory over a time range, across its instances:
-// the mean and the busiest instance per step. Values are null in a step without a reading.
-// cpuRequestMillicores and memoryLimitBytes are what each instance is given, once deployed.
+// ObservabilityUsage is the CPU, memory and network traffic of one app or several over a time
+// range. Totals add up every instance; avg and max are the mean and the busiest instance.
+// Values are null in a step without a reading, and avg across clusters.
+// cpuRequestMillicores and memoryLimitBytes are what each instance of one app is given,
+// once deployed.
 export interface ObservabilityUsage {
   from: string
   to: string
   stepSeconds: number
-  points: { t: string; cpuAvg: number | null; cpuMax: number | null; memoryAvg: number | null; memoryMax: number | null }[]
+  points: {
+    t: string
+    cpuTotal: number | null // Millicores
+    cpuAvg: number | null
+    cpuMax: number | null
+    memoryTotal: number | null // Bytes
+    memoryAvg: number | null
+    memoryMax: number | null
+    networkIn: number | null // Bytes per second
+    networkOut: number | null
+  }[]
   cpuRequestMillicores: number | null
   memoryLimitBytes: number | null
+  unavailable?: UnavailableEnvironment[] // Across projects only
 }
 
 // DeployMarker is a deployment drawn on the Observability metrics charts.
