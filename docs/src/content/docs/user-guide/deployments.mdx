@@ -23,6 +23,8 @@ Every edit saves as a pending change. To make changes live:
 
 All pending changes in the environment deploy together. You need the `app:deploy` permission. If the environment requires approval, the button reads **Request deploy** instead. See [Approvals](/docs/user-guide/approvals/).
 
+When the deploy brings in an image that hasn't been scanned yet, it waits for the scan and then goes out by itself. See [The security gate](/docs/user-guide/security/#what-happens-when-it-blocks).
+
 A deploy settles as successful once every instance is healthy and up to date. If the app isn't healthy 20 minutes after the deploy started, the deploy times out.
 
 ## The Deployments tab

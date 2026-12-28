@@ -1,11 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { LayoutTemplate, ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, Layers, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldBan, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
+import { LayoutTemplate, ArrowDownToLine, ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, Code, Copy, Cpu, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, Globe, Hammer, HeartPulse, Layers, Lock, Network, Package, Plus, Power, RefreshCw, Rocket, RotateCcw, RotateCw, ScrollText, Search, Server, Shield, ShieldCheck, ShieldX, Square, Trash2, TriangleAlert, X } from "lucide-react"
 import { AppMark } from "@/components/app-mark"
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 
-import { NetworkPolicies, type PolicyFocus } from "@/components/network-policies"
 import { AutoDeploySettings } from "@/components/auto-deploy-settings"
 import { BaseImageNotice } from "@/components/base-image"
 import { BaseUpdateSettings } from "@/components/base-update-settings"
@@ -19,7 +18,7 @@ import { BuildScan, SecurityFlag, VulnerabilitiesTab } from "@/components/securi
 import { AdvisoryFlag, AppAdvisory, useAdvisory } from "@/components/advisory"
 import { LineProperties, LogSearchBar, addFilter, pickKeys, lineFields, matchesFields, searchText, splitFilters, toggleLevel, type FieldFilter, type Suggestion } from "@/components/log-filters"
 import { useFollowScroll } from "@/hooks/use-follow-scroll"
-import { clearGateNotice, useGateNotice, type GateCheck } from "@/components/changes"
+import { clearGateNotice, useGateNotice, type GateCheck, type HeldDeploy } from "@/components/changes"
 import { DeploySteps, type HeaderTone } from "@/components/deploy-steps"
 import { Link } from "react-router-dom"
 import { toast } from "@yusufceng1z/ding-react"
@@ -54,8 +53,7 @@ interface Props {
   onClose: () => void
   onChanged: () => void
   references?: string[] // app.NAME pairs this app may reference
-  appNames?: string[] // Every app in the environment, for network rules
-  policyFocus?: PolicyFocus // Rules to scroll to and highlight, from a canvas click
+  held?: HeldDeploy // A deploy of this app that waits for a scan, or that didn't go out after one
   tab?: string // Kept by the parent, so a new revision doesn't jump back to Settings
   onTabChange?: (tab: string) => void
   openLogs?: boolean // The parent asks to open the logs, such as from the canvas menu
@@ -405,17 +403,13 @@ function SettingItem({ title, description, htmlFor, children }: { title: string;
 
 // SettingsTab lays the settings out as a timeline of sections, with a filter and a
 // side navigation that follows the section being read.
-export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy, baseUpdates, routes, internal, availability, deployment, networkPolicies, danger, focus, revealPolicies }: {
+export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, autoDeploy, baseUpdates, routes, internal, availability, deployment, danger, focus }: {
   spec: AppSpec; setSpec: (s: AppSpec) => void; canWrite: boolean; source?: App["source"]
   repoSettings?: ReactNode; autoDeploy?: ReactNode; baseUpdates?: ReactNode; routes?: ReactNode; internal?: ReactNode; availability?: ReactNode; deployment?: ReactNode
-  networkPolicies?: ReactNode; danger?: ReactNode
+  danger?: ReactNode
   focus?: { id: string; nonce: number } // A section to scroll to, such as Networking from "View routes"
-  // Changes when the canvas points at a network rule. The rules scroll to it themselves;
-  // the filter is cleared so they're shown.
-  revealPolicies?: number
 }) {
   const [filter, setFilter] = useState("")
-  useEffect(() => { if (revealPolicies) setFilter("") }, [revealPolicies])
   const [active, setActive] = useState("source")
   const refs = useRef(new Map<string, HTMLElement>())
 
@@ -499,13 +493,6 @@ export function SettingsTab({ spec, setSpec, canWrite, source, repoSettings, aut
       id: "base-image", title: "Security updates", icon: Layers,
       keywords: "base image operating system os packages patch security vulnerabilities automatic update rebase rebuild runtime buildpacks",
       content: baseUpdates,
-    })
-  }
-  if (networkPolicies) {
-    sections.push({
-      id: "network-policies", title: "Network Policies", icon: ShieldBan,
-      keywords: "network policy policies rules ingress egress inbound outbound traffic allow firewall connect destinations",
-      content: networkPolicies,
     })
   }
   if (danger) sections.push({ id: "danger", title: "Danger", icon: TriangleAlert, keywords: "delete remove", danger: true, content: danger })
@@ -804,7 +791,7 @@ function InternalEndpoint({ app }: { app: App }) {
         <div className="grid min-w-0 flex-1 gap-1.5">
           <span className="min-w-0 truncate font-mono text-sm">{app.name}{ports.length ? `:${ports[0]}` : ""}</span>
           <span className="text-muted-foreground text-xs leading-relaxed">
-            Other apps in this environment call it by name, on {ports.length > 1 ? `ports ${ports.join(", ")}` : "the same port"}. Network policies decide which apps may connect.
+            Other apps in this environment call it by name, on {ports.length > 1 ? `ports ${ports.join(", ")}` : "the same port"}. Its connections on the canvas decide which apps may connect.
           </span>
         </div>
         <CopyButton text={app.name} label={`Copy ${app.name}`} />
@@ -1685,7 +1672,9 @@ function DeploysTab({ base, app, canDeploy, onChanged, onViewLogs, onViewRoutes,
 }
 
 // RepoSettings saves when focus leaves its fields or on Enter, not while typing: saving
-// checks the Dockerfile exists in the repo. Wait for CI saves as soon as it's switched.
+// checks the Dockerfile exists in the repo. Wait for CI saves as soon as it's switched. Like
+// the other settings, what's saved applies once it's deployed: the branch is then built again
+// with it.
 function RepoSettings({ base, repo, canEdit, onSaved }: { base: string; repo: RepoSource; canEdit: boolean; onSaved: () => void }) {
   const saved = buildSettingsOf(repo)
   const [branch, setBranch] = useState(repo.branch)
@@ -1695,9 +1684,8 @@ function RepoSettings({ base, repo, canEdit, onSaved }: { base: string; repo: Re
   const dirty = branch !== repo.branch || !sameBuildSettings(build, saved)
   const save = useMutation({
     mutationFn: (wait: boolean) => api.put(`${base}/repo`, { ...(dirty ? { branch, ...build } : { branch: repo.branch, ...saved }), waitForCi: wait }),
-    onSuccess: (_, wait) => {
-      if (wait !== repo.waitForCi) toast.success(wait ? "New commits now wait for CI." : "New commits build without waiting for CI.")
-      else toast.success("Saved. The next build uses these settings.")
+    onSuccess: () => {
+      toast.success("Saved. Deploy to apply it.")
       onSaved()
     },
     onError: (e, wait) => { if (wait !== repo.waitForCi) setWaitForCi(repo.waitForCi); toast.error(e.message) },
@@ -1728,6 +1716,7 @@ function RepoSettings({ base, repo, canEdit, onSaved }: { base: string; repo: Re
           </div>
         </div>
         <BuildMethodFields value={build} onChange={setBuild} disabled={!canEdit} onRowRemoved={() => setRemoved((n) => n + 1)} />
+        <p className="text-muted-foreground text-xs leading-relaxed">New commits build with the settings that are deployed. Deploying a change here builds the branch's latest commit again.</p>
         {save.isPending && <p role="status" className="text-muted-foreground text-xs">Saving…</p>}
       </div>
       <div className="flex items-start gap-3 border-t pt-4">
@@ -2056,7 +2045,7 @@ function useAutosave(base: string, app: App, onChanged: () => void) {
   return { spec, setSpec, status }
 }
 
-export function AppInspector({ me, projectId, env, app, template, onUpgrade, onClose, onChanged, references = [], appNames = [], policyFocus, tab, onTabChange, openLogs, onLogsOpened, focusSection, observability }: Props) {
+export function AppInspector({ me, projectId, env, app, template, onUpgrade, onClose, onChanged, references = [], held, tab, onTabChange, openLogs, onLogsOpened, focusSection, observability }: Props) {
   const base = `/projects/${projectId}/environments/${env.id}/apps/${app.id}`
   const canWrite = can(me, "app:write", projectId, env?.name)
   const canSecrets = can(me, "secret:write", projectId, env?.name)
@@ -2075,8 +2064,8 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
     if (canLogs) { setLogsFilter("all"); setLogsOpen(true) }
     onLogsOpened?.()
   }, [openLogs, canLogs, onLogsOpened])
-  // Healthcheck and Networking used to be tabs, and network policies sat in Security: all
-  // are sections of Settings now. Security is called Vulnerabilities.
+  // Healthcheck and Networking used to be tabs, and are sections of Settings now. Security is
+  // called Vulnerabilities. Network policies are edited on the canvas, on the links themselves.
   const defaultTab = "deploys"
   // Builds open in their own drawer, like logs. Asking for the old Builds tab opens it.
   const [buildsOpen, setBuildsOpen] = useState(false)
@@ -2091,15 +2080,8 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
   const editsSpec = currentTab === "settings"
   const [settingsFocus, setSettingsFocus] = useState<{ id: string; nonce: number } | undefined>(focusSection)
   useEffect(() => { if (focusSection) setSettingsFocus(focusSection) }, [focusSection])
-  // A canvas click on a network rule scrolls to the rule; don't jump to another section too.
-  useEffect(() => { if (policyFocus) setSettingsFocus(undefined) }, [policyFocus])
-  // Links to the old Policies and URLs tabs land on their sections of Settings. A rule a
-  // canvas click just pointed at scrolls itself into view instead.
-  useEffect(() => {
-    if (tab === "urls") setSettingsFocus({ id: "networking", nonce: Date.now() })
-    else if (tab === "policies" && !(policyFocus && Date.now() - policyFocus.nonce < 2000)) setSettingsFocus({ id: "network-policies", nonce: Date.now() })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab])
+  // Links to the old URLs tab land on its section of Settings.
+  useEffect(() => { if (tab === "urls") setSettingsFocus({ id: "networking", nonce: Date.now() }) }, [tab])
 
   const state = app.deployedRevision === null ? { text: "Not deployed yet", dot: "bg-muted-foreground" }
     : app.stoppedAt ? { text: "Shut down", dot: "bg-muted-foreground" }
@@ -2162,7 +2144,7 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
             </TabsList>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto border-t px-6 py-6 sm:px-8">
-            <GateNotice base={base} app={app} onViewFindings={() => setTab("vulnerabilities")} />
+            <GateNotice base={base} app={app} held={held} onViewFindings={() => setTab("vulnerabilities")} />
             {app.deployError && (
               <Alert variant="destructive" className="mb-6"><AlertDescription className="break-words">{app.deployError}</AlertDescription></Alert>
             )}
@@ -2183,16 +2165,14 @@ export function AppInspector({ me, projectId, env, app, template, onUpgrade, onC
             <TabsContent value="advisory"><AppAdvisory envBase={`/projects/${projectId}/environments/${env.id}`} appId={app.id} /></TabsContent>
             <TabsContent value="variables"><VariablesTab base={base} spec={app.spec} systemVariables={app.systemVariables ?? []} appName={app.name} canWrite={canWrite} canSecrets={canSecrets} references={references} onChanged={onChanged} /></TabsContent>
             <TabsContent value="settings">
-              <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} focus={settingsFocus} revealPolicies={policyFocus?.nonce}
-                networkPolicies={<NetworkPolicies embedded base={base} spec={app.spec} appName={app.name} apps={appNames} onChanged={onChanged}
-                  canEdit={canWrite} focus={policyFocus} />}
+              <SettingsTab spec={spec} setSpec={setSpec} canWrite={canWrite} source={app.source} focus={settingsFocus}
                 routes={<RoutesTab spec={spec} setSpec={setSpec} env={env} app={app} canWrite={canWrite} />}
                 internal={<InternalEndpoint app={app} />}
                 availability={<AvailabilitySettings spec={spec} setSpec={setSpec} canWrite={canWrite} status={app.status} deployed={app.deployedRevision !== null} />}
                 deployment={<DeployStrategySettings spec={spec} setSpec={setSpec} canWrite={canWrite} base={base} savedWorkload={app.spec.deploy?.workload} savedStartOrder={app.spec.deploy?.startOrder} />}
                 repoSettings={app.source && <RepoSettings key={JSON.stringify(app.source)} base={base} repo={app.source} canEdit={canWrite} onSaved={onChanged} />}
                 autoDeploy={!app.fromRepo && <AutoDeploySettings key={app.id} base={base} status={app.autoDeploy} canWrite={canWrite} canDeploy={can(me, "app:deploy", projectId, env?.name)} onSaved={onChanged} />}
-                baseUpdates={(app.spec.imageBuilder === "buildpacks" || app.source?.builder === "buildpacks") && !env.pullRequest && <BaseUpdateSettings key={app.id} base={base} canWrite={canWrite} fromRepo={app.source?.builder === "buildpacks"} />}
+                baseUpdates={(app.spec.imageBuilder === "buildpacks" || app.source?.builder === "buildpacks") && !env.pullRequest && <BaseUpdateSettings key={app.id} base={base} revision={app.latestRevision} onSaved={onChanged} canWrite={canWrite} fromRepo={app.source?.builder === "buildpacks"} />}
                 danger={can(me, "app:delete", projectId, env?.name) && (
                   <div className="border-destructive/30 flex items-center justify-between gap-4 rounded-lg border p-4">
                     <div className="grid gap-1">
@@ -2234,58 +2214,59 @@ const holdStep: Record<NonNullable<GateCheck["scan"]>, string> = {
   matching: "Checking the packages against the vulnerability database",
 }
 
-// GateNotice shows what the security gate said about this app's last deploy: it checks a new
-// image before it ships, holding the deploy while the image is scanned and refusing one with
-// findings it blocks. It follows the image until the gate lets it through or the app ships.
-function GateNotice({ base, app, onViewFindings }: { base: string; app: App; onViewFindings: () => void }) {
+// GateNotice shows where the security gate stands on a deploy of this app: its new image is
+// being scanned, and then deploys by itself, or the gate refused it. What the gate refuses
+// stays shown until it lets the image through, the app ships, or someone dismisses it.
+function GateNotice({ base, app, held, onViewFindings }: { base: string; app: App; held?: HeldDeploy; onViewFindings: () => void }) {
   const notice = useGateNotice(app.id)
+  const [dismissed, setDismissed] = useState<string | null>(null) // A held deploy's ID
+  const refused = held?.status === "blocked" && held.id !== dismissed ? held.reason : notice?.message
   const shipped = app.deployedRevision === app.latestRevision
+  const shown = !shipped && (held?.status === "waiting" || !!refused)
   const check = useQuery({
     queryKey: ["gate-check", base, app.latestRevision],
-    enabled: !!notice && !shipped,
+    enabled: shown,
     queryFn: () => api.get<GateCheck>(`${base}/security/gate`),
     refetchInterval: (q) => (q.state.data?.state === "waiting" || !q.state.data ? 4000 : false),
   })
-  const held = !!notice
-  // Until the first check is back, the deploy's own answer stands in for it.
-  const state = check.data?.state ?? (notice?.reason === "scanning" ? "waiting" : "blocked")
-  const message = check.data?.message ?? notice?.message
+  const state = check.data?.state ?? (held?.status === "waiting" ? "waiting" : "blocked")
   // Deployed since, or nothing left for the gate to check: the notice has done its job.
-  useEffect(() => {
-    if (held && (shipped || state === "off" || state === "unchanged")) clearGateNotice(app.id)
-  }, [held, shipped, state, app.id])
-  if (!held || shipped || state === "off" || state === "unchanged") return null
-  const dismiss = (
-    <Button variant="ghost" size="icon" className="-my-1 -mr-2 ml-auto size-6 shrink-0" aria-label="Dismiss" onClick={() => clearGateNotice(app.id)}><X /></Button>
-  )
-  if (state === "blocked") {
+  const over = shipped || state === "off" || state === "unchanged"
+  useEffect(() => { if (notice && over) clearGateNotice(app.id) }, [notice, over, app.id])
+  if (!shown || over) return null
+  if (held?.status === "waiting") {
     return (
-      <Alert variant="destructive" className="mb-6">
-        <AlertDescription className="flex items-start gap-2 break-words"><ShieldX className="mt-0.5 size-4 shrink-0" /><span className="grid gap-1"><span className="font-medium">The security gate blocks this image</span><span>{message}</span><button type="button" className="justify-self-start font-medium underline underline-offset-2" onClick={onViewFindings}>View the findings</button></span>{dismiss}</AlertDescription>
-      </Alert>
-    )
-  }
-  if (state === "passed") {
-    return (
-      <Alert className="mb-6 border-success/40" role="status">
+      <Alert className="mb-6 border-primary/40" role="status" aria-live="polite">
         <AlertDescription className="text-foreground flex items-start gap-2">
-          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-success" />
-          <span>The new image passed the security scan. Deploy again to ship these changes.</span>{dismiss}
+          <Spinner className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+          <span className="grid gap-1">
+            <span className="font-medium">Scanning before it deploys</span>
+            <span className="text-muted-foreground text-xs">
+              {state === "waiting" ? holdStep[check.data?.scan ?? "queued"] : "Waiting for the other apps in this deploy"}… It deploys by itself once
+              the scan passes, usually within a few minutes. If you change its settings first, deploy it again.
+            </span>
+          </span>
         </AlertDescription>
       </Alert>
     )
   }
+  const dismiss = (
+    <Button variant="ghost" size="icon" className="-my-1 -mr-2 ml-auto size-6 shrink-0" aria-label="Dismiss"
+      onClick={() => { clearGateNotice(app.id); setDismissed(held?.id ?? null) }}><X /></Button>
+  )
+  if (state === "blocked") {
+    return (
+      <Alert variant="destructive" className="mb-6">
+        <AlertDescription className="flex items-start gap-2 break-words"><ShieldX className="mt-0.5 size-4 shrink-0" /><span className="grid gap-1"><span className="font-medium">The security gate blocks this image</span><span>{check.data?.message ?? refused}</span><button type="button" className="justify-self-start font-medium underline underline-offset-2" onClick={onViewFindings}>View the findings</button></span>{dismiss}</AlertDescription>
+      </Alert>
+    )
+  }
+  if (state !== "passed") return null
   return (
-    <Alert className="mb-6 border-primary/40" role="status" aria-live="polite">
+    <Alert className="mb-6 border-success/40" role="status">
       <AlertDescription className="text-foreground flex items-start gap-2">
-        <Spinner className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-        <span className="grid gap-1">
-          <span className="font-medium">Scanning the new image before it can deploy</span>
-          <span className="text-muted-foreground text-xs">
-            {holdStep[check.data?.scan ?? "queued"]}… This environment's security gate checks new images before they ship.
-            Deploy again once the scan finishes, usually within a few minutes.
-          </span>
-        </span>
+        <ShieldCheck className="mt-0.5 size-4 shrink-0 text-success" />
+        <span>The security gate lets this image through now. Deploy again to ship these changes.</span>{dismiss}
       </AlertDescription>
     </Alert>
   )

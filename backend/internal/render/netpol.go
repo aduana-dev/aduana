@@ -635,6 +635,9 @@ type Link struct {
 	// Addresses are what the caller uses to reach the target: its Service name and the
 	// ports the target's rules let in, such as api:8080.
 	Addresses []string `json:"addresses,omitempty"`
+	// Egress and Ingress are the ports each side allows: nil when it doesn't, empty for every port.
+	Egress  []PolicyPort `json:"egress"`
+	Ingress []PolicyPort `json:"ingress"`
 }
 
 // ServiceDomain is the DNS suffix of Services in other namespaces: app.namespace.svc.cluster.local.
@@ -682,17 +685,30 @@ func Links(e Environment, apps []App) []Link {
 				ports, all = egPorts, egAll
 			}
 			addrs := serviceAddresses(to.Name, &to.Spec, ports, all)
-			switch {
-			case in && eg:
-				out = append(out, Link{From: from.Name, To: to.Name, State: "open", Addresses: addrs})
-			case in:
-				out = append(out, Link{From: from.Name, To: to.Name, State: "ingress-only", Addresses: addrs})
-			case eg:
-				out = append(out, Link{From: from.Name, To: to.Name, State: "egress-only", Addresses: addrs})
+			if !in && !eg {
+				continue
 			}
+			l := Link{From: from.Name, To: to.Name, State: "open", Addresses: addrs, Egress: portsOf(egPorts, egAll, eg), Ingress: portsOf(inPorts, inAll, in)}
+			if !eg {
+				l.State = "ingress-only"
+			} else if !in {
+				l.State = "egress-only"
+			}
+			out = append(out, l)
 		}
 	}
 	return out
+}
+
+// portsOf is how a link shows the ports one side allows.
+func portsOf(ports []PolicyPort, all, ok bool) []PolicyPort {
+	if !ok {
+		return nil
+	}
+	if all {
+		return []PolicyPort{}
+	}
+	return uniquePorts(ports)
 }
 
 func allows(rules []PolicyRule, peer App, podLabels, nsLabels map[string]string, envID string) bool {

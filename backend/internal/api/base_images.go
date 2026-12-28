@@ -364,11 +364,12 @@ func (s *Server) getBaseUpdate(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	set, err := baseUpdateMode(r.Context(), s.q, app.ID)
+	saved, err := savedDelivery(r.Context(), s.q, app)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
+	set := saved.BaseUpdates
 	runtime, err := s.viewRuntime(r.Context(), s.q, app)
 	if err != nil {
 		s.internal(w, r, err)
@@ -849,12 +850,18 @@ func (s *Server) shipRebase(ctx context.Context, q *store.Queries, env store.Env
 // saved but not deployed stay pending: they are put on top again, on that image. Callers hold
 // the Environment lock and have checked what the app runs.
 func (s *Server) shipOnImage(ctx context.Context, q *store.Queries, env store.Environment, app store.App, image string, by *uuid.UUID, message string, opts runOpts) (store.Bundle, error) {
+	return s.shipBuilt(ctx, q, env, app, image, builderBuildpacks, true, by, message, opts)
+}
+
+// shipBuilt is shipOnImage for an image any builder made. With keepOther, saved changes that
+// name another image than the running one keep it; otherwise they move to this one too.
+func (s *Server) shipBuilt(ctx context.Context, q *store.Queries, env store.Environment, app store.App, image, builder string, keepOther bool, by *uuid.UUID, message string, opts runOpts) (store.Bundle, error) {
 	var none store.Bundle
 	running, err := q.GetRevision(ctx, store.GetRevisionParams{AppID: app.ID, Number: *app.DeployedRevision})
 	if err != nil {
 		return none, err
 	}
-	next, was, err := onImage(running.Spec, "", image)
+	next, was, err := onImage(running.Spec, "", image, builder)
 	if err != nil {
 		return none, err
 	}
@@ -882,16 +889,19 @@ func (s *Server) shipOnImage(ctx context.Context, q *store.Queries, env store.En
 	if edits == nil {
 		return bundle, reconcileApp(ctx, q, app.ID, by)
 	}
-	raw, _, err := onImage(edits.Spec, was, image) // Unless the edit is another image, which stays
+	if !keepOther {
+		was = ""
+	}
+	raw, _, err := onImage(edits.Spec, was, image, builder) // Unless the edit is another image, which stays
 	if err != nil {
 		return none, err
 	}
 	return bundle, newRevisionBy(ctx, q, app.ID, app.LatestRevision+1, raw, edits.CreatedBy)
 }
 
-// onImage puts saved settings on an image that buildpacks made, and says which one they had.
+// onImage puts saved settings on an image that aduana built, and says which one they had.
 // With only, settings on any other image are left as they are.
-func onImage(raw []byte, only, image string) (out []byte, was string, err error) {
+func onImage(raw []byte, only, image, builder string) (out []byte, was string, err error) {
 	var spec render.AppSpec
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		return nil, "", err
@@ -900,9 +910,18 @@ func onImage(raw []byte, only, image string) (out []byte, was string, err error)
 	if only != "" && was != only {
 		return raw, was, nil
 	}
-	spec.Image, spec.ImageBuilder = image, builderBuildpacks
+	spec.Image, spec.ImageBuilder = image, imageBuilder(builder)
 	out, err = json.Marshal(spec)
 	return out, was, err
+}
+
+// imageBuilder is what a spec keeps about how its image was built: only buildpacks change how
+// it starts.
+func imageBuilder(builder string) string {
+	if builder == builderBuildpacks {
+		return builderBuildpacks
+	}
+	return ""
 }
 
 // approveRebase ships a rebase someone approved. It reports false when the app moved to

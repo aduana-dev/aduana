@@ -27,9 +27,16 @@ UPDATE deployments SET approved_by = $2 WHERE bundle_id = $1;
 -- name: GetRevision :one
 SELECT * FROM app_revisions WHERE app_id = $1 AND number = $2;
 
+-- name: FillRevisionDelivery :exec
+-- Only for a revision that says nothing about these settings yet: it records what applied
+-- while it ran, and changes nothing the cluster sees.
+UPDATE app_revisions SET spec = jsonb_set(spec, '{delivery}', @delivery::jsonb)
+WHERE app_id = @app_id AND number = @number AND NOT spec ? 'delivery';
+
 -- name: CopyRevision :exec
--- volume is '{}' for none or '{"volume": {...}}': a rollback keeps the volume that runs.
+-- kept holds the parts of the spec a rollback leaves as they are now, such as
+-- '{"volume": {...}, "delivery": {...}}'. A part that isn't in it is dropped.
 INSERT INTO app_revisions (app_id, number, spec, secrets, resolved_image, created_by)
-SELECT r.app_id, @new_number, (r.spec - 'volume') || @volume::jsonb, r.secrets, r.resolved_image, @created_by FROM app_revisions r
+SELECT r.app_id, @new_number, (r.spec - 'volume' - 'delivery') || @kept::jsonb, r.secrets, r.resolved_image, @created_by FROM app_revisions r
 WHERE r.app_id = @app_id AND r.number = @from_number;
 

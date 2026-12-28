@@ -342,6 +342,17 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - Scripts that hold the registry login must resolve any folder the repo names with `inside` (`insideScript`).
 - `/analyzed` is apart from `/layers` so that the app's code can't choose the base image that `export` builds on.
 
+**One Deploy for everything (migration 00086, 2026-12-28).** Asked for by the user: every app setting waits for Deploy, connections are edited on the canvas, and a deploy held for a scan goes out by itself.
+- **Delivery settings are part of the revision:** `AppSpec.Delivery` (`render/delivery.go`) holds the auto-deploy policy, the branch and build settings, and the update modes. The watchers and builds still act on `app_auto_deploy`, `repo_links` and `app_base_updates`; `moveTo` (`api/delivery.go`) brings those in line whenever the deployed revision changes. Always use `moveTo`, not `SetDeployedRevision`. A nil part says nothing and changes nothing, which is what older revisions have. An app that never ran writes to the tables directly.
+- **Never trust it from a client:** `checkSpec` drops it on new apps, `updateApp` keeps the stored one, and `normalizedSpec` leaves it out of responses. A rollback keeps the current one (`keptSettings`).
+- **While a new follow policy waits, no tag is picked**, with the old or the new one (`followChangeWaits`).
+- **Deploying a new branch or build settings** clears `last_seen_commit`, so the poller builds the latest commit again.
+- **A push ships the running settings on the new image** (`shipBuilt`); pending edits stay on top. Before, it shipped them too. With approval on, the request still covers them and its summary says so.
+- **Not staged, on purpose:** the security gate and ignored findings (another permission, and they judge the deploy), alerts, and environment settings.
+- **Held deploys:** `held_deploys` and `api/held_deploys.go`. A deploy the gate stops for a scan (`waitsForScan`) is stored with the revision of each app, and `scanTick` releases it. Any change to those apps cancels it; the requester's permission is checked again; approval is asked for after the scan. This replaces the decision of 2026-12-24 that people press Deploy again. Auto-deploy's **Deploy right away** uses it too: before, every new tag stayed pending, since a new tag always needs a scan.
+- **Connections:** `PUT` and `DELETE …/connections` (`api/connections.go`, `render/connections.go`) change both apps in one transaction. Removing a pair that an "all apps" rule covers names the other apps instead. The Network Policies section in Settings is gone; `PUT …/network` stays for MCP.
+- **Dialogs:** New app (repo and image) and Add a registry use two columns, with the heading and buttons fixed.
+
 **Tests:** the whole backend suite passes (2026-11-25). Run it with `ADUANA_TEST_ADMIN_URL` set (see Makefile); without it the database tests skip and the suite only looks green.
 
 ## Known gaps

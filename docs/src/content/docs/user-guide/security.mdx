@@ -51,7 +51,7 @@ For an app built [without a Dockerfile](/docs/user-guide/build-without-a-dockerf
 
 Remove leaked secrets from the image and rotate them: anyone who can pull the image can read them.
 
-The app's network policies are in its **Settings** tab, under **Network Policies**. See [Networking](/docs/user-guide/networking/#edit-network-policies).
+Which apps may call this one is set on the canvas. See [Networking](/docs/user-guide/networking/#edit-or-remove-a-connection).
 
 **Analytics** in the sidebar opens into its pages: Overview, Security, Advisory, Activity, Images (which images apps run, from which registries, and what they weigh) and Domains (every endpoint under each domain, which projects use them and who added them). Each page needs its own permission, so you see the ones your role grants; see [Analytics permissions](/docs/user-guide/access/#analytics-permissions). The Security page shows vulnerabilities and secrets across every project you can see: services at risk, open and fixable vulnerabilities, secrets found in image files, scan coverage, the most exposed services and the most widespread vulnerabilities. Its **Ignored findings** list shows every ignore, with the service, who ignored it, why and until when. Filter it to **Active**, **Expired** or **Removed** ones.
 
@@ -82,10 +82,13 @@ It does **not** check rollbacks, restarts, or changes that only touch settings, 
 
 ### What happens when it blocks
 
-- **You deploy an image that hasn't been scanned yet.** The deploy is refused and a scan is queued. The app panel shows **Scanning the new image before it can deploy**. While it runs, the changes bar on the canvas reads **Scanning … · not deployed yet** and has no **Deploy** button. The deploy doesn't go out by itself: when the bar reads **Scan passed**, choose **Deploy** again. A deploy of several apps scans all their new images at once.
-- **The image has findings the gate blocks.** The deploy is refused, and the panel shows **The security gate blocks this image** with a link to **View the findings**.
+- **You deploy an image that hasn't been scanned yet.** The deploy waits while the image is scanned, usually for a few minutes, and then goes out by itself. The changes bar reads **Scanning … · deploys once it passes**, and the app panel shows the scan. A deploy of several apps scans all their new images at once, and ships them together when the last one passes. Where deploys need approval, it asks for it after the scan.
+  - What waits is exactly what you deployed. If one of its apps changes before the scan ends, the deploy is called off and you deploy again. Changes to other apps stay pending.
+  - To stop it, open the menu on the bar and choose **Don't deploy after the scan**.
+  - It's given up after two hours, or if you lose the permission to deploy.
+- **The image has findings the gate blocks.** The deploy doesn't go out, the bar reads **Not deployed**, and the panel shows **The security gate blocks this image** with a link to **View the findings**.
 - **A repo build's image.** The build waits for its scan, then deploys on its own, or is refused. The build list says why. A build whose scan doesn't finish within two hours is given up.
-- **A new tag that an image app follows.** A held or refused tag is left as a pending change instead of deploying.
+- **A new tag that an image app follows.** A tag set to deploy right away is scanned first, then deploys. A refused one is left as a pending change.
 
 <Aside type="caution">
 Blocking secrets needs a recent cluster agent. With an older one and **Block images with secrets in their files** on, the app's deploys are refused until the agent is upgraded.

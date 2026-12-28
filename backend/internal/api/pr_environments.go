@@ -585,14 +585,20 @@ func (s *Server) createPREnvironment(ctx context.Context, base store.Environment
 		changes := map[string]any{"name": env.Name, "base": base.Name, "pullRequest": row.Number, "repo": row.Repo, "url": row.Url,
 			"branch": row.HeadBranch, "building": building, "copied": copied}
 		ev.Changes = changes
-		if _, _, err := s.shipEnvironment(ctx, q, env, nil, ev, fmt.Sprintf("PR #%d", row.Number)); err != nil {
+		message := fmt.Sprintf("PR #%d", row.Number)
+		if _, _, err := s.shipEnvironment(ctx, q, env, nil, ev, message); err != nil {
 			var apiErr *apiError
-			if !errors.As(err, &apiErr) || apiErr.Message != "there's nothing to deploy" {
+			gate, waits := waitsForScan(err)
+			if !waits && (!errors.As(err, &apiErr) || apiErr.Message != "there's nothing to deploy") {
 				return err
 			}
-			_, err = s.buildEnvironmentBundle(ctx, q, env, project)
-			if err != nil {
+			if _, err := s.buildEnvironmentBundle(ctx, q, env, project); err != nil {
 				return err
+			}
+			if waits {
+				if err := holdDeploy(ctx, q, env, heldRequest{apps: gate.waiting, message: message, automatic: true}); err != nil {
+					return err
+				}
 			}
 		}
 		ev.Changes = changes // shipEnvironment sets its own

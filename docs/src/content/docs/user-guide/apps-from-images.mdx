@@ -67,10 +67,10 @@ aduana can watch the registry for newer tags of the image and update the app to 
 
 </Steps>
 
-aduana checks the registry every 30 seconds. The settings preview which tag the app would move to, and list the matching tags. This setting saves at once; it isn't a change to apply.
+aduana checks the registry every 30 seconds. The settings preview which tag the app would move to, and list the matching tags. On an app that runs, a change here is a pending change like any other: it starts to apply once you deploy it. While it waits, aduana doesn't pick any tag, with the old choice or the new one.
 
 <Aside type="note">
-When the [security gate](/docs/user-guide/security/#the-security-gate) refuses a newer tag, it is left as a pending change instead of deploying.
+With **Deploy right away**, a newer tag is scanned first and deploys when the scan passes. When the [security gate](/docs/user-guide/security/#the-security-gate) refuses it, it is left as a pending change, and the next newer tag replaces it.
 </Aside>
 
 ## Related

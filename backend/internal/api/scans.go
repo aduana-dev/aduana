@@ -336,6 +336,7 @@ func (s *Server) scanTick(ctx context.Context) {
 	}
 	s.matchScans(ctx)
 	s.releaseHeldBuilds(ctx)
+	s.releaseHeldDeploys(ctx)
 }
 
 // matchScans matches every pending scan, one at a time.

@@ -72,6 +72,17 @@ func gateError(t *testing.T, r resp) string {
 	return body.Error.Message
 }
 
+// held checks that a deploy waits for a scan, and returns the apps it waits for.
+func held(t *testing.T, r resp) []string {
+	t.Helper()
+	var res deployResult
+	r.json(t, &res)
+	if r.Status != 202 || res.Status != deployScanning || len(res.Scanning) == 0 || len(res.Deploying) != 0 {
+		t.Fatalf("want a deploy that waits for a scan, got %d: %s", r.Status, r.Body)
+	}
+	return res.Scanning
+}
+
 func TestTheGateIsOnByDefault(t *testing.T) {
 	e := newEnv(t, withScanning)
 	admin, _ := e.signInAdmin()
@@ -90,12 +101,9 @@ func TestAnUnscannedImageIsScannedBeforeItDeploys(t *testing.T) {
 	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@"+digest)
 	e.trivyReports(cleanReport)
 
-	msg := gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
-	if !strings.Contains(msg, "being scanned") {
-		t.Fatalf("message: %s", msg)
-	}
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	// Asking again doesn't queue a second scan.
-	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	if n := e.count("SELECT count(*) FROM scans WHERE subject = $1 AND status = 'queued'", digest); n != 1 {
 		t.Fatalf("queued scans: %d", n)
 	}
@@ -106,7 +114,10 @@ func TestAnUnscannedImageIsScannedBeforeItDeploys(t *testing.T) {
 	if !p.ScanSecrets || p.Image != "ghcr.io/acme/api@"+digest {
 		t.Fatalf("scan payload: %+v", p)
 	}
-	admin.must(202, "POST", appPath+"/deploy", map[string]any{})
+	// It went out by itself, in the name of whoever asked for it.
+	if n := e.count("SELECT count(*) FROM deployments d JOIN users u ON u.id = d.triggered_by WHERE u.email = $1 AND d.gate = 'passed'", adminEmail); n != 1 {
+		t.Fatalf("deployments after the scan: %d", n)
+	}
 	if n := e.count("SELECT count(*) FROM image_secret_scans WHERE digest = $1 AND scanned", digest); n != 1 {
 		t.Fatal("the search for secrets wasn't recorded")
 	}
@@ -117,7 +128,7 @@ func TestTheGateRefusesBlockedVulnerabilities(t *testing.T) {
 	admin, _ := e.signInAdmin()
 	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("2", 64))
 	e.trivyReports(testReport)
-	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	e.scanAs(agent, nil)
 
 	msg := gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
@@ -143,7 +154,7 @@ func TestTheGateRefusesImagesWithSecrets(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("3", 64)
 	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@"+digest)
 	e.trivyReports(cleanReport)
-	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	e.scanAs(agent, []*agentv1.SecretFinding{{RuleId: "aws-access-key-id", Category: "AWS", Severity: "critical", Title: "AWS Access Key ID", File: "/app/.env", Line: 3}})
 
 	msg := gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
@@ -204,9 +215,7 @@ func TestTheGateNeedsAnAgentThatLooksForSecrets(t *testing.T) {
 	}
 	// Without the secrets check, 0.5.0 can scan for vulnerabilities.
 	admin.must(200, "PUT", appPath+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "high", "blockSecrets": false})
-	if msg := gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{})); !strings.Contains(msg, "being scanned") {
-		t.Fatalf("message: %s", msg)
-	}
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 }
 
 func TestATaggedImageIsCheckedByItsDigest(t *testing.T) {
@@ -220,12 +229,14 @@ func TestATaggedImageIsCheckedByItsDigest(t *testing.T) {
 	}
 	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api:1.4.2")
 	e.trivyReports(cleanReport)
-	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	p := e.scanAs(agent, nil)
 	if p.Image != "ghcr.io/acme/api@"+digest || len(looked) == 0 || looked[0] != "ghcr.io/acme/api:1.4.2" {
 		t.Fatalf("scanned %s after looking up %v", p.Image, looked)
 	}
-	admin.must(202, "POST", appPath+"/deploy", map[string]any{})
+	if n := e.count("SELECT count(*) FROM deployments"); n != 1 {
+		t.Fatalf("deployments after the scan: %d", n)
+	}
 }
 
 func TestChangingTheGateNeedsItsPermission(t *testing.T) {
@@ -254,9 +265,9 @@ func TestARollbackSkipsTheGate(t *testing.T) {
 	gateOff(admin, appPath)
 	admin.must(202, "POST", appPath+"/deploy", map[string]any{})
 	admin.must(200, "PUT", appPath+"/security-gate", map[string]any{"blockVulnerabilities": true, "minSeverity": "high", "blockSecrets": true})
-	// A new image is refused...
+	// A new image has to wait...
 	admin.must(204, "PUT", appPath, map[string]any{"spec": render.AppSpec{Image: "ghcr.io/acme/api@sha256:" + strings.Repeat("7", 64)}})
-	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	// ...but going back to the running one isn't checked.
 	admin.must(202, "POST", appPath+"/rollback", map[string]any{"revision": 1})
 }
@@ -372,33 +383,20 @@ func TestARepoAppsFirstDeployCanBeRequested(t *testing.T) {
 	}
 }
 
-// A deploy held for a scan names the app, and the app's gate check follows the scan, so the
-// app's drawer can show it instead of a failed deploy.
-func TestAHeldDeployNamesItsAppAndTheGateCheckFollowsTheScan(t *testing.T) {
+// The app's gate check follows the scan its deploy waits for, so the app's drawer can show it.
+func TestTheGateCheckFollowsTheScanOfAHeldDeploy(t *testing.T) {
 	e := newEnv(t, withScanning)
 	admin, _ := e.signInAdmin()
 	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("9", 64))
 	e.trivyReports(cleanReport)
 
-	r := admin.do("POST", appPath+"/deploy", map[string]any{})
-	var body struct {
-		Error struct{ Code, Reason, AppID string } `json:"error"`
-	}
-	r.json(t, &body)
-	if r.Status != 409 || body.Error.Code != "security_gate" || body.Error.Reason != "scanning" || !strings.HasSuffix(appPath, "/"+body.Error.AppID) {
-		t.Fatalf("held deploy: %d %s", r.Status, r.Body)
-	}
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	var check struct{ State, Message, Scan string }
 	admin.must(200, "GET", appPath+"/security/gate", nil).json(t, &check)
 	if check.State != "waiting" || check.Scan != "queued" || !strings.Contains(check.Message, "being scanned") {
 		t.Fatalf("while scanning: %+v", check)
 	}
 	e.scanAs(agent, nil)
-	admin.must(200, "GET", appPath+"/security/gate", nil).json(t, &check)
-	if check.State != "passed" {
-		t.Fatalf("after the scan: %+v", check)
-	}
-	admin.must(202, "POST", appPath+"/deploy", map[string]any{})
 	admin.must(200, "GET", appPath+"/security/gate", nil).json(t, &check)
 	if check.State != "unchanged" {
 		t.Fatalf("once deployed: %+v", check)
@@ -410,7 +408,7 @@ func TestARefusedDeployNamesItsApp(t *testing.T) {
 	admin, _ := e.signInAdmin()
 	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("8", 64))
 	e.trivyReports(testReport)
-	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	e.scanAs(agent, nil)
 	r := admin.do("POST", appPath+"/deploy", map[string]any{})
 	var body struct {
@@ -450,7 +448,7 @@ func TestTheGateCheckNamesAScanOnlyOnceOneIsQueued(t *testing.T) {
 	if before.State != "waiting" || before.Scan != "" {
 		t.Fatalf("before a deploy: %+v", before)
 	}
-	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	admin.must(200, "GET", appPath+"/security/gate", nil).json(t, &after)
 	if after.State != "waiting" || after.Scan != "queued" {
 		t.Fatalf("after a deploy: %+v", after)
@@ -462,7 +460,9 @@ func TestDeployingAnEnvironmentQueuesEveryNewImageAtOnce(t *testing.T) {
 	admin, _ := e.signInAdmin()
 	c, _, _ := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("5", 64))
 	e.createApp(admin, c, "web", render.AppSpec{Image: "ghcr.io/acme/web@sha256:" + strings.Repeat("6", 64)})
-	gateError(t, admin.do("POST", c.envPath()+"/deploy", map[string]any{}))
+	if names := held(t, admin.do("POST", c.envPath()+"/deploy", map[string]any{})); len(names) != 2 {
+		t.Fatalf("waits for %v", names)
+	}
 	if n := e.count("SELECT count(*) FROM scans WHERE status = 'queued'"); n != 2 {
 		t.Fatalf("queued scans: %d, want one per new image", n)
 	}

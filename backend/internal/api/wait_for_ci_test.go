@@ -231,13 +231,17 @@ func TestBuildNowAndTurningWaitForCIOffDontWait(t *testing.T) {
 	s.agent.finishBuild(p.BuildId, "sha256:"+strings.Repeat("b", 64))
 	e.eventually("deployed", func() bool { return e.deployedRevision(s.app) != nil })
 
-	// Turning the switch off builds the commit that was waiting.
+	// Turning the switch off builds the commit that was waiting, once that's deployed.
 	s.git.push(strings.Repeat("d", 40))
 	e.ciTick()
 	if b := e.lastBuild(s.app); b.Status != "waiting" {
 		t.Fatalf("new commit: %+v", b)
 	}
 	s.waitForCI(admin, false)
+	if b := e.lastBuild(s.app); b.Status != "waiting" {
+		t.Fatalf("built before the change was deployed: %+v", b)
+	}
+	s.deploy(admin)
 	if b := e.lastBuild(s.app); b.Status != "queued" {
 		t.Fatalf("after turning it off: %+v", b)
 	}
@@ -247,6 +251,7 @@ func TestBuildNowAndTurningWaitForCIOffDontWait(t *testing.T) {
 	}
 	// Turning it on again leaves queued builds alone.
 	s.waitForCI(admin, true)
+	s.deploy(admin)
 	if b := e.lastBuild(s.app); b.Status != "queued" {
 		t.Fatalf("after turning it on: %+v", b)
 	}

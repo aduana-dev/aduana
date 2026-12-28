@@ -1381,8 +1381,11 @@ func (s *Server) deployBuild(ctx context.Context, q *store.Queries, envID uuid.U
 	return err
 }
 
-// deployBuildGated deploys a build's image once the environment's security gate lets it
-// through. A build whose scan hasn't been matched yet is held, and nothing changes.
+// deployBuildGated deploys a build's image once the app's security gate lets it through. A
+// build whose scan hasn't been matched yet is held, and nothing changes. New code ships with
+// the settings the app runs now: ones saved but not deployed stay pending, on the new image.
+// Where deploys need approval they're part of what is asked for, since the request names one
+// revision, and its summary says so.
 func (s *Server) deployBuildGated(ctx context.Context, q *store.Queries, envID uuid.UUID, b store.Build, digest string) (gateVerdict, error) {
 	env, err := q.GetEnvironmentByID(ctx, envID)
 	if err != nil {
@@ -1406,14 +1409,16 @@ func (s *Server) deployBuildGated(ctx context.Context, q *store.Queries, envID u
 	}
 	repo, _, _ := strings.Cut(b.Image[strings.LastIndex(b.Image, "/"):], ":")
 	spec.Image = b.Image[:strings.LastIndex(b.Image, "/")] + repo + "@" + digest
-	spec.ImageBuilder = ""
-	if b.Builder == builderBuildpacks {
-		spec.ImageBuilder = builderBuildpacks
-	}
+	spec.ImageBuilder = imageBuilder(b.Builder)
 	v, err := s.gateBuild(ctx, q, locked, app, b, spec.Image)
 	if err != nil || !v.passed() {
 		return v, err
 	}
+	if app.DeployedRevision != nil && !locked.RequireApproval {
+		_, err = s.shipBuilt(ctx, q, locked, app, spec.Image, b.Builder, false, b.TriggeredBy, "", runOpts{kind: kindDeploy, buildID: &b.ID})
+		return v, err
+	}
+	edited := app.DeployedRevision != nil && *app.DeployedRevision != app.LatestRevision
 	next, err := json.Marshal(spec)
 	if err != nil {
 		return v, err
@@ -1425,7 +1430,11 @@ func (s *Server) deployBuildGated(ctx context.Context, q *store.Queries, envID u
 	app.LatestRevision = number
 	// A first build was queued by a Deploy, which approval already covered.
 	if locked.RequireApproval && app.DeployedRevision != nil {
-		if err := requestApp(ctx, q, locked, app, fmt.Sprintf("Deploy %s at %s", app.Name, b.CommitSha[:min(12, len(b.CommitSha))]), b.TriggeredBy); err != nil {
+		summary := fmt.Sprintf("Deploy %s at %s", app.Name, b.CommitSha[:min(12, len(b.CommitSha))])
+		if edited {
+			summary += ", with its settings that weren't deployed yet"
+		}
+		if err := requestApp(ctx, q, locked, app, summary, b.TriggeredBy); err != nil {
 			return v, err
 		}
 		return v, awaitApproval(ctx, q, app.ID, b.ID, false)
@@ -1721,9 +1730,10 @@ type repoUpdate struct {
 	StaticSite *staticSite `json:"staticSite,omitempty"`
 }
 
-// updateRepo changes the branch or Dockerfile a repo app builds from, and whether it waits
-// for CI. The next commit check picks up the branch; Build now uses the new settings at
-// once. Turning Wait for CI off builds the commit that was waiting.
+// updateRepo changes the branch a repo app builds, how, and whether it waits for CI. On an
+// app that runs, the change waits for a deploy, which then builds the branch's latest commit
+// with it. Until then new commits build as before. Deploying Wait for CI turned off builds
+// the commit that was waiting.
 func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 	app, err := s.appFrom(r)
 	if err != nil {
@@ -1746,19 +1756,25 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, conflict("this app isn't linked to a repo"))
 		return
 	}
+	d, err := savedDelivery(ctx, s.q, app)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	saved := *d.Repo
 	if req.Branch == "" {
-		req.Branch = link.Branch
+		req.Branch = saved.Branch
 	}
 	c, err := s.q.GetGitConnection(ctx, link.GitConnectionID)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	waitForCI := link.WaitForCi
+	waitForCI := saved.WaitForCI
 	if req.WaitForCI != nil {
 		waitForCI = *req.WaitForCI
 	}
-	before := linkOptions(link.BuildContext, link.BuildTarget, link.BuildArgs)
+	howBefore, before := asLink(saved.RepoBuildOptions)
 	opts := before
 	if req.Context != nil {
 		opts.Context = *req.Context
@@ -1773,7 +1789,6 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	howBefore := linkBuilder(link.Builder, link.StaticSite, link.StaticScript, link.StaticOutput)
 	how := howBefore
 	if req.Builder != nil {
 		how = builderOptions{Builder: *req.Builder, StaticSite: req.StaticSite}
@@ -1784,7 +1799,7 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only a new branch or Dockerfile needs the repo checked, so the switch works even
 	// while the Git server is slow.
-	if !how.buildpacks() && (req.Branch != link.Branch || req.Dockerfile != link.DockerfilePath || howBefore.buildpacks()) {
+	if !how.buildpacks() && (req.Branch != saved.Branch || req.Dockerfile != saved.Dockerfile || howBefore.buildpacks()) {
 		provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.GithubAppID, c.SkipTlsVerify)
 		if err != nil {
 			s.internal(w, r, err)
@@ -1801,9 +1816,9 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	changes := map[string]any{
-		"branch":     map[string]string{"from": link.Branch, "to": req.Branch},
-		"dockerfile": map[string]string{"from": link.DockerfilePath, "to": req.Dockerfile},
-		"waitForCi":  map[string]bool{"from": link.WaitForCi, "to": waitForCI},
+		"branch":     map[string]string{"from": saved.Branch, "to": req.Branch},
+		"dockerfile": map[string]string{"from": saved.Dockerfile, "to": req.Dockerfile},
+		"waitForCi":  map[string]bool{"from": saved.WaitForCI, "to": waitForCI},
 		"context":    map[string]string{"from": before.Context, "to": opts.Context},
 		"target":     map[string]string{"from": before.Target, "to": opts.Target},
 		// Names only: a build arg's value can be anything, so it stays out of the audit log.
@@ -1811,25 +1826,18 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 		"builder":    map[string]string{"from": howBefore.Builder, "to": how.Builder},
 		"staticSite": map[string]*staticSite{"from": howBefore.StaticSite, "to": how.StaticSite},
 	}
-	builder, static, script, output := how.columns()
+	next := render.RepoBuild{Branch: req.Branch, WaitForCI: waitForCI, RepoBuildOptions: buildOptionsOf(how, req.Dockerfile, opts)}
+	by := sessionFrom(ctx).UserID
 	ev := audit.Event{Action: "app.repo.update", TargetType: "app", TargetID: app.ID.String(), Changes: changes}
-	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
-		if err := q.UpdateRepoLink(ctx, store.UpdateRepoLinkParams{AppID: app.ID, Branch: req.Branch, DockerfilePath: req.Dockerfile,
-			BuildContext: opts.Context, BuildTarget: opts.Target, BuildArgs: opts.argsJSON(),
-			Builder: builder, StaticSite: static, StaticScript: script, StaticOutput: output}); err != nil {
+	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
+		locked, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: app.ID, EnvironmentID: app.EnvironmentID})
+		if err != nil {
 			return err
 		}
-		if err := q.SetWaitForCI(ctx, store.SetWaitForCIParams{AppID: app.ID, WaitForCi: waitForCI}); err != nil {
-			return err
-		}
-		if waitForCI {
+		return saveDelivery(ctx, q, locked, by, ev, func(d *render.Delivery) error {
+			d.Repo = &next
 			return nil
-		}
-		released, err := q.ReleaseAppWaitingBuilds(ctx, app.ID)
-		if len(released) > 0 {
-			changes["released"] = released[0].CommitSha // Its build starts now
-		}
-		return err
+		})
 	})
 	if err != nil {
 		s.fail(w, r, err)

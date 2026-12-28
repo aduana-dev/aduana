@@ -4,7 +4,7 @@ import {
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ChartLine, Workflow, Hammer, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Boxes, Braces, ChevronRight, Copy, FileCode, FileText, HardDrive, Activity, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Settings } from "lucide-react"
+import { ChartLine, Workflow, Hammer, ArrowDown, ArrowDownToLine, ArrowRight, SlidersHorizontal, ArrowUpFromLine, Boxes, Braces, ChevronRight, Copy, FileCode, FileText, HardDrive, Activity, GitPullRequest, Power, Redo2, ScrollText, Undo2, WandSparkles, CircleAlert, GitBranch, Globe, LayoutTemplate, Package, Plus, Network, RefreshCw, Rocket, Server, Settings2, Tags, Trash2, Ungroup, BellOff, TriangleAlert, Ellipsis, Settings, Eye, Pencil, Waypoints } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
@@ -17,7 +17,6 @@ import { AppInspector } from "@/components/app-inspector"
 import { ProjectObservability } from "@/pages/project-observability"
 import { RememberFilters } from "@/components/remember-filters"
 import { dropInstance, traceKeys, viewKeys } from "@/lib/observability-filters"
-import type { FocusTarget, PolicyFocus } from "@/components/network-policies"
 import { ChangesBar, ChangesDialog, countChanges, useChanges, useGateProgress } from "@/components/changes"
 import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
 import { DeployTemplateDialog, TemplatePicker } from "@/components/deploy-template-dialog"
@@ -27,7 +26,7 @@ import { AlertFlag, alertName, useAlertToasts } from "@/components/alerts"
 import { SecurityFlag } from "@/components/security"
 import { InstanceDot } from "@/components/instance-dot"
 import { AddDestinationDialog } from "@/components/destination-dialog"
-import { LinkAppsDialog } from "@/components/link-apps-dialog"
+import { destinationPorts, LinkAppsDialog, removeConnection } from "@/components/link-apps-dialog"
 import { VolumeDialog } from "@/components/volume-dialog"
 import { AppConfigFileDialog, ConfigFileRows, type ConfigFileAt } from "@/components/config-file-dialog"
 import { dotOrder, dotState, slotDot, slotName, type DotState } from "@/lib/instances"
@@ -62,10 +61,20 @@ type ExternalNodeData = { node: ExternalNodeInfo; blocked: ExternalLink[]; uses?
 type ObservedPolicy = { namespace: string; name: string; spec: unknown }
 type External = { nodes: ExternalNodeInfo[]; links: ExternalLink[]; policies?: ObservedPolicy[] }
 
-// ForeignPolicyDialog shows what another namespace configured about this environment.
-// Its owners manage it; here it can only be read, and the apps' own side can be changed.
-function ForeignPolicyDialog({ node, external, appName, onShowRule, onClose }: {
-  node: ExternalNodeInfo | null; external: External; appName: (id: string) => string; onShowRule: (link: ExternalLink) => void; onClose: () => void
+// What a node outside the environment is, for people who only see it on the canvas.
+const outsideText: Record<ExternalNodeInfo["kind"], string> = {
+  namespace: "This namespace is outside this environment. Its policies are managed by whoever owns it, so they can only be read here.",
+  destination: "",
+  cidr: "An address range from an older rule. Rules can't name addresses any more: remove it, and let the app call a named destination instead.",
+  selector: "Namespaces an older rule picks by their labels. Rules can't do that any more: once removed, it can't be added again.",
+}
+
+// ForeignPolicyDialog shows what another namespace configured about this environment, or what
+// an older rule of an app names outside it. The apps' own side can be removed.
+function ForeignPolicyDialog({ node, external, appName, onRemove, onClose }: {
+  node: ExternalNodeInfo | null; external: External; appName: (id: string) => string
+  onRemove?: (link: ExternalLink) => void // Missing for people who can't change rules
+  onClose: () => void
 }) {
   const links = node ? external.links.filter((l) => l.node === node.id) : []
   const names = new Set(links.flatMap((l) => l.theirs ?? []))
@@ -75,22 +84,21 @@ function ForeignPolicyDialog({ node, external, appName, onShowRule, onClose }: {
       <DialogContent className="max-h-[85svh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="font-mono">{node?.label}</DialogTitle>
-          <DialogDescription>
-            This namespace is outside this environment. Its policies are managed by whoever owns it, so they can only be read here.
-          </DialogDescription>
+          <DialogDescription>{node && outsideText[node.kind]}</DialogDescription>
         </DialogHeader>
         <section className="grid gap-2">
           <h3 className="text-sm font-medium">Traffic with this environment</h3>
+          {links.length === 0 && <p className="text-muted-foreground text-sm">None.</p>}
           {links.map((l) => (
             <div key={`${l.app}:${l.direction}`} className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm">
-              <span className={cn("size-2 shrink-0 rounded-full", l.state === "blocked" ? "bg-warning" : "bg-success")} />
+              <span className={cn("size-2 shrink-0 rounded-full", !l.state ? "bg-destructive" : l.state === "blocked" ? "bg-warning" : "bg-success")} />
               <span className="min-w-0 flex-1">
                 {l.direction === "in" ? <>{node?.label} → <b>{appName(l.app)}</b></> : <><b>{appName(l.app)}</b> → {node?.label}</>}
-                <span className="text-muted-foreground"> · {l.state === "blocked"
-                  ? `blocked by ${appName(l.app)}'s ${l.direction === "in" ? "ingress" : "egress"} rules`
+                <span className="text-muted-foreground"> · {!l.state ? "closing on the next deploy" : l.state === "blocked"
+                  ? `blocked by ${appName(l.app)}'s rules`
                   : l.ours && l.theirs?.length ? "allowed by both sides" : l.ours ? `allowed by ${appName(l.app)}'s rules` : "allowed by their policy"}</span>
               </span>
-              {l.ours && <Button size="sm" variant="ghost" onClick={() => onShowRule(l)}>Show rule</Button>}
+              {l.ours && onRemove && <Button size="sm" variant="ghost" onClick={() => onRemove(l)}>Remove</Button>}
             </div>
           ))}
         </section>
@@ -111,8 +119,9 @@ const portsText = (ports: Peer["ports"]) =>
 
 // DestinationDialog explains a network destination an admin keeps: what addresses it
 // stands for, and which apps here may reach it, on which ports, and why.
-function DestinationDialog({ node, external, apps, onShowRule, onClose }: {
-  node: ExternalNodeInfo | null; external: External; apps: App[]; onShowRule: (link: ExternalLink) => void; onClose: () => void
+function DestinationDialog({ node, external, apps, onEdit, onClose }: {
+  node: ExternalNodeInfo | null; external: External; apps: App[]; onClose: () => void
+  onEdit?: (link: ExternalLink) => void // Missing for people who can't change rules
 }) {
   const id = node?.id.replace(/^dest:/, "") ?? ""
   const destinations = useQuery({
@@ -132,7 +141,7 @@ function DestinationDialog({ node, external, apps, onShowRule, onClose }: {
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-mono"><Server className="text-muted-foreground size-4" />{node?.label}</DialogTitle>
           <DialogDescription>
-            {d?.description || "A network destination kept by your platform team. Apps reach it through their egress rules."}
+            {d?.description || "A network destination kept by your platform team. Drag an app's arrow to an empty spot on the canvas to let it call one."}
           </DialogDescription>
         </DialogHeader>
         {destinations.isPending ? <p className="text-muted-foreground text-sm">Loading…</p> : !d ? (
@@ -165,11 +174,11 @@ function DestinationDialog({ node, external, apps, onShowRule, onClose }: {
                 <span className="min-w-0 flex-1">
                   <b>{appName(l.app)}</b> → {node?.label}
                   <span className="text-muted-foreground"> · {!l.state ? "closing on the next deploy"
-                    : own.length ? `its egress rule, ${own.map((p) => portsText(p.ports)).join("; ")}`
+                    : own.length ? `its connection, ${own.map((p) => portsText(p.ports)).join("; ")}`
                     : "the platform default, all ports"}{l.state && l.state !== l.liveState ? " · after the next deploy" : ""}</span>
                   {l.addresses?.length ? <span className="text-muted-foreground block font-mono text-xs">{l.addresses.join(", ")}</span> : null}
                 </span>
-                {own.length > 0 && <Button size="sm" variant="ghost" onClick={() => onShowRule(l)}>Show rule</Button>}
+                {own.length > 0 && onEdit && <Button size="sm" variant="ghost" onClick={() => onEdit(l)}>Edit</Button>}
               </div>
             )
           })}
@@ -445,6 +454,15 @@ const ConnectContext = createContext(false)
 // VolumeContext opens the volume window of an app.
 const VolumeContext = createContext<(appId: string) => void>(() => {})
 // MenuHint says why a menu item is unavailable, since a disabled item can't carry a tooltip.
+// ConnectionLabel names both ends of a connection, at the top of its menu.
+function ConnectionLabel({ from, to }: { from?: string; to?: string }) {
+  return (
+    <DropdownMenuLabel className="text-muted-foreground flex min-w-0 items-center gap-1 text-xs font-normal">
+      <span className="truncate">{from}</span><ArrowRight className="size-3 shrink-0" /><span className="truncate">{to}</span>
+    </DropdownMenuLabel>
+  )
+}
+
 function MenuHint({ children }: { children: ReactNode }) {
   return <span className="text-muted-foreground ml-auto pl-2 text-xs">{children}</span>
 }
@@ -1057,7 +1075,6 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
     queryFn: () => api.get<{ apps: { appId: string; name: string; deletedAt: string; deletedByEmail: string | null }[] }>(`${base}/deleted-apps`).then((r) => r.apps),
   })
   const [inspectorTab, setInspectorTab] = useState<string | undefined>(undefined)
-  const [policyFocus, setPolicyFocus] = useState<PolicyFocus | undefined>(undefined)
   const [searchParams] = useSearchParams()
   const openTab = useRef<string | undefined>(undefined) // The tab a click asked for, kept across the switch
   // A link can open an app at a tab with ?app=&tab=. It holds until another app is picked,
@@ -1068,46 +1085,13 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
     setInspectorTab(openTab.current ?? linkTab.current.tab)
     openTab.current = undefined
   }, [selectedId])
-  // focusPolicy opens an app's network policies, in its Settings, at the rules behind a link or node.
-  const focusPolicy = (appId: string, direction: "ingress" | "egress", target: FocusTarget) => {
-    if (appId === selectedId) setInspectorTab("policies")
-    else openTab.current = "policies"
-    setSelectedId(appId)
-    setPolicyFocus({ direction, target, nonce: Date.now() })
-  }
-  const focusExternal = (nodeId: string, link?: ExternalLink) => {
-    const ext = data.data?.external
-    const node = ext?.nodes.find((n) => n.id === nodeId)
-    const l = link ?? ext?.links.find((x) => x.node === nodeId && x.state === "blocked") ?? ext?.links.find((x) => x.node === nodeId)
-    if (!node || !l) return
-    const target: FocusTarget = node.kind === "namespace" ? { kind: "namespace", name: node.detail ?? node.label }
-      : node.kind === "destination" ? { kind: "destination", id: nodeId.replace(/^dest:/, "") }
-      : node.kind === "cidr" ? { kind: "cidr", cidr: node.label }
-      : { kind: "selector", label: node.label }
-    focusPolicy(l.app, l.direction === "in" ? "ingress" : "egress", target)
-  }
-  // Nodes and edges that only another namespace's policy explains open its details, since
-  // there's nothing of ours to edit and its project may be out of reach.
+  // Boxes for things outside the environment open what's known about them.
   const [foreignNode, setForeignNode] = useState<ExternalNodeInfo | null>(null)
   const [destinationNode, setDestinationNode] = useState<ExternalNodeInfo | null>(null)
-  const isForeign = (nodeId: string, link?: ExternalLink) => {
-    const ext = data.data?.external
-    if (ext?.nodes.find((n) => n.id === nodeId)?.kind !== "namespace") return false
-    if (link) return !link.ours && !!link.theirs?.length
-    return !!ext.links.some((l) => l.node === nodeId && l.theirs?.length)
-  }
-  const openExternal = (nodeId: string, link?: ExternalLink) => {
-    if (isForeign(nodeId, link)) setForeignNode(data.data?.external?.nodes.find((n) => n.id === nodeId) ?? null)
-    else focusExternal(nodeId, link)
-  }
-  const focusLink = (l: PolicyLink) => {
-    const apps = data.data?.apps ?? []
-    const from = apps.find((a) => a.id === l.from), to = apps.find((a) => a.id === l.to)
-    if (!from || !to) return
-    // The target's ingress rule makes the link, unless only the caller's egress names it.
-    const state = l.state || l.liveState
-    if (state === "egress-only") focusPolicy(from.id, "egress", { kind: "app", name: to.name, envId: env.id })
-    else focusPolicy(to.id, "ingress", { kind: "app", name: from.name, envId: env.id })
+  const openNode = (nodeId: string) => {
+    const node = data.data?.external?.nodes.find((n) => n.id === nodeId)
+    if (node?.kind === "destination") setDestinationNode(node)
+    else setForeignNode(node ?? null)
   }
   useLiveEvents(projectId, env.id)
   const canWrite = can(me, "app:write", projectId, env?.name)
@@ -1349,14 +1333,40 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
   }, [getNodes, persist, remember])
 
   const canPolicies = can(me, "app:write", projectId, env?.name)
-  // Dropping a link from one app onto another asks how to let the first call the second.
+  // Dropping a link from one app onto another lets the first call the second. A connection's
+  // menu opens the same dialog to edit it.
   // The pair stays after closing, so the dialog keeps its text while it fades out.
   const [destinationFor, setDestinationFor] = useState<string | null>(null) // An app whose link was dropped on empty canvas, or that asked to call a destination
   const [destinationPick, setDestinationPick] = useState<string | null>(null) // The destination to start with ticked
-  const [linking, setLinking] = useState<{ from: string; to: string; open: boolean } | null>(null)
+  const [linking, setLinking] = useState<{ from: string; to?: string; destination?: string; open: boolean } | null>(null)
+  const [edgeMenu, setEdgeMenu] = useState<{ x: number; y: number; link?: PolicyLink; ext?: ExternalLink } | null>(null)
   const isValidConnection = useCallback((c: Connection | Edge) =>
     c.source !== c.target && getNodes().find((n) => n.id === c.target)?.type === "app", [getNodes])
   const appName = (id: string) => data.data?.apps.find((a) => a.id === id)?.name ?? "the app"
+
+  const disconnect = async (from: string, to: Parameters<typeof removeConnection>[2], what: string) => {
+    try {
+      await removeConnection(base, from, to)
+      toast.success(`${what}. Deploy to apply it.`)
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+    await queryClient.invalidateQueries({ queryKey: ["apps", env.id] })
+  }
+  const removeExternal = (l: ExternalLink) => {
+    const other = data.data?.external?.nodes.find((n) => n.id === l.node)?.label ?? "it"
+    return disconnect(l.app, { node: l.node, direction: l.direction }, l.direction === "in" ? `${other} can't call ${appName(l.app)} any more` : `${appName(l.app)} can't call ${other} any more`)
+  }
+  // A click, or a right click, on a connection opens its menu where the pointer is.
+  const openEdgeMenu = (e: React.MouseEvent, edge: Edge) => {
+    const d = edge.data as { link?: PolicyLink; ext?: ExternalLink } | undefined
+    if (!d?.link && !d?.ext) return false
+    const box = pane.current?.getBoundingClientRect()
+    setMenuAt(null)
+    setAppMenu(null)
+    setEdgeMenu({ x: e.clientX - (box?.left ?? 0), y: e.clientY - (box?.top ?? 0), link: d.link, ext: d.ext })
+    return true
+  }
 
   const [menuAt, setMenuAt] = useState<{ x: number; y: number; flow?: { x: number; y: number } } | null>(null)
   // The menu a right click on an app opens, and what its items lead to.
@@ -1452,6 +1462,9 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
   // What the open menu's app may be allowed to call: the other apps, and the named destinations.
   const otherApps = menuApp ? apps.filter((a) => a.id !== menuApp.id) : []
   const callable = destinationList.data ?? []
+  // What it's connected to already, so a connection can be edited without a pointer too.
+  const menuLinks = menuApp ? (data.data?.links ?? []).filter((l) => l.state && (l.from === menuApp.id || l.to === menuApp.id)) : []
+  const menuDestinations = menuApp ? callable.filter((d) => destinationPorts(menuApp, d.id)) : []
   const reachedDestinations = new Set((menuApp?.spec.network?.egress ?? []).flatMap((r) => r.peers)
     .filter((p) => p.kind === "destination" && !p.ports?.length).map((p) => p.destination))
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["apps", env.id] })
@@ -1516,7 +1529,25 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
                 <DropdownMenuItem onSelect={() => { openApp(menuApp.id, "settings"); setNetworkingFocus({ id: "networking", nonce: Date.now() }) }}>
                   <Globe /> Endpoints
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => { openApp(menuApp.id, "settings"); setNetworkingFocus({ id: "network-policies", nonce: Date.now() }) }}><Network /> Policies</DropdownMenuItem>
+                {menuLinks.length + menuDestinations.length > 0 && (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger><Waypoints /> Connections</DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="max-h-80 w-60 overflow-y-auto">
+                      {menuLinks.map((l) => (
+                        <DropdownMenuItem key={`${l.from}>${l.to}`} onSelect={() => setLinking({ from: l.from, to: l.to, open: true })}>
+                          {l.from === menuApp.id ? <ArrowUpFromLine /> : <ArrowDownToLine />}
+                          <span className="truncate">{l.from === menuApp.id ? `Calls ${appName(l.to)}` : `Called by ${appName(l.from)}`}</span>
+                          {l.state !== "open" && <MenuHint>Blocked</MenuHint>}
+                        </DropdownMenuItem>
+                      ))}
+                      {menuDestinations.map((d) => (
+                        <DropdownMenuItem key={d.id} onSelect={() => setLinking({ from: menuApp.id, destination: d.id, open: true })}>
+                          <ArrowUpFromLine /> <span className="truncate">Calls {d.name}</span>
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                )}
                 {canPolicies && (otherApps.length > 0 || callable.length > 0) && (
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger><ArrowRight /> Allow this app to call</DropdownMenuSubTrigger>
@@ -1605,6 +1636,51 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
           </DropdownMenuContent>
         )}
       </DropdownMenu>
+      <DropdownMenu open={edgeMenu !== null} onOpenChange={(v) => !v && setEdgeMenu(null)} modal={false}>
+        <DropdownMenuTrigger asChild>
+          <span aria-hidden className="pointer-events-none absolute size-0" style={{ left: edgeMenu?.x ?? 0, top: edgeMenu?.y ?? 0 }} />
+        </DropdownMenuTrigger>
+        {edgeMenu && (
+          <DropdownMenuContent align="start" className="w-56">
+            <DropdownMenuGroup>
+              {edgeMenu.link ? (() => {
+                const l = edgeMenu.link
+                const edit = () => setLinking({ from: l.from, to: l.to, open: true })
+                return (
+                  <>
+                    <ConnectionLabel from={appName(l.from)} to={appName(l.to)} />
+                    {!canPolicies ? <DropdownMenuItem onSelect={edit}><Eye /> View</DropdownMenuItem>
+                      : !l.state ? <DropdownMenuItem onSelect={edit}><Undo2 /> Allow again</DropdownMenuItem> : (
+                        <>
+                          <DropdownMenuItem onSelect={edit}><Pencil /> Edit</DropdownMenuItem>
+                          <DropdownMenuItem variant="destructive" onSelect={() => void disconnect(l.from, { app: l.to }, `${appName(l.from)} can't call ${appName(l.to)} any more`)}><Trash2 /> Remove</DropdownMenuItem>
+                        </>
+                      )}
+                  </>
+                )
+              })() : edgeMenu.ext && (() => {
+                const l = edgeMenu.ext
+                const node = data.data?.external?.nodes.find((n) => n.id === l.node)
+                const caller = apps.find((a) => a.id === l.app)
+                const destination = node?.kind === "destination" ? l.node.replace(/^dest:/, "") : undefined
+                // An admin's default destinations are open to every app: there's no rule of its own to change.
+                const own = destination ? !!caller && !!destinationPorts(caller, destination) : l.ours && !!l.state
+                const edit = () => setLinking({ from: l.app, destination, open: true })
+                return (
+                  <>
+                    <ConnectionLabel from={l.direction === "in" ? node?.label : appName(l.app)} to={l.direction === "in" ? appName(l.app) : node?.label} />
+                    {canPolicies && destination && own && <DropdownMenuItem onSelect={edit}><Pencil /> Edit</DropdownMenuItem>}
+                    {canPolicies && destination && !own && !l.state && <DropdownMenuItem onSelect={edit}><Undo2 /> Allow again</DropdownMenuItem>}
+                    <DropdownMenuItem onSelect={() => openNode(l.node)}><Eye /> Details</DropdownMenuItem>
+                    {canPolicies && own && <DropdownMenuItem variant="destructive" onSelect={() => void removeExternal(l)}><Trash2 /> Remove</DropdownMenuItem>}
+                    {destination && !own && l.state && <p className="text-muted-foreground px-2 py-1 text-xs">Your platform team allows this for every app.</p>}
+                  </>
+                )
+              })()}
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        )}
+      </DropdownMenu>
       <DuplicateDialog app={duplicating} base={base} onClose={() => setDuplicating(null)}
         onDone={(created) => { void refresh(); setSelectedId(created.id) }} />
       <ConfirmDialog open={stopping !== null} onOpenChange={(v) => !v && setStopping(null)}
@@ -1646,23 +1722,18 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
         nodes={shownNodes} edges={shownEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
         onNodeDragStart={onNodeDragStart} onNodeDrag={onNodeDrag} onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => {
           if (n.type === "app") { setVolumeFor(null); setSelectedId(n.id) }
-          else if (n.type === "external") {
-            // A destination explains itself; the rules live with the apps that call it.
-            const info = (n.data as ExternalNodeData).node
-            if (info.kind === "destination") setDestinationNode(info)
-            else openExternal(info.id)
-          }
+          else if (n.type === "external") openNode((n.data as ExternalNodeData).node.id)
         }}
-        onEdgeClick={(_, e) => {
-          const d = e.data as { link?: PolicyLink; ext?: ExternalLink; appId?: string } | undefined
-          if (d?.link) focusLink(d.link)
-          else if (d?.appId) {
+        onEdgeClick={(event, e) => {
+          const d = e.data as { appId?: string } | undefined
+          if (openEdgeMenu(event, e)) return
+          if (d?.appId) {
             // A public edge opens its app's Networking settings, where domains are edited.
             openApp(d.appId, "settings")
             setNetworkingFocus({ id: "networking", nonce: Date.now() })
           }
-          else if (d?.ext) openExternal(d.ext.node, d.ext)
         }}
+        onEdgeContextMenu={(event, e) => { if (openEdgeMenu(event, e)) event.preventDefault() }}
         onNodeMouseEnter={(_, n) => setHoveredNode(n.id)}
         onNodeMouseLeave={() => setHoveredNode(null)}
         onNodeContextMenu={(e, n) => {
@@ -1732,12 +1803,13 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
       <AddDestinationDialog app={apps.find((a) => a.id === destinationFor) ?? null} base={base} preselect={destinationPick}
         onClose={() => setDestinationFor(null)} onDone={() => void refresh()} />
       <LinkAppsDialog open={!!linking?.open} from={apps.find((a) => a.id === linking?.from) ?? null} to={apps.find((a) => a.id === linking?.to) ?? null}
-        link={data.data?.links.find((l) => l.from === linking?.from && l.to === linking?.to)} base={base} envId={env.id}
+        destination={linking?.destination ? destinationMap.get(linking.destination) : null} canEdit={canPolicies}
+        link={data.data?.links.find((l) => l.from === linking?.from && l.to === linking?.to)} base={base}
         onClose={() => setLinking((l) => l && { ...l, open: false })} onDone={() => void refresh()} />
-      <DestinationDialog node={destinationNode} external={data.data?.external ?? noExternal} apps={apps}
-        onShowRule={(l) => { setDestinationNode(null); focusExternal(l.node, l) }} onClose={() => setDestinationNode(null)} />
-      <ForeignPolicyDialog node={foreignNode} external={data.data?.external ?? noExternal} appName={appName}
-        onShowRule={(l) => { setForeignNode(null); focusExternal(l.node, l) }} onClose={() => setForeignNode(null)} />
+      <DestinationDialog node={destinationNode} external={data.data?.external ?? noExternal} apps={apps} onClose={() => setDestinationNode(null)}
+        onEdit={canPolicies ? (l) => { setDestinationNode(null); setLinking({ from: l.app, destination: l.node.replace(/^dest:/, ""), open: true }) } : undefined} />
+      <ForeignPolicyDialog node={foreignNode} external={data.data?.external ?? noExternal} appName={appName} onClose={() => setForeignNode(null)}
+        onRemove={canPolicies ? (l) => { setForeignNode(null); void removeExternal(l) } : undefined} />
       {data.isSuccess && apps.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
           <div className="bg-background/80 pointer-events-auto w-full max-w-md rounded-xl backdrop-blur">
@@ -1754,9 +1826,9 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
           key={selected.id}
           me={me} projectId={projectId} env={env} app={selected}
           template={data.data?.templateInstances?.find((i) => i.id === selected.templateInstance)} onUpgrade={onUpgrade}
-          appNames={apps.map((a) => a.name)}
+          held={changes.data?.held.find((h) => h.apps.some((a) => a.id === selected.id))}
           references={referencesFor(data.data?.apps ?? [], data.data?.secretNames ?? {}, selected.id)}
-          tab={inspectorTab} onTabChange={setInspectorTab} policyFocus={policyFocus}
+          tab={inspectorTab} onTabChange={setInspectorTab}
           openLogs={logsFor === selected.id} onLogsOpened={clearLogsFor} focusSection={networkingFocus}
           observability={<ProjectObservability projectId={projectId} env={env} apps={apps} appId={selected.id} metricsOnly canAlert={can(me, "app:alerts-write", projectId, env.name)} />}
           onClose={() => setSelectedId(null)}

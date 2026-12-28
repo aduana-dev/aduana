@@ -16,6 +16,7 @@ import (
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/authz"
 	"aduana/backend/internal/imagewatch"
+	"aduana/backend/internal/render"
 	"aduana/backend/internal/store"
 )
 
@@ -72,6 +73,7 @@ type autoDeployView struct {
 	LastCheckedAt  *time.Time `json:"lastCheckedAt"`
 	LastOfferedTag *string    `json:"lastOfferedTag"`
 	LastError      *string    `json:"lastError"`
+	Waiting        bool       `json:"waiting"` // This policy was saved but isn't deployed, so it isn't followed yet
 }
 
 func viewAutoDeploy(d store.AppAutoDeploy) autoDeployView {
@@ -124,6 +126,8 @@ func saveAutoDeploy(ctx context.Context, q *store.Queries, appID uuid.UUID, req 
 	})
 }
 
+// setAutoDeploy changes how an app follows new tags. On an app that runs, the change waits
+// for a deploy, so no tag is picked while someone is still choosing a policy.
 func (s *Server) setAutoDeploy(w http.ResponseWriter, r *http.Request) {
 	env, err := s.environmentFrom(r)
 	if err != nil {
@@ -148,25 +152,31 @@ func (s *Server) setAutoDeploy(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		var before any
-		if d, err := q.GetAutoDeploy(ctx, app.ID); err == nil {
-			before = viewAutoDeploy(d)
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return err
+		next := &render.AutoDeploy{}
+		var after any
+		if req.Enabled {
+			spec, err := latestSpec(ctx, q, app.ID, app.LatestRevision)
+			if err != nil {
+				return err
+			}
+			if _, err := checkAutoDeploy(ctx, q, env, app.ID, spec.Image, &req); err != nil {
+				return err
+			}
+			next = &render.AutoDeploy{Enabled: true, Policy: req.Policy, SemverLevel: req.SemverLevel, Prerelease: req.Prerelease, TagFilter: req.TagFilter, DeployNow: req.DeployNow}
+			after = req.audited()
 		}
-		if !req.Enabled {
-			ev.Changes = map[string]any{"app": app.Name, "before": before, "after": nil}
-			return q.DeleteAutoDeploy(ctx, app.ID)
-		}
-		spec, err := latestSpec(ctx, q, app.ID, app.LatestRevision)
-		if err != nil {
-			return err
-		}
-		if _, err := checkAutoDeploy(ctx, q, env, app.ID, spec.Image, &req); err != nil {
-			return err
-		}
-		ev.Changes = map[string]any{"app": app.Name, "before": before, "after": req.audited()}
-		return saveAutoDeploy(ctx, q, app.ID, req, by)
+		return saveDelivery(ctx, q, app, by, ev, func(d *render.Delivery) error {
+			if d.AutoDeploy == nil {
+				return nil // A repo app, which has none to turn off
+			}
+			var before any
+			if d.AutoDeploy.Enabled {
+				before = d.AutoDeploy
+			}
+			ev.Changes = map[string]any{"app": app.Name, "before": before, "after": after}
+			d.AutoDeploy = next
+			return nil
+		})
 	})
 	if err != nil {
 		s.fail(w, r, err)
@@ -285,6 +295,9 @@ func (s *Server) pollImages(ctx context.Context) {
 			if err != nil {
 				return "", err
 			}
+			if followChangeWaits(d, spec.Delivery) {
+				return "", nil
+			}
 			repo, tag, err := imagewatch.SplitImage(spec.Image)
 			if err != nil {
 				return "", err
@@ -319,7 +332,7 @@ func (s *Server) pollImages(ctx context.Context) {
 		if picked == "" || (row.LastOfferedTag != nil && *row.LastOfferedTag == picked) {
 			continue
 		}
-		if err := s.offerTag(ctx, row.EnvironmentID, d, picked); err != nil {
+		if err := s.offerTag(ctx, row.EnvironmentID, d, picked); err != nil && !errors.Is(err, audit.ErrNoChange) {
 			slog.Error("auto-deploy: updating app", "app", row.AppID, "tag", picked, "error", err)
 		}
 	}
@@ -351,6 +364,14 @@ func (s *Server) offerTag(ctx context.Context, envID uuid.UUID, d store.AppAutoD
 		if err != nil {
 			return err
 		}
+		// Someone may be changing the policy since the tags were listed.
+		if live, err := q.GetAutoDeploy(ctx, app.ID); errors.Is(err, pgx.ErrNoRows) {
+			return audit.ErrNoChange
+		} else if err != nil {
+			return err
+		} else if *autoDeployOf(live) != *autoDeployOf(d) || followChangeWaits(live, spec.Delivery) {
+			return audit.ErrNoChange
+		}
 		repo, current, err := imagewatch.SplitImage(spec.Image)
 		if err != nil {
 			return err
@@ -369,6 +390,14 @@ func (s *Server) offerTag(ctx context.Context, envID uuid.UUID, d store.AppAutoD
 			return err
 		}
 		pending := app.DeployedRevision == nil || *app.DeployedRevision != app.LatestRevision
+		if pending && app.DeployedRevision != nil {
+			// An earlier tag still being scanned, or refused, gives way to this one.
+			own, err := q.AutoDeployHeld(ctx, store.AutoDeployHeldParams{AppID: app.ID, Revision: app.LatestRevision})
+			if err != nil {
+				return err
+			}
+			pending = !own
+		}
 		number := app.LatestRevision + 1
 		if err := newRevisionBy(ctx, q, app.ID, number, raw, nil); err != nil {
 			return err
@@ -376,8 +405,10 @@ func (s *Server) offerTag(ctx context.Context, envID uuid.UUID, d store.AppAutoD
 		app.LatestRevision = number
 		changes := map[string]any{"app": app.Name, "from": current, "to": picked, "revision": number}
 		ev.Changes = changes
-		// A new tag the security gate holds or refuses waits as a change instead.
-		gated := ""
+		message := fmt.Sprintf("Auto-deploy %s → %s", current, picked)
+		// A new tag the security gate refuses waits as a change instead. One it has scanned
+		// first deploys by itself after that.
+		gated, scanning := "", false
 		if d.DeployNow && !pending && app.StoppedAt == nil {
 			if _, err := s.gateDeploy(ctx, q, locked, []store.App{app}); err != nil {
 				var refused *apiError
@@ -385,6 +416,7 @@ func (s *Server) offerTag(ctx context.Context, envID uuid.UUID, d store.AppAutoD
 					return err
 				}
 				gated = refused.Message
+				_, scanning = waitsForScan(err)
 			}
 		}
 		switch {
@@ -396,6 +428,12 @@ func (s *Server) offerTag(ctx context.Context, envID uuid.UUID, d store.AppAutoD
 		case app.StoppedAt != nil:
 			changes["outcome"] = "pending"
 			changes["reason"] = "the app is stopped"
+		case scanning:
+			changes["outcome"] = "scanning"
+			if locked.RequireApproval {
+				message = fmt.Sprintf("Auto-deploy %s %s → %s", app.Name, current, picked)
+			}
+			return holdDeploy(ctx, q, locked, heldRequest{only: &app.ID, apps: []store.App{app}, message: message, automatic: true})
 		case gated != "":
 			changes["outcome"] = "pending"
 			changes["reason"] = gated
@@ -404,7 +442,7 @@ func (s *Server) offerTag(ctx context.Context, envID uuid.UUID, d store.AppAutoD
 			return requestApp(ctx, q, locked, app, fmt.Sprintf("Auto-deploy %s %s → %s", app.Name, current, picked), nil)
 		default:
 			changes["outcome"] = "deployed"
-			_, err := s.shipApp(ctx, q, locked, app, nil, fmt.Sprintf("Auto-deploy %s → %s", current, picked))
+			_, err := s.shipApp(ctx, q, locked, app, nil, message)
 			return err
 		}
 		return notifyAgent(ctx, q, agentEvent{Env: env.ID}) // Canvases show the new change

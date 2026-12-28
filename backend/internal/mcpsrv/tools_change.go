@@ -83,6 +83,13 @@ type pendingChanges struct {
 	} `json:"apps"`
 	Fingerprint     string `json:"fingerprint"`
 	RequireApproval bool   `json:"requireApproval"`
+	Held            []struct {
+		Status string `json:"status"`
+		Reason string `json:"reason"`
+		Apps   []struct {
+			Name string `json:"name"`
+		} `json:"apps"`
+	} `json:"held"`
 }
 
 func (c *call) pending(ctx context.Context, ref envRef) (pendingChanges, error) {
@@ -327,10 +334,11 @@ type PendingOut struct {
 	Environment      string       `json:"environment"`
 	RequiresApproval bool         `json:"requiresApproval"`
 	Apps             []AppChanges `json:"apps"`
+	Notes            []string     `json:"notes,omitempty" jsonschema:"deploys that wait for an image to be scanned, or that didn't go out after one"`
 }
 
 type PlanOut struct {
-	Status           string       `json:"status" jsonschema:"needs_confirmation, deploying, requested (waiting for approval in the web app) or plan_changed"`
+	Status           string       `json:"status" jsonschema:"needs_confirmation, deploying, scanning (its images are being scanned first, then it deploys by itself), requested (waiting for approval in the web app) or plan_changed"`
 	Instructions     string       `json:"instructions,omitempty"`
 	Confirmation     string       `json:"confirmation,omitempty"`
 	Environment      string       `json:"environment"`
@@ -338,7 +346,8 @@ type PlanOut struct {
 	Plan             []AppChanges `json:"plan,omitempty"`
 	Notes            []string     `json:"notes,omitempty"`
 	Deploying        []string     `json:"deploying,omitempty"`
-	Building         []string     `json:"building,omitempty" jsonschema:"repo apps whose first build started; they deploy themselves once built"`
+	Building         []string     `json:"building,omitempty" jsonschema:"repo apps whose build started; they deploy themselves once built"`
+	Scanning         []string     `json:"scanning,omitempty" jsonschema:"apps whose new image is being scanned before the deploy goes out"`
 	Next             string       `json:"next,omitempty"`
 }
 
@@ -398,6 +407,7 @@ type apiDeployResult struct {
 	Status    string   `json:"status"`
 	Deploying []string `json:"deploying"`
 	Building  []string `json:"building"`
+	Scanning  []string `json:"scanning"`
 }
 
 type apiDeployments struct {
@@ -535,6 +545,17 @@ func init() {
 			out := PendingOut{Project: ref.project, Environment: ref.environment, RequiresApproval: p.RequireApproval, Apps: []AppChanges{}}
 			for _, a := range p.Apps {
 				out.Apps = append(out.Apps, AppChanges{App: a.Name, NeverDeployed: a.New, Changes: toItems(a.Items)})
+			}
+			for _, h := range p.Held {
+				names := make([]string, len(h.Apps))
+				for i, a := range h.Apps {
+					names[i] = a.Name
+				}
+				if h.Status == "waiting" {
+					out.Notes = append(out.Notes, "A deploy of "+strings.Join(names, ", ")+" waits for an image to be scanned, and then goes out by itself.")
+				} else {
+					out.Notes = append(out.Notes, "The last deploy of "+strings.Join(names, ", ")+" didn't go out: "+h.Reason)
+				}
 			}
 			return out, nil
 		})
@@ -812,9 +833,12 @@ func init() {
 				return PlanOut{}, err
 			}
 			out.Plan, out.Notes = nil, nil
-			out.Status, out.Deploying, out.Building = res.Status, res.Deploying, res.Building
+			out.Status, out.Deploying, out.Building, out.Scanning = res.Status, res.Deploying, res.Building, res.Scanning
 			if res.Status == "requested" {
 				out.Next = "Waiting for someone to approve it in the aduana web app."
+			} else if res.Status == "scanning" {
+				out.Next = "Nothing else to do: once the scan passes, usually within a few minutes, it " + map[bool]string{true: "asks for approval", false: "deploys"}[p.RequireApproval] +
+					" by itself. Saving more changes to these apps before that calls it off. list_pending_changes says whether it's still waiting, or why it didn't go out."
 			} else {
 				out.Next = "Use get_deploy_status with waitSeconds to follow it."
 			}

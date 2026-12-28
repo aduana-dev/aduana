@@ -85,7 +85,9 @@ When the security gate holds or refuses a build's image, the builds list says wh
 
 ## Change the repo settings
 
-Open the app's **Settings** > **Source** to change the **Branch**, what it's **built with**, that method's settings and **Wait for CI**. They save straight away and take effect from the next build. The **Repository** is shown but can't be changed; to build from another repo, add a new app.
+Open the app's **Settings** > **Source** to change the **Branch**, what it's **built with**, that method's settings and **Wait for CI**. Like other settings, they apply once you deploy them. aduana then builds the branch's latest commit with them, unless you only changed **Wait for CI**. The **Repository** is shown but can't be changed; to build from another repo, add a new app.
+
+New commits build and deploy with the settings that run now. Settings you saved but didn't deploy stay pending. Where deploys need [approval](/docs/user-guide/approvals/), the request for a new commit includes them, and says so.
 
 ## How quickly new commits show up
 

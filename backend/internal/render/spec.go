@@ -90,6 +90,8 @@ type AppSpec struct {
 	Volume *Volume `json:"volume,omitempty"`
 	// ConfigFiles are text files mounted read-only into every instance.
 	ConfigFiles []ConfigFile `json:"configFiles,omitempty"`
+	// Delivery decides which versions reach the app. Changed through its own endpoints.
+	Delivery *Delivery `json:"delivery,omitempty"`
 }
 
 // Resources is what each instance gets. CPU is a request with no limit; memory is both

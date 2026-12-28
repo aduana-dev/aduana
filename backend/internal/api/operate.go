@@ -95,7 +95,7 @@ func (s *Server) shipAppAs(ctx context.Context, q *store.Queries, env store.Envi
 	if err := prepareRollout(ctx, q, app, app.LatestRevision); err != nil {
 		return store.Bundle{}, err
 	}
-	if err := q.SetDeployedRevision(ctx, store.SetDeployedRevisionParams{ID: app.ID, DeployedRevision: &app.LatestRevision}); err != nil {
+	if _, err := moveTo(ctx, q, app, app.LatestRevision, by); err != nil {
 		return store.Bundle{}, err
 	}
 	project, err := q.GetProject(ctx, env.ProjectID)
@@ -135,6 +135,13 @@ type shipped struct {
 // shipEnvironment applies every pending change as one bundle. The bundle is empty when the
 // only change was starting first builds.
 func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env store.Environment, by *uuid.UUID, ev *audit.Event, message string) (store.Bundle, shipped, error) {
+	return s.shipPending(ctx, q, env, by, ev, message, nil)
+}
+
+// shipPending is shipEnvironment for some of the pending changes: with only, the other apps
+// stay as they are, and what they have pending stays pending. When the gate holds the deploy
+// for a scan, the first builds have started, and the error lists the apps left to ship.
+func (s *Server) shipPending(ctx context.Context, q *store.Queries, env store.Environment, by *uuid.UUID, ev *audit.Event, message string, only map[uuid.UUID]int32) (store.Bundle, shipped, error) {
 	var none store.Bundle
 	out := shipped{Deploying: []string{}, Building: []string{}}
 	apps, err := q.EnvironmentAppsForUpdate(ctx, env.ID)
@@ -155,6 +162,12 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 	ready := apps[:0:0]
 	var unbuilt []store.App
 	for _, a := range apps {
+		if _, wanted := only[a.ID]; only != nil && !wanted {
+			if a.DeployedRevision == nil {
+				continue
+			}
+			a.LatestRevision = *a.DeployedRevision
+		}
 		if a.DeployedRevision != nil || !waiting[a.ID] {
 			ready = append(ready, a)
 			continue
@@ -206,6 +219,9 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 		return none, out, err
 	}
 	gates, err := s.gateDeploy(ctx, q, env, apps)
+	if g, waits := waitsForScan(err); waits {
+		g.waiting = changedApps(apps)
+	}
 	if err != nil {
 		return none, out, err
 	}
@@ -218,8 +234,12 @@ func (s *Server) shipEnvironment(ctx context.Context, q *store.Queries, env stor
 			if err := prepareRollout(ctx, q, a, a.LatestRevision); err != nil {
 				return none, out, err
 			}
-			if err := q.SetDeployedRevision(ctx, store.SetDeployedRevisionParams{ID: a.ID, DeployedRevision: &a.LatestRevision}); err != nil {
+			rebuild, err := moveTo(ctx, q, a, a.LatestRevision, by)
+			if err != nil {
 				return none, out, err
+			}
+			if rebuild {
+				out.Building = append(out.Building, a.Name)
 			}
 		}
 		if changed[a.ID] {
@@ -304,8 +324,31 @@ func requestApp(ctx context.Context, q *store.Queries, env store.Environment, ap
 }
 
 type deployResult struct {
-	Status string `json:"status"` // deploying, or requested when approval is needed
+	// Status is deploying, requested when approval is needed, or scanning when the deploy
+	// waits for the scan of an image and then goes out, or is requested, by itself.
+	Status string `json:"status"`
 	shipped
+	Scanning []string `json:"scanning,omitempty"` // The apps whose images are being scanned
+}
+
+// hold makes a deploy the gate stopped for a scan wait for it. It returns err when the gate
+// stopped it for good, or something else did.
+func (res *deployResult) hold(ctx context.Context, q *store.Queries, env store.Environment, h heldRequest, ev *audit.Event, err error) error {
+	g, waits := waitsForScan(err)
+	if !waits {
+		return err
+	}
+	if h.apps == nil {
+		h.apps = g.waiting
+	}
+	if err := holdDeploy(ctx, q, env, h); err != nil {
+		return err
+	}
+	res.Status, res.Scanning = deployScanning, g.names
+	ev.Action = "deploy.hold"
+	note(ev, "apps", appNames(h.apps))
+	note(ev, "scanning", g.names)
+	return nil
 }
 
 // newRepoApp tells whether deploying an app starts its first build: it never ran, and no
@@ -377,7 +420,7 @@ func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if _, err := s.gateDeploy(ctx, q, locked, []store.App{app}); err != nil {
-				return err
+				return result.hold(ctx, q, locked, heldRequest{only: &app.ID, apps: []store.App{app}, by: &by}, ev, err)
 			}
 			result.Status = "requested"
 			ev.Action = "deploy.request"
@@ -393,8 +436,8 @@ func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
 			return notifyAgent(ctx, q, agentEvent{Env: env.ID})
 		}
 		bundle, err := s.shipApp(ctx, q, locked, app, &by, "")
-		if err != nil {
-			return err
+		if err != nil { // The gate is checked before anything is written, so nothing is half done
+			return result.hold(ctx, q, locked, heldRequest{only: &app.ID, apps: []store.App{app}, by: &by}, ev, err)
 		}
 		result.Deploying = append(result.Deploying, app.Name)
 		ev.Changes = map[string]any{"app": app.Name, "appRevision": app.LatestRevision, "bundleRevision": bundle.Revision}
@@ -466,7 +509,7 @@ func (s *Server) deployEnvironment(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if _, err := s.gateDeploy(ctx, q, locked, apps); err != nil {
-				return err
+				return result.hold(ctx, q, locked, heldRequest{apps: changedApps(apps), message: req.Message, by: &by}, ev, err)
 			}
 			result.Status = "requested"
 			ev.Action = "deploy.request"
@@ -479,7 +522,10 @@ func (s *Server) deployEnvironment(w http.ResponseWriter, r *http.Request) {
 			return notifyAgent(ctx, q, agentEvent{Env: env.ID})
 		}
 		_, result.shipped, err = s.shipEnvironment(ctx, q, locked, &by, ev, req.Message)
-		return err
+		if err != nil {
+			return result.hold(ctx, q, locked, heldRequest{message: req.Message, by: &by}, ev, err)
+		}
+		return nil
 	})
 	if err != nil {
 		s.fail(w, r, err)
@@ -619,6 +665,10 @@ func (s *Server) approveDeploy(w http.ResponseWriter, r *http.Request) {
 	if err == nil && stale {
 		err = errStaleRequest
 	}
+	if g, waits := waitsForScan(err); waits {
+		// Its images were scanned before it was requested, so one of their tags moved since.
+		g.apiError.Message = fmt.Sprintf("%s has a newer image under the same tag, which is being scanned. Approve again once that finishes, usually within a few minutes.", strings.Join(g.names, ", "))
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -755,12 +805,12 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		if err := checkSecretsKept(ctx, q, req.Revision, target); err != nil {
 			return err
 		}
-		volume, err := keptVolume(ctx, q, app, req.Revision)
+		kept, err := keptSettings(ctx, q, app, req.Revision)
 		if err != nil {
 			return err
 		}
 		number := app.LatestRevision + 1
-		if err := q.CopyRevision(ctx, store.CopyRevisionParams{NewNumber: number, CreatedBy: &by, AppID: id, FromNumber: req.Revision, Volume: volume}); err != nil {
+		if err := q.CopyRevision(ctx, store.CopyRevisionParams{NewNumber: number, CreatedBy: &by, AppID: id, FromNumber: req.Revision, Kept: kept}); err != nil {
 			return err
 		}
 		if err := q.SetLatestRevision(ctx, store.SetLatestRevisionParams{ID: id, LatestRevision: number}); err != nil {
@@ -814,9 +864,10 @@ func checkSecretsKept(ctx context.Context, q *store.Queries, revision int32, tar
 	return conflict(fmt.Sprintf("can't roll back to revision %d: it uses secrets that were deleted and whose values are gone (%s). Set them again on the app, change its settings to what you need, and deploy", revision, strings.Join(gone, ", ")))
 }
 
-// keptVolume is the volume a rollback to revision keeps, as a spec fragment: the one that
-// runs now, since rolling back must neither drop a volume's data nor shrink its claims.
-func keptVolume(ctx context.Context, q *store.Queries, app store.App, revision int32) ([]byte, error) {
+// keptSettings are what a rollback to revision leaves as it is, as a spec fragment. The
+// volume, since rolling back must neither drop its data nor shrink its claims. And the
+// delivery settings: going back to older code mustn't change what the app follows or builds.
+func keptSettings(ctx context.Context, q *store.Queries, app store.App, revision int32) ([]byte, error) {
 	from := revision
 	if app.DeployedRevision != nil {
 		from = *app.DeployedRevision
@@ -825,8 +876,12 @@ func keptVolume(ctx context.Context, q *store.Queries, app store.App, revision i
 	if err != nil {
 		return nil, err
 	}
+	kept := map[string]any{}
+	if app.DeployedRevision != nil && spec.Delivery != nil {
+		kept["delivery"] = spec.Delivery
+	}
 	if spec.Volume == nil {
-		return []byte("{}"), nil
+		return json.Marshal(kept)
 	}
 	target, err := latestSpec(ctx, q, app.ID, revision)
 	if err != nil {
@@ -835,7 +890,8 @@ func keptVolume(ctx context.Context, q *store.Queries, app store.App, revision i
 	if !target.Deploy.IsStateful() {
 		return nil, conflict(fmt.Sprintf("revision %d ran without a volume, as stateless. Rolling back to it would lose the volume's data", revision))
 	}
-	return json.Marshal(map[string]any{"volume": spec.Volume})
+	kept["volume"] = spec.Volume
+	return json.Marshal(kept)
 }
 
 // appLogs streams an app's logs for as long as someone is watching. The read is audited,

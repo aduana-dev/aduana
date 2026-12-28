@@ -327,6 +327,7 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: envPath + "/alert-rules/custom/{ruleID}", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.updateCustomAlertRule},
 		{Method: "DELETE", Path: envPath + "/alert-rules/custom/{ruleID}", Access: accessPerm, Perm: authz.AppAlertsWrite, Project: "projectID", Handler: s.deleteCustomAlertRule},
 		{Method: "POST", Path: envPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.deployEnvironment},
+		{Method: "DELETE", Path: envPath + "/held-deploys/{heldID}", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.cancelHeldDeploy}, // Calls off a deploy that waits for a scan
 		{Method: "GET", Path: appPath + "/manifests", Access: accessPerm, Perm: authz.ManifestRead, Project: "projectID", Handler: s.appManifests},
 		{Method: "GET", Path: envPath + "/apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listApps},
 		{Method: "POST", Path: envPath + "/templates/{templateID}/deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", MCP: mcpWrite, Handler: s.deployTemplate}, // And the template's use grant
@@ -343,6 +344,8 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Path: appPath, Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateApp},
 		{Method: "PATCH", Path: appPath, Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", MCP: mcpWrite, Handler: s.patchApp}, // Some settings; keeps the rest
 		{Method: "POST", Path: appPath + "/duplicate", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.duplicateApp},
+		{Method: "PUT", Path: envPath + "/connections", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.setConnection}, // Both apps' network rules at once
+		{Method: "DELETE", Path: envPath + "/connections", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.removeConnection},
 		{Method: "PUT", Path: appPath + "/network", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", MCP: mcpWrite, Handler: s.updateAppNetwork},
 		{Method: "DELETE", Path: appPath, Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.deleteApp},
 		{Method: "GET", Path: envPath + "/deleted-apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeletedApps},

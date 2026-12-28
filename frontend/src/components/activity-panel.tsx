@@ -26,7 +26,7 @@ export interface ActivityEvent {
   failed: boolean
   via?: string // The MCP client, such as Claude Code, the person acted through
   details: { apps?: string[]; app?: string; name?: string; pullRequest?: number; toRevision?: number; host?: string; summary?: string; commit?: string; kind?: AlertKind
-    revision?: number; abortedRevision?: number; stopped?: number; step?: string; from?: string; until?: string | null }
+    revision?: number; abortedRevision?: number; stopped?: number; step?: string; from?: string; until?: string | null; to?: string; outcome?: string }
 }
 
 type Page = { events: ActivityEvent[]; next: number | null }
@@ -55,6 +55,18 @@ export function useActivity(projectId: string, enabled: boolean) {
   })
 }
 
+// releaseText says how a deploy that waited for a scan ended.
+function releaseText(d: ActivityEvent["details"]) {
+  const what = d.apps?.length ? d.apps.join(", ") : "the changes"
+  switch (d.outcome) {
+    case "deployed": return `The scan passed, so ${what} deployed`
+    case "requested": return `The scan passed, so deploying ${what} waits for approval`
+    case "blocked": return `Didn't deploy ${what}: the security gate blocked an image`
+    case "cancelled": return "Dropped a deploy that waited for a scan, as its changes moved on"
+    default: return `Couldn't deploy ${what} after its scan`
+  }
+}
+
 // describe turns an audit action into what people did, in words.
 export function describe(e: ActivityEvent): { text: string; icon: LucideIcon } {
   const d = e.details
@@ -67,6 +79,9 @@ export function describe(e: ActivityEvent): { text: string; icon: LucideIcon } {
     case "environment.pr_rule_update": return { text: "Changed PR environments", icon: GitPullRequest }
     case "environment.deploy": return { text: d.apps?.length ? `Deployed ${d.apps.join(", ")}` : "Deployed changes", icon: Rocket }
     case "environment.approval_update": return { text: "Changed who approves deploys", icon: Shield }
+    case "deploy.hold": return { text: `Deployed ${d.apps?.length ? d.apps.join(", ") : "changes"}, waiting for a scan`, icon: Rocket }
+    case "deploy.release": return { text: releaseText(d), icon: d.outcome === "deployed" || d.outcome === "requested" ? Rocket : X }
+    case "deploy.cancel": return { text: "Called off a deploy that waited for a scan", icon: X }
     case "deploy.approve": return { text: "Approved a deploy", icon: Check }
     case "deploy.reject": return { text: "Rejected a deploy", icon: X }
     case "app.create": return { text: "Created the app", icon: Plus }
@@ -76,6 +91,11 @@ export function describe(e: ActivityEvent): { text: string; icon: LucideIcon } {
     case "app.update": return { text: "Changed settings", icon: Settings2 }
     case "app.variables_update": return { text: "Changed variables", icon: Braces }
     case "app.security_update": return { text: "Changed security settings", icon: Shield }
+    case "app.connect": return { text: d.to ? `Let it call ${d.to}` : "Let it call a destination", icon: Network }
+    case "app.disconnect": return { text: d.to ? `Stopped it calling ${d.to}` : "Removed a connection", icon: Network }
+    case "app.auto_deploy.set": return { text: "Changed how it follows new image versions", icon: Settings2 }
+    case "app.base_update.set": return { text: "Changed when its base image updates", icon: Settings2 }
+    case "app.rebuild.set": return { text: "Changed automatic rebuilds", icon: Settings2 }
     case "app.network_update": return { text: "Changed network policies", icon: Network }
     case "app.repo.update": return { text: "Changed the repository settings", icon: GitBranch }
     case "app.deploy": return { text: "Deployed", icon: Rocket }

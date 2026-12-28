@@ -46,30 +46,85 @@ type settingField struct {
 }
 
 var settingFields = []settingField{
-	{"image", "Image", func(s render.AppSpec) any { return s.Image }},
-	{"command", "Start command", func(s render.AppSpec) any { return s.Command }},
-	{"port", "Port", func(s render.AppSpec) any {
+	{key: "image", label: "Image", get: func(s render.AppSpec) any { return s.Image }},
+	{key: "command", label: "Start command", get: func(s render.AppSpec) any { return s.Command }},
+	{key: "port", label: "Port", get: func(s render.AppSpec) any {
 		if !s.Networking() {
 			return "Networking off"
 		}
 		return s.Port
 	}},
-	{"ports", "Extra ports", func(s render.AppSpec) any { return portList(s.Ports) }},
-	{"resources", "Resources", func(s render.AppSpec) any { return s.Resources.Summary() }},
-	{"instances", "Instances", func(s render.AppSpec) any { return s.Instances.Summary() }},
-	{"deploy", "Deployment strategy", func(s render.AppSpec) any { return s.Deploy.Summary() }},
-	{"volume", "Volume", func(s render.AppSpec) any { return s.Volume.Summary() }},
-	{"configFiles", "Config files", func(s render.AppSpec) any { return render.ConfigFileList(s.ConfigFiles) }},
-	{"health", "Health check", func(s render.AppSpec) any { return s.Health.Summary() }},
-	{"routes", "Routes", func(s render.AppSpec) any { return routeList(s.Routes) }},
-	{"appSecurity", "Security", func(s render.AppSpec) any { return s.AppSecurity.Summary() }},
-	{"network", "Network policies", func(s render.AppSpec) any { return networkList(s.Network) }},
+	{key: "ports", label: "Extra ports", get: func(s render.AppSpec) any { return portList(s.Ports) }},
+	{key: "resources", label: "Resources", get: func(s render.AppSpec) any { return s.Resources.Summary() }},
+	{key: "instances", label: "Instances", get: func(s render.AppSpec) any { return s.Instances.Summary() }},
+	{key: "deploy", label: "Deployment strategy", get: func(s render.AppSpec) any { return s.Deploy.Summary() }},
+	{key: "volume", label: "Volume", get: func(s render.AppSpec) any { return s.Volume.Summary() }},
+	{key: "configFiles", label: "Config files", get: func(s render.AppSpec) any { return render.ConfigFileList(s.ConfigFiles) }},
+	{key: "health", label: "Health check", get: func(s render.AppSpec) any { return s.Health.Summary() }},
+	{key: "routes", label: "Routes", get: func(s render.AppSpec) any { return routeList(s.Routes) }},
+	{key: "appSecurity", label: "Security", get: func(s render.AppSpec) any { return s.AppSecurity.Summary() }},
+	{key: "network", label: "Network policies", get: func(s render.AppSpec) any { return networkList(s.Network) }},
+	delivery("autoDeploy", "Follow new image versions", func(d *render.Delivery) *string {
+		return textIf(d.AutoDeploy != nil, d.AutoDeploy.Summary)
+	}),
+	delivery("branch", "Branch", func(d *render.Delivery) *string {
+		return textIf(d.Repo != nil, func() string { return d.Repo.Branch })
+	}),
+	{key: "build", label: "Build settings", get: func(s render.AppSpec) any {
+		if s.Delivery == nil || s.Delivery.Repo == nil {
+			return (*render.RepoBuildOptions)(nil)
+		}
+		return &s.Delivery.Repo.RepoBuildOptions
+	}},
+	delivery("waitForCi", "Wait for CI", func(d *render.Delivery) *string {
+		return textIf(d.Repo != nil, func() string { return onOff(d.Repo.WaitForCI) })
+	}),
+	delivery("baseUpdates", "Base image updates", func(d *render.Delivery) *string {
+		return textIf(d.BaseUpdates != nil, func() string { return updateModes[d.BaseUpdates.Mode] })
+	}),
+	delivery("rebuild", "Rebuild to fix the language runtime", func(d *render.Delivery) *string {
+		return textIf(d.BaseUpdates != nil, func() string { return onOff(d.BaseUpdates.Rebuild) })
+	}),
+}
+
+// updateModes are the base image update modes as the settings name them.
+var updateModes = map[string]string{modeFixes: "when it fixes vulnerabilities", modeEvery: "every update", modeManual: "manual"}
+
+// delivery is a setting of render.Delivery. A revision that says nothing about it shows no
+// change: the app keeps what it has.
+func delivery(key, label string, get func(*render.Delivery) *string) settingField {
+	return settingField{key: key, label: label, get: func(s render.AppSpec) any {
+		if s.Delivery == nil {
+			return (*string)(nil)
+		}
+		return get(s.Delivery)
+	}}
+}
+
+func textIf(ok bool, text func() string) *string {
+	if !ok {
+		return nil
+	}
+	v := text()
+	return &v
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 func showSetting(v any) string {
 	switch x := v.(type) {
 	case string:
 		return x
+	case *string:
+		if x == nil {
+			return ""
+		}
+		return *x
 	case int32:
 		return fmt.Sprint(x)
 	case []string:
@@ -86,6 +141,16 @@ func sameSetting(a, b any) bool {
 	}
 	if x, ok := b.([]string); ok && len(x) == 0 {
 		b = []string(nil)
+	}
+	if x, ok := a.(*render.RepoBuildOptions); ok {
+		y, _ := b.(*render.RepoBuildOptions)
+		return x == nil || y == nil || x.Same(*y)
+	}
+	if x, ok := a.(*string); ok && x == nil {
+		return true
+	}
+	if x, ok := b.(*string); ok && x == nil {
+		return true
 	}
 	return reflect.DeepEqual(a, b)
 }
@@ -121,9 +186,17 @@ func diffRevisions(from, to revisionState) []changeItem {
 	items := []changeItem{} // Never null: the canvas reads its length
 	for _, f := range settingFields {
 		a, b := f.get(from.spec), f.get(to.spec)
-		if !sameSetting(a, b) {
-			items = append(items, changeItem{Key: "setting:" + f.key, Kind: "setting", Op: "change", Name: f.label, From: showSetting(a), To: showSetting(b)})
+		if sameSetting(a, b) {
+			continue
 		}
+		it := changeItem{Key: "setting:" + f.key, Kind: "setting", Op: "change", Name: f.label}
+		if was, ok := a.(*render.RepoBuildOptions); ok {
+			now := b.(*render.RepoBuildOptions)
+			it.From, it.To = was.Summary(now, false), now.Summary(was, true)
+		} else {
+			it.From, it.To = showSetting(a), showSetting(b)
+		}
+		items = append(items, it)
 	}
 	names := map[string]bool{}
 	for k := range from.spec.Variables {
@@ -240,7 +313,12 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "fingerprint": fingerprint, "requireApproval": env.RequireApproval})
+	held, err := heldDeploys(ctx, s.q, env.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "fingerprint": fingerprint, "requireApproval": env.RequireApproval, "held": held})
 }
 
 type discardRequest struct {
@@ -483,7 +561,33 @@ func restoreSetting(spec *render.AppSpec, from render.AppSpec, key string) {
 		spec.AppSecurity = from.AppSecurity
 	case "network":
 		spec.Network = from.Network
+	default:
+		restoreDelivery(spec, from.Delivery, key)
 	}
+}
+
+func restoreDelivery(spec *render.AppSpec, from *render.Delivery, key string) {
+	if spec.Delivery == nil || from == nil {
+		return
+	}
+	to, from := spec.Delivery.Clone(), from.Clone()
+	repo := to.Repo != nil && from.Repo != nil
+	updates := to.BaseUpdates != nil && from.BaseUpdates != nil
+	switch {
+	case key == "autoDeploy" && from.AutoDeploy != nil:
+		to.AutoDeploy = from.AutoDeploy
+	case key == "branch" && repo:
+		to.Repo.Branch = from.Repo.Branch
+	case key == "build" && repo:
+		to.Repo.RepoBuildOptions = from.Repo.RepoBuildOptions
+	case key == "waitForCi" && repo:
+		to.Repo.WaitForCI = from.Repo.WaitForCI
+	case key == "baseUpdates" && updates:
+		to.BaseUpdates.Mode = from.BaseUpdates.Mode
+	case key == "rebuild" && updates:
+		to.BaseUpdates.Rebuild = from.BaseUpdates.Rebuild
+	}
+	spec.Delivery = to
 }
 
 // routeList shows routes as text, in a stable order.

@@ -208,9 +208,8 @@ func TestDeployStepsShowTheGate(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("3", 64)
 	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@"+digest)
 	e.trivyReports(cleanReport)
-	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
-	e.scanAs(agent, nil)
-	admin.must(202, "POST", appPath+"/deploy", map[string]any{})
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
+	e.scanAs(agent, nil) // Then it goes out by itself
 
 	var list deployList
 	admin.must(200, "GET", appPath+"/deployments", nil).json(t, &list)

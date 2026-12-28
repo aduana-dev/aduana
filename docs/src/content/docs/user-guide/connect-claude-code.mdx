@@ -46,7 +46,7 @@ Saving settings never deploys. Changes wait, as they do in the web app, until so
 
 Updating the [base image](/docs/user-guide/build-without-a-dockerfile/#update-the-base-image) of an app works the same way: Claude shows what it fixes, and starts it once you agree.
 
-A deploy of a whole environment ships everyone's pending changes, not only yours. If the environment needs approval, the deploy becomes a request that someone approves in the web app.
+A deploy of a whole environment ships everyone's pending changes, not only yours. If the environment needs approval, the deploy becomes a request that someone approves in the web app. If an image has to be scanned first, the deploy goes out by itself once the scan passes.
 
 ## What Claude can't do
 
