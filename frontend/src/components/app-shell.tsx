@@ -15,7 +15,7 @@ import {
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader,
   SidebarInset, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub,
-  SidebarMenuSubButton, SidebarMenuSubItem, SidebarProvider, SidebarRail, useSidebar,
+  SidebarMenuSubButton, SidebarMenuSubItem, SidebarProvider, SidebarRail, SidebarTrigger, useSidebar,
 } from "@/components/ui/sidebar"
 import { api, type Me } from "@/lib/api"
 import { allowedAnalyticsPages } from "@/lib/analytics-pages"
@@ -234,8 +234,10 @@ export function AppShell({ me }: { me: Me }) {
         Skip to content
       </a>
       <Sidebar collapsible="icon">
-        <SidebarHeader className="p-4 group-data-[collapsible=icon]:px-2.5">
+        {/* Down to icons there's no room beside the mark, so the button goes under it. */}
+        <SidebarHeader className="flex-row items-center justify-between p-4 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:px-2.5">
           <Brand />
+          <SidebarTrigger />
         </SidebarHeader>
         <SidebarContent>
           <nav aria-label="Main" className="flex flex-col">

@@ -99,9 +99,9 @@ function Editor({ template, draft, problems: initialProblems }: { template: Temp
 
   return (
     <div className="bg-sidebar flex h-svh flex-col">
-      <header className="flex flex-wrap items-center gap-1.5 px-3 py-2">
-        <SidebarTrigger />
-        <span aria-hidden className="bg-border mx-1 h-4 w-px" />
+      <header className="flex flex-wrap items-center gap-1.5 px-3 py-2 md:pl-4">
+        <SidebarTrigger className="md:hidden" />
+        <span aria-hidden className="bg-border mx-1 h-4 w-px md:hidden" />
         <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-sm">
           <Link to="/templates" className="text-muted-foreground hover:text-foreground transition-colors">Templates</Link>
           <ChevronRight aria-hidden className="text-muted-foreground size-3.5" />
