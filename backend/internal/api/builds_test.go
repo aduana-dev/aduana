@@ -71,8 +71,13 @@ func newBitbucket(t *testing.T) *fakeBitbucket {
 			if branch != "main" {
 				commit, ok = f.branches[branch]
 			}
-			if !ok || r.URL.Query().Get("limit") != "1" {
+			if r.URL.Query().Get("limit") != "1" {
 				w.WriteHeader(400)
+				return
+			}
+			if !ok {
+				w.WriteHeader(404)
+				fmt.Fprint(w, `{"errors":[{"message":"Commit 'refs/heads/x' does not exist in repository 'web'."}]}`)
 				return
 			}
 			f.calls++
@@ -95,8 +100,13 @@ func newBitbucket(t *testing.T) *fakeBitbucket {
 			f.calls++
 			fmt.Fprint(w, `{"id":"0000000000000000000000000000000000000000","message":"Older change\n\nRecorded before messages were."}`)
 		case repo + "/browse/dockerfile":
-			if r.URL.Query().Get("type") != "true" || r.URL.Query().Get("at") != "refs/heads/main" {
+			branch, ok := strings.CutPrefix(r.URL.Query().Get("at"), "refs/heads/")
+			if r.URL.Query().Get("type") != "true" || !ok {
 				w.WriteHeader(400)
+				return
+			}
+			if _, known := f.branches[branch]; branch != "main" && !known {
+				w.WriteHeader(404)
 				return
 			}
 			fmt.Fprint(w, `{"type":"FILE"}`)
@@ -150,6 +160,13 @@ func (p fakePR) json() string {
 	return fmt.Sprintf(`{"id":%d,"title":"PR %d","draft":%t,"author":{"user":{"name":%q,"slug":%q,"type":%q}},
 		"fromRef":{"displayId":%q,"latestCommit":%q,"repository":{"slug":"web","project":{"key":%q}}},
 		"links":{"self":[{"href":"https://bb.test/pr/%d"}]}}`, p.number, p.number, p.draft, cmp.Or(p.author, "ana"), cmp.Or(p.author, "ana"), kind, p.branch, p.sha, project, p.number)
+}
+
+// branch adds a branch besides main, at a commit.
+func (f *fakeBitbucket) branch(name, sha string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.branches[name] = sha
 }
 
 func (f *fakeBitbucket) isPublic() bool {
@@ -605,7 +622,8 @@ func TestSkipTLSVerifyIsPerConnectionAndReachesTheBuild(t *testing.T) {
 	}
 	admin.must(201, "POST", "/git-connections", gitConnectionRequest{Name: "strict", Provider: "bitbucket_dc", BaseURL: git.URL, Token: "t"}).json(t, &strict)
 	r := admin.do("POST", c.envPath()+"/apps", repo(strict.ID))
-	if r.Status != 400 || !strings.Contains(string(r.Body), "certificate") {
+	// The cause is for admins: testing the connection shows it, creating an app doesn't.
+	if r.Status != 400 || !strings.Contains(string(r.Body), "can't be reached") || strings.Contains(string(r.Body), "certificate") {
 		t.Fatalf("a self-signed server was trusted by default: %d %s", r.Status, r.Body)
 	}
 

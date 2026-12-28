@@ -152,6 +152,9 @@ func serviceFromSpec(s TemplateServiceSpec) (map[string]any, error) {
 	}
 	out := map[string]any{"key": firstNonEmpty(s.Key, serviceKey(s.Name)), "name": s.Name, "spec": spec, "variables": vars}
 	if s.Repo != nil {
+		if err := checkStatic(s.Repo.Builder, s.Repo.StaticScript != "" || s.Repo.StaticOutput != ""); err != nil {
+			return nil, fmt.Errorf("%s: %w", s.Name, err)
+		}
 		out["source"] = "repo"
 		out["repo"] = s.Repo.builder(map[string]any{"url": s.Repo.URL, "branch": s.Repo.Branch, "dockerfile": firstNonEmpty(s.Repo.Dockerfile, "Dockerfile"),
 			"context": s.Repo.Context, "target": s.Repo.Target})
@@ -237,6 +240,7 @@ func (c *call) servicesFromApps(ctx context.Context, in FromAppsIn) ([]map[strin
 		if src, ok := all.RepoSources[a.ID]; ok {
 			svc["source"] = "repo"
 			svc["repo"] = map[string]any{"url": src.URL, "branch": src.Branch, "dockerfile": firstNonEmpty(src.Dockerfile, "Dockerfile"),
+				"context": src.Context, "target": src.Target,
 				"builder": src.Builder, "staticSite": src.StaticSite}
 		} else {
 			svc["source"] = "image"

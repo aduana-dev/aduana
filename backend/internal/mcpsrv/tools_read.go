@@ -90,6 +90,8 @@ type apiRepoSource struct {
 	Branch     string `json:"branch"`
 	Dockerfile string `json:"dockerfile"`
 	WaitForCI  bool   `json:"waitForCi"`
+	Context    string `json:"context,omitempty"`
+	Target     string `json:"target,omitempty"`
 	Builder    string `json:"builder,omitempty"` // dockerfile or buildpacks; dockerfile then isn't used
 	StaticSite *struct {
 		Script string `json:"script"`

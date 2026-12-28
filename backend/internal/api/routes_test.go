@@ -134,6 +134,7 @@ var mcpRoutes = map[string]mcpAccess{
 	// Phase 2: change and deploy.
 	"POST " + envPath + "/apps":            mcpWrite,
 	"PATCH " + appPath:                     mcpWrite,
+	"PUT " + appPath + "/repo":             mcpWrite,
 	"PATCH " + appPath + "/variables":      mcpWrite,
 	"POST " + appPath + "/discard":         mcpWrite,
 	"POST " + envPath + "/deploy":          mcpWrite,

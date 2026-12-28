@@ -77,7 +77,7 @@ func (s *Server) settleWaitingBuild(ctx context.Context, b store.WaitingBuildsDu
 	noCI := readErr == nil && state == gitprovider.CINone && age > ciNoChecksTimeout
 	// A Git server that can't be reached keeps the commit waiting, until the timeout.
 	if readErr != nil && !timedOut {
-		return s.q.RecordCIChecks(ctx, store.RecordCIChecksParams{ID: b.ID, CiChecks: raw, Message: "Couldn't read CI status: " + describeGitError(readErr)})
+		return s.q.RecordCIChecks(ctx, store.RecordCIChecksParams{ID: b.ID, CiChecks: raw, Message: "Couldn't read CI status: " + gitTrouble(readErr) + "."})
 	}
 	if readErr == nil && !timedOut && !noCI && (state == gitprovider.CIPending || state == gitprovider.CINone) {
 		return s.q.RecordCIChecks(ctx, store.RecordCIChecksParams{ID: b.ID, CiChecks: raw, Message: ciProgress(checks)})
@@ -97,7 +97,7 @@ func (s *Server) settleWaitingBuild(ctx context.Context, b store.WaitingBuildsDu
 		ev.Action = "build.ci.timeout"
 		message = fmt.Sprintf("CI didn't report a result within %s.", humanHours(ciTimeout))
 		if readErr != nil {
-			message = fmt.Sprintf("Couldn't read CI status within %s: %s", humanHours(ciTimeout), describeGitError(readErr))
+			message = fmt.Sprintf("Couldn't read CI status within %s: %s", humanHours(ciTimeout), gitTrouble(readErr)+".")
 		}
 	}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {

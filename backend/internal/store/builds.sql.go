@@ -27,6 +27,20 @@ func (q *Queries) AppendBuildLog(ctx context.Context, arg AppendBuildLogParams) 
 	return err
 }
 
+const buildOnItsWay = `-- name: BuildOnItsWay :one
+SELECT EXISTS (SELECT 1 FROM builds b LEFT JOIN build_gates g ON g.build_id = b.id
+  WHERE b.app_id = $1 AND (b.status IN ('waiting', 'queued', 'dispatched', 'running') OR (b.status = 'succeeded' AND g.status = 'waiting')))::boolean AS on_its_way
+`
+
+// Whether a build of the app may still deploy it: it hasn't finished, or its image waits for
+// the security gate.
+func (q *Queries) BuildOnItsWay(ctx context.Context, appID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, buildOnItsWay, appID)
+	var on_its_way bool
+	err := row.Scan(&on_its_way)
+	return on_its_way, err
+}
+
 const checkWaitingNow = `-- name: CheckWaitingNow :exec
 UPDATE builds SET ci_checked_at = NULL
 WHERE status = 'waiting' AND app_id IN (SELECT l.app_id FROM repo_links l WHERE l.git_connection_id = $1)
@@ -294,9 +308,9 @@ func (q *Queries) DeleteGitConnection(ctx context.Context, id uuid.UUID) error {
 }
 
 const dueRepoLinks = `-- name: DueRepoLinks :many
-SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, l.wait_for_ci, l.build_context, l.build_target, l.build_args, l.follow, l.builder, l.static_site, l.static_script, l.static_output, c.provider, c.base_url, c.token_cipher, c.token_dek, c.github_app_id, c.skip_tls_verify
+SELECT l.app_id, l.git_connection_id, l.repo, l.branch, l.dockerfile_path, l.last_seen_commit, l.last_polled_at, l.wait_for_ci, l.build_context, l.build_target, l.build_args, l.follow, l.builder, l.static_site, l.static_script, l.static_output, l.held_at, c.provider, c.base_url, c.token_cipher, c.token_dek, c.github_app_id, c.skip_tls_verify
 FROM repo_links l JOIN git_connections c ON c.id = l.git_connection_id
-WHERE l.follow AND (l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds))
+WHERE l.follow AND l.held_at IS NULL AND (l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds))
 `
 
 type DueRepoLinksRow struct {
@@ -316,6 +330,7 @@ type DueRepoLinksRow struct {
 	StaticSite      bool       `json:"staticSite"`
 	StaticScript    string     `json:"staticScript"`
 	StaticOutput    string     `json:"staticOutput"`
+	HeldAt          *time.Time `json:"heldAt"`
 	Provider        string     `json:"provider"`
 	BaseUrl         string     `json:"baseUrl"`
 	TokenCipher     []byte     `json:"tokenCipher"`
@@ -350,6 +365,7 @@ func (q *Queries) DueRepoLinks(ctx context.Context) ([]DueRepoLinksRow, error) {
 			&i.StaticSite,
 			&i.StaticScript,
 			&i.StaticOutput,
+			&i.HeldAt,
 			&i.Provider,
 			&i.BaseUrl,
 			&i.TokenCipher,
@@ -394,7 +410,8 @@ func (q *Queries) EnvironmentFollowingRepoApps(ctx context.Context, environmentI
 
 const environmentLatestBuilds = `-- name: EnvironmentLatestBuilds :many
 SELECT b.app_id, b.kind, b.commit_sha, b.status, b.message, b.created_at,
-  COALESCE(r.status, '')::text AS run_status, COALESCE(r.error, '')::text AS run_error
+  COALESCE(r.status, '')::text AS run_status, COALESCE(r.error, '')::text AS run_error,
+  EXISTS (SELECT 1 FROM repo_links l WHERE l.app_id = b.app_id AND l.held_at IS NOT NULL)::boolean AS held
 FROM (
   SELECT DISTINCT ON (lb.app_id) lb.id, lb.app_id, lb.kind, lb.commit_sha, lb.status, lb.message, lb.created_at
   FROM builds lb JOIN apps a ON a.id = lb.app_id
@@ -414,6 +431,7 @@ type EnvironmentLatestBuildsRow struct {
 	CreatedAt time.Time `json:"createdAt"`
 	RunStatus string    `json:"runStatus"`
 	RunError  string    `json:"runError"`
+	Held      bool      `json:"held"`
 }
 
 // Each app's latest build, with how the deploy of what it built went: a build can succeed
@@ -436,6 +454,7 @@ func (q *Queries) EnvironmentLatestBuilds(ctx context.Context, environmentID uui
 			&i.CreatedAt,
 			&i.RunStatus,
 			&i.RunError,
+			&i.Held,
 		); err != nil {
 			return nil, err
 		}
@@ -764,7 +783,7 @@ func (q *Queries) GetRegistry(ctx context.Context, clusterID uuid.UUID) (GetRegi
 }
 
 const getRepoLink = `-- name: GetRepoLink :one
-SELECT app_id, git_connection_id, repo, branch, dockerfile_path, last_seen_commit, last_polled_at, wait_for_ci, build_context, build_target, build_args, follow, builder, static_site, static_script, static_output FROM repo_links WHERE app_id = $1
+SELECT app_id, git_connection_id, repo, branch, dockerfile_path, last_seen_commit, last_polled_at, wait_for_ci, build_context, build_target, build_args, follow, builder, static_site, static_script, static_output, held_at FROM repo_links WHERE app_id = $1
 `
 
 func (q *Queries) GetRepoLink(ctx context.Context, appID uuid.UUID) (RepoLink, error) {
@@ -787,8 +806,18 @@ func (q *Queries) GetRepoLink(ctx context.Context, appID uuid.UUID) (RepoLink, e
 		&i.StaticSite,
 		&i.StaticScript,
 		&i.StaticOutput,
+		&i.HeldAt,
 	)
 	return i, err
+}
+
+const holdRepoLink = `-- name: HoldRepoLink :exec
+UPDATE repo_links SET held_at = now() WHERE app_id = $1
+`
+
+func (q *Queries) HoldRepoLink(ctx context.Context, appID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, holdRepoLink, appID)
+	return err
 }
 
 const listBuilds = `-- name: ListBuilds :many
@@ -954,12 +983,13 @@ func (q *Queries) MarkPolled(ctx context.Context, appID uuid.UUID) error {
 }
 
 const needsFirstBuild = `-- name: NeedsFirstBuild :one
-SELECT (a.deployed_revision IS NULL AND coalesce((SELECT b.status FROM builds b WHERE b.app_id = a.id ORDER BY b.created_at DESC LIMIT 1), 'failed') = 'failed')::boolean AS needs
+SELECT (a.deployed_revision IS NULL AND (EXISTS (SELECT 1 FROM repo_links l WHERE l.app_id = a.id AND l.held_at IS NOT NULL) OR coalesce((SELECT b.status FROM builds b WHERE b.app_id = a.id ORDER BY b.created_at DESC LIMIT 1), 'failed') = 'failed'))::boolean AS needs
 FROM apps a WHERE a.id = $1
 `
 
 // A repo app that never ran starts a build when someone deploys it: none was started yet,
-// or the latest one failed, so it will never deploy the app by itself.
+// the latest one failed, so it will never deploy the app by itself, or how it's built was
+// changed since.
 func (q *Queries) NeedsFirstBuild(ctx context.Context, id uuid.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, needsFirstBuild, id)
 	var needs bool
@@ -1267,6 +1297,15 @@ func (q *Queries) StopAppBuild(ctx context.Context, arg StopAppBuildParams) (uui
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const unholdRepoLink = `-- name: UnholdRepoLink :exec
+UPDATE repo_links SET held_at = NULL WHERE app_id = $1 AND held_at IS NOT NULL
+`
+
+func (q *Queries) UnholdRepoLink(ctx context.Context, appID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, unholdRepoLink, appID)
+	return err
 }
 
 const updateGitConnection = `-- name: UpdateGitConnection :exec

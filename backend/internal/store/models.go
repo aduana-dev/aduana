@@ -750,6 +750,7 @@ type RepoLink struct {
 	StaticSite      bool       `json:"staticSite"`
 	StaticScript    string     `json:"staticScript"`
 	StaticOutput    string     `json:"staticOutput"`
+	HeldAt          *time.Time `json:"heldAt"`
 }
 
 type ResourceBreach struct {

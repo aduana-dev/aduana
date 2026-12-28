@@ -263,8 +263,8 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A repo app whose first build already started deploys itself once built, so it
-	// has nothing left to apply. One whose first build failed never will: applying it
-	// starts that build again.
+	// has nothing left to apply. One whose first build failed never will, and one whose
+	// build settings changed since waits for a person: applying either starts a build.
 	built, err := s.q.EnvironmentLatestBuilds(ctx, env.ID)
 	if err != nil {
 		s.internal(w, r, err)
@@ -272,7 +272,7 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	building := map[uuid.UUID]bool{}
 	for _, b := range built {
-		building[b.AppID] = b.Status != buildFailed
+		building[b.AppID] = b.Status != buildFailed && !b.Held
 	}
 	out := []appChanges{}
 	for _, a := range apps {

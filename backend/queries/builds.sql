@@ -56,7 +56,7 @@ SELECT l.app_id FROM repo_links l JOIN apps a ON a.id = l.app_id WHERE a.environ
 -- name: DueRepoLinks :many
 SELECT l.*, c.provider, c.base_url, c.token_cipher, c.token_dek, c.github_app_id, c.skip_tls_verify
 FROM repo_links l JOIN git_connections c ON c.id = l.git_connection_id
-WHERE l.follow AND (l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds));
+WHERE l.follow AND l.held_at IS NULL AND (l.last_polled_at IS NULL OR l.last_polled_at < now() - make_interval(secs => c.poll_seconds));
 
 -- name: MarkPolled :exec
 UPDATE repo_links SET last_polled_at = now() WHERE app_id = $1;
@@ -148,15 +148,29 @@ FROM apps a WHERE a.id = $1;
 
 -- name: NeedsFirstBuild :one
 -- A repo app that never ran starts a build when someone deploys it: none was started yet,
--- or the latest one failed, so it will never deploy the app by itself.
-SELECT (a.deployed_revision IS NULL AND coalesce((SELECT b.status FROM builds b WHERE b.app_id = a.id ORDER BY b.created_at DESC LIMIT 1), 'failed') = 'failed')::boolean AS needs
+-- the latest one failed, so it will never deploy the app by itself, or how it's built was
+-- changed since.
+SELECT (a.deployed_revision IS NULL AND (EXISTS (SELECT 1 FROM repo_links l WHERE l.app_id = a.id AND l.held_at IS NOT NULL) OR coalesce((SELECT b.status FROM builds b WHERE b.app_id = a.id ORDER BY b.created_at DESC LIMIT 1), 'failed') = 'failed'))::boolean AS needs
 FROM apps a WHERE a.id = $1;
+
+-- name: BuildOnItsWay :one
+-- Whether a build of the app may still deploy it: it hasn't finished, or its image waits for
+-- the security gate.
+SELECT EXISTS (SELECT 1 FROM builds b LEFT JOIN build_gates g ON g.build_id = b.id
+  WHERE b.app_id = $1 AND (b.status IN ('waiting', 'queued', 'dispatched', 'running') OR (b.status = 'succeeded' AND g.status = 'waiting')))::boolean AS on_its_way;
+
+-- name: HoldRepoLink :exec
+UPDATE repo_links SET held_at = now() WHERE app_id = $1;
+
+-- name: UnholdRepoLink :exec
+UPDATE repo_links SET held_at = NULL WHERE app_id = $1 AND held_at IS NOT NULL;
 
 -- name: EnvironmentLatestBuilds :many
 -- Each app's latest build, with how the deploy of what it built went: a build can succeed
 -- and its deploy still fail, such as when the security gate refuses the image.
 SELECT b.app_id, b.kind, b.commit_sha, b.status, b.message, b.created_at,
-  COALESCE(r.status, '')::text AS run_status, COALESCE(r.error, '')::text AS run_error
+  COALESCE(r.status, '')::text AS run_status, COALESCE(r.error, '')::text AS run_error,
+  EXISTS (SELECT 1 FROM repo_links l WHERE l.app_id = b.app_id AND l.held_at IS NOT NULL)::boolean AS held
 FROM (
   SELECT DISTINCT ON (lb.app_id) lb.id, lb.app_id, lb.kind, lb.commit_sha, lb.status, lb.message, lb.created_at
   FROM builds lb JOIN apps a ON a.id = lb.app_id

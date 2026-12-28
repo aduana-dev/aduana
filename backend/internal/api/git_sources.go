@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -84,7 +85,8 @@ func (s *Server) gitSourceProvider(r *http.Request) (store.GitConnection, gitpro
 const gitListTimeout = 30 * time.Second
 
 func (s *Server) gitListFailed(w http.ResponseWriter, what string, err error) {
-	writeError(w, http.StatusBadGateway, "git_unavailable", "We couldn't list "+what+": "+describeGitError(err))
+	slog.Warn("git: listing "+what, "error", err)
+	writeError(w, http.StatusBadGateway, "git_unavailable", "We couldn't list "+what+": "+gitTrouble(err)+".")
 }
 
 // listGitSourceOwners lists the projects (Bitbucket) or users and organizations (GitHub)

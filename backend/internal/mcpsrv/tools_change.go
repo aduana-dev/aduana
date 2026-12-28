@@ -16,6 +16,7 @@ import (
 const (
 	routeCreateApp   = "POST /projects/{projectID}/environments/{environmentID}/apps"
 	routePatchApp    = "PATCH /projects/{projectID}/environments/{environmentID}/apps/{appID}"
+	routeUpdateRepo  = "PUT /projects/{projectID}/environments/{environmentID}/apps/{appID}/repo"
 	routeVariables   = "PATCH /projects/{projectID}/environments/{environmentID}/apps/{appID}/variables"
 	routeDiscard     = "POST /projects/{projectID}/environments/{environmentID}/apps/{appID}/discard"
 	routeDeployEnv   = "POST /projects/{projectID}/environments/{environmentID}/deploy"
@@ -161,11 +162,11 @@ type CreateAppIn struct {
 type RepoIn struct {
 	URL        string `json:"url" jsonschema:"the repo's clone URL, or owner/name"`
 	Branch     string `json:"branch" jsonschema:"the branch to build and follow"`
-	Dockerfile string `json:"dockerfile,omitempty" jsonschema:"path of the Dockerfile in the repo; default Dockerfile"`
+	Dockerfile string `json:"dockerfile,omitempty" jsonschema:"path of the Dockerfile in the repo; default Dockerfile. Not needed with buildpacks"`
 	Context    string `json:"context,omitempty" jsonschema:"build context folder relative to the repo root; default ."`
 	Target     string `json:"target,omitempty" jsonschema:"the Dockerfile stage to build; default the last one"`
 	WaitForCI  bool   `json:"waitForCi,omitempty" jsonschema:"build each commit only after its CI checks pass"`
-	Builder    string `json:"builder,omitempty" jsonschema:"dockerfile (the default), or buildpacks to build without a Dockerfile: the language is detected. Buildpacks can't build pnpm apps"`
+	Builder    string `json:"builder,omitempty" jsonschema:"dockerfile (the default), or buildpacks for a repo that has no Dockerfile: the language is detected. Buildpacks can't build pnpm apps"`
 	// Static site settings only apply with buildpacks.
 	StaticScript string `json:"staticScript,omitempty" jsonschema:"with buildpacks, for a static site such as a Vite app: the package.json script that builds it"`
 	StaticOutput string `json:"staticOutput,omitempty" jsonschema:"with buildpacks, for a static site: the folder the script writes, such as dist. Setting either one makes the app a static site"`
@@ -180,6 +181,92 @@ func (r RepoIn) builder(into map[string]any) map[string]any {
 		into["staticSite"] = map[string]any{"script": r.StaticScript, "output": r.StaticOutput}
 	}
 	return into
+}
+
+// UpdateBuildIn changes how a repo app is built. What it leaves out, or leaves empty, stays
+// as it is: clients may fill in settings they don't mean to change with empty values.
+type UpdateBuildIn struct {
+	Project      string   `json:"project"`
+	Environment  string   `json:"environment"`
+	App          string   `json:"app"`
+	Builder      string   `json:"builder,omitempty" jsonschema:"dockerfile, or buildpacks to build without a Dockerfile: the language is detected. Buildpacks can't build pnpm apps"`
+	Branch       string   `json:"branch,omitempty" jsonschema:"the branch to build and follow"`
+	Dockerfile   string   `json:"dockerfile,omitempty" jsonschema:"path of the Dockerfile in the repo"`
+	Context      string   `json:"context,omitempty" jsonschema:"build context folder relative to the repo root; . for the root"`
+	Target       string   `json:"target,omitempty" jsonschema:"the Dockerfile stage to build"`
+	WaitForCI    *bool    `json:"waitForCi,omitempty" jsonschema:"build each commit only after its CI checks pass"`
+	StaticScript string   `json:"staticScript,omitempty" jsonschema:"with buildpacks, for a static site: the package.json script that builds it"`
+	StaticOutput string   `json:"staticOutput,omitempty" jsonschema:"with buildpacks, for a static site: the folder the script writes, such as dist"`
+	Clear        []string `json:"clear,omitempty" jsonschema:"settings to remove: target builds the Dockerfile's last stage again, staticSite stops treating the app as a static site"`
+}
+
+// body is the change as the API takes it, on top of how the app is built now.
+func (in UpdateBuildIn) body(now apiRepoSource) (map[string]any, error) {
+	static := in.StaticScript != "" || in.StaticOutput != ""
+	if in.Builder == "" && in.Branch == "" && in.Dockerfile == "" && in.Context == "" && in.Target == "" && in.WaitForCI == nil && !static && len(in.Clear) == 0 {
+		return nil, errors.New("name at least one build setting to change")
+	}
+	for _, c := range in.Clear {
+		switch {
+		case c != "target" && c != "staticSite":
+			return nil, fmt.Errorf("%q can't be cleared, only target and staticSite", c)
+		case c == "target" && in.Target != "", c == "staticSite" && static:
+			return nil, fmt.Errorf("either set %s or clear it, not both", c)
+		}
+	}
+	builder := firstNonEmpty(in.Builder, now.Builder)
+	if builder == builderBuildpacks && (in.Dockerfile != "" || in.Target != "") {
+		return nil, errors.New("dockerfile and target only apply to Dockerfile builds. Set builder to dockerfile as well, or leave them out")
+	}
+	if err := checkStatic(builder, static); err != nil {
+		return nil, err
+	}
+	// The API reads an empty branch as unchanged, but an empty Dockerfile path as the
+	// default one, so the path is always sent.
+	body := map[string]any{"branch": in.Branch, "dockerfile": firstNonEmpty(in.Dockerfile, now.Dockerfile)}
+	if in.Context != "" {
+		body["context"] = in.Context
+	}
+	if in.Target != "" || slices.Contains(in.Clear, "target") {
+		body["target"] = in.Target
+	}
+	if in.WaitForCI != nil {
+		body["waitForCi"] = *in.WaitForCI
+	}
+	clearStatic := slices.Contains(in.Clear, "staticSite")
+	if in.Builder == "" && !static && !clearStatic {
+		return body, nil
+	}
+	// The API takes the builder and the static site together.
+	body["builder"] = builder
+	if builder != builderBuildpacks || clearStatic || (!static && now.StaticSite == nil) {
+		return body, nil
+	}
+	script, output := in.StaticScript, in.StaticOutput
+	if now.StaticSite != nil {
+		script, output = firstNonEmpty(script, now.StaticSite.Script), firstNonEmpty(output, now.StaticSite.Output)
+	}
+	body["staticSite"] = map[string]any{"script": script, "output": output}
+	return body, nil
+}
+
+const builderBuildpacks = "buildpacks"
+
+// checkStatic refuses static site settings the API would drop without a word.
+func checkStatic(builder string, static bool) error {
+	if static && builder != builderBuildpacks {
+		return errors.New("static site settings only apply with buildpacks. Set builder to buildpacks as well, or leave them out")
+	}
+	return nil
+}
+
+// buildpacksHint tells a client refused for a missing Dockerfile that it may do without.
+func buildpacksHint(err error) error {
+	var refused *apiError
+	if errors.As(err, &refused) && refused.code() == "no_dockerfile" {
+		return fmt.Errorf("%w. Check the branch and the path. Only if the repo has no Dockerfile at all, set builder to buildpacks to build it without one (not for pnpm apps)", err)
+	}
+	return err
 }
 
 type InstancesIn struct {
@@ -561,7 +648,7 @@ func init() {
 		})
 
 	define(&mcp.Tool{Name: "create_app", Title: "Create an app",
-		Description: "Adds an app to an environment, from an image or from a git repo. The app is saved, not deployed: deploy starts it (a repo app's first deploy starts its first build, and it deploys itself when that succeeds). Images must come from a registry the platform allows. Containers never run as root: if the image doesn't set a non-root user itself, set the app's user ID explicitly (for example 1000 or 999), or it won't start.",
+		Description: "Adds an app to an environment, from an image or from a git repo. A repo needs no Dockerfile: if it has none, set repo.builder to buildpacks. The app is saved, not deployed: deploy starts it (a repo app's first deploy starts its first build, and it deploys itself when that succeeds). Images must come from a registry the platform allows. Containers never run as root: if the image doesn't set a non-root user itself, set the app's user ID explicitly (for example 1000 or 999), or it won't start.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &safe}},
 		true, with(routeCreateApp, routeChanges), func(ctx context.Context, c *call, in CreateAppIn) (SavedOut, error) {
 			ref, _, err := c.environment(ctx, in.Project, in.Environment)
@@ -570,6 +657,11 @@ func init() {
 			}
 			if (in.Image == "") == (in.Repo == nil) {
 				return SavedOut{}, errors.New("give either image or repo")
+			}
+			if r := in.Repo; r != nil {
+				if err := checkStatic(r.Builder, r.StaticScript != "" || r.StaticOutput != ""); err != nil {
+					return SavedOut{}, err
+				}
 			}
 			spec := map[string]any{"image": in.Image, "routes": []any{}}
 			port := int32(8080)
@@ -611,7 +703,7 @@ func init() {
 				ID string `json:"id"`
 			}
 			if err := c.do(ctx, routeCreateApp, ref.params(), nil, body, &created); err != nil {
-				return SavedOut{}, err
+				return SavedOut{}, buildpacksHint(err)
 			}
 			return c.saved(ctx, ref, created.ID, "created "+in.Name)
 		})
@@ -659,6 +751,28 @@ func init() {
 				return SavedOut{}, err
 			}
 			return c.saved(ctx, a.env, a.app.ID, "settings of "+a.app.Name)
+		})
+
+	define(&mcp.Tool{Name: "update_app_build", Title: "Change how a repo app is built",
+		Description: "Changes how an app built from a git repo is built and keeps what you leave out: with its Dockerfile or with buildpacks (no Dockerfile needed), the branch, Dockerfile path, context folder, target stage, static site settings and whether to wait for CI. Saved, not deployed: deploying builds the branch's latest commit this way. get_app shows the current settings.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &safe, IdempotentHint: true}},
+		true, with(routeUpdateRepo, routeChanges), func(ctx context.Context, c *call, in UpdateBuildIn) (SavedOut, error) {
+			a, err := c.resolveApp(ctx, AppIn{in.Project, in.Environment, in.App})
+			if err != nil {
+				return SavedOut{}, err
+			}
+			now, ok := a.all.RepoSources[a.app.ID]
+			if !ok {
+				return SavedOut{}, fmt.Errorf("%s isn't built from a repo: it runs an image", a.app.Name)
+			}
+			body, err := in.body(now)
+			if err != nil {
+				return SavedOut{}, err
+			}
+			if err := c.do(ctx, routeUpdateRepo, a.params(), nil, body, nil); err != nil {
+				return SavedOut{}, buildpacksHint(err)
+			}
+			return c.saved(ctx, a.env, a.app.ID, "build settings of "+a.app.Name)
 		})
 
 	define(&mcp.Tool{Name: "set_variables", Title: "Set variables and secrets",

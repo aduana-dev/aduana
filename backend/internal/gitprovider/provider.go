@@ -20,6 +20,9 @@ import (
 // ErrNotFound means the repo, branch, or file doesn't exist, or the token can't see it.
 var ErrNotFound = errors.New("not found")
 
+// errUnprocessable is GitHub's answer to a commit request for a branch that doesn't exist.
+var errUnprocessable = errors.New("the git server returned status 422")
+
 // ErrUnauthorized means the server rejected the token.
 var ErrUnauthorized = errors.New("the server rejected the access token")
 
@@ -202,6 +205,8 @@ func (c client) send(ctx context.Context, method, target string, body, out any) 
 			return withDetail(ErrUnauthorized, detail)
 		case http.StatusNotFound:
 			return withDetail(ErrNotFound, detail)
+		case http.StatusUnprocessableEntity:
+			return withDetail(errUnprocessable, detail)
 		}
 		return withDetail(fmt.Errorf("the git server returned status %d", res.StatusCode), detail)
 	}
@@ -521,7 +526,9 @@ func (g *github) LatestCommit(ctx context.Context, repo, branch string) (Commit,
 			Message string `json:"message"`
 		} `json:"commit"`
 	}
-	if err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/commits/%s", g.api, o, r, url.PathEscape(branch)), &out); err != nil {
+	if err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/commits/%s", g.api, o, r, url.PathEscape(branch)), &out); errors.Is(err, errUnprocessable) {
+		return Commit{}, fmt.Errorf("%w: %w", ErrNotFound, err)
+	} else if err != nil {
 		return Commit{}, err
 	}
 	return Commit{ID: out.SHA, Message: out.Commit.Message}, nil

@@ -357,7 +357,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Path: appPath + "/volume/usage", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.volumeUsage},               // ?range=1h|3h|24h|7d
 		{Method: "GET", Path: appPath + "/deploy-steps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.deploySteps}, // ?deployment=, ?run= or ?build=
 		{Method: "GET", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listBuilds},
-		{Method: "PUT", Path: appPath + "/repo", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.updateRepo},
+		{Method: "PUT", Path: appPath + "/repo", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", MCP: mcpWrite, Handler: s.updateRepo},
 		{Method: "PUT", Path: appPath + "/auto-deploy", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.setAutoDeploy},
 		{Method: "GET", Path: appPath + "/auto-deploy/check", Access: accessPerm, Perm: authz.AppWrite, Project: "projectID", Handler: s.checkAutoDeployNow},
 		{Method: "POST", Path: appPath + "/builds", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", Handler: s.startBuild},

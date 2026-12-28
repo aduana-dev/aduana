@@ -786,14 +786,11 @@ func (s *Server) linkRepo(ctx context.Context, q *store.Queries, env store.Envir
 	if req.Branch == "" {
 		return badRequest("that repo has no default branch yet. Enter a branch")
 	}
-	// Without a Dockerfile, what the repo holds is worked out by the build.
-	if !req.buildpacks() {
-		found, err := provider.HasFile(ctx, req.Repo, req.Branch, req.Dockerfile)
-		if err != nil {
-			return badRequest("we couldn't read that repo: " + err.Error())
-		}
-		if !found {
-			return badRequest(fmt.Sprintf("there's no %s on %s in that repo", req.Dockerfile, req.Branch))
+	// Without a Dockerfile, what the repo holds is worked out by the build. The default branch
+	// is there by definition.
+	if !req.buildpacks() || req.Branch != info.DefaultBranch {
+		if err := checkSource(ctx, provider, c.ID, req.Repo, req.Branch, req.Dockerfile, req.buildpacks()); err != nil {
+			return err
 		}
 	}
 	builder, static, script, output := req.columns()
@@ -802,6 +799,49 @@ func (s *Server) linkRepo(ctx context.Context, q *store.Queries, env store.Envir
 		BuildContext: req.Context, BuildTarget: req.Target, BuildArgs: req.argsJSON(),
 		Builder: builder, StaticSite: static, StaticScript: script, StaticOutput: output,
 	})
+}
+
+// checkSource refuses a branch that doesn't exist, and a Dockerfile that isn't on it.
+func checkSource(ctx context.Context, provider gitprovider.Provider, connection uuid.UUID, repo, branch, dockerfile string, buildpacks bool) error {
+	if !buildpacks {
+		found, err := provider.HasFile(ctx, repo, branch, dockerfile)
+		if err != nil {
+			return gitUnreadable("we couldn't read that repo", err, "connection", connection, "repo", repo, "branch", branch)
+		}
+		if found {
+			return nil
+		}
+	}
+	// A missing file and a missing branch look the same above, so ask for the branch itself.
+	_, err := provider.LatestCommit(ctx, repo, branch)
+	switch {
+	case errors.Is(err, gitprovider.ErrNotFound):
+		return badRequest(fmt.Sprintf("there's no branch called %s in that repo", branch))
+	case err != nil:
+		return gitUnreadable("we couldn't read that repo", err, "connection", connection, "repo", repo, "branch", branch)
+	case !buildpacks:
+		return &apiError{http.StatusBadRequest, "no_dockerfile", fmt.Sprintf("there's no %s on %s in that repo", dockerfile, branch)}
+	}
+	return nil
+}
+
+// gitUnreadable logs why the Git server didn't answer, for operators, and says it plainly to
+// the developer.
+func gitUnreadable(what string, err error, about ...any) *apiError {
+	slog.Warn("git: "+what, append(about, "error", err)...)
+	return badRequest(what + ": " + gitTrouble(err))
+}
+
+// gitTrouble says why a Git server couldn't be read, to people who don't run aduana. Admins
+// setting up a connection get describeGitError instead.
+func gitTrouble(err error) string {
+	switch {
+	case errors.Is(err, gitprovider.ErrNoToken), errors.Is(err, gitprovider.ErrAppRejected), errors.Is(err, gitprovider.ErrUnauthorized):
+		return "aduana isn't allowed to read it. Ask your Platform team to check the Git connection"
+	case errors.Is(err, gitprovider.ErrNotFound), errors.Is(err, gitprovider.ErrNotInstalled):
+		return "it wasn't found, or aduana isn't allowed to read it. Check the name, or ask your Platform team for access"
+	}
+	return "the Git server can't be reached right now. Try again in a moment"
 }
 
 // resolveRepo finds the Git connection that serves the clone URL in req.Repo, so
@@ -869,7 +909,7 @@ func (s *Server) resolveRepo(ctx context.Context, q *store.Queries, req *repoReq
 		}
 		info, err := provider.Repo(ctx, path)
 		if err != nil {
-			lastErr = badRequest("we couldn't open that repo: " + err.Error())
+			lastErr = gitUnreadable("we couldn't open that repo", err, "connection", c.ID, "repo", path)
 			continue
 		}
 		req.Repo = path
@@ -983,6 +1023,10 @@ func (s *Server) queueBuild(ctx context.Context, q *store.Queries, appID uuid.UU
 			return none, err
 		}
 	}
+	// Whoever asked for this build wants the settings as they are now.
+	if err := q.UnholdRepoLink(ctx, appID); err != nil {
+		return none, err
+	}
 	return q.CreateBuild(ctx, store.CreateBuildParams{
 		AppID: appID, ClusterID: buildCluster(cluster), CommitSha: commit.ID, CommitMessage: truncate(commit.Message, 4000), Image: image, TriggeredBy: by, Status: status,
 	})
@@ -1008,7 +1052,8 @@ func (s *Server) startFirstBuild(ctx context.Context, q *store.Queries, app stor
 	commit, err := provider.LatestCommit(ctx, link.Repo, link.Branch)
 	if err != nil {
 		if link.LastSeenCommit == nil {
-			return conflict(fmt.Sprintf("we couldn't read %s from the repo to build %s: %s", link.Branch, app.Name, err))
+			slog.Warn("builds: reading the branch for a first build", "app", app.ID, "connection", c.ID, "repo", link.Repo, "branch", link.Branch, "error", err)
+			return conflict(fmt.Sprintf("we couldn't read %s from the repo to build %s: %s", link.Branch, app.Name, gitTrouble(err)))
 		}
 		commit = gitprovider.Commit{ID: *link.LastSeenCommit}
 	}
@@ -1799,19 +1844,14 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only a new branch or Dockerfile needs the repo checked, so the switch works even
 	// while the Git server is slow.
-	if !how.buildpacks() && (req.Branch != saved.Branch || req.Dockerfile != saved.Dockerfile || howBefore.buildpacks()) {
+	if req.Branch != saved.Branch || !how.buildpacks() && (req.Dockerfile != saved.Dockerfile || howBefore.buildpacks()) {
 		provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.GithubAppID, c.SkipTlsVerify)
 		if err != nil {
 			s.internal(w, r, err)
 			return
 		}
-		found, err := provider.HasFile(ctx, link.Repo, req.Branch, req.Dockerfile)
-		if err != nil {
-			s.fail(w, r, badRequest("we couldn't read that repo: "+err.Error()))
-			return
-		}
-		if !found {
-			s.fail(w, r, badRequest(fmt.Sprintf("there's no %s on %s in that repo", req.Dockerfile, req.Branch)))
+		if err := checkSource(ctx, provider, c.ID, link.Repo, req.Branch, req.Dockerfile, how.buildpacks()); err != nil {
+			s.fail(w, r, err)
 			return
 		}
 	}

@@ -144,6 +144,17 @@ type apiError struct {
 	body    []byte // The whole response, for refusals that carry more than a message
 }
 
+// code is the refusal's machine-readable reason, such as plan_changed.
+func (e *apiError) code() string {
+	var b struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(e.body, &b)
+	return b.Error.Code
+}
+
 func (e *apiError) Error() string {
 	switch e.status {
 	case http.StatusNotFound:

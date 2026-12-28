@@ -36,9 +36,14 @@ Then ask Claude things like:
 - "Why is checkout failing in staging?"
 - "Add a Redis app called cache to Shop/staging with a 1 GiB volume, and let api call it on 6379."
 - "Deploy api in staging."
+- "Add an app from our shop repo. It has no Dockerfile."
 - "Create a project called Billing for my team, with dev and staging environments."
 - "Turn db and api into a template called Shop stack and publish it." (Only if your role lets you create templates.)
 - "Tell the aduana team I'd like to run jobs on a schedule."
+
+## Apps from repos
+
+A repo doesn't need a Dockerfile: Claude can create an app that [builds without one](/docs/user-guide/build-without-a-dockerfile/). It can also change how an existing app is built: switch between a Dockerfile and building without one, or change the branch, the Dockerfile's path, the folder, the stage, the static site settings and Wait for CI. Like other settings, these changes wait for a deploy. Build arguments are only set in the web app.
 
 ## Deploys show their plan first
 

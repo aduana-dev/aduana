@@ -118,7 +118,9 @@ func overlay(live, saved *render.Delivery) *render.Delivery {
 
 // saveDelivery saves a change to an app's delivery settings; change edits what was last
 // saved. It waits for a deploy, except on an app that never ran: that app is itself the
-// pending change, and its first build needs the settings. Callers hold the app's lock.
+// pending change, and its first build needs the settings. If that build already ended without
+// the app ever running, nothing builds with the new settings until someone deploys. Callers
+// hold the app's lock.
 func saveDelivery(ctx context.Context, q *store.Queries, app store.App, by uuid.UUID, ev *audit.Event, change func(*render.Delivery) error) error {
 	live, err := liveDelivery(ctx, q, app.ID)
 	if err != nil {
@@ -129,8 +131,24 @@ func saveDelivery(ctx context.Context, q *store.Queries, app store.App, by uuid.
 		if err := change(next); err != nil {
 			return err
 		}
-		_, err := applyDelivery(ctx, q, app, next, &by)
-		return err
+		released := false
+		if next.Repo != nil && !sameDelivery(next.Repo, live.Repo) {
+			if released, err = q.RepoAppReleased(ctx, app.ID); err != nil {
+				return err
+			}
+		}
+		if released {
+			// That build goes live by itself, as someone agreed to: with the settings it had.
+			if open, err := q.BuildOnItsWay(ctx, app.ID); err != nil {
+				return err
+			} else if open {
+				return conflict("this app's first build is still on its way. Stop it or wait until it's done, then change how the app is built")
+			}
+		}
+		if _, err := applyDelivery(ctx, q, app, next, &by); err != nil || !released {
+			return err
+		}
+		return q.HoldRepoLink(ctx, app.ID)
 	}
 	spec, err := latestSpec(ctx, q, app.ID, app.LatestRevision)
 	if err != nil {
