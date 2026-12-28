@@ -4,6 +4,16 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "
 import { Button } from "@/components/ui/button"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 
+// SidebarBar holds the button that opens the sidebar on a phone, where the sidebar is
+// hidden. On wider screens the button is in the sidebar itself.
+export function SidebarBar() {
+  return (
+    <div className="px-3 py-2 md:hidden">
+      <SidebarTrigger />
+    </div>
+  )
+}
+
 export function Page({
   title,
   description,
@@ -16,19 +26,19 @@ export function Page({
   children: ReactNode
 }) {
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 p-4 md:p-8">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-2">
-          <SidebarTrigger className="mt-1" />
+    <>
+      <SidebarBar />
+      <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 pb-4 md:p-8">
+        <header className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h1 className="display text-4xl leading-none">{title}</h1>
             {description && <p className="text-muted-foreground mt-2 text-sm">{description}</p>}
           </div>
-        </div>
-        {action}
-      </header>
-      {children}
-    </div>
+          {action}
+        </header>
+        {children}
+      </div>
+    </>
   )
 }
 

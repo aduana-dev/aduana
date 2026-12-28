@@ -7,11 +7,10 @@ import { toast } from "@yusufceng1z/ding-react"
 import { FileCode } from "lucide-react"
 import { TemplateManifestsDialog } from "@/components/manifests-dialog"
 
-import { ErrorNotice } from "@/components/page"
+import { ErrorNotice, SidebarBar } from "@/components/page"
 import { TemplateCanvas } from "@/components/template-canvas"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -130,9 +129,10 @@ export function TemplatePage({ me }: { me: Me }) {
   const inputs = doc?.services.reduce((n, s) => n + requiredCount(s), 0) ?? 0
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-4 md:p-8">
+    <>
+    <SidebarBar />
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 pb-4 md:p-8">
       <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm">
-        <SidebarTrigger />
         <Link to="/templates" className="text-muted-foreground hover:text-foreground transition-colors">Templates</Link>
         {t?.category && <><ChevronRight className="text-muted-foreground size-3.5" /><span className="text-muted-foreground">{t.category}</span></>}
         <ChevronRight className="text-muted-foreground size-3.5" />
@@ -262,5 +262,6 @@ export function TemplatePage({ me }: { me: Me }) {
       )}
       <DeployTargetDialog me={me} open={choosing} onOpenChange={setChoosing} templateId={id} />
     </div>
+    </>
   )
 }

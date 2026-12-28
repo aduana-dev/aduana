@@ -166,9 +166,9 @@ function AcrossProjects() {
 
   return (
     <div className="bg-sidebar flex h-svh flex-col">
-      <header className="flex items-center gap-1.5 px-3 py-2">
-        <SidebarTrigger />
-        <span aria-hidden className="bg-border mx-1 h-4 w-px" />
+      <header className="flex min-h-11 items-center gap-1.5 px-3 py-2 md:px-4">
+        <SidebarTrigger className="md:hidden" />
+        <span aria-hidden className="bg-border mx-1 h-4 w-px md:hidden" />
         <h1 className="text-sm font-semibold">Observability</h1>
         <p className="text-muted-foreground ml-2 hidden truncate text-sm md:block">Requests, logs and traces across your projects</p>
       </header>

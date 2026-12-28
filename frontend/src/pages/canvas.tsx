@@ -2282,10 +2282,10 @@ export function CanvasPage({ me }: { me: Me }) {
 
   return (
     <div className="bg-sidebar flex h-svh flex-col">
-      <header className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 px-3 py-2">
+      <header className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 px-3 py-2 md:pl-4">
         <div className="flex min-w-0 items-center gap-1.5">
-        <SidebarTrigger />
-        <span aria-hidden className="bg-border mx-1 h-4 w-px" />
+        <SidebarTrigger className="md:hidden" />
+        <span aria-hidden className="bg-border mx-1 h-4 w-px md:hidden" />
         <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-sm">
           <Link to="/projects" className="text-muted-foreground hover:text-foreground hidden transition-colors sm:inline">Projects</Link>
           <ChevronRight aria-hidden className="text-muted-foreground hidden size-3.5 sm:inline" />
