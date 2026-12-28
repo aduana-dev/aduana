@@ -1,0 +1,16 @@
+{
+  "name": "sample-pnpm-static",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "pnpm@10.34.10",
+  "type": "module",
+  "scripts": {
+    "build": "vite build"
+  },
+  "engines": {
+    "node": "24.x"
+  },
+  "devDependencies": {
+    "vite": "8.4.6"
+  }
+}

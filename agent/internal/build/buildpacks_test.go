@@ -168,8 +168,13 @@ func prep(t *testing.T, files, packages map[string]string, env []string, vars ..
 	}
 	write("workspace", files)
 	write("packages", packages)
+	write("cnb/buildpacks", map[string]string{
+		"paketo-buildpacks_nodejs/11.2.1/buildpack.toml":          compositeBuildpack,
+		"paketo-buildpacks_npm-install/2.4.2/buildpack.toml":      "[buildpack]\n  id = \"paketo-buildpacks/npm-install\"\n",
+		"paketo-buildpacks_node-run-script/2.3.66/buildpack.toml": "[buildpack]\n",
+	})
 	write("", map[string]string{"system.crt": "PUBLIC\n"})
-	script := strings.NewReplacer("/workspace", dir+"/workspace", "/platform", dir+"/platform", "/packages", dir+"/packages", "/meta/", dir+"/meta/",
+	script := strings.NewReplacer("/workspace", dir+"/workspace", "/platform", dir+"/platform", "/packages", dir+"/packages", "/meta/", dir+"/meta/", "/extras", dir+"/extras", "/cnb/", dir+"/cnb/",
 		"/dev/termination-log", dir+"/said", "/etc/ssl/certs/ca-certificates.crt", dir+"/system.crt").Replace(prepareScript)
 	cmd := exec.Command("sh", append([]string{"-c", script, "prepare"}, vars...)...)
 	cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, env...)
@@ -224,9 +229,6 @@ func TestPreparePassesLanguageVersions(t *testing.T) {
 }
 
 func TestPrepareExplainsWhyItStops(t *testing.T) {
-	if _, said, ok := prep(t, map[string]string{"pnpm-lock.yaml": "", "package.json": "{}"}, nil, nil); ok || !strings.Contains(said, "pnpm") {
-		t.Errorf("pnpm: ok=%v, said %q", ok, said)
-	}
 	_, said, ok := prep(t, map[string]string{"main.go": ""}, nil, []string{"CONTEXT=services/api"})
 	if ok || said != "The source folder services/api isn't in the repo." {
 		t.Errorf("missing folder: ok=%v, said %q", ok, said)

@@ -74,17 +74,15 @@ done
 // otherwise end up in the image, writes the build's variables as platform files, passes on
 // the language versions Paketo doesn't read, and copies package registry logins to where
 // buildpacks look. The logins are copied because a mounted Secret also holds hidden folders,
-// which buildpacks take for broken logins.
+// which buildpacks take for broken logins. For an app that uses pnpm, it also adds aduana's own
+// buildpack for it.
 //
 // Its arguments are the variables, as NAME=value. What the developer set wins.
-const prepareScript = `set -e
+var prepareScript = `set -e
 ` + insideScript + `rm -rf /workspace/.git
 app=$(inside "/workspace/${CONTEXT:-.}") || say "The source folder ${CONTEXT} isn't in the repo."
 cd "$app"
-if [ -f pnpm-lock.yaml ]; then
-  say "This app uses pnpm, which can't be built without a Dockerfile yet. Add a Dockerfile, and choose Dockerfile under Build with."
-fi
-env=/platform/env
+` + pnpmScript + `env=/platform/env
 mkdir -p "$env"
 for name in ` + gitArgs + `; do
   value=$(printenv "$name" || true)
@@ -140,11 +138,14 @@ if [ -s /extras/order.toml ] && /cnb/lifecycle/detector ` + analyzedFlag + ` -ap
   touch /extras/use
   exit 0
 fi
-exec /cnb/lifecycle/detector ` + analyzedFlag + ` -app "$app"
+set --
+if [ -d ` + pnpmBuildpacks + ` ]; then set -- -buildpacks ` + pnpmBuildpacks + `; fi
+exec /cnb/lifecycle/detector ` + analyzedFlag + ` -app "$app" "$@"
 `
 
 const buildpackScript = `set -- ` + analyzedFlag + ` -app "/workspace/${CONTEXT:-.}"
-if [ -f /extras/use ]; then set -- "$@" -buildpacks /extras/cnb/buildpacks; fi
+if [ -f /extras/use ]; then set -- "$@" -buildpacks /extras/cnb/buildpacks
+elif [ -d ` + pnpmBuildpacks + ` ]; then set -- "$@" -buildpacks ` + pnpmBuildpacks + `; fi
 exec /cnb/lifecycle/builder "$@"
 `
 
@@ -335,7 +336,7 @@ func buildpackJob(name string, p *agentv1.BuildPayload, packages []corev1.KeyToP
 	prepare := step("prepare", []string{"sh", "-c", prepareScript, "prepare"}, envPairs(p), []corev1.EnvVar{
 		{Name: "GIT_COMMIT_SHA", Value: p.Commit}, {Name: "GIT_BRANCH", Value: p.Branch},
 		{Name: "GIT_REPO_OWNER", Value: p.RepoOwner}, {Name: "GIT_REPO_NAME", Value: p.RepoName},
-	}, workspace, platform, readOnly("meta", "/meta"))
+	}, workspace, platform, mount("extras", "/extras"), readOnly("meta", "/meta"))
 	if len(packages) > 0 {
 		prepare.VolumeMounts = append(prepare.VolumeMounts, readOnly("packages", "/packages"))
 	}

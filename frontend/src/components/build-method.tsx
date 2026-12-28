@@ -69,7 +69,7 @@ export function BuildMethodFields({ value, onChange, disabled, onRowRemoved, not
       ) : (
         <>
           <p className="text-muted-foreground text-xs leading-relaxed">
-            Works for Go, Node, .NET, Python, Rust, Java, PHP and Ruby. Apps that use pnpm need a Dockerfile.
+            Works for Go, Node, .NET, Python, Rust, Java, PHP and Ruby.
           </p>
           <div className="grid gap-2">
             <div className="flex items-center gap-1.5">

@@ -52,13 +52,17 @@ var sampleSettings = map[string]map[string]string{
 	// The build variable the docs tell PHP developers to add.
 	"php": {"BP_PHP_WEB_DIR": "public"},
 	// What aduana sets for an app marked as a static site.
-	"static": {"BP_NODE_RUN_SCRIPTS": "build", "BP_WEB_SERVER": "nginx", "BP_WEB_SERVER_ROOT": "dist", "BP_WEB_SERVER_ENABLE_PUSH_STATE": "true"},
+	"static":      staticSettings,
+	"pnpm-static": staticSettings,
+	"pnpm":        {"BP_NODE_RUN_SCRIPTS": "build"},
 }
+
+var staticSettings = map[string]string{"BP_NODE_RUN_SCRIPTS": "build", "BP_WEB_SERVER": "nginx", "BP_WEB_SERVER_ROOT": "dist", "BP_WEB_SERVER_ENABLE_PUSH_STATE": "true"}
 
 // sampleRuntimes are the runtimes that must be reported, since an image's scan can't name them:
 // without the report, their vulnerabilities would stop showing and nobody would notice. Trivy
 // finds the others by itself.
-var sampleRuntimes = map[string]string{"java": "java", "node": "node", "php": "php", "python": "python", "ruby": "ruby", "static": "nginx"}
+var sampleRuntimes = map[string]string{"java": "java", "node": "node", "php": "php", "pnpm": "node", "pnpm-static": "nginx", "python": "python", "ruby": "ruby", "static": "nginx"}
 
 // buildpackImages are the images aduana uses unless an operator picks others.
 type buildpackImages struct {

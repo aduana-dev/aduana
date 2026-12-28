@@ -280,7 +280,7 @@ Things to know before changing anything:
 - An environment may require approval: a deploy then becomes a request that someone approves in the web app.
 - Secrets can be written but never read back.
 - Repo apps need a git server that an aduana admin connected; give the repo's clone URL.
-- A repo doesn't need a Dockerfile. create_app and update_app_build take builder buildpacks, which detects the language and builds it. Don't ask for or write a Dockerfile only to get a repo onto aduana (buildpacks can't build pnpm apps, though).
+- A repo doesn't need a Dockerfile. create_app and update_app_build take builder buildpacks, which detects the language and builds it. Don't ask for or write a Dockerfile only to get a repo onto aduana (buildpacks can't build an app of a pnpm workspace, though).
 - Everything you do is recorded in the audit log under the signed-in person's name, marked as coming from this client.
 - deploy, rollback and update_base_image never act on their first call: they return a plan and a confirmation code. Show the person the whole plan and ask them; only when they agree, call again with the code. Never confirm on their behalf.
 - Some things are only done in the web app, on purpose: deleting projects or environments, deleting or restoring apps, removing custom domains, detaching volumes, and approving deploys.

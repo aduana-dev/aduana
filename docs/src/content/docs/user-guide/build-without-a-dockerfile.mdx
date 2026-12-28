@@ -26,6 +26,7 @@ Don't put secrets in build variables. For private packages, ask your platform te
 | Language | Where to say it |
 | --- | --- |
 | Node | `engines.node` in `package.json` |
+| pnpm | `packageManager` in `package.json`, such as `pnpm@12.23.0` |
 | Python | `.python-version`, such as `3.13` |
 | Java | `.java-version`, or `java.version` in `pom.xml` |
 | .NET | The target framework in the project file |
@@ -35,6 +36,18 @@ Don't put secrets in build variables. For private packages, ask your platform te
 Without one, the build picks a recent version, which can change from one build to the next. The build log shows the version it used.
 
 A build variable wins over all of these, such as `BP_JVM_VERSION` for Java or `BP_CPYTHON_VERSION` for Python. See the [Paketo docs](https://paketo.io/docs/howto/configuration/) for others.
+
+## Build a Node app
+
+The build installs packages with npm, Yarn or pnpm, whichever lockfile is in the source folder. It installs the exact versions in the lockfile.
+
+If the app must be compiled before it starts, such as one in TypeScript, name the script to run in the build variable `BP_NODE_RUN_SCRIPTS`. For `"build": "tsc"` in `package.json`, that's `build`. A **Static site** runs its **Build script** without it.
+
+With pnpm:
+
+- Commit `pnpm-lock.yaml`. The build stops when it doesn't match `package.json`.
+- Newer versions of pnpm only run a package's install script when the repo approves it. Run `pnpm approve-builds` and commit `pnpm-workspace.yaml`.
+- Development packages are there for the build script, and aren't in the image.
 
 ## Say where a PHP app's pages are
 
@@ -132,7 +145,7 @@ PR environments, and apps built with a Dockerfile, aren't rebuilt.
 
 ## What isn't supported
 
-- **pnpm.** Its lockfile would be ignored, so versions could change without anyone noticing. The build stops and says so. Use a Dockerfile.
+- **pnpm workspaces**, where one lockfile covers several packages. The build stops and says so. Use a Dockerfile.
 - **System packages**, such as `ffmpeg`. Use a Dockerfile to install them.
 
 ## When a build fails
@@ -141,6 +154,8 @@ PR environments, and apps built with a Dockerfile, aren't rebuilt.
 | --- | --- |
 | We couldn't tell which language this app uses | Check that the **Source folder** holds the app's `package.json`, `go.mod` or similar. Python needs a `requirements.txt` or `pyproject.toml`, and Rust a `Cargo.lock`. |
 | The source folder … isn't in the repo | Fix the **Source folder**. It's relative to the repo root, and case matters. |
+| pnpm-lock.yaml doesn't match package.json | Run `pnpm install`, and commit `pnpm-lock.yaml`. |
+| A package has an install script that nobody approved | Run `pnpm approve-builds`, and commit `pnpm-workspace.yaml`. |
 | The build step failed | Open **View log**. The end shows the error from your language's own tools. |
 | The build couldn't reach an image it needs | Ask your platform team. The cluster can't reach a registry. |
 | Building without a Dockerfile needs the build cluster's agent at version … | Ask your platform team to upgrade the cluster's agent. |
