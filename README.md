@@ -35,13 +35,13 @@ Each card is an app. Each line is traffic one app is allowed to send to another.
 
 ## Quick start
 
-Try aduana on your own machine. You need about 20 GB of free disk and [Lima](https://lima-vm.io/) 2.0 or later, which you can [install on macOS, Linux or Windows](https://docs.aduana.dev/operator/deployment/quick-install/#install-lima).
+Try aduana on your own machine. You need about 25 GB of free disk and [Lima](https://lima-vm.io/) 2.0 or later, which you can [install on macOS, Linux or Windows](https://docs.aduana.dev/operator/deployment/quick-install/#install-lima).
 
 ```bash
 curl -fsSL https://docs.aduana.dev/quick-install.sh | bash
 ```
 
-This installs the latest release and a cluster for it to deploy to, in two virtual machines. Then open http://localhost:9080, sign in as `admin` / `admin`, and [ship your first app](https://docs.aduana.dev/user-guide/getting-started/).
+This installs the latest release, a cluster for it to deploy to and an example project, in two virtual machines. Then open http://localhost:9080, sign in as `admin` / `admin`, look around the project **Example**, and [ship your first app](https://docs.aduana.dev/user-guide/getting-started/).
 
 To remove everything:
 
