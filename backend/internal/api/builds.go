@@ -57,7 +57,8 @@ type gitConnectionRequest struct {
 	// PrivateKey is the GitHub App's private key in PEM. An edit may leave it empty to keep
 	// the stored one.
 	PrivateKey string `json:"privateKey"`
-	// AllowedOwners limits apps to repos under these projects or organizations. Empty allows all.
+	// AllowedOwners limits apps to repos under these projects or organizations. Empty allows all:
+	// every repo the connection can read, or every public one without a token.
 	AllowedOwners []string `json:"allowedOwners"`
 }
 
@@ -96,10 +97,6 @@ func (s *Server) createGitConnection(w http.ResponseWriter, r *http.Request) {
 	var appID *int64
 	switch {
 	case req.Anonymous:
-		if len(req.AllowedOwners) == 0 {
-			s.fail(w, r, badRequest(errNeedOwners))
-			return
-		}
 	case req.usesApp():
 		if req.PrivateKey == "" {
 			s.fail(w, r, badRequest(errNeedAppKey))
@@ -249,10 +246,6 @@ func (s *Server) updateGitConnection(w http.ResponseWriter, r *http.Request) {
 	name, err := validateGitConnection(&req.gitConnectionRequest)
 	if err != nil {
 		s.fail(w, r, err)
-		return
-	}
-	if req.Anonymous && len(req.AllowedOwners) == 0 {
-		s.fail(w, r, badRequest(errNeedOwners))
 		return
 	}
 	ctx := r.Context()
@@ -901,8 +894,6 @@ func (s *Server) gitProvider(kind, base, name string, cipher, dek []byte, appID 
 
 // githubAPI is github.com's API, used when a GitHub connection names no server.
 const githubAPI = "https://api.github.com"
-
-const errNeedOwners = "name the users, organizations or projects to allow: without a token, every public repo on the server could be built"
 
 const errNeedGitToken = "enter an access token, or turn off signing in to read only public repos"
 

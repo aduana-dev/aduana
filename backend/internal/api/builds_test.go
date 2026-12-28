@@ -719,14 +719,6 @@ func TestAnonymousGitConnectionBuildsPublicRepos(t *testing.T) {
 	s.git.mu.Unlock()
 	path := "/git-connections/" + s.connID.String()
 	base := gitConnectionRequest{Name: "bb", Provider: "bitbucket_dc", BaseURL: s.git.URL, Anonymous: true, AllowedOwners: []string{"shop"}}
-
-	// Without a token, the owners to allow must be named.
-	everyone := base
-	everyone.AllowedOwners = nil
-	if r := admin.do("PUT", path, updateGitConnectionRequest{gitConnectionRequest: everyone}); r.Status != 400 {
-		t.Fatalf("anonymous connection allowing every owner: %d %s", r.Status, r.Body)
-	}
-
 	// The token typed alongside is ignored, not stored.
 	withToken := base
 	withToken.Token = "ignored"
@@ -752,6 +744,22 @@ func TestAnonymousGitConnectionBuildsPublicRepos(t *testing.T) {
 		t.Fatalf("anonymous test: %+v", res)
 	}
 
+	app := func(name string) createAppRequest {
+		return createAppRequest{Name: name, Repo: &repoRequest{Repo: s.git.URL + "/scm/shop/web.git"}}
+	}
+
+	// The owners named are the only ones whose repos can be added. With none named, all are.
+	others := base
+	others.AllowedOwners = []string{"ops"}
+	admin.must(200, "PUT", path, updateGitConnectionRequest{gitConnectionRequest: others})
+	if r := admin.do("POST", s.envPath()+"/apps", app("refused")); r.Status != 400 || !strings.Contains(string(r.Body), "isn't one of the projects") {
+		t.Fatalf("repo of an owner that isn't allowed: %d %s", r.Status, r.Body)
+	}
+	everyone := base
+	everyone.AllowedOwners = nil
+	admin.must(200, "PUT", path, updateGitConnectionRequest{gitConnectionRequest: everyone})
+	admin.must(201, "POST", s.envPath()+"/apps", app("allowed"))
+
 	// Signing in again needs a token, as there's none to keep.
 	signIn := base
 	signIn.Anonymous = false
@@ -765,15 +773,12 @@ func TestAnonymousGitConnectionBuildsPublicRepos(t *testing.T) {
 		t.Fatal("still anonymous after adding a token")
 	}
 
-	// A new connection needs a token unless it is anonymous, and then named owners.
+	// A new connection needs a token unless it is anonymous.
 	// GitHub needs no address: it defaults to github.com.
 	if r := admin.do("POST", "/git-connections", gitConnectionRequest{Name: "pub", Provider: "github"}); r.Status != 400 {
 		t.Fatalf("no token accepted: %d", r.Status)
 	}
-	if r := admin.do("POST", "/git-connections", gitConnectionRequest{Name: "pub", Provider: "github", Anonymous: true}); r.Status != 400 {
-		t.Fatalf("anonymous without owners accepted: %d", r.Status)
-	}
-	admin.must(201, "POST", "/git-connections", gitConnectionRequest{Name: "pub", Provider: "github", Anonymous: true, AllowedOwners: []string{"acme"}})
+	admin.must(201, "POST", "/git-connections", gitConnectionRequest{Name: "pub", Provider: "github", Anonymous: true})
 	var all struct {
 		Connections []struct {
 			Name    string `json:"name"`
