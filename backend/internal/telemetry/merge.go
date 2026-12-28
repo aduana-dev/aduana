@@ -58,6 +58,51 @@ func MergeRed(sets ...[]RedSeries) []RedSeries {
 	return out
 }
 
+// MergeUsage adds up usage from several clusters, step by step. A mean per instance can't be
+// worked out from other means, so a merge of several leaves it out.
+func MergeUsage(sets ...[]UsagePoint) []UsagePoint {
+	if len(sets) == 1 {
+		return sets[0]
+	}
+	add := func(to **float64, v *float64) {
+		if v == nil {
+			return
+		}
+		sum := *v
+		if *to != nil {
+			sum += **to
+		}
+		*to = &sum
+	}
+	peak := func(to **float64, v *float64) {
+		if v != nil && (*to == nil || *v > **to) {
+			*to = v
+		}
+	}
+	points := map[time.Time]*UsagePoint{}
+	for _, set := range sets {
+		for _, p := range set {
+			q := points[p.T]
+			if q == nil {
+				q = &UsagePoint{T: p.T}
+				points[p.T] = q
+			}
+			add(&q.CPUTotal, p.CPUTotal)
+			add(&q.MemoryTotal, p.MemoryTotal)
+			add(&q.NetworkIn, p.NetworkIn)
+			add(&q.NetworkOut, p.NetworkOut)
+			peak(&q.CPUMax, p.CPUMax)
+			peak(&q.MemoryMax, p.MemoryMax)
+		}
+	}
+	out := make([]UsagePoint, 0, len(points))
+	for _, p := range points {
+		out = append(out, *p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].T.Before(out[j].T) })
+	return out
+}
+
 // LogPage is one cluster's answer to a log search.
 type LogPage struct {
 	Lines []LogLine

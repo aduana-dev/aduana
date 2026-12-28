@@ -66,7 +66,7 @@ func TestTelemetryPodFollowsTheClustersSettings(t *testing.T) {
 	}
 	for _, want := range []string{`"hostPID":true`, `"privileged":true`, "obi:1", "col:1", "file_log", "log_enricher", "cumulative_to_delta", `\"interval\": \"60s\"`,
 		`\"endpoint\": \"https://ch.test:8443\"`, `\"database\": \"obs_dev\"`, `\"username\": \"obs_writer\"`, `\"ttl\": \"168h\"`, `\"ttl\": \"720h\"`, "clickhouse/traces", "clickhouse/logs", "clickhouse/metrics", "ADUANA_STORE_PASSWORD",
-		"kubeletstats", "metrics/containers", ContainerCPU, ContainerMemory, "K8S_NODE_IP", "status.hostIP"} {
+		"kubeletstats", "metrics/containers", ContainerCPU, ContainerMemory, PodNetwork, "K8S_NODE_IP", "status.hostIP"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("lacks %s", want)
 		}

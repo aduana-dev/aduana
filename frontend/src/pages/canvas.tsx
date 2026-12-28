@@ -1099,6 +1099,8 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const selectedRef = useRef(selectedId)
   useEffect(() => { selectedRef.current = selectedId }, [selectedId])
+  const inspectorTabRef = useRef(inspectorTab)
+  useEffect(() => { inspectorTabRef.current = inspectorTab }, [inspectorTab])
   const pane = useRef<HTMLDivElement>(null)
   const dragged = useRef<Positions>({})
   const fitted = useRef(false)
@@ -1137,7 +1139,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
     if (!box?.width || !box.height) return null
     let right = box.right
     if (selectedRef.current && window.innerWidth >= 768) {
-      const panel = Math.max(window.innerWidth * 0.6, 576) // As wide as the app inspector
+      const panel = Math.max(window.innerWidth * (inspectorTabRef.current === "observability" ? 0.8 : 0.6), 576) // As wide as the app inspector
       if (window.innerWidth - panel - box.left > 240) right = Math.min(right, window.innerWidth - panel)
     }
     const a = screenToFlowPosition({ x: box.left, y: box.top }), b = screenToFlowPosition({ x: right, y: box.bottom })

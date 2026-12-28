@@ -114,3 +114,23 @@ func TestMergeSpans(t *testing.T) {
 		t.Fatalf("spans in start order: %+v", got)
 	}
 }
+
+func TestMergeUsage(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0).UTC()
+	v := func(f float64) *float64 { return &f }
+	one := []UsagePoint{{T: at.Add(time.Minute), CPUTotal: v(100), CPUAvg: v(50), CPUMax: v(60), NetworkIn: v(5)}}
+	two := []UsagePoint{{T: at, MemoryTotal: v(7)}, {T: at.Add(time.Minute), CPUTotal: v(300), CPUAvg: v(300), CPUMax: v(300)}}
+	if got := MergeUsage(one); got[0].CPUAvg == nil {
+		t.Fatal("one cluster's usage is kept as it is")
+	}
+	got := MergeUsage(one, nil, two)
+	if len(got) != 2 || !got[0].T.Equal(at) || *got[0].MemoryTotal != 7 || got[0].CPUTotal != nil {
+		t.Fatalf("points: %+v", got)
+	}
+	if p := got[1]; *p.CPUTotal != 400 || *p.CPUMax != 300 || p.CPUAvg != nil || *p.NetworkIn != 5 || p.NetworkOut != nil {
+		t.Fatalf("merged: %+v", p)
+	}
+	if *one[0].CPUTotal != 100 {
+		t.Fatal("merging changed a cluster's own points")
+	}
+}

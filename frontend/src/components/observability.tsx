@@ -237,7 +237,7 @@ function Unavailable({ envs }: { envs?: UnavailableEnvironment[] }) {
   )
 }
 
-function Panel({ title, value, children }: { title: string; value?: string; children: ReactNode }) {
+function Panel({ title, value, children }: { title: string; value?: ReactNode; children: ReactNode }) {
   return (
     <div className="rounded-xl border p-4">
       <div className="mb-3 flex items-baseline justify-between gap-2">
@@ -248,6 +248,10 @@ function Panel({ title, value, children }: { title: string; value?: string; chil
     </div>
   )
 }
+
+// Three cards in an app's panel, by the panel's width: a row of three, or two side by side
+// with the third as wide as both.
+const compactCards = "@xl:grid-cols-2 @xl:[&>*:last-child]:col-span-2 @3xl:grid-cols-3 @3xl:[&>*:last-child]:col-span-1"
 
 const durationConfig = {
   p50: { label: "p50", color: "var(--ctp-green)" },
@@ -338,8 +342,9 @@ function DeployDialog({ source, marker, appName, onClose }: { source: Source; ma
 const splitLabel: Record<string, string> = { app: "App", route: "Route", status: "Status" }
 type GroupSortKey = "label" | "requests" | "errors" | "p50" | "p95" | "p99"
 
-// Metrics charts the requests apps served. compact keeps only requests and duration, for an
-// app's panel; the errors and the split by route or status are in the Observability view.
+// Metrics charts the requests apps served and, whether or not they served any, what they use.
+// compact is for an app's panel: what it uses comes first, and the split by route or status is
+// left to the Observability view.
 function Metrics({ source, app, range, paused, names, onApp, compact }: {
   source: Source; app: string; range: string; paused: boolean; names: Map<string, string>; onApp: (id: string) => void; compact?: boolean
 }) {
@@ -371,13 +376,17 @@ function Metrics({ source, app, range, paused, names, onApp, compact }: {
     errorPct: p.requests > 0 ? (p.errors / p.requests) * 100 : 0,
     p50: p.p50 == null ? null : p.p50 * 1000, p95: p.p95 == null ? null : p.p95 * 1000, p99: p.p99 == null ? null : p.p99 * 1000,
   })), [d])
+  // When the cluster can't be read at all, that is said once, for usage too.
   if (red.isError) return <Unread error={red.error} clusterName={source.clusterName} />
-  if (!d) return <Skeleton className="h-96" />
+  const usage = <Usage source={source} app={app} range={range} paused={paused} compact={compact} told={d?.unavailable} />
+  if (!d) return <div className="grid gap-4">{compact && usage}<Skeleton className="h-64" />{!compact && usage}</div>
   if (!d.total) {
     return (
       <div className="grid gap-4">
         <Unavailable envs={d.unavailable} />
+        {compact && usage}
         <Notice title="No requests in this time">Requests the {app !== allApps ? "app" : source.base ? "environment's apps" : "apps"} served show up here about a minute after they happen.</Notice>
+        {!compact && usage}
       </div>
     )
   }
@@ -413,50 +422,59 @@ function Metrics({ source, app, range, paused, names, onApp, compact }: {
     const c = typeof x === "string" ? x.localeCompare(y as string) : x - (y as number)
     return groupSort.desc ? -c : c
   })
+  const requests = (
+    <Panel title="Requests" value={rate(d.total.requests, seconds)}>
+      <ChartContainer config={requestConfig} className="aspect-auto h-52 w-full">
+        <AreaChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
+          <CartesianGrid vertical={false} />
+          {axis}
+          <YAxis tickLine={false} axisLine={false} width={44} tickFormatter={(v: number) => (v >= 10 ? v.toFixed(0) : v.toFixed(1))} />
+          {tooltip((v) => `${v.toFixed(v >= 10 ? 0 : 2)}/s`, requestConfig)}
+          {markers}
+          <Area dataKey="rps" type="monotone" stroke="var(--color-rps)" fill="var(--color-rps)" fillOpacity={0.15} strokeWidth={2} isAnimationActive={false} />
+        </AreaChart>
+      </ChartContainer>
+    </Panel>
+  )
+  const errors = (
+    <Panel title="Errors" value={percent(errorShare(d.total))}>
+      <ChartContainer config={errorConfig} className="aspect-auto h-52 w-full">
+        <AreaChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
+          <CartesianGrid vertical={false} />
+          {axis}
+          <YAxis tickLine={false} axisLine={false} width={44} domain={[0, (max: number) => Math.max(5, Math.ceil(max))]} tickFormatter={(v: number) => `${v}%`} />
+          {tooltip((v) => percent(v), errorConfig)}
+          {markers}
+          <Area dataKey="errorPct" type="monotone" stroke="var(--color-errorPct)" fill="var(--color-errorPct)" fillOpacity={0.2} strokeWidth={2} isAnimationActive={false} />
+        </AreaChart>
+      </ChartContainer>
+    </Panel>
+  )
+  const responseTime = (
+    <Panel title="Response time" value={`p95 ${duration(d.total.p95)}`}>
+      <ChartContainer config={durationConfig} className="aspect-auto h-52 w-full">
+        <LineChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
+          <CartesianGrid vertical={false} />
+          {axis}
+          <YAxis tickLine={false} axisLine={false} width={56} tickFormatter={(v: number) => duration(v / 1000)} />
+          {tooltip((v) => duration(v / 1000), durationConfig)}
+          {markers}
+          {(["p50", "p95", "p99"] as const).map((k) => (
+            <Line key={k} dataKey={k} type="monotone" stroke={`var(--color-${k})`} strokeWidth={k === "p95" ? 2 : 1.5} dot={false} connectNulls={false} isAnimationActive={false} />
+          ))}
+        </LineChart>
+      </ChartContainer>
+    </Panel>
+  )
   return (
     <div className="grid gap-4">
       <Unavailable envs={d.unavailable} />
       <DeployDialog source={source} marker={picked} appName={picked ? names.get(picked.appId) : undefined} onClose={() => setPicked(null)} />
-      <div className={cn("grid gap-4", compact ? "lg:grid-cols-2" : "xl:grid-cols-3")}>
-        <Panel title="Requests" value={rate(d.total.requests, seconds)}>
-          <ChartContainer config={requestConfig} className="aspect-auto h-52 w-full">
-            <AreaChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
-              <CartesianGrid vertical={false} />
-              {axis}
-              <YAxis tickLine={false} axisLine={false} width={44} tickFormatter={(v: number) => (v >= 10 ? v.toFixed(0) : v.toFixed(1))} />
-              {tooltip((v) => `${v.toFixed(v >= 10 ? 0 : 2)}/s`, requestConfig)}
-              {markers}
-              <Area dataKey="rps" type="monotone" stroke="var(--color-rps)" fill="var(--color-rps)" fillOpacity={0.15} strokeWidth={2} isAnimationActive={false} />
-            </AreaChart>
-          </ChartContainer>
-        </Panel>
-        {!compact && <Panel title="Errors" value={percent(errorShare(d.total))}>
-          <ChartContainer config={errorConfig} className="aspect-auto h-52 w-full">
-            <AreaChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
-              <CartesianGrid vertical={false} />
-              {axis}
-              <YAxis tickLine={false} axisLine={false} width={44} domain={[0, (max: number) => Math.max(5, Math.ceil(max))]} tickFormatter={(v: number) => `${v}%`} />
-              {tooltip((v) => percent(v), errorConfig)}
-              {markers}
-              <Area dataKey="errorPct" type="monotone" stroke="var(--color-errorPct)" fill="var(--color-errorPct)" fillOpacity={0.2} strokeWidth={2} isAnimationActive={false} />
-            </AreaChart>
-          </ChartContainer>
-        </Panel>}
-        <Panel title="Response time" value={`p95 ${duration(d.total.p95)}`}>
-          <ChartContainer config={durationConfig} className="aspect-auto h-52 w-full">
-            <LineChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
-              <CartesianGrid vertical={false} />
-              {axis}
-              <YAxis tickLine={false} axisLine={false} width={56} tickFormatter={(v: number) => duration(v / 1000)} />
-              {tooltip((v) => duration(v / 1000), durationConfig)}
-              {markers}
-              {(["p50", "p95", "p99"] as const).map((k) => (
-                <Line key={k} dataKey={k} type="monotone" stroke={`var(--color-${k})`} strokeWidth={k === "p95" ? 2 : 1.5} dot={false} connectNulls={false} isAnimationActive={false} />
-              ))}
-            </LineChart>
-          </ChartContainer>
-        </Panel>
+      {compact && usage}
+      <div className={cn("grid gap-4", compact ? compactCards : "xl:grid-cols-3")}>
+        {compact ? <>{responseTime}{requests}{errors}</> : <>{requests}{errors}{responseTime}</>}
       </div>
+      {!compact && usage}
       {!compact && <div className="rounded-xl border">
         <div className="flex items-center justify-between gap-2 border-b px-4 py-2.5">
           <p className="text-sm font-medium">By {splitLabel[by].toLowerCase()}</p>
@@ -504,7 +522,7 @@ function Metrics({ source, app, range, paused, names, onApp, compact }: {
         </Table>
         {d.moreGroups > 0 && <p className="text-muted-foreground border-t px-4 py-2 text-xs">The {d.groups.length} busiest are shown. {d.moreGroups} more had requests.</p>}
       </div>}
-      {!compact && <p className="text-muted-foreground text-xs">Requests the apps served, counted in full whatever the trace sampling. A request fails when it's answered with a 5xx or an RPC error. Dashed lines mark deployments (red when one failed); click the flag at the top of one for its details and changes.</p>}
+      {!compact && <p className="text-muted-foreground text-xs">Requests the apps served, counted in full whatever the trace sampling. A request fails when it's answered with a 5xx or an RPC error. Dashed lines mark deployments (red when one failed); click the flag at the top of one for its details and changes. {app === allApps ? "CPU and memory add up every instance" : "CPU and memory are per instance"}, and network is all the traffic in and out of the {app === allApps ? "apps" : "app"}, other apps' included.</p>}
     </div>
   )
 }
@@ -512,92 +530,110 @@ function Metrics({ source, app, range, paused, names, onApp, compact }: {
 const cpuConfig = {
   cpuMax: { label: "Busiest instance", color: "var(--ctp-peach)" },
   cpuAvg: { label: "Average", color: "var(--ctp-blue)" },
+  cpuTotal: { label: "All instances", color: "var(--ctp-blue)" },
 } satisfies ChartConfig
 const memoryConfig = {
   memoryMax: { label: "Busiest instance", color: "var(--ctp-peach)" },
   memoryAvg: { label: "Average", color: "var(--ctp-blue)" },
+  memoryTotal: { label: "All instances", color: "var(--ctp-blue)" },
 } satisfies ChartConfig
+const networkConfig = {
+  networkIn: { label: "In (ingress)", color: "var(--ctp-teal)" },
+  networkOut: { label: "Out (egress)", color: "var(--ctp-mauve)" },
+} satisfies ChartConfig
+type UsageKey = keyof typeof cpuConfig | keyof typeof memoryConfig | keyof typeof networkConfig
 
 const cores = (m: number) => (m >= 1000 ? `${(m / 1000).toFixed(m >= 10_000 ? 0 : 1)} cores` : `${Math.round(m)}m`)
 function bytes(b: number) {
   if (b >= 1 << 30) return `${(b / (1 << 30)).toFixed(1)} GiB`
   return `${Math.round(b / (1 << 20))} MiB`
 }
+function bytesPerSecond(b: number) {
+  const units = ["B/s", "KiB/s", "MiB/s", "GiB/s"]
+  let i = 0
+  while (b >= 1024 && i < units.length - 1) { b /= 1024; i++ }
+  return `${b.toFixed(i === 0 || b >= 10 ? 0 : 1)} ${units[i]}`
+}
 
-// Usage charts an app's CPU and memory per instance, against what each instance is given:
-// its CPU request and its memory limit, past which it's restarted.
-function Usage({ source, app, range, paused }: { source: Source; app: string; range: string; paused: boolean }) {
+// Usage charts the CPU, memory and network traffic of what is shown. CPU and memory of one app
+// are per instance, against what each is given: its CPU request and its memory limit, past
+// which it's restarted. Of several apps, which are given different amounts, they are totals.
+// told are the environments the page already says can't be shown.
+function Usage({ source, app, range, paused, compact, told }: { source: Source; app: string; range: string; paused: boolean; compact?: boolean; told?: UnavailableEnvironment[] }) {
   const usage = useQuery({
-    queryKey: ["observability", "usage", source.base, app, range],
-    queryFn: () => api.get<ObservabilityUsage>(observabilityUrl(source, "usage", `range=${range}&app=${app}`)),
+    queryKey: ["observability", "usage", source.base, source.scope, app, range],
+    queryFn: () => api.get<ObservabilityUsage>(observabilityUrl(source, "usage", `range=${range}${app === allApps ? "" : `&app=${app}`}`)),
     refetchInterval: paused ? false : refreshEvery(range),
     placeholderData: (prev) => prev,
   })
   const u = usage.data
   // The reason stays out of the page; it's for whoever looks into it.
-  useEffect(() => { if (usage.error) console.error("CPU and memory can't be read:", usage.error) }, [usage.error])
+  useEffect(() => { if (usage.error) console.error("CPU, memory and network can't be read:", usage.error) }, [usage.error])
   const rows = useMemo(() => (u?.points ?? []).map((p) => ({ ...p, t: Date.parse(p.t) })), [u])
-  if (usage.isError) return <Notice title="CPU and memory can't be shown right now">They show here again once they can be read.</Notice>
+  if (usage.isError) return <Notice title="CPU, memory and network can't be shown right now">They show here again once they can be read.</Notice>
   if (!u) return <Skeleton className="h-64" />
+  const missing = <Unavailable envs={u.unavailable?.filter((e) => !told?.some((t) => t.environmentId === e.environmentId))} />
   if (rows.length === 0) {
     return (
-      <Notice title="No CPU or memory readings in this time">
-        They show up a minute or two after the app starts running. If they don't, ask your platform team.
-      </Notice>
+      <div className="grid gap-4">
+        {missing}
+        <Notice title="No CPU, memory or network readings in this time">
+          They show up a minute or two after {app === allApps ? "an app" : "the app"} starts running. If they don't, ask your platform team.
+        </Notice>
+      </div>
     )
   }
   const from = Date.parse(u.from), to = Date.parse(u.to)
   const tick = (t: number) => new Date(t).toLocaleString([], to - from > 86_400_000 ? { month: "short", day: "numeric" } : { hour: "2-digit", minute: "2-digit" })
-  const axis = <XAxis dataKey="t" type="number" scale="time" domain={[from, to]} tickLine={false} axisLine={false} tickMargin={8} minTickGap={40} tickFormatter={tick} />
-  const tooltip = (format: (v: number) => string, config: ChartConfig) => (
-    <ChartTooltip content={<ChartTooltipContent
-      labelFormatter={(_, payload) => (payload?.[0] ? new Date(payload[0].payload.t as number).toLocaleString() : "")}
-      formatter={(value, name) => (
-        <span className="flex w-full justify-between gap-4">
-          <span className="text-muted-foreground">{config[name as string]?.label ?? name}</span>
-          <span className="font-mono tabular-nums">{format(Number(value))}</span>
-        </span>
-      )} />} />
-  )
-  const last = [...rows].reverse()
-  const cpuNow = last.find((r) => r.cpuMax != null)?.cpuMax
-  const memNow = last.find((r) => r.memoryMax != null)?.memoryMax
-  const limitLine = (y: number, label: string, color: string) => (
-    <ReferenceLine y={y} ifOverflow="extendDomain" stroke={color} strokeDasharray="4 3" strokeWidth={1.25}
-      label={{ value: label, position: "insideTopRight", fill: color, fontSize: 11 }} />
-  )
+  const latest = (key: UsageKey) => rows.findLast((r) => r[key] != null)?.[key]
   const of = (now: number | null | undefined, limit: number | null, fmt: (n: number) => string) =>
     now == null ? undefined : limit ? `${fmt(now)} of ${fmt(limit)}` : fmt(now)
+  const panel = (title: string, value: ReactNode, config: ChartConfig, lines: UsageKey[], format: (v: number) => string, limit?: { at: number | null; label: string; color: string }) => (
+    <Panel title={title} value={value}>
+      {lines.every((k) => latest(k) == null) ? (
+        <p className="text-muted-foreground flex h-52 items-center justify-center text-sm">No readings in this time</p>
+      ) : (
+        <ChartContainer config={config} className="aspect-auto h-52 w-full">
+          <LineChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
+            <CartesianGrid vertical={false} />
+            <XAxis dataKey="t" type="number" scale="time" domain={[from, to]} tickLine={false} axisLine={false} tickMargin={8} minTickGap={40} tickFormatter={tick} />
+            <YAxis tickLine={false} axisLine={false} width={format === bytesPerSecond ? 80 : 68} tickFormatter={format} />
+            <ChartTooltip content={<ChartTooltipContent
+              labelFormatter={(_, payload) => (payload?.[0] ? new Date(payload[0].payload.t as number).toLocaleString() : "")}
+              formatter={(v, name) => (
+                <span className="flex w-full justify-between gap-4">
+                  <span className="text-muted-foreground">{config[name as string]?.label ?? name}</span>
+                  <span className="font-mono tabular-nums">{format(Number(v))}</span>
+                </span>
+              )} />} />
+            {limit?.at && (
+              <ReferenceLine y={limit.at} ifOverflow="extendDomain" stroke={limit.color} strokeDasharray="4 3" strokeWidth={1.25}
+                label={{ value: limit.label, position: "insideTopRight", fill: limit.color, fontSize: 11 }} />
+            )}
+            {lines.map((k) => (
+              <Line key={k} dataKey={k} type="monotone" stroke={`var(--color-${k})`} strokeWidth={k.endsWith("Avg") ? 1.5 : 2} dot={false} connectNulls={false} isAnimationActive={false} />
+            ))}
+          </LineChart>
+        </ChartContainer>
+      )}
+    </Panel>
+  )
+  const several = app === allApps
+  const cpu: UsageKey[] = several ? ["cpuTotal"] : ["cpuAvg", "cpuMax"]
+  const memory: UsageKey[] = several ? ["memoryTotal"] : ["memoryAvg", "memoryMax"]
+  const received = latest("networkIn"), sent = latest("networkOut")
+  const flow = (now: number | null | undefined, label: string, color: string) => (
+    <span className="inline-flex items-center gap-1.5"><span aria-hidden className="size-2 rounded-full" style={{ background: color }} />{bytesPerSecond(now ?? 0)} {label}</span>
+  )
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
-      <Panel title="CPU" value={of(cpuNow, u.cpuRequestMillicores, cores)}>
-        <ChartContainer config={cpuConfig} className="aspect-auto h-52 w-full">
-          <LineChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
-            <CartesianGrid vertical={false} />
-            {axis}
-            <YAxis tickLine={false} axisLine={false} width={56} tickFormatter={cores} />
-            {tooltip(cores, cpuConfig)}
-            {u.cpuRequestMillicores && limitLine(u.cpuRequestMillicores, "Request", "var(--ctp-overlay1)")}
-            {(["cpuAvg", "cpuMax"] as const).map((k) => (
-              <Line key={k} dataKey={k} type="monotone" stroke={`var(--color-${k})`} strokeWidth={k === "cpuMax" ? 2 : 1.5} dot={false} connectNulls={false} isAnimationActive={false} />
-            ))}
-          </LineChart>
-        </ChartContainer>
-      </Panel>
-      <Panel title="Memory" value={of(memNow, u.memoryLimitBytes, bytes)}>
-        <ChartContainer config={memoryConfig} className="aspect-auto h-52 w-full">
-          <LineChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
-            <CartesianGrid vertical={false} />
-            {axis}
-            <YAxis tickLine={false} axisLine={false} width={64} tickFormatter={bytes} />
-            {tooltip(bytes, memoryConfig)}
-            {u.memoryLimitBytes && limitLine(u.memoryLimitBytes, "Limit", "var(--ctp-red)")}
-            {(["memoryAvg", "memoryMax"] as const).map((k) => (
-              <Line key={k} dataKey={k} type="monotone" stroke={`var(--color-${k})`} strokeWidth={k === "memoryMax" ? 2 : 1.5} dot={false} connectNulls={false} isAnimationActive={false} />
-            ))}
-          </LineChart>
-        </ChartContainer>
-      </Panel>
+    <div className="grid gap-4">
+      {missing}
+      <div className={cn("grid gap-4", compact ? compactCards : "xl:grid-cols-3")}>
+        {panel("CPU", of(latest(several ? "cpuTotal" : "cpuMax"), u.cpuRequestMillicores, cores), cpuConfig, cpu, cores, { at: u.cpuRequestMillicores, label: "Request", color: "var(--ctp-overlay1)" })}
+        {panel("Memory", of(latest(several ? "memoryTotal" : "memoryMax"), u.memoryLimitBytes, bytes), memoryConfig, memory, bytes, { at: u.memoryLimitBytes, label: "Limit", color: "var(--ctp-red)" })}
+        {panel("Network", received == null && sent == null ? undefined
+          : <span className="flex flex-wrap justify-end gap-x-3">{flow(received, "in", networkConfig.networkIn.color)}{flow(sent, "out", networkConfig.networkOut.color)}</span>, networkConfig, ["networkIn", "networkOut"], bytesPerSecond)}
+      </div>
     </div>
   )
 }
@@ -1225,18 +1261,11 @@ export function ObservabilityView({ source, appOptions, appsLoaded, names, openA
           </Button>
         </div>
       </div>
-      <div className={cn("flex min-h-0 flex-1 flex-col", appId ? "pt-4" : "p-4")}>
+      <div className={cn("flex min-h-0 flex-1 flex-col", appId ? "@container pt-4" : "p-4")}>
         {notice ? notice
           : section === "alerts" ? alerts(app === allApps ? null : app, paused)
           : section === "metrics" ? (
-            metricsOnly ? (
-              <div className="grid gap-4">
-                <Metrics source={source} app={app} range={view.range} paused={paused} names={names} onApp={(id) => view.set({ oapp: id })} compact />
-                <Usage source={source} app={app} range={view.range} paused={paused} />
-              </div>
-            ) : (
-              <Metrics source={source} app={app} range={view.range} paused={paused} names={names} onApp={(id) => view.set({ oapp: id })} />
-            )
+            <Metrics source={source} app={app} range={view.range} paused={paused} names={names} onApp={(id) => view.set({ oapp: id })} compact={metricsOnly} />
           ) : section === "logs" ? (
             <Logs source={source} app={app} range={view.range} paused={paused} names={names} onTrace={openTrace} search={searchBox("logs")} />
           ) : (
