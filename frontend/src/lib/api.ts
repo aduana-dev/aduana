@@ -733,6 +733,7 @@ export interface AutoDeployStatus extends AutoDeployPolicy {
   lastCheckedAt: string | null
   lastOfferedTag: string | null
   lastError: string | null
+  waiting?: boolean // This policy was saved but isn't deployed, so it isn't followed yet
 }
 export interface AutoDeployCheck {
   current: string
@@ -827,6 +828,10 @@ export interface Link {
   state: LinkState | ""
   liveState: LinkState | ""
   addresses?: string[] // How the caller reaches the target, such as api:8080
+  // The ports the caller's and the target's latest rules allow: null when they don't let the
+  // traffic through, empty for every port.
+  egress?: PolicyPort[] | null
+  ingress?: PolicyPort[] | null
 }
 
 // ExternalNode is something outside the environment its apps talk to: another namespace,

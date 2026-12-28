@@ -240,7 +240,7 @@ func TestTheGateSkipsWhatNobodyCanFix(t *testing.T) {
 	e.trivyReports(`{"Results":[
   {"Target":"debian 13","Class":"os-pkgs","Vulnerabilities":[{"VulnerabilityID":"CVE-1","PkgName":"util-linux","InstalledVersion":"2","Severity":"CRITICAL"}]},
   {"Target":"layers/paketo-buildpacks_ca-certificates/helper/helper","Class":"lang-pkgs","Type":"gobinary","Vulnerabilities":[{"VulnerabilityID":"CVE-2","PkgName":"stdlib","InstalledVersion":"1.27.4","FixedVersion":"1.27.5","Severity":"CRITICAL"}]}]}`)
-	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	e.scanAs(agent, nil)
 
 	// The helper's only counts as one in an image that buildpacks made: any image could

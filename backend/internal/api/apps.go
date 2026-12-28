@@ -589,6 +589,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	}
 	renv := systemEnvironment(env, project)
 	out := make([]appView, len(rows))
+	saved := map[uuid.UUID]*render.Delivery{} // Settings show as last saved, deployed or not
 	for i, a := range rows {
 		v := appView{ID: a.ID, Name: a.Name, LatestRevision: a.LatestRevision, DeployedRevision: a.DeployedRevision,
 			Spec: normalizedSpec(a.Spec), DeployStatus: a.DeployStatus, DeployError: a.DeployError, StoppedAt: a.StoppedAt,
@@ -599,6 +600,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 		var spec render.AppSpec
 		if err := json.Unmarshal(a.Spec, &spec); err == nil {
 			spec.Normalize()
+			saved[a.ID] = spec.Delivery
 			v.SystemVariables = render.SystemVariables(renv, render.App{ID: a.ID.String(), Name: a.Name, Spec: spec})
 		}
 		if a.Phase != nil {
@@ -651,9 +653,14 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	}
 	sources := map[string]repoSource{}
 	for _, row := range srcRows {
-		sources[row.AppID.String()] = repoSource{URL: gitprovider.WebURL(row.Provider, row.BaseUrl, row.Repo), Branch: row.Branch, Dockerfile: row.DockerfilePath, WaitForCI: row.WaitForCi,
+		src := repoSource{URL: gitprovider.WebURL(row.Provider, row.BaseUrl, row.Repo), Branch: row.Branch, Dockerfile: row.DockerfilePath, WaitForCI: row.WaitForCi,
 			builderOptions: linkBuilder(row.Builder, row.StaticSite, row.StaticScript, row.StaticOutput),
 			buildOptions:   linkOptions(row.BuildContext, row.BuildTarget, row.BuildArgs)}
+		if d := saved[row.AppID]; d != nil && d.Repo != nil {
+			src.Branch, src.Dockerfile, src.WaitForCI = d.Repo.Branch, d.Repo.Dockerfile, d.Repo.WaitForCI
+			src.builderOptions, src.buildOptions = asLink(d.Repo.RepoBuildOptions)
+		}
+		sources[row.AppID.String()] = src
 	}
 	names, err := s.q.EnvironmentSecretNames(ctx, env.ID)
 	if err != nil {
@@ -694,6 +701,20 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	for _, d := range watched {
 		autoDeploy[d.AppID.String()] = viewAutoDeploy(d)
 	}
+	for id, d := range saved {
+		if d == nil || d.AutoDeploy == nil {
+			continue
+		}
+		if !d.AutoDeploy.Enabled {
+			delete(autoDeploy, id.String())
+			continue
+		}
+		v := autoDeploy[id.String()] // What the watcher last found stays
+		live := render.AutoDeploy{Enabled: v.Policy != "", Policy: v.Policy, SemverLevel: v.SemverLevel, Prerelease: v.Prerelease, TagFilter: v.TagFilter, DeployNow: v.DeployNow}
+		v.Waiting = live != *d.AutoDeploy
+		v.Policy, v.SemverLevel, v.Prerelease, v.TagFilter, v.DeployNow = d.AutoDeploy.Policy, d.AutoDeploy.SemverLevel, d.AutoDeploy.Prerelease, d.AutoDeploy.TagFilter, d.AutoDeploy.DeployNow
+		autoDeploy[id.String()] = v
+	}
 	// What the scan of each app's deployed image found, so the canvas can flag it.
 	security, err := s.environmentSecurity(ctx, env.ID)
 	if err != nil {
@@ -725,6 +746,11 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) checkSpec(ctx context.Context, q *store.Queries, env store.Environment, appID uuid.UUID, spec *render.AppSpec) error {
 	spec.Normalize()
+	if appID == uuid.Nil {
+		// A new app's delivery settings go straight to where they apply, as it doesn't run yet.
+		// This also keeps out what a copied or made up spec says about them.
+		spec.Delivery = nil
+	}
 	if err := s.checkVolume(ctx, q, env, appID, spec); err != nil {
 		return err
 	}
@@ -992,12 +1018,12 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		// Network settings change only through their own route.
+		// Network and delivery settings change only through their own routes.
 		latest, err := latestSpec(ctx, q, id, app.LatestRevision)
 		if err != nil {
 			return err
 		}
-		req.Spec.Security, req.Spec.Network = latest.Security, latest.Network
+		req.Spec.Security, req.Spec.Network, req.Spec.Delivery = latest.Security, latest.Network, latest.Delivery
 		// How the image was built is known, not chosen: it follows the image.
 		if req.Spec.ImageBuilder = ""; req.Spec.Image == latest.Image {
 			req.Spec.ImageBuilder = latest.ImageBuilder
@@ -1023,7 +1049,9 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		ev.Changes = map[string]any{"revision": app.LatestRevision + 1, "spec": req.Spec}
+		shown := req.Spec
+		shown.Delivery = nil // Not what changed, and build args stay out of the audit log
+		ev.Changes = map[string]any{"revision": app.LatestRevision + 1, "spec": shown}
 		return newRevision(ctx, q, id, app.LatestRevision+1, raw, by)
 	})
 	if err != nil {
@@ -1348,13 +1376,14 @@ func checkRouteCollisions(ctx context.Context, q *store.Queries, clusterID, appI
 }
 
 // normalizedSpec returns a stored spec in its current shape, so clients never see the
-// older one.
+// older one. Delivery settings are shown on their own, not as part of it.
 func normalizedSpec(raw []byte) json.RawMessage {
 	var spec render.AppSpec
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		return raw
 	}
 	spec.Normalize()
+	spec.Delivery = nil
 	out, err := json.Marshal(spec)
 	if err != nil {
 		return raw

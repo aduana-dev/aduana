@@ -167,7 +167,7 @@ Each app has a security gate, on by default. It refuses deploys of images with k
 
 What operators should know:
 
-- A deploy of an image that hasn't been scanned yet is refused, and a scan is queued. Repo builds are held until their scan is matched, for at most 2 hours.
+- A deploy of an image that hasn't been scanned yet is held, and a scan is queued. It goes out by itself once the scan is matched, for at most 2 hours, as builds do. The audit log has `deploy.hold` when it starts to wait, and `deploy.release` with its `outcome` and who asked for it, or `deploy.cancel`.
 - With **Block images with secrets in their files** on, deploys to a cluster whose agent is older than 0.6.1 are refused until you update the agent.
 - Rollbacks, restarts and settings-only changes aren't checked.
 

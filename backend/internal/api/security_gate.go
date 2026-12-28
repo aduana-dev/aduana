@@ -21,10 +21,9 @@ import (
 // above a severity, or secrets left in the image's files. Findings the app ignores for now
 // (app_finding_ignores) don't count until their ignore ends or expires.
 //
-// A person's deploy is checked as it's asked for: an image not scanned yet is queued for a
-// scan and the deploy is refused until the scan is done. A repo build's deploy is held
-// instead, because the build's own scan is already on its way, and goes out by itself
-// when the scan passes. Rollbacks and restarts aren't checked: they're the way out of a
+// A deploy is checked as it's asked for: an image not scanned yet is queued for a scan, and
+// the deploy is held and goes out by itself when the scan passes (held_deploys.go). A repo
+// build's deploy is held the same way, for the build's own scan. Rollbacks and restarts aren't checked: they're the way out of a
 // bad deploy.
 
 const (
@@ -141,11 +140,22 @@ func (v gateVerdict) err(appID uuid.UUID) error {
 	return &gateAppError{appID: appID, reason: reason, apiError: &apiError{http.StatusConflict, "security_gate", v.message}}
 }
 
+// scanMode is what the gate does about an image that still needs a scan.
+type scanMode int
+
+const (
+	scanNever scanMode = iota // Leave it: a scan is on its way, or nobody asked for one yet
+	scanOnce                  // Queue one if there never was, but don't repeat one that failed
+	scanAsk                   // Queue one, also after an earlier one failed
+)
+
 // gateAppError is a deploy the gate held (reason scanning) or refused (blocked) because of
 // one app's image. It unwraps to the gate's apiError, so callers that only tell refusals
 // apart see one.
 type gateAppError struct {
 	appID    uuid.UUID
+	names    []string // The apps whose images are being scanned, for reason scanning
+	waiting  []store.App // What the held deploy would ship, set by shipPending
 	reason   string
 	apiError *apiError
 }
@@ -197,9 +207,9 @@ func (s *Server) resolveImage(ctx context.Context, q *store.Queries, clusterID u
 	return repo, digest, err
 }
 
-// checkImage decides whether an app may run an image under a gate. With queue, an image
-// that needs a scan gets one; without, the caller waits for a scan already on its way.
-func (s *Server) checkImage(ctx context.Context, q *store.Queries, env store.Environment, g securityGate, appID uuid.UUID, app, image string, queue bool) gateVerdict {
+// checkImage decides whether an app may run an image under a gate. mode says what happens
+// when the image needs a scan.
+func (s *Server) checkImage(ctx context.Context, q *store.Queries, env store.Environment, g securityGate, appID uuid.UUID, app, image string, mode scanMode) gateVerdict {
 	if !g.on() {
 		return allow()
 	}
@@ -225,7 +235,7 @@ func (s *Server) checkImage(ctx context.Context, q *store.Queries, env store.Env
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return refuse(fmt.Sprintf("%s can't deploy: the security gate couldn't read the image's scans (%v).", app, err))
 	}
-	checking := fmt.Sprintf("%s's image (%s) is being scanned before it can deploy. Deploy again once the scan finishes, usually within a few minutes.", app, shortDigest(digest))
+	checking := fmt.Sprintf("%s's image (%s) is being scanned before it can deploy. It deploys by itself once the scan passes, usually within a few minutes.", app, shortDigest(digest))
 	if scanned && busyScan(latest.Status) {
 		return hold(checking)
 	}
@@ -248,10 +258,10 @@ func (s *Server) checkImage(ctx context.Context, q *store.Queries, env store.Env
 	default:
 		return s.judgeFindings(ctx, q, g, appID, app, digest)
 	}
-	if !queue {
-		if redo != "" {
-			return refuse(redo)
-		}
+	if redo != "" && mode != scanAsk {
+		return refuse(redo)
+	}
+	if mode == scanNever {
 		return hold(checking)
 	}
 	if !agentCanScan(cluster.AgentVersion, need) {
@@ -261,7 +271,7 @@ func (s *Server) checkImage(ctx context.Context, q *store.Queries, env store.Env
 		return refuse(fmt.Sprintf("%s can't deploy: its image couldn't be queued for a scan (%v).", app, err))
 	}
 	if redo != "" {
-		return hold(redo + ". It's being scanned again; deploy once that finishes.")
+		return hold(redo + ". It's being scanned again, and deploys by itself if that scan passes.")
 	}
 	return hold(checking)
 }
@@ -374,8 +384,13 @@ const (
 // being scanned, since waiting won't fix it. When it lets the deploy through it says, by
 // app ID, what it checked.
 func (s *Server) gateDeploy(ctx context.Context, q *store.Queries, env store.Environment, apps []store.App) (map[uuid.UUID]string, error) {
+	return s.gateApps(ctx, q, env, apps, scanAsk)
+}
+
+func (s *Server) gateApps(ctx context.Context, q *store.Queries, env store.Environment, apps []store.App, mode scanMode) (map[uuid.UUID]string, error) {
 	out := make(map[uuid.UUID]string, len(apps))
-	var held, blocked error
+	var held *gateAppError
+	var blocked error
 	for _, a := range apps {
 		g, err := s.activeGate(ctx, q, a.ID)
 		if err != nil {
@@ -393,11 +408,14 @@ func (s *Server) gateDeploy(ctx context.Context, q *store.Queries, env store.Env
 			out[a.ID] = deployGateUnchanged
 			continue
 		}
-		if v := s.checkImage(ctx, q, env, g, a.ID, a.Name, image, true); !v.passed() {
+		if v := s.checkImage(ctx, q, env, g, a.ID, a.Name, image, mode); !v.passed() {
 			if v.state == gateBlock && blocked == nil {
 				blocked = v.err(a.ID)
-			} else if v.state == gateWait && held == nil {
-				held = v.err(a.ID)
+			} else if v.state == gateWait {
+				if held == nil {
+					errors.As(v.err(a.ID), &held)
+				}
+				held.names = append(held.names, a.Name)
 			}
 			continue
 		}
@@ -422,7 +440,7 @@ func (s *Server) gateBuild(ctx context.Context, q *store.Queries, env store.Envi
 	if !g.on() {
 		return allow(), nil
 	}
-	v := s.checkImage(ctx, q, env, g, app.ID, app.Name, image, false)
+	v := s.checkImage(ctx, q, env, g, app.ID, app.Name, image, scanNever)
 	status := map[gateState]string{gatePass: "passed", gateWait: "waiting", gateBlock: "blocked"}[v.state]
 	if err := q.SetBuildGate(ctx, store.SetBuildGateParams{BuildID: b.ID, Status: status, Message: truncate(v.message, 1000)}); err != nil {
 		return v, err
@@ -626,7 +644,7 @@ func (s *Server) appGateCheck(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	v := s.checkImage(ctx, s.q, env, g, app.ID, app.Name, image, false)
+	v := s.checkImage(ctx, s.q, env, g, app.ID, app.Name, image, scanNever)
 	out["state"] = map[gateState]string{gatePass: "passed", gateWait: "waiting", gateBlock: "blocked"}[v.state]
 	out["message"] = v.message
 	if v.state == gateWait {

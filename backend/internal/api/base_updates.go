@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aduana/backend/internal/audit"
+	"aduana/backend/internal/render"
 	"aduana/backend/internal/store"
 )
 
@@ -460,7 +461,7 @@ func (s *Server) undoRebase(ctx context.Context, q *store.Queries, env store.Env
 	if err != nil {
 		return err
 	}
-	raw, _, err := onImage(latest.Spec, rebasedImage(b, b.ImageDigest), b.RebasedFrom)
+	raw, _, err := onImage(latest.Spec, rebasedImage(b, b.ImageDigest), b.RebasedFrom, builderBuildpacks)
 	if err != nil {
 		return err
 	}
@@ -468,7 +469,7 @@ func (s *Server) undoRebase(ctx context.Context, q *store.Queries, env store.Env
 	if err := saveRollout(ctx, q, ro); err != nil {
 		return err
 	}
-	if err := q.SetDeployedRevision(ctx, store.SetDeployedRevisionParams{ID: app.ID, DeployedRevision: &ro.LiveRevision}); err != nil {
+	if _, err := moveTo(ctx, q, app, ro.LiveRevision, nil); err != nil {
 		return err
 	}
 	if err := newRevisionBy(ctx, q, app.ID, app.LatestRevision+1, raw, latest.CreatedBy); err != nil {
@@ -571,7 +572,8 @@ type baseUpdateSettings struct {
 	Mode string `json:"mode"` // fixes, every or manual
 }
 
-// setBaseUpdate chooses when an app moves to a new base image by itself.
+// setBaseUpdate chooses when an app moves to a new base image by itself. On an app that
+// runs, the choice waits for a deploy.
 func (s *Server) setBaseUpdate(w http.ResponseWriter, r *http.Request) {
 	env, err := s.environmentFrom(r)
 	if err != nil {
@@ -596,12 +598,15 @@ func (s *Server) setBaseUpdate(w http.ResponseWriter, r *http.Request) {
 	by := sessionFrom(ctx).UserID
 	ev := audit.Event{Action: "app.base_update.set", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		before, err := baseUpdateMode(ctx, q, app.ID)
+		locked, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: app.ID, EnvironmentID: env.ID})
 		if err != nil {
 			return err
 		}
-		ev.Changes = map[string]any{"app": app.Name, "from": before.Mode, "to": req.Mode}
-		return q.SetBaseUpdateMode(ctx, store.SetBaseUpdateModeParams{AppID: app.ID, Mode: req.Mode, UpdatedBy: &by})
+		return saveDelivery(ctx, q, locked, by, ev, func(d *render.Delivery) error {
+			ev.Changes = map[string]any{"app": app.Name, "from": d.BaseUpdates.Mode, "to": req.Mode}
+			d.BaseUpdates.Mode = req.Mode
+			return nil
+		})
 	})
 	if err != nil {
 		s.fail(w, r, err)

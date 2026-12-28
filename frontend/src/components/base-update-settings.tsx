@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "@yusufceng1z/ding-react"
 import { TriangleAlert } from "lucide-react"
 
@@ -17,21 +17,25 @@ const modes: { value: BaseUpdateMode; title: string; description: string }[] = [
   { value: "manual", title: "Manual", description: "Nothing happens until someone chooses Update base image." },
 ]
 
-// BaseUpdateSettings choose when an app gets newer operating system packages by itself. It
-// saves at once: it isn't one of the app's settings that wait for a deploy.
-export function BaseUpdateSettings({ base, canWrite, fromRepo }: { base: string; canWrite: boolean; fromRepo: boolean }) {
+// BaseUpdateSettings choose when an app gets newer operating system packages by itself. Like
+// the app's other settings, a choice applies once it's deployed.
+export function BaseUpdateSettings({ base, canWrite, fromRepo, revision, onSaved }: {
+  base: string; canWrite: boolean; fromRepo: boolean
+  revision: number // The app's latest, so a discard shows here too
+  onSaved: () => void
+}) {
   const queryClient = useQueryClient()
   const key = ["base-image", base]
-  const image = useQuery({ queryKey: key, queryFn: () => api.get<AppBaseImage>(`${base}/base-update`) })
+  const image = useQuery({ queryKey: [...key, revision], placeholderData: keepPreviousData, queryFn: () => api.get<AppBaseImage>(`${base}/base-update`) })
   const save = useMutation({
     mutationFn: (mode: BaseUpdateMode) => api.put(`${base}/base-update`, { mode }),
-    onSuccess: () => toast.success("Saved."),
+    onSuccess: () => { toast.success("Saved. Deploy to apply it."); onSaved() },
     onError: (e) => toast.error(e.message),
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   })
   const rebuild = useMutation({
     mutationFn: (enabled: boolean) => api.put(`${base}/automatic-rebuild`, { enabled }),
-    onSuccess: () => toast.success("Saved."),
+    onSuccess: () => { toast.success("Saved. Deploy to apply it."); onSaved() },
     onError: (e) => toast.error(e.message),
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   })
@@ -43,7 +47,7 @@ export function BaseUpdateSettings({ base, canWrite, fromRepo }: { base: string;
   return (
     <div className="grid gap-3">
       <p className="text-muted-foreground text-xs leading-relaxed">
-        The base image holds the operating system packages under this app. A newer one goes in without building your code again. This setting saves right away.
+        The base image holds the operating system packages under this app. A newer one goes in without building your code again.
       </p>
       <RadioCards label="Base image updates" value={mode} onChange={(v) => v !== mode && save.mutate(v)}
         options={modes.map((m) => ({ ...m, disabled: !canWrite || save.isPending }))} />

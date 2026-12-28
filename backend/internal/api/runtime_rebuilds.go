@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aduana/backend/internal/audit"
+	"aduana/backend/internal/render"
 	"aduana/backend/internal/store"
 )
 
@@ -420,7 +421,8 @@ type rebuildSettings struct {
 	Enabled bool `json:"enabled"`
 }
 
-// setAutomaticRebuild chooses whether the platform rebuilds an app by itself.
+// setAutomaticRebuild chooses whether the platform rebuilds an app by itself. On an app that
+// runs, the choice waits for a deploy.
 func (s *Server) setAutomaticRebuild(w http.ResponseWriter, r *http.Request) {
 	env, err := s.environmentFrom(r)
 	if err != nil {
@@ -441,12 +443,15 @@ func (s *Server) setAutomaticRebuild(w http.ResponseWriter, r *http.Request) {
 	by := sessionFrom(ctx).UserID
 	ev := audit.Event{Action: "app.rebuild.set", TargetType: "app", TargetID: app.ID.String(), ProjectID: &env.ProjectID}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
-		before, err := baseUpdateMode(ctx, q, app.ID)
+		locked, err := q.GetAppForUpdate(ctx, store.GetAppForUpdateParams{ID: app.ID, EnvironmentID: env.ID})
 		if err != nil {
 			return err
 		}
-		ev.Changes = map[string]any{"app": app.Name, "from": before.Rebuild, "to": req.Enabled}
-		return q.SetAutomaticRebuild(ctx, store.SetAutomaticRebuildParams{AppID: app.ID, Rebuild: req.Enabled, UpdatedBy: &by})
+		return saveDelivery(ctx, q, locked, by, ev, func(d *render.Delivery) error {
+			ev.Changes = map[string]any{"app": app.Name, "from": d.BaseUpdates.Rebuild, "to": req.Enabled}
+			d.BaseUpdates.Rebuild = req.Enabled
+			return nil
+		})
 	})
 	if err != nil {
 		s.fail(w, r, err)

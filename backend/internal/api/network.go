@@ -420,6 +420,10 @@ type linkView struct {
 	LiveState string `json:"liveState"`
 	// Addresses are how the caller reaches the target, such as api:8080.
 	Addresses []string `json:"addresses,omitempty"`
+	// Egress and Ingress are the ports the caller's and the target's latest rules allow: null
+	// when they don't let the traffic through, empty for every port.
+	Egress  []render.PolicyPort `json:"egress"`
+	Ingress []render.PolicyPort `json:"ingress"`
 }
 
 // environmentLinks works out the canvas links from the apps' network policies.
@@ -462,7 +466,7 @@ func (s *Server) environmentLinks(ctx context.Context, env store.Environment, ro
 	}
 	for _, l := range render.Links(renv, latest) {
 		v := get(l.From, l.To)
-		v.State, v.Addresses = l.State, l.Addresses
+		v.State, v.Addresses, v.Egress, v.Ingress = l.State, l.Addresses, l.Egress, l.Ingress
 	}
 	for _, l := range render.Links(renv, deployed) {
 		if _, ok := ids[l.From]; ok {
@@ -573,6 +577,26 @@ type observedPolicyView struct {
 	Spec      json.RawMessage `json:"spec"`
 }
 
+// observedPolicies are the policies of other namespaces the cluster's agent reported.
+func (s *Server) observedPolicies(ctx context.Context, q *store.Queries, env store.Environment) ([]render.ObservedPolicy, error) {
+	rows, err := q.ListObservedNetworkPolicies(ctx, env.ClusterID)
+	return parseObserved(rows), err
+}
+
+func parseObserved(rows []store.ListObservedNetworkPoliciesRow) []render.ObservedPolicy {
+	out := make([]render.ObservedPolicy, 0, len(rows))
+	for _, row := range rows {
+		spec, err := render.ParseObservedSpec(row.Spec)
+		if err != nil {
+			continue
+		}
+		labels := map[string]string{}
+		_ = json.Unmarshal(row.NamespaceLabels, &labels)
+		out = append(out, render.ObservedPolicy{Namespace: row.Namespace, Name: row.Name, NamespaceLabels: labels, Spec: spec})
+	}
+	return out
+}
+
 // environmentExternal shows the apps' traffic with other namespaces, named destinations,
 // and IP blocks, from their own rules and from the policies the cluster's agent reported.
 func (s *Server) environmentExternal(ctx context.Context, env store.Environment, rows []store.ListAppsRow) (externalView, error) {
@@ -582,16 +606,7 @@ func (s *Server) environmentExternal(ctx context.Context, env store.Environment,
 	if err != nil {
 		return out, err
 	}
-	observed := make([]render.ObservedPolicy, 0, len(observedRows))
-	for _, row := range observedRows {
-		spec, err := render.ParseObservedSpec(row.Spec)
-		if err != nil {
-			continue
-		}
-		labels := map[string]string{}
-		_ = json.Unmarshal(row.NamespaceLabels, &labels)
-		observed = append(observed, render.ObservedPolicy{Namespace: row.Namespace, Name: row.Name, NamespaceLabels: labels, Spec: spec})
-	}
+	observed := parseObserved(observedRows)
 	destRows, err := s.q.NetworkDestinationNames(ctx)
 	if err != nil {
 		return out, err

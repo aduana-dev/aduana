@@ -131,10 +131,12 @@ FROM repo_links l JOIN apps a ON a.id = l.app_id JOIN git_connections c ON c.id 
 WHERE a.environment_id = $1;
 
 -- name: UpdateRepoLink :exec
--- A new branch starts fresh, so the poller builds its latest commit.
+-- With build_again, the poller forgets the commit it saw last, so it builds the branch's
+-- latest one with these settings.
 UPDATE repo_links SET dockerfile_path = $3, build_context = $4, build_target = $5, build_args = $6,
   builder = $7, static_site = $8, static_script = $9, static_output = $10,
-  last_seen_commit = CASE WHEN branch = $2 THEN last_seen_commit ELSE NULL END,
+  last_seen_commit = CASE WHEN @build_again::boolean THEN NULL ELSE last_seen_commit END,
+  last_polled_at = CASE WHEN @build_again::boolean THEN NULL ELSE last_polled_at END,
   branch = $2
 WHERE app_id = $1;
 

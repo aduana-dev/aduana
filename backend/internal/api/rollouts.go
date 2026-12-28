@@ -158,8 +158,8 @@ func sameRevisionContent(ctx context.Context, q *store.Queries, appID uuid.UUID,
 	if err != nil {
 		return false, err
 	}
-	return bytes.Equal(ra.Spec, rb.Spec) && bytes.Equal(ra.Secrets, rb.Secrets) &&
-		deref(ra.ResolvedImage) == deref(rb.ResolvedImage), nil
+	same, err := sameSpec(ra.Spec, rb.Spec, func(s *render.AppSpec) { s.Delivery = nil })
+	return same && bytes.Equal(ra.Secrets, rb.Secrets) && deref(ra.ResolvedImage) == deref(rb.ResolvedImage), err
 }
 
 // carryOverIfRoutingOnly tells whether revision next differs from live only in what
@@ -191,8 +191,14 @@ func carryOverIfRoutingOnly(ctx context.Context, q *store.Queries, appID uuid.UU
 	return true, nil
 }
 
-// podsUnchanged compares two revision specs, leaving out the routes.
+// podsUnchanged compares two revision specs, leaving out what never reaches the pods: the
+// routes, and which versions the app follows, builds and updates to.
 func podsUnchanged(a, b []byte) (bool, error) {
+	return sameSpec(a, b, func(s *render.AppSpec) { s.Routes, s.Delivery = nil, nil })
+}
+
+// sameSpec compares two revision specs once without is applied to both.
+func sameSpec(a, b []byte, without func(*render.AppSpec)) (bool, error) {
 	var sa, sb render.AppSpec
 	if err := json.Unmarshal(a, &sa); err != nil {
 		return false, err
@@ -202,7 +208,8 @@ func podsUnchanged(a, b []byte) (bool, error) {
 	}
 	sa.Normalize()
 	sb.Normalize()
-	sa.Routes, sb.Routes = nil, nil
+	without(&sa)
+	without(&sb)
 	ja, err := json.Marshal(sa)
 	if err != nil {
 		return false, err
@@ -720,7 +727,7 @@ func (s *Server) abortRollout(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		// What serves is what's deployed again; the aborted revision shows as a pending change.
-		if err := q.SetDeployedRevision(ctx, store.SetDeployedRevisionParams{ID: app.ID, DeployedRevision: &ro.LiveRevision}); err != nil {
+		if _, err := moveTo(ctx, q, app, ro.LiveRevision, nil); err != nil {
 			return nil, err
 		}
 		return map[string]any{"abortedRevision": aborted, "revision": ro.LiveRevision}, nil

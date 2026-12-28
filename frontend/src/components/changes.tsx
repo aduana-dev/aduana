@@ -16,7 +16,10 @@ import { cn } from "@/lib/utils"
 // A platform change comes from an admin, such as the default egress destinations. It can't be discarded.
 export type ChangeItem = { key: string; kind: "variable" | "secret" | "setting" | "platform"; op: "add" | "change" | "remove"; name: string; from: string; to: string }
 export type AppChanges = { appId: string; name: string; new: boolean; items: ChangeItem[] }
-export type Changes = { apps: AppChanges[] }
+// A deploy that waits for an image to be scanned and then goes out by itself, or one that
+// didn't go out: the gate blocked an image (reason says why), or shipping it failed.
+export type HeldDeploy = { id: string; status: "waiting" | "blocked" | "failed"; reason: string; apps: { id: string; name: string }[]; requestedBy: string | null; createdAt: string }
+export type Changes = { apps: AppChanges[]; held: HeldDeploy[] }
 type Requests = { requests: DeployRequest[]; requested: boolean; requireApproval: boolean; allowSelfApproval: boolean }
 
 // useChanges follows the app list: whenever apps refresh, so does the list of changes.
@@ -25,7 +28,7 @@ export function useChanges(base: string | undefined, appsUpdatedAt: number) {
     queryKey: ["changes", base, appsUpdatedAt],
     enabled: !!base,
     // Older backends sent null for an app without visible differences.
-    queryFn: () => api.get<Changes>(`${base}/changes`).then((c) => ({ apps: (c.apps ?? []).map((a) => ({ ...a, items: a.items ?? [] })) })),
+    queryFn: () => api.get<Changes>(`${base}/changes`).then((c) => ({ apps: (c.apps ?? []).map((a) => ({ ...a, items: a.items ?? [] })), held: c.held ?? [] })),
     placeholderData: (prev) => prev,
   })
 }
@@ -46,12 +49,10 @@ export type GateCheck = { state: "off" | "unchanged" | "passed" | "waiting" | "b
 
 // Where the security gate stands on the images the pending changes would ship.
 export type GateProgress = {
-  scanning: { id: string; name: string }[] // Being scanned now: a deploy is refused until these finish
-  passed: boolean // Every new image was scanned and may ship
+  scanning: { id: string; name: string }[] // Being scanned now
 }
 
-// useGateProgress asks the server, so a reload or a teammate sees the same scan. Waiting
-// without a scan means nobody deployed yet: Deploy has to stay, as it's what starts the scan.
+// useGateProgress asks the server, so a reload or a teammate sees the same scan.
 export function useGateProgress(base: string | undefined, changes: Changes | undefined, apps: App[] | undefined): GateProgress {
   const checked = (changes?.apps ?? []).flatMap((c) => {
     const app = apps?.find((a) => a.id === c.appId)
@@ -66,10 +67,23 @@ export function useGateProgress(base: string | undefined, changes: Changes | und
     })),
     combine: (results) => ({
       scanning: checked.filter((_, i) => results[i]?.data?.scan).map((a) => ({ id: a.id, name: a.name })),
-      passed: results.some((r) => r.data?.state === "passed")
-        && results.every((r) => r.data && r.data.state !== "waiting" && r.data.state !== "blocked"),
     }),
   })
+}
+
+// heldState is where the deploys that were held for a scan stand: what they wait for, whether
+// anything beyond them is left to deploy, and the one that didn't go out, if any.
+function heldState(changes: Changes | undefined, gate: GateProgress) {
+  const held = changes?.held ?? []
+  const waiting = held.filter((h) => h.status === "waiting")
+  const covered = new Map(waiting.flatMap((h) => h.apps).map((a) => [a.id, a.name]))
+  const scanning = gate.scanning.filter((a) => covered.has(a.id)).map((a) => a.name)
+  return {
+    waiting,
+    names: scanning.length ? scanning : [...covered.values()],
+    more: (changes?.apps ?? []).some((a) => !covered.has(a.appId)),
+    stopped: held.find((h) => h.status !== "waiting"),
+  }
 }
 
 // discardable tells whether an app has changes of its own, which Discard can undo. A new
@@ -109,7 +123,7 @@ function useStatus(base: string) {
 
 // What a deploy applied: apps rolling out now, and new repo apps whose first build started.
 // Those deploy themselves once the build succeeds.
-type DeployResult = { status: string; deploying?: string[] | null; building?: string[] | null }
+type DeployResult = { status: string; deploying?: string[] | null; building?: string[] | null; scanning?: string[] | null }
 
 function names(list: string[]) {
   return list.length <= 2 ? list.join(" and ") : `${list.slice(0, 2).join(", ")} and ${list.length - 2} more`
@@ -127,21 +141,27 @@ function appliedText(r: DeployResult) {
 // useDeploy stays pending until onDone's refresh finishes, so the button can't be pressed
 // again before the bar knows the changes wait for approval. Success means the API accepted the
 // changes, not that apps are live, so the wording says so; each app's card shows its own rollout.
-// A deploy the security gate holds while an app's new image is scanned, or refuses because of
-// what the scan found, isn't a failure of the deploy: the bar steps aside and the app's drawer
-// shows the gate's verdict (GateNotice in app-inspector).
+// A deploy that brings in an image nobody scanned yet waits for the scan and goes out by
+// itself; the bar follows it (heldState). One the security gate refuses because of what a scan
+// found isn't a failure of the deploy: the bar steps aside and the app's drawer shows the
+// gate's verdict (GateNotice in app-inspector).
 function useDeploy(base: string, onDone: () => unknown, onStart?: () => void, onGated?: (appId: string) => void) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (message: string) => api.post<DeployResult>(`${base}/deploy`, message ? { message } : {}),
     onMutate: () => { onStart?.(); setStatus(base, { tone: "busy", text: "Applying…" }) },
-    onSuccess: (r) => { setStatus(base, { tone: "ok", text: r.status === "requested" ? "Sent for approval" : appliedText(r) }); return onDone() },
+    onSuccess: (r) => {
+      if (r.status === "scanning" && !r.building?.length) setStatus(base, null) // The bar shows the scan
+      else setStatus(base, { tone: "ok", text: r.status === "requested" ? "Sent for approval" : appliedText(r) })
+      if (r.status === "scanning") void queryClient.invalidateQueries({ queryKey: ["gate-check"] })
+      return onDone()
+    },
     onError: (e) => {
       const gated = gateVerdict(e)
       if (gated) {
         setStatus(base, null)
         setGateNotice(gated.appId, gated.notice)
-        void queryClient.invalidateQueries({ queryKey: ["gate-check"] }) // The deploy queued the scans
+        void queryClient.invalidateQueries({ queryKey: ["gate-check"] })
         onGated?.(gated.appId)
         return
       }
@@ -150,11 +170,11 @@ function useDeploy(base: string, onDone: () => unknown, onStart?: () => void, on
   })
 }
 
-export type GateNoticeValue = { reason: "scanning" | "blocked"; message: string }
+export type GateNoticeValue = { message: string }
 
 function gateVerdict(e: unknown): { appId: string; notice: GateNoticeValue } | null {
   if (!(e instanceof ApiError) || e.code !== "security_gate" || !e.appId) return null
-  return { appId: e.appId, notice: { reason: e.reason === "scanning" ? "scanning" : "blocked", message: e.message } }
+  return { appId: e.appId, notice: { message: e.message } }
 }
 
 // What the gate said about each app's last deploy, so its drawer shows it.
@@ -192,12 +212,15 @@ export function ChangesBar({ base, changes, gate, canDeploy, canWrite, requireAp
   onDetails: () => void
   onChanged: () => unknown
   onAction?: () => void // Apply or Discard was pressed: clear the way so the canvas shows each app's progress
-  onGated?: (appId: string) => void // The security gate held or refused this app's image: open its drawer
+  onGated?: (appId: string) => void // The security gate refused this app's image: open its drawer
 }) {
   const { total } = countChanges(changes)
+  const { waiting, names: scanned, more, stopped } = heldState(changes, gate)
   const deploy = useDeploy(base, onChanged, onAction, onGated)
   const status = useStatus(base)
-  const scanning = !requested && gate.scanning.length > 0
+  const scanning = !requested && waiting.length > 0
+  const settled = scanning && !more // Nothing to press: what's pending goes out by itself
+  const cancel = useCancelHeld(base, waiting, onChanged)
   const discardAll = useMutation({
     mutationFn: async () => {
       for (const a of changes?.apps ?? []) if (discardable(a)) await api.post(`${base}/apps/${a.appId}/discard`)
@@ -209,7 +232,7 @@ export function ChangesBar({ base, changes, gate, canDeploy, canWrite, requireAp
 
   // Shift+Enter deploys from anywhere on the canvas, except while typing.
   useEffect(() => {
-    if (!canDeploy || total === 0 || requested || scanning) return
+    if (!canDeploy || total === 0 || requested || settled) return
     function onKey(e: KeyboardEvent) {
       const t = e.target as HTMLElement
       if (e.key !== "Enter" || !e.shiftKey || t.closest("input, textarea, select, [contenteditable], [role=dialog]")) return
@@ -219,7 +242,7 @@ export function ChangesBar({ base, changes, gate, canDeploy, canWrite, requireAp
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [canDeploy, total, requested, scanning, deploy, production, onDetails])
+  }, [canDeploy, total, requested, settled, deploy, production, onDetails])
 
   // The bar outlives the last change for a moment, so the outcome shows where the action happened.
   const visible = !((total === 0 && !status) || hidden)
@@ -237,15 +260,20 @@ export function ChangesBar({ base, changes, gate, canDeploy, canWrite, requireAp
         {status ? <StatusLabel status={status} /> : scanning ? (
           <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-primary">
             <Spinner className="shrink-0" aria-hidden="true" />
-            <span className="truncate">Scanning {names(gate.scanning.map((a) => a.name))} · not deployed yet</span>
+            <span className="truncate">Scanning {names(scanned)} · {requireApproval ? "asks for approval" : "deploys"} once it passes</span>
+          </span>
+        ) : stopped && !requested ? (
+          <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-destructive" title={stopped.reason}>
+            <CircleX className="size-4 shrink-0" />
+            <span className="truncate">{stopped.status === "blocked" ? `Not deployed · the security gate blocked ${names(stopped.apps.map((a) => a.name))}` : `Not deployed · ${stopped.reason}`}</span>
           </span>
         ) : (
-          <span className="text-sm font-medium whitespace-nowrap text-primary">{gate.passed && !requested ? "Scan passed · apply" : "Apply"} {plural(total, "change")}</span>
+          <span className="text-sm font-medium whitespace-nowrap text-primary">Apply {plural(total, "change")}</span>
         )}
       </span>
       {total > 0 && <>
       <Button variant="outline" size="sm" onClick={onDetails}>Details</Button>
-      {canDeploy && !scanning && (
+      {canDeploy && !settled && (
         requested ? (
           <Button size="sm" disabled>Waiting for approval</Button>
         ) : (
@@ -255,17 +283,22 @@ export function ChangesBar({ base, changes, gate, canDeploy, canWrite, requireAp
           </Button>
         )
       )}
-      {canWrite && (
+      {(canWrite || (canDeploy && scanning)) && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" className="size-8" aria-label="More change actions"><MoreVertical /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuGroup>
-              <DropdownMenuItem variant="destructive" disabled={discardAll.isPending} onSelect={() => discardAll.mutate()}>
-                <Undo2 /> Discard all changes
-              </DropdownMenuItem>
-              {hasNew && <p className="text-muted-foreground max-w-56 px-2 py-1 text-xs">New apps stay. Delete them to remove them.</p>}
+              {canDeploy && scanning && (
+                <DropdownMenuItem disabled={cancel.isPending} onSelect={() => cancel.mutate()}><X /> Don't deploy after the scan</DropdownMenuItem>
+              )}
+              {canWrite && (
+                <DropdownMenuItem variant="destructive" disabled={discardAll.isPending} onSelect={() => discardAll.mutate()}>
+                  <Undo2 /> Discard all changes
+                </DropdownMenuItem>
+              )}
+              {canWrite && hasNew && <p className="text-muted-foreground max-w-56 px-2 py-1 text-xs">This also removes the new apps, which never ran.</p>}
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -273,6 +306,16 @@ export function ChangesBar({ base, changes, gate, canDeploy, canWrite, requireAp
       </>}
     </div>
   )
+}
+
+// useCancelHeld calls off the deploys that wait for a scan. Their changes stay pending.
+function useCancelHeld(base: string, waiting: HeldDeploy[], onChanged: () => unknown) {
+  return useMutation({
+    mutationFn: async () => { for (const h of waiting) await api.delete(`${base}/held-deploys/${h.id}`) },
+    onSuccess: () => { setStatus(base, { tone: "ok", text: "Deploy cancelled" }) },
+    onError: (e) => { setStatus(base, { tone: "error", text: e.message }) },
+    onSettled: () => onChanged(),
+  })
 }
 
 function StatusLabel({ status }: { status: Status }) {
@@ -394,12 +437,14 @@ export function ChangesDialog({ open, onOpenChange, base, changes, gate, me, can
   requests?: Requests
   onChanged: () => void
   onAction?: () => void // Deploy was pressed
-  onGated?: (appId: string) => void // The security gate held or refused this app's image
+  onGated?: (appId: string) => void // The security gate refused this app's image
 }) {
   const queryClient = useQueryClient()
   const [message, setMessage] = useState("")
   const { total } = countChanges(changes)
-  const scanning = !requests?.requested && gate.scanning.length > 0
+  const { waiting, names: scanned, more, stopped } = heldState(changes, gate)
+  const scanning = !requests?.requested && waiting.length > 0
+  const settled = scanning && !more
   const refresh = () => {
     onChanged()
     return queryClient.invalidateQueries({ queryKey: ["requests", base] })
@@ -433,11 +478,12 @@ export function ChangesDialog({ open, onOpenChange, base, changes, gate, me, can
             <Input aria-label="Deploy message" placeholder="Deploy message (optional)" maxLength={500}
               className="border-0 bg-transparent px-0 shadow-none focus-visible:ring-0 dark:bg-transparent" value={message}
               onChange={(e) => setMessage(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && e.shiftKey && !deploy.isPending && !requests?.requested && !scanning) { e.preventDefault(); deploy.mutate(message) } }} />
+              onKeyDown={(e) => { if (e.key === "Enter" && e.shiftKey && !deploy.isPending && !requests?.requested && !settled) { e.preventDefault(); deploy.mutate(message) } }} />
           </div>
         )}
         <div className="grid min-h-40 flex-1 content-start gap-3 overflow-y-auto px-6 py-4">
           {deploy.error && !gateVerdict(deploy.error) && <Alert variant="destructive"><AlertDescription>{deploy.error.message}</AlertDescription></Alert>}
+          {stopped && !scanning && <Alert variant="destructive"><AlertDescription>The last deploy didn't go out. {stopped.reason}</AlertDescription></Alert>}
           {total === 0 && <p className="text-muted-foreground text-sm">Everything is live.</p>}
           {changes?.apps.map((a) => <AppSection key={a.appId} base={base} app={a} canWrite={canWrite} onChanged={onChanged} />)}
           {!!requests?.requests.length && (
@@ -463,13 +509,13 @@ export function ChangesDialog({ open, onOpenChange, base, changes, gate, me, can
             <span className="text-muted-foreground flex min-w-0 items-center gap-2 text-sm">
               <CircleAlert className="size-4 shrink-0" />
               {scanning
-                ? <span>Scanning <span className="text-foreground font-medium">{names(gate.scanning.map((a) => a.name))}</span>. You can deploy once the scan passes, usually within a few minutes.</span>
+                ? <span>Scanning <span className="text-foreground font-medium">{names(scanned)}</span>. {requests?.requireApproval ? "The deploy asks for approval" : "It deploys"} by itself once the scan passes, usually within a few minutes.</span>
                 : <span className="truncate"><span className="text-foreground font-medium">{redeploy.join(", ")}</span> will redeploy</span>}
             </span>
             {canDeploy && (
               <Button variant={production ? "critical" : "default"}
-                disabled={deploy.isPending || !!requests?.requested || scanning} onClick={() => deploy.mutate(message)}>
-                <Check /> {requests?.requested ? "Waiting for approval" : scanning ? "Waiting for the scan" : requests?.requireApproval
+                disabled={deploy.isPending || !!requests?.requested || settled} onClick={() => deploy.mutate(message)}>
+                <Check /> {requests?.requested ? "Waiting for approval" : settled ? "Waiting for the scan" : requests?.requireApproval
                   ? (production ? "Request production deploy" : "Request deploy")
                   : (production ? "Deploy to production" : "Deploy changes")}
               </Button>

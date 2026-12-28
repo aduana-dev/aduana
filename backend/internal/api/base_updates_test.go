@@ -48,8 +48,25 @@ func (s *baseSetup) round() {
 	}
 }
 
+// mode chooses when the app updates, and deploys that.
 func (s *baseSetup) mode(mode string) {
+	s.e.t.Helper()
 	s.admin.must(204, "PUT", s.appPath+"/base-update", baseUpdateSettings{Mode: mode})
+	s.apply()
+}
+
+// rebuildByItself turns automatic rebuilds on or off, and deploys that.
+func (s *baseSetup) rebuildByItself(on bool) {
+	s.e.t.Helper()
+	s.admin.must(204, "PUT", s.appPath+"/automatic-rebuild", rebuildSettings{Enabled: on})
+	s.apply()
+}
+
+// apply deploys what the app has pending, and the deploy goes well.
+func (s *baseSetup) apply() {
+	s.e.t.Helper()
+	s.admin.must(202, "POST", s.appPath+"/deploy", map[string]any{})
+	s.healthy()
 }
 
 func (s *baseSetup) updates(where string) int {
@@ -583,7 +600,7 @@ func TestABlueGreenUpdateThatBreaksIsGivenUp(t *testing.T) {
 
 func TestOnImageLeavesAnotherImageAlone(t *testing.T) {
 	raw := []byte(`{"image":"reg/other@sha256:aa","port":1}`)
-	if out, was, err := onImage(raw, "reg/app@sha256:bb", "reg/app@sha256:cc"); err != nil || was != "reg/other@sha256:aa" || !slices.Equal(out, raw) {
+	if out, was, err := onImage(raw, "reg/app@sha256:bb", "reg/app@sha256:cc", builderBuildpacks); err != nil || was != "reg/other@sha256:aa" || !slices.Equal(out, raw) {
 		t.Errorf("got %s, was %s, %v", out, was, err)
 	}
 }

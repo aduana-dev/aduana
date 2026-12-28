@@ -43,12 +43,12 @@ The bar then shows **Waiting for approval**. You can't request the same deploy t
 
 Automatic deploys become requests too:
 
-- A new commit on a deployed repo app builds as usual, then waits for approval. Its request reads **From a new commit**.
+- A new commit on a deployed repo app builds as usual, then waits for approval. Its request reads **From a new commit**. If the app has settings that weren't deployed yet, the request covers them too and says so.
 - An image app set to **Deploy right away** on a new tag asks for approval instead.
 - A rollback is sent for approval.
 - A [base image update](/docs/user-guide/build-without-a-dockerfile/#update-the-base-image) asks for approval once its image is ready. It's a request of its own: approving it doesn't ship the app's other pending changes. A newer base image replaces a request that still waits.
 
-The security gate checks the image when the deploy is requested, and again when it's approved.
+The security gate checks the image before the deploy is requested, and again when it's approved. If the image has to be scanned first, the request is made once the scan passes. When someone else saved changes meanwhile, it isn't made, because approving it would ship those too: request the deploy again.
 
 ## Approve or reject
 

@@ -1311,7 +1311,8 @@ func (q *Queries) UpdateGitConnection(ctx context.Context, arg UpdateGitConnecti
 const updateRepoLink = `-- name: UpdateRepoLink :exec
 UPDATE repo_links SET dockerfile_path = $3, build_context = $4, build_target = $5, build_args = $6,
   builder = $7, static_site = $8, static_script = $9, static_output = $10,
-  last_seen_commit = CASE WHEN branch = $2 THEN last_seen_commit ELSE NULL END,
+  last_seen_commit = CASE WHEN $11::boolean THEN NULL ELSE last_seen_commit END,
+  last_polled_at = CASE WHEN $11::boolean THEN NULL ELSE last_polled_at END,
   branch = $2
 WHERE app_id = $1
 `
@@ -1327,9 +1328,11 @@ type UpdateRepoLinkParams struct {
 	StaticSite     bool      `json:"staticSite"`
 	StaticScript   string    `json:"staticScript"`
 	StaticOutput   string    `json:"staticOutput"`
+	BuildAgain     bool      `json:"buildAgain"`
 }
 
-// A new branch starts fresh, so the poller builds its latest commit.
+// With build_again, the poller forgets the commit it saw last, so it builds the branch's
+// latest one with these settings.
 func (q *Queries) UpdateRepoLink(ctx context.Context, arg UpdateRepoLinkParams) error {
 	_, err := q.db.Exec(ctx, updateRepoLink,
 		arg.AppID,
@@ -1342,6 +1345,7 @@ func (q *Queries) UpdateRepoLink(ctx context.Context, arg UpdateRepoLinkParams) 
 		arg.StaticSite,
 		arg.StaticScript,
 		arg.StaticOutput,
+		arg.BuildAgain,
 	)
 	return err
 }

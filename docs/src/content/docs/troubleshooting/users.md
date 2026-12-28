@@ -169,13 +169,13 @@ These are problems you can fix yourself, or with someone in your team. For probl
 
 ## Security scanning
 
-### "is being scanned before it can deploy"
+### "Scanning … · deploys once it passes"
 
-**Symptom:** A deploy is refused with `<app>'s image (<digest>) is being scanned before it can deploy. Deploy again once the scan finishes, usually within a few minutes.`
+**Symptom:** You pressed **Deploy**, and the changes bar shows a scan instead of a rollout.
 
-**Cause:** The app's security gate is on and the image is new to the app. aduana queued a scan.
+**Cause:** The app's security gate is on and the image is new to the app, so aduana scans it first.
 
-**Fix:** Wait for the scan, then deploy again.
+**Fix:** Nothing. It deploys by itself once the scan passes, usually within a few minutes. If you change one of the apps before that, the deploy is called off: deploy again.
 
 ### "the security gate blocks its image"
 

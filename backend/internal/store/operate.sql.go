@@ -14,23 +14,24 @@ import (
 
 const copyRevision = `-- name: CopyRevision :exec
 INSERT INTO app_revisions (app_id, number, spec, secrets, resolved_image, created_by)
-SELECT r.app_id, $1, (r.spec - 'volume') || $2::jsonb, r.secrets, r.resolved_image, $3 FROM app_revisions r
+SELECT r.app_id, $1, (r.spec - 'volume' - 'delivery') || $2::jsonb, r.secrets, r.resolved_image, $3 FROM app_revisions r
 WHERE r.app_id = $4 AND r.number = $5
 `
 
 type CopyRevisionParams struct {
 	NewNumber  int32      `json:"newNumber"`
-	Volume     []byte     `json:"volume"`
+	Kept       []byte     `json:"kept"`
 	CreatedBy  *uuid.UUID `json:"createdBy"`
 	AppID      uuid.UUID  `json:"appId"`
 	FromNumber int32      `json:"fromNumber"`
 }
 
-// volume is '{}' for none or '{"volume": {...}}': a rollback keeps the volume that runs.
+// kept holds the parts of the spec a rollback leaves as they are now, such as
+// '{"volume": {...}, "delivery": {...}}'. A part that isn't in it is dropped.
 func (q *Queries) CopyRevision(ctx context.Context, arg CopyRevisionParams) error {
 	_, err := q.db.Exec(ctx, copyRevision,
 		arg.NewNumber,
-		arg.Volume,
+		arg.Kept,
 		arg.CreatedBy,
 		arg.AppID,
 		arg.FromNumber,
@@ -92,6 +93,24 @@ type DecideDeployRequestParams struct {
 
 func (q *Queries) DecideDeployRequest(ctx context.Context, arg DecideDeployRequestParams) error {
 	_, err := q.db.Exec(ctx, decideDeployRequest, arg.ID, arg.Status, arg.DecidedBy)
+	return err
+}
+
+const fillRevisionDelivery = `-- name: FillRevisionDelivery :exec
+UPDATE app_revisions SET spec = jsonb_set(spec, '{delivery}', $1::jsonb)
+WHERE app_id = $2 AND number = $3 AND NOT spec ? 'delivery'
+`
+
+type FillRevisionDeliveryParams struct {
+	Delivery []byte    `json:"delivery"`
+	AppID    uuid.UUID `json:"appId"`
+	Number   int32     `json:"number"`
+}
+
+// Only for a revision that says nothing about these settings yet: it records what applied
+// while it ran, and changes nothing the cluster sees.
+func (q *Queries) FillRevisionDelivery(ctx context.Context, arg FillRevisionDeliveryParams) error {
+	_, err := q.db.Exec(ctx, fillRevisionDelivery, arg.Delivery, arg.AppID, arg.Number)
 	return err
 }
 

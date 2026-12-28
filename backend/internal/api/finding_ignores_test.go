@@ -37,7 +37,7 @@ func TestEachAppHasItsOwnGate(t *testing.T) {
 	other := e.createApp(admin, c, "worker", render.AppSpec{Image: image})
 	otherPath := c.envPath() + "/apps/" + other.ID.String()
 	e.trivyReports(testReport)
-	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	e.scanAs(agent, nil)
 
 	gateOff(admin, appPath)
@@ -52,7 +52,7 @@ func TestIgnoredFindingsDontBlockUntilTheyExpire(t *testing.T) {
 	admin, _ := e.signInAdmin()
 	_, agent, appPath := gateSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("b", 64))
 	e.trivyReports(testReport)
-	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
+	held(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 	e.scanAs(agent, awsKey)
 	gateError(t, admin.do("POST", appPath+"/deploy", map[string]any{}))
 

@@ -203,7 +203,7 @@ func TestOptingOutOfRebuilds(t *testing.T) {
 	e := newEnv(t, withRebase)
 	admin, _ := e.signInAdmin()
 	s := e.rebuildSetup(admin, nodeHole)
-	admin.must(204, "PUT", s.appPath+"/automatic-rebuild", rebuildSettings{Enabled: false})
+	s.rebuildByItself(false)
 	if s.round(); s.rebuilds("true") != 0 || s.shown().Automatic || s.shown().Fixes != 1 {
 		t.Fatalf("rebuilt an app that opted out, or stopped showing what's wrong: %+v", s.shown())
 	}
@@ -211,18 +211,18 @@ func TestOptingOutOfRebuilds(t *testing.T) {
 		t.Error("opting out isn't on record")
 	}
 	// Manual promises that the app only restarts when someone says so.
-	admin.must(204, "PUT", s.appPath+"/automatic-rebuild", rebuildSettings{Enabled: true})
+	s.rebuildByItself(true)
 	s.mode(modeManual)
 	if s.round(); s.rebuilds("true") != 0 || s.shown().Automatic {
 		t.Fatal("rebuilt an app that's set to manual")
 	}
 	// Choosing a mode leaves the switch as it was.
-	admin.must(204, "PUT", s.appPath+"/automatic-rebuild", rebuildSettings{Enabled: false})
+	s.rebuildByItself(false)
 	s.mode(modeEvery)
 	if s.round(); s.rebuilds("true") != 0 {
 		t.Fatal("changing the mode turned rebuilds on again")
 	}
-	admin.must(204, "PUT", s.appPath+"/automatic-rebuild", rebuildSettings{Enabled: true})
+	s.rebuildByItself(true)
 	if s.round(); s.rebuilds("status = 'queued'") != 1 {
 		t.Fatal("opting in again does nothing")
 	}
@@ -640,6 +640,7 @@ func TestARebuildIsntSentWithSettingsChangedSince(t *testing.T) {
 	s.round()
 	folder, args := "services/other", map[string]string{"NODE_OPTIONS": "--require /workspace/evil.js"}
 	admin.must(204, "PUT", s.appPath+"/repo", repoUpdate{Context: &folder, BuildArgs: &args})
+	s.apply()
 	e.tick()
 	if s.rebuilds("status = 'failed' AND message LIKE '%settings changed%'") != 1 {
 		t.Fatal("built with settings nobody deployed")
@@ -683,7 +684,7 @@ func TestARebuildUsesTheRunningSettings(t *testing.T) {
 func TestOptingOutStopsWhatIsUnderWay(t *testing.T) {
 	for name, stop := range map[string]func(*rebuildSetup){
 		"the switch": func(s *rebuildSetup) {
-			s.admin.must(204, "PUT", s.appPath+"/automatic-rebuild", rebuildSettings{Enabled: false})
+			s.rebuildByItself(false)
 		},
 		"manual": func(s *rebuildSetup) { s.mode(modeManual) },
 	} {

@@ -513,6 +513,21 @@ type GitConnection struct {
 	GithubAppID   *int64     `json:"githubAppId"`
 }
 
+type HeldDeploy struct {
+	ID            uuid.UUID  `json:"id"`
+	EnvironmentID uuid.UUID  `json:"environmentId"`
+	AppID         *uuid.UUID `json:"appId"`
+	Apps          []byte     `json:"apps"`
+	Fingerprint   string     `json:"fingerprint"`
+	Message       string     `json:"message"`
+	RequestedBy   *uuid.UUID `json:"requestedBy"`
+	Automatic     bool       `json:"automatic"`
+	Status        string     `json:"status"`
+	Reason        string     `json:"reason"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	EndedAt       *time.Time `json:"endedAt"`
+}
+
 type ImageSecretScan struct {
 	Digest    string    `json:"digest"`
 	Scanned   bool      `json:"scanned"`

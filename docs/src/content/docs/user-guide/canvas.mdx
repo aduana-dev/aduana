@@ -45,7 +45,7 @@ Click a card to open its panel.
 | **Vulnerabilities** | The app's security gate, its known vulnerabilities and leaked secrets, and findings it ignores. See [Security](/docs/user-guide/security/). |
 | **Advisory** | Checks the app against practices that make it safer and easier to run. See [Advisory](/docs/user-guide/advisory/). |
 | **Metrics** | Charts of the app's requests, when its cluster is observed (needs `app:observability`). See [Logs and metrics](/docs/user-guide/logs-and-metrics/). |
-| **Settings** | Source, ports and endpoints, health check, size, scaling, container security, network policies and more. |
+| **Settings** | Source, ports and endpoints, health check, size, scaling, container security and more. |
 
 ## Connect two apps
 
@@ -77,7 +77,7 @@ Right-click an app for everything you can do with it:
 | **Builds** | Repo apps only. Opens the build history. |
 | **Settings** / **Variables** | Opens that tab of the app panel. |
 | **Manifests** | Shows what aduana sent the cluster in the latest deploy (needs `manifest:read`). |
-| **Network** | **Endpoints** and **Policies** open those settings. **Allow this app to call** links it to another app or a destination. |
+| **Network** | **Endpoints** opens those settings. **Connections** lists what the app calls and is called by, to edit or remove. **Allow this app to call** links it to another app or a destination. |
 | **Attach volume** / **Volume** | Adds or shows persistent storage. |
 | **Add config file** | Puts a file you write into every instance. |
 | **Duplicate** | Copies the app under a new name. |
@@ -106,11 +106,8 @@ flowchart LR
 - **Apply N changes** counts them.
 - **Details** lists them by app, with each change's current and new value. You can discard single changes there and add a deploy message.
 - **Deploy** sends them all. It reads **Request deploy** when the environment needs approval, and **Review production deploy** in `prod`.
-- The menu beside it has **Discard all changes**. New apps stay; delete them to remove them.
-
-<Aside>
-Following new image versions is the exception: it saves at once and isn't a change to apply.
-</Aside>
+- **Scanning X · deploys once it passes** shows while a deploy waits for a new image to be scanned. There's nothing else to press. See [The security gate](/docs/user-guide/security/#what-happens-when-it-blocks).
+- The menu beside it has **Discard all changes**, which also removes apps that never ran, and **Don't deploy after the scan** while a deploy waits.
 
 ## The header
 
