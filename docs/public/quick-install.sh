@@ -6,6 +6,8 @@
 #
 #   curl -fsSL https://docs.aduana.dev/quick-install.sh | bash
 #
+# Run it again to upgrade aduana to the latest release, keeping its data.
+#
 # Everything runs inside the VMs: nothing is installed on the host, and `uninstall`
 # removes it all. For evaluation only. Docs: https://docs.aduana.dev/operator/deployment/quick-install/
 set -euo pipefail
@@ -39,8 +41,10 @@ DEX_HOST="dex.$LOOPBACK_DOMAIN"
 HOST_ALIAS=host.lima.internal
 
 VERSION=""
-# Where releases are published: the chart, and the images it runs.
-REGISTRY=ghcr.io/aduana-dev
+# Where releases are published: the chart, and the images it runs. An upgrade without
+# --registry keeps using the one aduana was installed from.
+DEFAULT_REGISTRY=ghcr.io/aduana-dev
+REGISTRY=""
 UI_PORT=9080
 DEX_PORT=9556
 CLICKHOUSE_PORT=9123
@@ -53,20 +57,25 @@ CPUS=4
 MEMORY=4G
 DISK=30G
 TMP=""
+# The options given that only a new install can use.
+INSTALL_ONLY=""
 
 usage() {
   cat <<EOF
 Usage: quick-install.sh [command] [options]
 
 Commands:
-  install      Create both VMs, connect them and deploy an example project (default)
+  install      Create both VMs, connect them and deploy an example project (default).
+               When they already exist, upgrade aduana in them and keep all data
   start        Start them again, after a stop or a reboot
   stop         Stop them and keep their data
   uninstall    Remove them and all their data
 
-Options for install:
-  --version <version>        aduana release to install, such as 0.12.0 (default: the latest)
-  --registry <registry>      Where its chart and images are published (default: $REGISTRY)
+Options for install and upgrades:
+  --version <version>        aduana release, such as 0.12.0 (default: the latest)
+  --registry <registry>      Where its chart and images are published (default: $DEFAULT_REGISTRY)
+
+Options for a new install:
   --ui-port <port>           Port for aduana (default: $UI_PORT)
   --dex-port <port>          Port for the sign-in page (default: $DEX_PORT)
   --clickhouse-port <port>   Port for ClickHouse (default: $CLICKHOUSE_PORT)
@@ -297,7 +306,7 @@ install_platform() {
   apply "$PLATFORM" <<EOF
 apiVersion: v1
 kind: Namespace
-metadata: {name: aduana}
+metadata: {name: aduana, annotations: {quick-install: unfinished}}
 ---
 # Pods reach Dex by the same address as the browser, so the OIDC issuer matches.
 apiVersion: v1
@@ -484,7 +493,13 @@ stringData:
   ADUANA_MIGRATE_DATABASE_URL: "postgres://aduana_owner:$owner_pw@postgres:5432/aduana"
   ADUANA_OIDC_CLIENT_SECRET: "$oidc_secret"
   ADUANA_TRIVY_SERVER_TOKEN: "$trivy_token"
----
+EOF
+  apply_aduana
+}
+
+# apply_aduana: the release itself. Kubernetes installs it, or upgrades the one that's there.
+apply_aduana() {
+  apply "$PLATFORM" <<EOF
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata: {name: aduana, namespace: kube-system}
@@ -596,6 +611,17 @@ clickhouse_sql() {
 }
 
 agent_connected() { api GET /clusters | grep -q '"connected":true'; }
+
+# agent_updated: this cluster's agent is connected, at the version aduana expects. Others
+# may have been registered since, so it reads the fields that follow this one's name.
+agent_updated() {
+  local out
+  out=$(api GET /clusters) || return 1
+  out=${out#*"\"name\":\"$CLUSTER_NAME\""}
+  case ${out#*'"connected":'} in true*) ;; *) return 1 ;; esac
+  case ${out#*'"outdated":'} in false*) ;; *) return 1 ;; esac
+}
+
 gateway_answers() {
   curl -sk -m 5 --noproxy '*' -o /dev/null --resolve "check.$APPS_DOMAIN:$GATEWAY_PORT:127.0.0.1" "https://check.$APPS_DOMAIN:$GATEWAY_PORT/"
 }
@@ -609,9 +635,13 @@ EOF
   out=$(api POST /clusters "$TMP/cluster.json") || die "registering the cluster failed: $out"
   CLUSTER_ID=$(printf '%s' "$out" | sed -nE 's/.*"cluster":\{"id":"([0-9a-f-]{36})".*/\1/p')
   [ -n "$CLUSTER_ID" ] || die "aduana's answer had no cluster ID"
+  printf '%s' "$out" | apply_agent
+}
+
+# apply_agent: applies the agent's manifest from aduana's answer on stdin.
+apply_agent() {
   # kubectl decodes the JSON string, so the host needs no JSON tool.
-  printf '%s' "$out" |
-    sed -nE 's/.*"installManifest":("([^"\\]|\\.)*").*/{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"},"data":{"m":\1}}/p' |
+  sed -nE 's/.*"(installManifest|manifest)":("([^"\\]|\\.)*").*/{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"},"data":{"m":\2}}/p' |
     vm_sh "$APPS" k3s kubectl create --dry-run=client -f - -o 'jsonpath={.data.m}' >"$TMP/agent.yaml"
   [ -s "$TMP/agent.yaml" ] || die "aduana's answer had no install manifest"
   apply "$APPS" <"$TMP/agent.yaml"
@@ -764,6 +794,13 @@ example_answers() {
 on_exit() {
   local code=$?
   [ -z "$TMP" ] || rm -rf "$TMP"
+  [ "$code" = 0 ] || [ "${UPGRADING:-}" != 1 ] || cat >&2 <<EOF
+
+The upgrade didn't finish. Your data is still there. Run the same command again to continue, or look at what's wrong:
+  limactl shell --workdir / $PLATFORM kubectl get pods -A
+  limactl shell --workdir / $PLATFORM kubectl -n kube-system logs job/helm-install-aduana
+  limactl shell --workdir / $APPS kubectl get pods -A
+EOF
   [ "$code" = 0 ] || [ "${CREATED:-}" != 1 ] || cat >&2 <<EOF
 
 The install didn't finish. The VMs are still there, so you can look at them:
@@ -775,10 +812,15 @@ EOF
 }
 
 cmd_install() {
-  local vm p url example="" EXAMPLE_HOST="example.$APPS_DOMAIN" EXAMPLE_PATH="" EXAMPLE_ENV=""
+  local vm p url found=0 example="" EXAMPLE_HOST="example.$APPS_DOMAIN" EXAMPLE_PATH="" EXAMPLE_ENV=""
   for vm in "$PLATFORM" "$APPS"; do
-    ! vm_exists "$vm" || die "the VM $vm already exists. Run this script with start to start it, or uninstall to remove it"
+    if vm_exists "$vm"; then found=$((found + 1)); fi
   done
+  case $found in
+    2) cmd_upgrade; return ;;
+    1) die "only one of the VMs $PLATFORM and $APPS exists, so there is no complete install to upgrade. Run this script with uninstall, which deletes all its data, then install again" ;;
+  esac
+  REGISTRY=${REGISTRY:-$DEFAULT_REGISTRY}
   choose_gateway_port
   for p in "$UI_PORT" "$DEX_PORT" "$CLICKHOUSE_PORT" "$REGISTRY_PORT" "$GATEWAY_PORT"; do
     [[ $p =~ ^[0-9]+$ ]] || die "\"$p\" isn't a port"
@@ -827,6 +869,7 @@ cmd_install() {
   connect_github || warn "GitHub couldn't be connected. Add it in aduana, under Git sources"
   say "Waiting for the gateway"
   retry 300 gateway_answers || die "the gateway doesn't answer on port $GATEWAY_PORT"
+  k "$PLATFORM" annotate namespace aduana quick-install- >/dev/null
 
   url="https://<name>.$APPS_DOMAIN"
   [ "$GATEWAY_PORT" = 443 ] || url="$url:$GATEWAY_PORT"
@@ -862,16 +905,90 @@ EOF
   fi
 }
 
+# aduana_updated: the pods of the new release have replaced the old ones.
+aduana_updated() {
+  local image name
+  image=$(k "$PLATFORM" -n aduana get deploy aduana-backend -o 'jsonpath={.spec.template.spec.containers[0].image}') || return 1
+  [ "$image" = "$REGISTRY/aduana-backend:$VERSION" ] || return 1
+  for name in backend web trivy; do
+    k "$PLATFORM" -n aduana rollout status "deploy/aduana-$name" --timeout=5s || return 1
+  done
+}
+
+# cmd_upgrade: moves aduana and its agent to another release. What else runs in the VMs stays
+# as it was installed. Every step can be repeated, so running it again finishes an upgrade
+# that was interrupted.
+cmd_upgrade() {
+  local values from chart out broken="Run this script with uninstall, which deletes all its data, then install again"
+  [ -z "$INSTALL_ONLY" ] || warn "aduana is already installed, so these options change nothing:$INSTALL_ONLY"
+  TMP=$(mktemp -d)
+  say "aduana is already installed. Starting its VMs, if they're stopped"
+  start_all
+
+  [ "$(k "$PLATFORM" get namespace aduana --ignore-not-found -o 'jsonpath={.metadata.annotations.quick-install}')" != unfinished ] ||
+    die "the install in these VMs didn't finish, so it can't be upgraded. $broken"
+  from=$(k "$PLATFORM" -n kube-system get helmcharts.helm.cattle.io aduana --ignore-not-found -o 'jsonpath={.spec.version}')
+  [ -n "$from" ] || die "the install in these VMs didn't finish, so it can't be upgraded. $broken"
+  # The first quick installs kept the secrets in the chart's values, which it now refuses.
+  k "$PLATFORM" -n aduana get secret aduana-secrets >/dev/null 2>&1 ||
+    die "this install was made by an early version of this script, and can't be upgraded. $broken"
+
+  chart=$(k "$PLATFORM" -n kube-system get helmcharts.helm.cattle.io aduana -o 'jsonpath={.spec.chart}')
+  values=$(k "$PLATFORM" -n kube-system get helmcharts.helm.cattle.io aduana -o 'jsonpath={.spec.valuesContent}')
+  chart=${chart#oci://}
+  REGISTRY=${REGISTRY:-${chart%/charts/aduana}}
+  UI_PORT=$(printf '%s\n' "$values" | sed -nE 's|^publicUrl: http://localhost:([0-9]+)$|\1|p')
+  DEX_PORT=$(printf '%s\n' "$values" | sed -nE "s|.*http://$DEX_HOST:([0-9]+)/dex.*|\1|p")
+  [ -n "$UI_PORT" ] && [ -n "$DEX_PORT" ] || die "can't tell which ports this install uses, as its settings were changed"
+
+  resolve_release
+  # The database is migrated on the way up, and older releases can't read it.
+  at_least "$VERSION" "$from" || die "aduana $from is installed, and going back to $VERSION isn't supported"
+
+  UPGRADING=1
+  if [ "$VERSION" = "$from" ]; then
+    say "aduana $VERSION is the release that's installed. Checking that everything runs it"
+  else
+    say "Upgrading aduana from $from to $VERSION (the images take a few minutes to download)"
+  fi
+  apply_aduana
+  retry 600 aduana_updated || die "aduana $VERSION didn't start in 10 minutes"
+  retry 180 sign_in || die "signing in to aduana failed"
+
+  say "Upgrading the agent in the apps cluster"
+  out=$(api GET /clusters) || die "aduana didn't list its clusters: $out"
+  CLUSTER_ID=$(printf '%s' "$out" | sed -nE "s/.*\"id\":\"([0-9a-f-]{36})\",\"name\":\"$CLUSTER_NAME\",\"role\":.*/\1/p")
+  [ -n "$CLUSTER_ID" ] || die "the cluster $CLUSTER_NAME isn't in aduana anymore, so its agent can't be upgraded"
+  out=$(api GET "/clusters/$CLUSTER_ID/upgrade") || die "aduana didn't give the agent's manifest: $out"
+  printf '%s' "$out" | apply_agent
+  retry 300 k "$APPS" -n aduana-system rollout status deploy/aduana-agent --timeout=5s || die "the new agent didn't start in 5 minutes"
+  retry 300 agent_updated || die "the agent didn't connect in 5 minutes. See: limactl shell --workdir / $APPS kubectl -n aduana-system logs deploy/aduana-agent"
+
+  if [ "$VERSION" = "$from" ]; then out="aduana $VERSION is up to date."; else out="aduana was upgraded from $from to $VERSION."; fi
+  cat <<EOF
+
+$out Your projects, apps and settings are as they were.
+
+  aduana      http://localhost:$UI_PORT
+EOF
+}
+
+# start_all: starts both VMs, and waits for Kubernetes in them.
+start_all() {
+  local vm
+  start_vms
+  for vm in "$PLATFORM" "$APPS"; do
+    retry 120 k "$vm" get --raw /readyz || die "Kubernetes didn't start in $vm. See: limactl shell --workdir / $vm sudo journalctl -u k3s"
+  done
+}
+
 cmd_start() {
   local vm
   for vm in "$PLATFORM" "$APPS"; do
     vm_exists "$vm" || die "there is no VM $vm. Run the install first"
   done
   TMP=$(mktemp -d)
-  start_vms
-  for vm in "$PLATFORM" "$APPS"; do
-    retry 120 k "$vm" get --raw /readyz || die "Kubernetes didn't start in $vm. See: limactl shell --workdir / $vm sudo journalctl -u k3s"
-  done
+  start_all
   say "Started. aduana takes a minute or two to answer."
 }
 
@@ -897,12 +1014,13 @@ main() {
   while [ $# -gt 0 ]; do
     case $1 in
       -h | --help) usage; exit 0 ;;
-      --no-example) EXAMPLE=0; shift; continue ;;
+      --no-example) EXAMPLE=0 INSTALL_ONLY="$INSTALL_ONLY $1"; shift; continue ;;
       --*=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
       --version | --registry | --ui-port | --dex-port | --clickhouse-port | --registry-port | --github-owners | --gateway-port | --cpus | --memory)
         [ -n "${2:-}" ] || die "$1 needs a value" ;;
       *) usage >&2; die "unknown argument: $1" ;;
     esac
+    case $1 in --version | --registry) ;; *) INSTALL_ONLY="$INSTALL_ONLY $1" ;; esac
     case $1 in
       --version) VERSION=$2 ;;
       --registry) REGISTRY=${2%/} ;;

@@ -196,6 +196,8 @@ Observability is already on, and `visitor` keeps the example busy. Open the proj
 curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- --ui-port 9090
 ```
 
+Only `--version` and `--registry` also work for an [upgrade](#upgrade). The others apply to a new install.
+
 | Option | Default | What it sets |
 | --- | --- | --- |
 | `--version` | The latest release | The aduana release |
@@ -222,12 +224,24 @@ curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- uninstall
 
 `stop` keeps your data. After a reboot, run `start`. `uninstall` deletes both VMs and everything in them.
 
-There is no upgrade command. To try another release, uninstall and install again.
+## Upgrade
+
+Run the install command again. It finds the VMs, starts them if they're stopped, and upgrades aduana and its agent to the latest release:
+
+```sh
+curl -fsSL https://docs.aduana.dev/quick-install.sh | bash
+```
+
+Your projects, apps, settings and ports stay as they are. Running apps keep running, but aduana itself may be away for a minute. For a release other than the latest, add `--version`. If an upgrade stops halfway, run the same command again.
+
+- **You can't go back.** The script refuses a release older than the one you have.
+- **Only aduana is upgraded.** Kubernetes, PostgreSQL and the other parts keep the version they were installed with. Things a newer quick install adds, such as the image registry, aren't added either. To get those, uninstall and install again, which deletes your data.
+- **Changes you made to aduana's `HelmChart`** in the VM are replaced.
 
 ## If it doesn't work
 
 - **`port … is in use`**: pick another port with the options above.
-- **`the VM aduana-platform already exists`**: run `start` to use it, or `uninstall` to begin again.
+- **`only one of the VMs … exists`**, or **`can't be upgraded`**: the install never finished, or an early version of the script made it. Run `uninstall`, which deletes its data, and install again.
 - **An `sslip.io` address doesn't resolve**: some routers and DNS filters drop public names that point at `127.0.0.1`. Use another DNS server, or add the name to `/etc/hosts`.
 - **`the example project couldn't be set up`**, or **`the example doesn't answer yet`**: aduana itself works. If the project **Example** is there, open it to see which app has a problem. You can also carry on without it.
 - **A scan fails with `The scan ended without a result`**: agents before 0.16.1, which aduana 0.12.0 installs, do this on a cluster's first scan. Open the app, choose **Vulnerabilities** and click **Scan now**.

@@ -43,7 +43,7 @@ curl -fsSL https://docs.aduana.dev/quick-install.sh | bash
 
 This installs the latest release, a cluster for it to deploy to and an example project, in two virtual machines. Then open http://localhost:9080, sign in as `admin` / `admin`, look around the project **Example**, and [ship your first app](https://docs.aduana.dev/user-guide/getting-started/).
 
-To remove everything:
+To upgrade to the latest release, run the same command again. It keeps your data. To remove everything:
 
 ```bash
 curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- uninstall
