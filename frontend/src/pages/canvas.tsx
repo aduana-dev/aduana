@@ -1,6 +1,6 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  Background, BaseEdge, ControlButton, Controls, EdgeLabelRenderer, getBezierPath, Handle, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState,
+  Background, BaseEdge, ControlButton, Controls, EdgeLabelRenderer, getBezierPath, Handle, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, SelectionMode, useEdgesState, useNodesState,
   useConnection, useReactFlow, useStore, type Connection, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
@@ -21,7 +21,7 @@ import { ChangesBar, ChangesDialog, countChanges, useChanges, useGateProgress } 
 import { CreateAppDialog, type CreateStep } from "@/components/create-app-dialog"
 import { DeployTemplateDialog, TemplatePicker } from "@/components/deploy-template-dialog"
 import { TemplateUpgradeDialog, importanceStyle } from "@/components/template-upgrade-dialog"
-import { DeleteAppDialog, restoreApp } from "@/components/delete-app-dialog"
+import { DeleteAppDialog, DeleteAppsDialog, restoreApp, restoreApps } from "@/components/delete-app-dialog"
 import { AlertFlag, alertName, useAlertToasts } from "@/components/alerts"
 import { SecurityFlag } from "@/components/security"
 import { InstanceDot } from "@/components/instance-dot"
@@ -1304,6 +1304,22 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
     return () => window.removeEventListener("keydown", onKey)
   }, [travel])
 
+  // Several apps can be selected, to move or delete them together.
+  const selectedCount = nodes.filter((n) => n.type === "app" && n.selected).length
+  const clearSelection = useCallback(() => setNodes((ns) => ns.map((n) => n.selected ? { ...n, selected: false } : n)), [setNodes])
+  useEffect(() => {
+    if (selectedCount < 2) return
+    function onKey(e: KeyboardEvent) {
+      // Fields, dialogs and menus use Escape to close themselves.
+      if (e.key !== "Escape" || e.defaultPrevented || (e.target as HTMLElement).closest("input, textarea, select, [contenteditable=true], [role=dialog], [role=menu], [role=listbox]")) return
+      // A focused card would otherwise take the key first and only unselect itself.
+      e.stopPropagation()
+      clearSelection()
+    }
+    window.addEventListener("keydown", onKey, true)
+    return () => window.removeEventListener("keydown", onKey, true)
+  }, [selectedCount, clearSelection])
+
   const dragStart = useRef<Snapshot | null>(null)
   // Dragging a template's box moves its apps by as much as the box moved.
   const groupDrag = useRef<{ from: { x: number; y: number }; members: Map<string, { x: number; y: number }> } | null>(null)
@@ -1435,6 +1451,7 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
   // The volume drawer and the app panel take the same place, so one closes the other.
   const openVolume = useCallback((appId: string) => { setSelectedId(null); setVolumeFor(appId) }, [setSelectedId])
   const [deleting, setDeleting] = useState<App | null>(null)
+  const [deletingSeveral, setDeletingSeveral] = useState<App[] | null>(null)
   const [stopping, setStopping] = useState<App | null>(null)
   const [redeploying, setRedeploying] = useState<App | null>(null)
   const clearLogsFor = useCallback(() => setLogsFor(null), [])
@@ -1461,6 +1478,9 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
     }
   }
   const menuApp = apps.find((a) => a.id === appMenu?.appId) ?? null
+  const selectedApps = nodes.filter((n) => n.type === "app" && n.selected).map((n) => (n.data as AppNodeData).app)
+  // The menu of one of several selected apps acts on all of them.
+  const menuSeveral = selectedApps.length > 1 && selectedApps.some((a) => a.id === menuApp?.id)
   // What the open menu's app may be allowed to call: the other apps, and the named destinations.
   const otherApps = menuApp ? apps.filter((a) => a.id !== menuApp.id) : []
   const callable = destinationList.data ?? []
@@ -1491,6 +1511,12 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
                 <DropdownMenuSubTrigger><Undo2 /> Recently deleted</DropdownMenuSubTrigger>
                 <DropdownMenuSubContent className="max-h-80 w-60 overflow-y-auto">
                   <DropdownMenuGroup>
+                    {deletedTogether(deleted.data!).map((group) => (
+                      <DropdownMenuItem key={group[0].deletedAt} title={group.map((d) => d.name).join(", ")}
+                        onSelect={() => void restoreApps(base, group.map((d) => d.appId), () => { void refresh(); void deleted.refetch() })}>
+                        <Undo2 /> <span className="truncate">Restore {group.length} deleted together</span>
+                      </DropdownMenuItem>
+                    ))}
                     {deleted.data!.map((d) => (
                       <DropdownMenuItem key={d.appId} title={`Deleted ${new Date(d.deletedAt).toLocaleString()}${d.deletedByEmail ? ` by ${d.deletedByEmail}` : ""}`}
                         onSelect={() => void restoreApp(base, { id: d.appId, name: d.name }, () => { void refresh(); void deleted.refetch() })}>
@@ -1508,7 +1534,16 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
         <DropdownMenuTrigger asChild>
           <span aria-hidden className="pointer-events-none absolute size-0" style={{ left: appMenu?.x ?? 0, top: appMenu?.y ?? 0 }} />
         </DropdownMenuTrigger>
-        {menuApp && (
+        {menuApp && menuSeveral && (
+          <DropdownMenuContent align="start" className="w-60">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">{selectedApps.length} apps selected</DropdownMenuLabel>
+              {canDelete && <DropdownMenuItem variant="destructive" onSelect={() => setDeletingSeveral(selectedApps)}><Trash2 /> Delete {selectedApps.length} apps</DropdownMenuItem>}
+              <DropdownMenuItem onSelect={clearSelection}>Clear selection</DropdownMenuItem>
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        )}
+        {menuApp && !menuSeveral && (
           <DropdownMenuContent align="start" className="w-60"
             onCloseAutoFocus={(e) => { if (menuReturn.current?.isConnected) { e.preventDefault(); menuReturn.current.focus() } }}>
             <DropdownMenuLabel className="text-muted-foreground truncate text-xs font-normal">{menuApp.name}</DropdownMenuLabel>
@@ -1708,6 +1743,9 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
       <DeleteAppDialog app={deleting} envBase={base} open={deleting !== null} onOpenChange={(v) => !v && setDeleting(null)}
         onDeleted={() => { if (deleting && selectedId === deleting.id) setSelectedId(null); void refresh(); void deleted.refetch() }}
         onRestored={() => { void refresh(); void deleted.refetch() }} />
+      <DeleteAppsDialog apps={deletingSeveral} envBase={base} onClose={() => setDeletingSeveral(null)}
+        onDeleted={() => { if (deletingSeveral?.some((a) => a.id === selectedId)) setSelectedId(null); void refresh(); void deleted.refetch() }}
+        onRestored={() => { void refresh(); void deleted.refetch() }} />
       <ManifestsDialog app={apps.find((a) => a.id === manifestsFor) ?? null} base={base} onClose={() => setManifestsFor(null)} />
       <VolumeDialog app={apps.find((a) => a.id === volumeFor) ?? null} base={base} canWrite={canWrite}
         onClose={() => setVolumeFor(null)} onSaved={() => void refresh()} />
@@ -1722,7 +1760,9 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
       <AppMenuContext.Provider value={openAppMenuAt}>
       <ReactFlow
         nodes={shownNodes} edges={shownEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
-        onNodeDragStart={onNodeDragStart} onNodeDrag={onNodeDrag} onNodeDragStop={onNodeDragStop} onNodeClick={(_, n) => {
+        onNodeDragStart={onNodeDragStart} onNodeDrag={onNodeDrag} onNodeDragStop={onNodeDragStop} onNodeClick={(e, n) => {
+          // With a modifier the click only adds or removes the app from the selection.
+          if (e.metaKey || e.ctrlKey || e.shiftKey) { setSelectedId(null); return }
           if (n.type === "app") { setVolumeFor(null); setSelectedId(n.id) }
           else if (n.type === "external") openNode((n.data as ExternalNodeData).node.id)
         }}
@@ -1767,11 +1807,14 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
           if ((e.target as HTMLElement | null)?.classList.contains("react-flow__pane")) { setDestinationPick(null); setDestinationFor(c.fromNode.id) }
         }}
         connectionLineStyle={policyEdge("var(--primary)", 2)} connectionRadius={30} zoomOnDoubleClick={false}
+        // Shift+drag on the canvas draws a box; touching a card is enough to select it.
+        selectionKeyCode="Shift" selectionMode={SelectionMode.Partial} multiSelectionKeyCode={multiSelectKeys}
         deleteKeyCode={canDelete ? ["Backspace", "Delete"] : null}
         // React Flow would only drop the card from the screen. Deleting an app asks first, like the menu does.
         onBeforeDelete={async ({ nodes }) => {
-          const target = nodes.find((n) => n.type === "app")
-          if (target) setDeleting((target.data as AppNodeData).app)
+          const targets = nodes.filter((n) => n.type === "app").map((n) => (n.data as AppNodeData).app)
+          if (targets.length > 1) setDeletingSeveral(targets)
+          else if (targets.length) setDeleting(targets[0])
           return false
         }}
         onDoubleClick={(e) => { if (canWrite && (e.target as HTMLElement).classList.contains("react-flow__pane")) onCreate() }}
@@ -1823,6 +1866,13 @@ function Canvas({ me, projectId, env, onCreate, onTemplate, onUpgrade, freeSpot,
           </div>
         </div>
       )}
+      {selectedCount > 1 && (
+        <div role="status" className="bg-card/95 absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-lg border py-1 pr-1 pl-3 text-sm whitespace-nowrap shadow-sm">
+          {selectedCount} apps selected
+          {canDelete && <Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => setDeletingSeveral(selectedApps)}><Trash2 /> Delete</Button>}
+          <Button size="sm" variant="ghost" title="Clear selection (Esc)" onClick={clearSelection}>Clear</Button>
+        </div>
+      )}
       {selected && (
         <AppInspector
           key={selected.id}
@@ -1863,6 +1913,16 @@ function groupFrames(nodes: Node[], instances: TemplateInstance[], draggable: bo
     }]
   })
 }
+
+// Apps deleted in one go carry the same time.
+function deletedTogether<T extends { deletedAt: string }>(apps: T[]): T[][] {
+  const groups = new Map<string, T[]>()
+  for (const a of apps) groups.set(a.deletedAt, [...(groups.get(a.deletedAt) ?? []), a])
+  return [...groups.values()].filter((g) => g.length > 1)
+}
+
+// Held while clicking, these add an app to the selection or take it out.
+const multiSelectKeys = ["Meta", "Control", "Shift"]
 
 const modKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+"
 

@@ -91,19 +91,32 @@ var ErrNoChange = errors.New("audit: nothing changed")
 // succeed without its record. If fn fails, the change is rolled back and a failed
 // record is written on its own. fn may edit ev, such as to fill in a new target ID.
 func (r *Recorder) Mutate(ctx context.Context, ev Event, fn func(q *store.Queries, ev *Event) error) error {
+	events := []Event{ev}
+	return r.MutateEach(ctx, events, func(q *store.Queries) error { return fn(q, &events[0]) })
+}
+
+// MutateEach is Mutate for one change to several targets: everything fn does and a record
+// for each of the events are written in one transaction, or none of it. fn may edit them.
+func (r *Recorder) MutateEach(ctx context.Context, events []Event, fn func(q *store.Queries) error) error {
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
-		if err := fn(q, &ev); err != nil {
+		if err := fn(q); err != nil {
 			return err
 		}
-		return insert(ctx, q, ev)
+		for _, ev := range events {
+			if err := insert(ctx, q, ev); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil && !errors.Is(err, ErrNoChange) {
-		failed := ev
-		failed.Outcome = OutcomeFailed
-		failed.Changes = map[string]any{"error": err.Error()}
-		if recErr := r.Record(context.WithoutCancel(ctx), failed); recErr != nil {
-			slog.Error("audit: recording failed action", "action", ev.Action, "error", recErr)
+		for _, failed := range events {
+			failed.Outcome = OutcomeFailed
+			failed.Changes = map[string]any{"error": err.Error()}
+			if recErr := r.Record(context.WithoutCancel(ctx), failed); recErr != nil {
+				slog.Error("audit: recording failed action", "action", failed.Action, "error", recErr)
+			}
 		}
 	}
 	return err

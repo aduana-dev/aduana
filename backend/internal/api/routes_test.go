@@ -71,7 +71,7 @@ func TestEveryMutatingRouteIsAudited(t *testing.T) {
 		ast.Inspect(fn, func(n ast.Node) bool {
 			if sel, ok := n.(*ast.SelectorExpr); ok {
 				if x, ok := sel.X.(*ast.SelectorExpr); ok && x.Sel.Name == "audit" &&
-					(sel.Sel.Name == "Mutate" || sel.Sel.Name == "Record") {
+					(sel.Sel.Name == "Mutate" || sel.Sel.Name == "MutateEach" || sel.Sel.Name == "Record") {
 					found = true
 				}
 			}
@@ -187,6 +187,8 @@ var mcpRolePermissions = map[authz.Permission]bool{authz.TemplateCreate: true, a
 var neverMCP = []string{
 	"DELETE " + appPath,
 	"POST " + envPath + "/deleted-apps/{appID}/restore",
+	"POST " + envPath + "/delete-apps",
+	"POST " + envPath + "/restore-apps",
 	"DELETE /projects/{projectID}",
 	"DELETE " + envPath,
 }

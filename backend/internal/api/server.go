@@ -343,6 +343,8 @@ func (s *Server) Routes() []Route {
 		{Method: "DELETE", Path: appPath, Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.deleteApp},
 		{Method: "GET", Path: envPath + "/deleted-apps", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.listDeletedApps},
 		{Method: "POST", Path: envPath + "/deleted-apps/{appID}/restore", Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.restoreApp},
+		{Method: "POST", Path: envPath + "/delete-apps", Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.deleteApps},
+		{Method: "POST", Path: envPath + "/restore-apps", Access: accessPerm, Perm: authz.AppDelete, Project: "projectID", Handler: s.restoreApps},
 		{Method: "POST", Path: appPath + "/deploy", Access: accessPerm, Perm: authz.AppDeploy, Project: "projectID", MCP: mcpWrite, Handler: s.deployApp},
 		{Method: "GET", Path: appPath + "/deployments", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", MCP: mcpRead, Handler: s.listDeployments},
 		{Method: "GET", Path: appPath + "/deployments/{deploymentID}/diff", Access: accessPerm, Perm: authz.AppRead, Project: "projectID", Handler: s.deploymentDiff},

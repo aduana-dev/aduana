@@ -360,7 +360,7 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 			if len(req.Keys) > 0 {
 				return conflict(locked.Name + " hasn't been deployed yet. Discard the whole app, or change its settings")
 			}
-			if err := checkNotReferenced(ctx, q, env.ID, locked); err != nil {
+			if err := checkNotReferenced(ctx, q, env.ID, locked, nil); err != nil {
 				return err
 			}
 			if erased, err = q.AppSecretIDs(ctx, app.ID); err != nil {

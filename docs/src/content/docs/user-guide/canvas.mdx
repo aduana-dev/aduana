@@ -136,6 +136,14 @@ A PR environment shows **General** and **Access**; it has the same access as its
 
 Before the project has an environment, the menu only has **Access**, with the project's teams.
 
+## Selecting several apps
+
+Hold <kbd>Shift</kbd> and drag on the empty canvas to draw a box. Every app the box touches is selected. To add or remove one app, click it while holding <kbd>Shift</kbd>, <kbd>⌘</kbd> or <kbd>Ctrl</kbd>.
+
+To delete them all, press <kbd>Delete</kbd>, or choose **Delete** on the bar at the bottom or on the right-click menu of a selected app (needs `app:delete`). You don't have to delete them in any order: apps that use each other's variables or secrets go together. If an app you didn't select uses one of them, nothing is deleted and you're told which. **Undo** restores them all. Later, right-click the empty canvas and choose **Recently deleted** > **Restore N deleted together**.
+
+Drag any selected app to move them all together. **Undo** puts them all back. To clear the selection, press <kbd>Esc</kbd> or click the empty canvas.
+
 ## Canvas controls
 
 In the bottom-left corner: zoom in and out, fit to screen, **Undo**, **Redo**, **Auto layout**, and **Canvas settings**. Canvas settings has a **Network policies** switch, to show or hide the lines between apps, and a **Layout** choice of **Horizontal** or **Vertical**.
@@ -147,6 +155,9 @@ In the bottom-left corner: zoom in and out, fit to screen, **Undo**, **Redo**, *
 | <kbd>N</kbd> | New app |
 | <kbd>Shift</kbd>+<kbd>Enter</kbd> | Deploy the pending changes |
 | <kbd>⌘</kbd>+<kbd>K</kbd> / <kbd>Ctrl</kbd>+<kbd>K</kbd> | Find an app, project or action |
-| <kbd>Delete</kbd> / <kbd>Backspace</kbd> | Delete the selected app |
+| <kbd>Shift</kbd>+drag | Select the apps inside a box |
+| <kbd>Shift</kbd>, <kbd>⌘</kbd> or <kbd>Ctrl</kbd>+click | Add an app to the selection, or remove it |
+| <kbd>Esc</kbd> | Clear a selection of several apps |
+| <kbd>Delete</kbd> / <kbd>Backspace</kbd> | Delete the selected apps, after you confirm |
 
 You can also double-click the empty canvas to add an app.
