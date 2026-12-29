@@ -43,7 +43,7 @@ import (
 )
 
 const (
-	version    = "0.22.0"
+	version    = "0.23.0"
 	maxMessage = 32 << 20
 	maxBackoff = 60 * time.Second
 	// An unreachable registry must not hold up the rest of a bundle for long.
@@ -174,6 +174,7 @@ type agent struct {
 
 	logStreams map[string]context.CancelFunc
 	builds     map[string]context.CancelFunc // Builds running now, by id
+	scans      map[string]bool               // Scans followed now, by id
 }
 
 func (a *agent) send(ctx context.Context, m *agentv1.AgentMessage) error {
@@ -575,11 +576,22 @@ func (a *agent) handleScan(ctx context.Context, m *agentv1.StartScan, traceparen
 		slog.ErrorContext(ctx, "refusing scan", "error", err)
 		return
 	}
+	if !a.followScan(p.ScanId) {
+		return
+	}
 	slog.InfoContext(ctx, "starting scan", "scan", p.ScanId, "image", p.Image)
 	go func() {
+		defer a.scanDone(p.ScanId)
 		started := time.Now()
 		ctx, span := tel.work(ctx, traceparent, "scan", attribute.String("aduana.scan.id", p.ScanId))
 		r := build.RunScan(ctx, a.kube.Typed, p, secrets)
+		// An agent that is stopping has no result to give: the scan's Job runs on, and the
+		// platform sends the scan to the agent that leads next, which follows it.
+		if ctx.Err() != nil {
+			slog.InfoContext(ctx, "leaving a scan to the next agent", "scan", p.ScanId)
+			finish(span, false)
+			return
+		}
 		ok := r.Phase == "succeeded"
 		tel.scanDuration.Record(ctx, since(started), metric.WithAttributes(outcome(ok)))
 		slog.InfoContext(ctx, "scan finished", "scan", p.ScanId, "phase", r.Phase, "message", r.Message)
@@ -589,6 +601,28 @@ func (a *agent) handleScan(ctx context.Context, m *agentv1.StartScan, traceparen
 		}
 		finish(span, ok)
 	}()
+}
+
+// followScan notes that a scan is being followed and says whether it's new. The platform
+// sends the scans it has no answer to whenever the agent connects, and after a short
+// disconnection those are still being followed here.
+func (a *agent) followScan(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.scans[id] {
+		return false
+	}
+	if a.scans == nil {
+		a.scans = map[string]bool{}
+	}
+	a.scans[id] = true
+	return true
+}
+
+func (a *agent) scanDone(id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.scans, id)
 }
 
 func (a *agent) report(ctx context.Context, res *agentv1.ApplyResult) {

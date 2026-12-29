@@ -137,10 +137,23 @@ flowchart LR
 ### When images get scanned
 
 - **Images aduana builds** are scanned by the last step of the build Job, right after the push (agent 0.4.0 and later). The scan doesn't delay the deploy unless the app's security gate is on.
-- **Other images** are scanned once per digest, by a separate Job in `aduana-builds`, using the app's pull credentials (agent 0.5.0 and later). A scan may run for 45 minutes.
+- **Other images** are scanned once per digest, by a separate Job in `aduana-builds`, using the app's pull credentials (agent 0.5.0 and later). The Job may run for 45 minutes, but the platform waits only 10 for its result: see [When a scan fails or stops reporting](#when-a-scan-fails-or-stops-reporting).
 - **Base image updates**, and the base images themselves, are scanned the same way as other images.
 - Secret search needs agent 0.6.1.
-- The backend matches every deployed image's SBOM again once its last match is 6 hours old, so new vulnerabilities show up without a new scan. A failed scan is tried again after 6 hours.
+- The backend matches every deployed image's SBOM again once its last match is 6 hours old, so new vulnerabilities show up without a new scan.
+
+### How many run at once
+
+A cluster runs three of these separate scan Jobs at a time (`ADUANA_SCAN_CONCURRENCY`). The others wait, oldest first, and one starts as soon as another reports or times out. The scan at the end of a build isn't counted: it runs in the build's own Job.
+
+The limit is there because a scan pulls a whole image and its pod reserves no CPU or memory. A small cluster asked to scan a dozen images at once can slow down enough for its own control plane to stop answering. Raise the number only for clusters with room to spare.
+
+### When a scan fails or stops reporting
+
+- A scan that hasn't reported 10 minutes after it was sent to its cluster is marked failed. Waiting in the queue doesn't count.
+- A failed scan is tried again by itself: after 5 minutes, then after 30 minutes, then every 6 hours. Anyone who can deploy the app can also press **Scan now** on its **Vulnerabilities** tab.
+- When the agent that started a scan stops, its Job runs on. The platform sends the scan again to the agent that connects next, which reads the result of that Job instead of starting another (agent 0.23.0 and later). With an older agent the result is lost and the scan times out.
+- The Secret with a scan's pull credentials is deleted when the scan ends. Its Job owns it, so if the agent stops first, the cluster deletes it when the Job goes, 10 minutes after it finishes (agent 0.23.0 and later). A Secret that an older agent left behind in `aduana-builds` stays until you delete it. Its name starts with `scan-`.
 
 ### Language runtimes
 

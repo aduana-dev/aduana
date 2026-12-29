@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ import (
 
 func withScanning(c *config.Config) {
 	c.Scan = config.Scan{Enabled: true, TrivyImage: "aquasec/trivy:test", TrivyPath: "trivy", ServerURL: "http://trivy:4954",
-		StorageRequest: "2Gi", StorageLimit: "10Gi"}
+		StorageRequest: "2Gi", StorageLimit: "10Gi", Concurrency: 3}
 }
 
 // gateOff turns an app's security gate off, for tests about what happens after
@@ -429,7 +430,9 @@ func TestImageAppsAreScannedOnTheirCluster(t *testing.T) {
 	}
 }
 
-func TestImageScansFailAndAreRetriedLater(t *testing.T) {
+// A failed scan is tried again after 5 minutes, then after 30, then every 6 hours: most
+// failures pass, and an image that can't be scanned at all mustn't keep its cluster busy.
+func TestFailedImageScansAreTriedAgainSoonThenRarely(t *testing.T) {
 	e := newEnv(t, withScanning)
 	admin, _ := e.signInAdmin()
 	_, agent, appPath := imageAppSetup(t, e, admin, "docker.io/library/nginx@sha256:"+strings.Repeat("e", 64))
@@ -451,18 +454,155 @@ func TestImageScansFailAndAreRetriedLater(t *testing.T) {
 	if appSec.Scan == nil || appSec.Scan.Status != "failed" || !strings.Contains(appSec.Scan.Message, "MANIFEST_UNKNOWN") {
 		t.Fatalf("security: %+v", appSec.Scan)
 	}
-	e.srv.scanTick(context.Background())
-	var scans int
-	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM scans").Scan(&scans); err != nil || scans != 1 {
-		t.Fatalf("retried at once: %d", scans)
+	scans := func() (n int) {
+		t.Helper()
+		if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM scans").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
-	if _, err := e.owner.Exec(context.Background(), "UPDATE scans SET created_at = now() - interval '7 hours'"); err != nil {
+	// lastFailed moves every failure so far at least that far back in time.
+	lastFailed := func(ago string) {
+		t.Helper()
+		_, err := e.owner.Exec(context.Background(),
+			"UPDATE scans SET finished_at = least(finished_at, now() - $1::interval), created_at = least(created_at, now() - $1::interval)", ago)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	steps := []struct {
+		tooSoon, due string
+	}{{"4 minutes", "6 minutes"}, {"29 minutes", "31 minutes"}, {"5 hours", "7 hours"}, {"5 hours", "7 hours"}}
+	for i, step := range steps {
+		want := i + 1
+		lastFailed(step.tooSoon)
+		e.srv.scanTick(context.Background())
+		if n := scans(); n != want {
+			t.Fatalf("after failure %d, tried again within %s: %d scans", want, step.tooSoon, n)
+		}
+		lastFailed(step.due)
+		e.srv.scanTick(context.Background())
+		if n := scans(); n != want+1 {
+			t.Fatalf("after failure %d, not tried again after %s: %d scans", want, step.due, n)
+		}
+		p, _ := agent.readScan()
+		agent.reportScan(&agentv1.ScanResult{ScanId: p.ScanId, Kind: "image", Phase: "failed", Message: "registry down"})
+		e.waitFor("the failure", "SELECT (count(*) = "+strconv.Itoa(want+1)+")::int FROM scans WHERE status = 'failed'")
+	}
+}
+
+// Each scan pulls a whole image. A cluster sent eleven at once had nothing left for its
+// own control plane, the agent lost its lease, and six results were never read.
+func TestAClusterRunsAFewScansAtATime(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) { withScanning(c); c.Scan.Concurrency = 2 })
+	admin, _ := e.signInAdmin()
+	c, agent, _ := imageAppSetup(t, e, admin, "nginx@sha256:"+strings.Repeat("1", 64))
+	for i, name := range []string{"web", "worker"} {
+		app := e.createApp(admin, c, name, render.AppSpec{Image: "nginx@sha256:" + strings.Repeat(strconv.Itoa(i+2), 64)})
+		appPath := c.envPath() + "/apps/" + app.ID.String()
+		gateOff(admin, appPath)
+		admin.must(202, "POST", appPath+"/deploy", map[string]any{})
+	}
+	count := func(status string) (n int) {
+		t.Helper()
+		if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM scans WHERE status = $1", status).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	e.srv.scanTick(context.Background())
+	if scanning, queued := count("scanning"), count("queued"); scanning != 2 || queued != 1 {
+		t.Fatalf("%d scanning and %d queued, with room for 2", scanning, queued)
+	}
+	first, _ := agent.readScan()
+	second, _ := agent.readScan()
+	e.srv.scanTick(context.Background())
+	if scanning := count("scanning"); scanning != 2 {
+		t.Fatalf("a later round started more: %d scanning", scanning)
+	}
+
+	// A result, whatever it says, makes room: the next scan starts without waiting for
+	// the next round.
+	select {
+	case <-e.srv.scanKick:
+	default:
+	}
+	agent.reportScan(&agentv1.ScanResult{ScanId: first.ScanId, Kind: "image", Phase: "failed", Message: "registry down"})
+	e.waitFor("the failure", "SELECT count(*) FROM scans WHERE status = 'failed'")
+	select {
+	case <-e.srv.scanKick:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a result didn't start the next round")
+	}
+	e.srv.scanTick(context.Background())
+	third, _ := agent.readScan()
+	if third.ScanId == first.ScanId || third.ScanId == second.ScanId {
+		t.Fatalf("the waiting scan wasn't the one sent: %s", third.ScanId)
+	}
+	if scanning, queued := count("scanning"), count("queued"); scanning != 2 || queued != 0 {
+		t.Fatalf("%d scanning and %d queued after one finished", scanning, queued)
+	}
+}
+
+// The agent that started a scan stopped, and another one connects: the scan's Job runs on
+// in the cluster with nobody to read its result. The platform sends the scan again.
+func TestAnAgentThatConnectsIsSentItsScansAgain(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	_, agent, _ := imageAppSetup(t, e, admin, "ghcr.io/acme/api@sha256:"+strings.Repeat("9", 64))
+	e.srv.scanTick(context.Background())
+	sent, _ := agent.readScan()
+	var dispatched time.Time
+	if err := e.app.QueryRow(context.Background(), "SELECT dispatched_at FROM scans").Scan(&dispatched); err != nil {
 		t.Fatal(err)
 	}
+
+	agent.ws.CloseNow()
+	if err := agent.connect(); err != nil {
+		t.Fatal(err)
+	}
+	again, creds := agent.readScan()
+	if again.ScanId != sent.ScanId || again.Image != sent.Image || len(creds["registry_config"]) == 0 {
+		t.Fatalf("sent again: %+v, credentials %q", again, creds["registry_config"])
+	}
+	// It has as long as it had: an agent that keeps reconnecting can't keep a scan alive.
+	var scans int
+	var now time.Time
+	if err := e.app.QueryRow(context.Background(), "SELECT count(*), max(dispatched_at) FROM scans").Scan(&scans, &now); err != nil || scans != 1 || !now.Equal(dispatched) {
+		t.Fatalf("%d scans, sent at %s and now %s: %v", scans, dispatched, now, err)
+	}
+	agent.reportScan(&agentv1.ScanResult{ScanId: again.ScanId, Kind: "image", Phase: "succeeded", Report: gzipped(t, testSBOM)})
+	e.waitFor("the SBOM", "SELECT count(*) FROM scans WHERE status = 'pending'")
+}
+
+// An agent before 0.23.0 fails a scan it's sent twice, over the name of the Job it made
+// the first time. It's left to report by itself.
+func TestOlderAgentsArentSentAScanTwice(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	_, agent, _ := imageAppSetup(t, e, admin, "nginx@sha256:"+strings.Repeat("8", 64))
 	e.srv.scanTick(context.Background())
 	agent.readScan()
-	if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM scans").Scan(&scans); err != nil || scans != 2 {
-		t.Fatalf("not retried after 6 hours: %d", scans)
+
+	agent.ws.CloseNow()
+	agent.version = "0.22.0"
+	if err := agent.connect(); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		_, raw, err := agent.ws.Read(ctx)
+		cancel()
+		if err != nil {
+			break // Nothing more arrived.
+		}
+		m := &agentv1.ServerMessage{}
+		if err := proto.Unmarshal(raw, m); err != nil {
+			t.Fatal(err)
+		}
+		if m.GetStartScan() != nil {
+			t.Fatal("an agent that can't follow a scan was sent it again")
+		}
 	}
 }
 

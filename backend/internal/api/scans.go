@@ -31,8 +31,11 @@ import (
 const (
 	// minScanAgent is the first agent that runs scans the platform sends.
 	minScanAgent = "0.5.0"
-	scanInterval = 30 * time.Second
-	matchTimeout = 15 * time.Minute // The first match downloads the vulnerability database
+	// minScanResumeAgent is the first agent that can be sent a scan twice: it follows the
+	// Job that is already there. An older one would fail the scan over the Job's name.
+	minScanResumeAgent = "0.23.0"
+	scanInterval       = 30 * time.Second
+	matchTimeout       = 15 * time.Minute // The first match downloads the vulnerability database
 )
 
 // recordScanResult stores what a build's scan step found. The SBOM waits as a pending scan
@@ -120,7 +123,7 @@ func secretsOf(r *agentv1.ScanResult) []secretFinding {
 // recordImageScan stores the result of a scan sent with StartScan. handled is false when
 // the ID isn't such a scan.
 func (s *Server) recordImageScan(ctx context.Context, cluster store.Cluster, id uuid.UUID, r *agentv1.ScanResult) (handled bool, err error) {
-	stored, subject := false, ""
+	subject := ""
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		// The query matches the sender's cluster, so one cluster can't report another's scan.
@@ -156,13 +159,11 @@ func (s *Server) recordImageScan(ctx context.Context, cluster store.Cluster, id 
 		if err := recordSecrets(ctx, q, sc.Subject, r.SecretsScanned, r.SecretsMessage, secretsOf(r)); err != nil {
 			return err
 		}
-		stored = true
 		return q.SetScanPending(ctx, sc.ID)
 	})
-	if stored {
-		s.kickScans()
-	}
 	if handled && err == nil {
+		// Either way the cluster has room for its next scan, and a stored one can be matched.
+		s.kickScans()
 		s.refreshCanvases(ctx, subject)
 	}
 	return handled, err
@@ -195,12 +196,13 @@ func (s *Server) queueImageScans(ctx context.Context) {
 	}
 }
 
-// dispatchScans sends queued scans to their clusters' agents.
+// dispatchScans sends queued scans to their clusters' agents, as many as each cluster may
+// run at once. The rest stay queued until one of those reports or times out.
 func (s *Server) dispatchScans(ctx context.Context) {
 	for _, id := range s.hub.connected() {
 		cluster := id
 		for {
-			sc, err := s.q.ClaimQueuedScan(ctx, &cluster)
+			sc, err := s.q.ClaimQueuedScan(ctx, store.ClaimQueuedScanParams{ClusterID: &cluster, MaxRunning: int32(max(s.cfg.Scan.Concurrency, 1))})
 			if errors.Is(err, pgx.ErrNoRows) {
 				break
 			}
@@ -216,6 +218,26 @@ func (s *Server) dispatchScans(ctx context.Context) {
 					slog.ErrorContext(ctx, "scans: failing", "error", err)
 				}
 			}
+		}
+	}
+}
+
+// resendScans sends a cluster's agent the scans it was sent and hasn't answered. An agent
+// that connects may be a new one: the one that started them stopped, and their Jobs run
+// on with nobody to read the results. One that only lost its connection ignores scans
+// it's still following, and runs again those whose result it couldn't deliver.
+func (s *Server) resendScans(ctx context.Context, cluster uuid.UUID) {
+	scans, err := s.q.ScansInFlight(ctx, &cluster)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.ErrorContext(ctx, "scans: listing a cluster's scans in flight", "cluster", cluster, "error", err)
+		}
+		return
+	}
+	for _, sc := range scans {
+		// One that can't be sent is left to time out, as it would have without this.
+		if err := s.sendScan(ctx, cluster, sc); err != nil {
+			slog.WarnContext(ctx, "scans: sending again", "scan", sc.ID, "cluster", cluster, "error", err)
 		}
 	}
 }
@@ -333,13 +355,14 @@ func (s *Server) RunScans(ctx context.Context) {
 	}
 }
 
-// scanTick does one round of scanning work: queue, send, expire, re-check, match.
+// scanTick does one round of scanning work: queue, expire, send, re-check, match. Expiring
+// comes before sending, so a scan that timed out gives its place to the next one at once.
 func (s *Server) scanTick(ctx context.Context) {
 	s.queueImageScans(ctx)
-	s.dispatchScans(ctx)
 	if err := s.q.ExpireScans(ctx); err != nil && ctx.Err() == nil {
 		slog.ErrorContext(ctx, "scans: expiring", "error", err)
 	}
+	s.dispatchScans(ctx)
 	if err := s.q.RematchDeployedScans(ctx); err != nil && ctx.Err() == nil {
 		slog.ErrorContext(ctx, "scans: re-checking", "error", err)
 	}

@@ -3071,6 +3071,11 @@ func (x *BuildUpdate) GetRuntimes() []string {
 
 // StartScan asks for one image to be scanned. It's signed like a build, so only the
 // platform can make an agent pull an image. Agents before 0.5.0 ignore it.
+//
+// To an agent at 0.23.0 or later, the platform sends a scan again each time the agent
+// connects, for as long as it has no result: the agent that started the scan may have
+// stopped. The agent ignores a scan it's still following, and otherwise follows the Job
+// that is already there, or starts one.
 type StartScan struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Payload       []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`     // Serialized ScanPayload, exactly as signed

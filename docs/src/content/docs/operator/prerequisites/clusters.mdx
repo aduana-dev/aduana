@@ -51,7 +51,7 @@ Leave room on each cluster for what aduana runs besides your apps.
 | --- | --- | --- | --- | --- | --- |
 | Agent (two pods, one active) | `aduana-system` | 50m | 64Mi | 256Mi | None |
 | Build Job (one per running build) | `aduana-builds` | Not set | Not set | Not set | Node disk for BuildKit's layers. Nodes that build with Buildpacks also keep the builder image, about 4 GB unpacked. |
-| Scan Job (one per running scan) | `aduana-builds` | Not set | Not set | Not set | Ephemeral storage: 2Gi request, 10Gi limit (`ADUANA_SCAN_STORAGE_REQUEST`, `ADUANA_SCAN_STORAGE_LIMIT`) |
+| Scan Job (one per running scan, three at once unless `ADUANA_SCAN_CONCURRENCY` says otherwise) | `aduana-builds` | Not set | Not set | Not set | Ephemeral storage: 2Gi request, 10Gi limit (`ADUANA_SCAN_STORAGE_REQUEST`, `ADUANA_SCAN_STORAGE_LIMIT`) |
 | Scanner cache | `aduana-builds` | — | — | — | 10Gi claim `trivy-cache`, if there is a default StorageClass |
 
 Build and scan pods have no CPU or memory requests, so the scheduler doesn't reserve room for them. Builds of large images can use several CPUs and gigabytes of memory while they run. Keep spare capacity on the nodes, or expect builds to slow down or be evicted under pressure.

@@ -91,6 +91,8 @@ spec:
               value: {{ $c.scanning.storageRequest | quote }}
             - name: ADUANA_SCAN_STORAGE_LIMIT
               value: {{ $c.scanning.storageLimit | quote }}
+            - name: ADUANA_SCAN_CONCURRENCY
+              value: {{ $c.scanning.concurrency | quote }}
             {{- else }}
             - name: ADUANA_SCANNING
               value: "off"

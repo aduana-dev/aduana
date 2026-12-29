@@ -70,7 +70,7 @@ sequenceDiagram
 | Server → agent | `FetchFailed` | The bundle couldn't be built, for example because the database is unreachable. The agent asks again after 30 seconds. |
 | Server → agent | `StartBuild` | A signed build, with the Git token and registry credentials sealed to the agent |
 | Server → agent | `StartRebase` | A signed base image update of an app built with Buildpacks, with the registry credentials sealed to the agent. The agent reports it with `BuildUpdate` |
-| Server → agent | `StartScan` | A signed scan of one image, pinned by digest |
+| Server → agent | `StartScan` | A signed scan of one image, pinned by digest. Sent again each time the agent connects, until the scan has a result (agent 0.23.0 and later) |
 | Server → agent | `StreamLogs`, `StopLogs` | Start and stop following an app's logs |
 | Agent → server | `Hello` | Answer to the challenge |
 | Agent → server | `FetchBundle` | Ask for a scope's revision |

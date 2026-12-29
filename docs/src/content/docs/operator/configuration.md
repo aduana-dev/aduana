@@ -32,7 +32,7 @@ These backend settings shape the install manifest and the expected agent version
 | `ADUANA_AGENT_URL` | `ADUANA_PUBLIC_URL` | Where agents dial. Written into each install manifest as `ADUANA_PLATFORM_URL`. Set it when clusters reach aduana by another address. |
 | `ADUANA_AGENT_IMAGE` | `aduana-agent:dev` | The agent image written into install manifests. The default only exists in local development clusters. Set it to an image you've pushed. |
 | `ADUANA_AGENT_PULL_SECRET` | None | A `.dockerconfigjson` document for pulling a private agent image. When set, install manifests add it as the Secret `aduana-agent-pull` in `aduana-system` and the agent pod uses it. Use a token that can only read packages. |
-| `ADUANA_AGENT_VERSION` | `0.22.0` | The agent version this backend expects. Clusters reporting a different version show **Update available**. Keep it the same as the agent image's version. |
+| `ADUANA_AGENT_VERSION` | `0.23.0` | The agent version this backend expects. Clusters reporting a different version show **Update available**. Keep it the same as the agent image's version. |
 
 The agent itself reads only these, and the variables under [aduana's own logs and telemetry](#aduanas-own-logs-and-telemetry). It has no flags and no config file.
 
@@ -91,6 +91,7 @@ See [Set up sign-in](/docs/operator/deployment/identity/).
 | `ADUANA_TRIVY_SERVER_TOKEN` | Not set | The token the Trivy server expects (its `TRIVY_TOKEN`). The Helm chart requires it while scanning is on. |
 | `ADUANA_SCAN_STORAGE_REQUEST` | `2Gi` | Ephemeral storage each scan pod requests, as a Kubernetes quantity. |
 | `ADUANA_SCAN_STORAGE_LIMIT` | `10Gi` | Ephemeral storage limit of each scan pod. |
+| `ADUANA_SCAN_CONCURRENCY` | `3` | How many scans one cluster runs at once. More wait their turn. Each scan pulls a whole image and reserves no CPU or memory, so raise it only for clusters with room to spare. |
 
 See [Builds and scanning](/docs/operator/architecture/builds-and-scanning/).
 

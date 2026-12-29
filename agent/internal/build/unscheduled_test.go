@@ -77,9 +77,9 @@ func TestScanWaitsForItsPodToGetANode(t *testing.T) {
 
 func TestAScanThatNeverStartsLeavesNoJob(t *testing.T) {
 	cs := slowScheduler(true, "")
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	if r := RunScan(ctx, cs, &agentv1.ScanPayload{ScanId: "0d609a9b-fe9f-4975-902b-dd90faa768af", Image: "a@sha256:b"}, nil); r.Phase != "failed" {
+	startWait = 2
+	t.Cleanup(func() { startWait = 300 })
+	if r := RunScan(context.Background(), cs, &agentv1.ScanPayload{ScanId: "0d609a9b-fe9f-4975-902b-dd90faa768af", Image: "a@sha256:b"}, nil); r.Phase != "failed" {
 		t.Fatalf("phase %s", r.Phase)
 	}
 	jobs, err := cs.BatchV1().Jobs(namespace).List(context.Background(), metav1.ListOptions{})

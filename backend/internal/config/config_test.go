@@ -152,6 +152,30 @@ func TestTrustedProxyCount(t *testing.T) {
 	}
 }
 
+func TestScanConcurrency(t *testing.T) {
+	t.Setenv("ADUANA_DATABASE_URL", "postgres://x")
+	t.Setenv("ADUANA_MIGRATE_DATABASE_URL", "postgres://x")
+	t.Setenv("ADUANA_PUBLIC_URL", "https://aduana.example")
+	t.Setenv("ADUANA_MASTER_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	t.Setenv("ADUANA_OIDC_ISSUER", "https://idp.example")
+	t.Setenv("ADUANA_OIDC_CLIENT_ID", "aduana")
+	t.Setenv("ADUANA_ROLE_ADMIN_SG", "SG-Aduana-Admin")
+	t.Setenv("ADUANA_TRIVY_SERVER", "http://trivy:4954")
+	for v, want := range map[string]int{"": 3, "1": 1, "8": 8} {
+		t.Setenv("ADUANA_SCAN_CONCURRENCY", v)
+		if c, err := Load(); err != nil || c.Scan.Concurrency != want {
+			t.Errorf("%q: got %d, %v; want %d", v, c.Scan.Concurrency, err, want)
+		}
+	}
+	// Zero would leave every scan queued for good.
+	for _, v := range []string{"0", "-1", "many"} {
+		t.Setenv("ADUANA_SCAN_CONCURRENCY", v)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ADUANA_SCAN_CONCURRENCY") {
+			t.Errorf("%q was accepted: %v", v, err)
+		}
+	}
+}
+
 // The version the backend expects is the one its agent reports. Otherwise every cluster shows
 // Update available, even right after the update.
 func TestTheExpectedAgentIsTheOneInTheRepo(t *testing.T) {

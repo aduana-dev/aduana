@@ -161,6 +161,9 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	go s.agentKeepAlive(ctx, ws, cluster.ID, cancel)
+	if agentAtLeast(hello.AgentVersion, minScanResumeAgent) {
+		go s.resendScans(ctx, cluster.ID)
+	}
 
 	// Reading and working are apart. Log lines and telemetry answers go straight to
 	// whoever waits for them. Everything that writes to the database goes to one worker,
