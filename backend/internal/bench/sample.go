@@ -229,6 +229,9 @@ func containerState(ctx context.Context, name string) (running, oom bool) {
 	return len(f) == 2 && f[0] == "true", len(f) == 2 && f[1] == "true"
 }
 
+// HostLoad is the machine's one-minute load average.
+func HostLoad() float64 { return hostLoad() }
+
 func hostLoad() float64 {
 	var raw []byte
 	if runtime.GOOS == "darwin" {

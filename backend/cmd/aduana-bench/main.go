@@ -100,7 +100,10 @@ func run() error {
 	sampler := &bench.Sampler{Admin: admin, Backend: "aduana-bench-backend", Postgres: "aduana-bench-postgres", Caps: caps}
 
 	report := &bench.Report{Started: time.Now(), Commit: *commit, Fleet: fleet, Caps: caps, Limits: limits, Warmup: *warmup, Arrivals: *arrivals, Measure: *measure,
-		Machine: fmt.Sprintf("%s/%s, %d CPUs", runtime.GOOS, runtime.GOARCH, runtime.NumCPU())}
+		Machine: fmt.Sprintf("%s/%s, %d CPUs", runtime.GOOS, runtime.GOARCH, runtime.NumCPU()), LoadAtStart: bench.HostLoad(), Cores: runtime.NumCPU()}
+	if report.Busy() {
+		logf("warning: this machine is busy with other work (a load of %.1f on %d cores); the numbers will be lower than on a quiet machine", report.LoadAtStart, report.Cores)
+	}
 	if err := seeder.Fleet(ctx, fleet); err != nil {
 		return err
 	}

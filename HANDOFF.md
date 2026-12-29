@@ -358,14 +358,16 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - **Dialogs:** New app (repo and image) and Add a registry use two columns, with the heading and buttons fixed.
 
 **Capacity benchmark (2026-12-28).** `make bench` measures how many people one backend serves at once, in throwaway containers (`deploy/bench/run.sh`, `backend/cmd/aduana-bench`, `backend/internal/bench`). Results and method: `docs/.../operator/deployment/sizing.md` and "Capacity benchmark" in `contributing/testing.md`.
-- **Result:** about 550 people per backend core with 2 Postgres cores, at 10 clusters and 3,000 apps (two runs: 550 and 600). With 2 backend cores, 700.
-- **What limits it, not fixed (the user asked for the measurement only):**
-  - `ProjectsOverview` (`GET /projects`) reads every app of the installation for every caller, 41 ms at 3,000 apps. Every MCP tool call runs it, to find a project by name, so MCP calls are the first requests over 500 ms.
-  - Every status report makes every canvas on that cluster read its apps again at the same moment.
-  - `agentConnect` handles one message at a time, so a 300-app status batch holds up that cluster's telemetry answers and the keep-alive's pong. With one core saturated for over 10 s, agents were dropped.
+- **Result:** about 800 people per backend core with 2 Postgres cores, at 10 clusters and 3,000 apps (one run, on a busy laptop). It was 550 to 600 before the two fixes below.
+- **Fixed after the first measurement** (tests in `api/capacity_test.go`):
+  - `ProjectsOverview` and `ProjectsLastActivity` take the project IDs the caller can see; before, `GET /projects` read every app of the installation for everyone. `GET /projects?overview=false` leaves the environments and apps out, and MCP's `call.project` uses it to find a project by name.
+  - `UpsertWorkloadStatus` returns whether the app's state changed (counts, phase, reason, message, instances, revision). `recordStatus` notifies canvases only then. A usage or volume reading alone is stored and wakes nobody; canvases read usage on their 15 s poll. Before, every reading made every canvas on the cluster read its apps again at once.
+- **Still open:**
+  - `agentConnect` handles one message at a time, so a 300-app status batch (about three queries per app, one after another) holds up that cluster's telemetry answers and the keep-alive's pong. With one core saturated for over 10 s, agents were dropped.
+  - Every request reads its session, user and team permissions from Postgres: the most-called statements.
   - `hub.send` is called with the HTTP request's context (`watchLocalLogs`, `queryCluster`). coder/websocket closes the whole connection when the context of a write is cancelled, so a request cancelled at the wrong moment could drop its cluster's agent. Not seen in the runs, only read in the code.
 - **What to keep in the benchmark:** the stand-in agent writes only with the connection's context (a per-stream one dropped agents at random and spoiled the first runs); it fetches only bundles newer than it applied, as the real agent does; people arrive at 10 a second, since a rush of page loads isn't the load being measured; `mix.go` follows the frontend's polling intervals.
-- **The rig's limit:** at about 800 people, Docker Desktop resets some connections whatever the backend's CPU. Results above that need another machine.
+- **The rig's limit:** from about 900 people, Docker Desktop resets connections whatever the backend's CPU (at 1,200 nearly all of them). Results above that need another machine. A busy laptop spoils a run without the tool noticing, so the report warns when the load was high at the start.
 
 **Tests:** the whole backend suite passes (2026-11-25). Run it with `ADUANA_TEST_ADMIN_URL` set (see Makefile); without it the database tests skip and the suite only looks green.
 

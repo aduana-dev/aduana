@@ -67,6 +67,9 @@ type workload struct {
 	restarts int32
 	degraded bool
 	dirty    bool
+	// flapped says the next report changes the app's state, not only its usage. Canvases
+	// are only told of those, so only those are timed.
+	flapped bool
 }
 
 // Agent stands in for one cluster's aduana-agent. It speaks the real protocol: the signed
@@ -350,6 +353,7 @@ func (a *Agent) newMetrics() {
 			if w.degraded {
 				w.restarts++
 			}
+			w.flapped = true
 		}
 		w.dirty = true
 	}
@@ -373,8 +377,10 @@ func (a *Agent) flush(ctx context.Context) error {
 	for _, w := range a.workloads {
 		if _, ok := a.applied[w.env]; ok && w.dirty {
 			batch = append(batch, w.status())
-			envs[w.env] = true
-			w.dirty = false
+			if w.flapped {
+				envs[w.env] = true
+			}
+			w.dirty, w.flapped = false, false
 		}
 	}
 	a.mu.Unlock()
