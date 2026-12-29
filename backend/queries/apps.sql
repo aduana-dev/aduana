@@ -187,7 +187,15 @@ LEFT JOIN LATERAL (
 ) b ON true
 WHERE d.app_id = $1 ORDER BY d.created_at DESC LIMIT 20;
 
--- name: UpsertWorkloadStatus :execrows
+-- Stores an app's status and says whether what a canvas shows as the app's state changed:
+-- its counts, phase, reason, instances or revision. Usage and volume readings change every
+-- few seconds on a busy app. They are stored too, and don't count as a change. No row
+-- comes back for an app that isn't on this cluster.
+-- name: UpsertWorkloadStatus :one
+WITH prev AS (
+  SELECT w.desired, w.ready, w.updated, w.restarts, w.phase, w.reason, w.message, w.instances, w.revision
+  FROM workload_status w WHERE w.app_id = @app_id
+), up AS (
 INSERT INTO workload_status (app_id, desired, ready, updated, restarts, phase, reason, message,
   cpu_millicores, memory_bytes, cpu_request_millicores, memory_limit_bytes, instances, volumes, revision, observed_at)
 SELECT a.id, @desired, @ready, @updated, @restarts, @phase, @reason, @message,
@@ -199,7 +207,15 @@ ON CONFLICT (app_id) DO UPDATE SET desired = EXCLUDED.desired, ready = EXCLUDED.
   restarts = EXCLUDED.restarts, phase = EXCLUDED.phase, reason = EXCLUDED.reason, message = EXCLUDED.message,
   cpu_millicores = EXCLUDED.cpu_millicores, memory_bytes = EXCLUDED.memory_bytes,
   cpu_request_millicores = EXCLUDED.cpu_request_millicores, memory_limit_bytes = EXCLUDED.memory_limit_bytes,
-  instances = EXCLUDED.instances, volumes = EXCLUDED.volumes, revision = EXCLUDED.revision, observed_at = now();
+  instances = EXCLUDED.instances, volumes = EXCLUDED.volumes, revision = EXCLUDED.revision, observed_at = now()
+RETURNING app_id
+)
+SELECT (NOT EXISTS (SELECT 1 FROM prev) OR EXISTS (
+  SELECT 1 FROM prev p
+  WHERE p.desired <> @desired::int OR p.ready <> @ready::int OR p.updated <> @updated::int OR p.restarts <> @restarts::int
+     OR p.phase <> @phase::text OR p.reason <> @reason::text OR p.message <> @message::text
+     OR p.instances IS DISTINCT FROM @instances::jsonb OR p.revision IS DISTINCT FROM @revision::int))::boolean AS changed
+FROM up;
 
 -- name: GetCanvasLayout :one
 SELECT positions FROM canvas_layouts WHERE environment_id = $1;

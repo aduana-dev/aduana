@@ -45,15 +45,27 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	activity, err := s.q.ProjectsLastActivity(ctx)
-	if err != nil {
-		s.internal(w, r, err)
-		return
+	// Only the projects this person can see are read, so the cost follows what they work
+	// on, not the size of the installation.
+	ids := make([]uuid.UUID, 0, len(rows))
+	for _, p := range rows {
+		if eff.CanSee(p.ID) {
+			ids = append(ids, p.ID)
+		}
 	}
-	overview, err := s.q.ProjectsOverview(ctx)
-	if err != nil {
-		s.internal(w, r, err)
-		return
+	// ?overview=false leaves out the environments, apps and last activity, for callers
+	// that only need the projects' names, as MCP tools do to find one.
+	var activity []store.ProjectsLastActivityRow
+	var overview []store.ProjectsOverviewRow
+	if r.URL.Query().Get("overview") != "false" {
+		if activity, err = s.q.ProjectsLastActivity(ctx, ids); err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if overview, err = s.q.ProjectsOverview(ctx, ids); err != nil {
+			s.internal(w, r, err)
+			return
+		}
 	}
 	starred := map[uuid.UUID]bool{}
 	for _, id := range favorites {

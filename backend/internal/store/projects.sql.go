@@ -138,6 +138,7 @@ SELECT p.id AS project_id,
         WHERE e.project_id = p.id AND e.action NOT IN ('project.favorite', 'project.unfavorite')
         ORDER BY e.occurred_at DESC LIMIT 1), p.created_at)::timestamptz AS last_activity
 FROM projects p
+WHERE p.id = ANY($1::uuid[])
 `
 
 type ProjectsLastActivityRow struct {
@@ -145,9 +146,9 @@ type ProjectsLastActivityRow struct {
 	LastActivity time.Time `json:"lastActivity"`
 }
 
-// The latest audited change in each project, not counting stars.
-func (q *Queries) ProjectsLastActivity(ctx context.Context) ([]ProjectsLastActivityRow, error) {
-	rows, err := q.db.Query(ctx, projectsLastActivity)
+// The latest audited change in each of these projects, not counting stars.
+func (q *Queries) ProjectsLastActivity(ctx context.Context, projectIds []uuid.UUID) ([]ProjectsLastActivityRow, error) {
+	rows, err := q.db.Query(ctx, projectsLastActivity, projectIds)
 	if err != nil {
 		return nil, err
 	}
@@ -189,6 +190,7 @@ LEFT JOIN LATERAL (
       SELECT 1 FROM deployments p WHERE p.app_id = a.id AND p.app_revision = n.number AND p.status <> 'failed'))
   ORDER BY n.number DESC LIMIT 1
 ) t ON true
+WHERE e.project_id = ANY($1::uuid[])
 ORDER BY e.created_at, a.name
 `
 
@@ -207,9 +209,11 @@ type ProjectsOverviewRow struct {
 	Tech             string     `json:"tech"`
 }
 
-// Every environment's apps, for the project cards.
-func (q *Queries) ProjectsOverview(ctx context.Context) ([]ProjectsOverviewRow, error) {
-	rows, err := q.db.Query(ctx, projectsOverview)
+// The apps of these projects' environments, for the project cards. It takes the projects
+// the caller can see: read for every project, it costs as much as the installation is
+// large, whoever asks.
+func (q *Queries) ProjectsOverview(ctx context.Context, projectIds []uuid.UUID) ([]ProjectsOverviewRow, error) {
+	rows, err := q.db.Query(ctx, projectsOverview, projectIds)
 	if err != nil {
 		return nil, err
 	}

@@ -3,6 +3,7 @@ package mcpsrv
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -164,9 +165,11 @@ func (c *call) projects(ctx context.Context) (apiProjects, error) {
 	return out, c.get(ctx, routeProjects, nil, nil, &out)
 }
 
+// project finds a project by name, slug or ID. It asks for the projects without their
+// environments and apps: every tool that names a project starts here.
 func (c *call) project(ctx context.Context, name string) (string, string, error) {
-	ps, err := c.projects(ctx)
-	if err != nil {
+	var ps apiProjects
+	if err := c.get(ctx, routeProjects, nil, url.Values{"overview": {"false"}}, &ps); err != nil {
 		return "", "", err
 	}
 	ids, names := make([]string, len(ps.Projects)), make([]string, len(ps.Projects))

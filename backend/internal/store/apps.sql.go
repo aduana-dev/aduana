@@ -1467,19 +1467,31 @@ func (q *Queries) UpsertSecret(ctx context.Context, arg UpsertSecretParams) (Sec
 	return i, err
 }
 
-const upsertWorkloadStatus = `-- name: UpsertWorkloadStatus :execrows
+const upsertWorkloadStatus = `-- name: UpsertWorkloadStatus :one
+WITH prev AS (
+  SELECT w.desired, w.ready, w.updated, w.restarts, w.phase, w.reason, w.message, w.instances, w.revision
+  FROM workload_status w WHERE w.app_id = $10
+), up AS (
 INSERT INTO workload_status (app_id, desired, ready, updated, restarts, phase, reason, message,
   cpu_millicores, memory_bytes, cpu_request_millicores, memory_limit_bytes, instances, volumes, revision, observed_at)
 SELECT a.id, $1, $2, $3, $4, $5, $6, $7,
-  $8::bigint, $9::bigint, $10, $11,
-  $12::jsonb, $13::jsonb, $14, now()
+  $11::bigint, $12::bigint, $13, $14,
+  $8::jsonb, $15::jsonb, $9, now()
 FROM apps a JOIN environments e ON e.id = a.environment_id
-WHERE a.id = $15 AND e.cluster_id = $16
+WHERE a.id = $10 AND e.cluster_id = $16
 ON CONFLICT (app_id) DO UPDATE SET desired = EXCLUDED.desired, ready = EXCLUDED.ready, updated = EXCLUDED.updated,
   restarts = EXCLUDED.restarts, phase = EXCLUDED.phase, reason = EXCLUDED.reason, message = EXCLUDED.message,
   cpu_millicores = EXCLUDED.cpu_millicores, memory_bytes = EXCLUDED.memory_bytes,
   cpu_request_millicores = EXCLUDED.cpu_request_millicores, memory_limit_bytes = EXCLUDED.memory_limit_bytes,
   instances = EXCLUDED.instances, volumes = EXCLUDED.volumes, revision = EXCLUDED.revision, observed_at = now()
+RETURNING app_id
+)
+SELECT (NOT EXISTS (SELECT 1 FROM prev) OR EXISTS (
+  SELECT 1 FROM prev p
+  WHERE p.desired <> $1::int OR p.ready <> $2::int OR p.updated <> $3::int OR p.restarts <> $4::int
+     OR p.phase <> $5::text OR p.reason <> $6::text OR p.message <> $7::text
+     OR p.instances IS DISTINCT FROM $8::jsonb OR p.revision IS DISTINCT FROM $9::int))::boolean AS changed
+FROM up
 `
 
 type UpsertWorkloadStatusParams struct {
@@ -1490,19 +1502,23 @@ type UpsertWorkloadStatusParams struct {
 	Phase                string    `json:"phase"`
 	Reason               string    `json:"reason"`
 	Message              string    `json:"message"`
+	Instances            []byte    `json:"instances"`
+	Revision             int32     `json:"revision"`
+	AppID                uuid.UUID `json:"appId"`
 	CpuMillicores        *int64    `json:"cpuMillicores"`
 	MemoryBytes          *int64    `json:"memoryBytes"`
 	CpuRequestMillicores int64     `json:"cpuRequestMillicores"`
 	MemoryLimitBytes     int64     `json:"memoryLimitBytes"`
-	Instances            []byte    `json:"instances"`
 	Volumes              []byte    `json:"volumes"`
-	Revision             int32     `json:"revision"`
-	AppID                uuid.UUID `json:"appId"`
 	ClusterID            uuid.UUID `json:"clusterId"`
 }
 
-func (q *Queries) UpsertWorkloadStatus(ctx context.Context, arg UpsertWorkloadStatusParams) (int64, error) {
-	result, err := q.db.Exec(ctx, upsertWorkloadStatus,
+// Stores an app's status and says whether what a canvas shows as the app's state changed:
+// its counts, phase, reason, instances or revision. Usage and volume readings change every
+// few seconds on a busy app. They are stored too, and don't count as a change. No row
+// comes back for an app that isn't on this cluster.
+func (q *Queries) UpsertWorkloadStatus(ctx context.Context, arg UpsertWorkloadStatusParams) (bool, error) {
+	row := q.db.QueryRow(ctx, upsertWorkloadStatus,
 		arg.Desired,
 		arg.Ready,
 		arg.Updated,
@@ -1510,18 +1526,17 @@ func (q *Queries) UpsertWorkloadStatus(ctx context.Context, arg UpsertWorkloadSt
 		arg.Phase,
 		arg.Reason,
 		arg.Message,
+		arg.Instances,
+		arg.Revision,
+		arg.AppID,
 		arg.CpuMillicores,
 		arg.MemoryBytes,
 		arg.CpuRequestMillicores,
 		arg.MemoryLimitBytes,
-		arg.Instances,
 		arg.Volumes,
-		arg.Revision,
-		arg.AppID,
 		arg.ClusterID,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var changed bool
+	err := row.Scan(&changed)
+	return changed, err
 }
