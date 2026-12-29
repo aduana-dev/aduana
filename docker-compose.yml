@@ -47,9 +47,10 @@ services:
       start_period: 15m
 
   # A ClickHouse for the local clusters to write what they observe to. The backend never
-  # connects to it: each cluster is given its address (http://host.docker.internal:8123),
-  # a database and two logins on the Clusters page, and aduana reads through the cluster's
-  # agent. Distroless, so the health check runs the server's own client.
+  # connects to it: `make cluster-example` gives the cluster its address
+  # (http://host.docker.internal:8123), a database and two logins, as the Clusters page
+  # does, and aduana reads through the cluster's agent. Distroless, so the health check
+  # runs the server's own client.
   clickhouse:
     image: clickhouse/clickhouse-server:26.8-distroless
     environment:

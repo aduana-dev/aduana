@@ -12,12 +12,12 @@ Instructions for coding agents working in this repository. Read [HANDOFF.md](HAN
 | `frontend/` | UI: React, Vite, TypeScript | Node 26, pnpm 12 |
 | `docs/` | Docs site: Astro Starlight | Node 26, pnpm 12 |
 | `charts/aduana/` | Helm chart | helm |
-| `deploy/` | Local dev setup, the web image's Dockerfile, and the capacity benchmark's stack (`deploy/bench/`) | Docker |
+| `deploy/` | Local dev setup, the web image's Dockerfile, and the capacity benchmark's stack (`deploy/bench/`) | Docker, Lima |
 
 ## Rules
 
 - **Publish every security review in the docs.** See [Security reviews](#security-reviews).
-- **Never touch the Compose database's data.** It holds the user's real data. Don't run `docker compose down -v`, don't remove the `pgdata` volume, and don't sign in to the running stack from scripts. Use a separate database for checks and drop it afterwards.
+- **Never touch the Compose database's data.** It holds the user's real data. Don't run `docker compose down -v`, don't remove the `pgdata` volume, and don't sign in to the running stack from scripts. `make cluster-example` and `make app-examples` sign in as `admin` and write to the aduana that `ADUANA_URL` names, so to check them, point them at a throwaway backend and ClickHouse (`ADUANA_CLICKHOUSE_PORT`), and give the cluster another name (`ADUANA_CLUSTER_NAME`) and registry port (`ADUANA_REGISTRY_PORT`), which gets a registry of its own. Don't run `make clean`: it also deletes the local registry and every image built into it. Delete a throwaway cluster with `ADUANA_CLUSTER_NAME=<name> bash deploy/dev/cluster.sh delete`. Use a separate database for checks and drop it afterwards.
 - After changing `backend/queries/*.sql` or `proto/`, run `make generate` and commit the generated code.
 - After changing a template or a default in `charts/aduana/`, add or update a test in `charts/aduana/tests/`.
 - Migrations are append-only. Add a new numbered file in `backend/migrations/`; never edit one that has been committed.

@@ -70,7 +70,7 @@ Running apps keep running while the agent is away. Deploys wait and go out when 
 
 **Cause:** Usually the cluster's **Gateway proxy namespace** doesn't match your Gateway implementation. Environment NetworkPolicies only let traffic in from that namespace.
 
-**Fix:** On **Clusters**, set **Gateway proxy namespace** to where the gateway's proxy pods run. For Envoy Gateway that's `envoy-gateway-system`. Locally, also run `make tunnel` and add the host to `/etc/hosts`.
+**Fix:** On **Clusters**, set **Gateway proxy namespace** to where the gateway's proxy pods run. For Envoy Gateway that's `envoy-gateway-system`.
 
 ## Builds & CI
 

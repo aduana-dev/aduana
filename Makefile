@@ -1,12 +1,4 @@
-.PHONY: watch deps backend frontend docs test cover cover-backend cover-agent generate cluster cluster-prod cluster-min registry tunnel tunnel-prod tunnel-min agent-image scan chart check-buildpacks bench bench-smoke clean
-
-# The local clusters. On the Clusters page, mark PROD_CLUSTER as a production cluster; it
-# then runs each project's prod environment.
-DEV_CLUSTER := aduana-dev
-PROD_CLUSTER := aduana-prod
-# Runs the oldest Kubernetes version aduana supports, to catch API fields newer releases added.
-MIN_CLUSTER := aduana-min
-MIN_K8S_VERSION := v1.30.14
+.PHONY: watch deps backend frontend docs test cover cover-backend cover-agent generate cluster-example app-examples scan chart check-buildpacks bench bench-smoke clean
 
 watch: .env ## Run the whole stack in Docker and reload on save
 	docker compose watch
@@ -27,43 +19,19 @@ frontend: ## Run the UI on :5173
 docs: ## Run the docs site on :4321; the UI serves it at http://localhost:5173/docs/
 	cd docs && pnpm dev
 
-cluster: ## Create a local minikube cluster with Gateway API and cert-manager
-	ADUANA_CLUSTER_NAME=$(DEV_CLUSTER) sh deploy/dev/minikube.sh
+# The local cluster is a Lima virtual machine running k3s. deploy/dev/cluster.sh reads its
+# settings from the environment, so they can be given here too. A second cluster, such as a
+# stand-in for production: make cluster-example ADUANA_CLUSTER_NAME=aduana-prod
+cluster-example: ## Create a local cluster in a Lima VM and connect it to aduana, with a build registry and observability. Run it again after changing the agent
+	bash deploy/dev/cluster.sh up
 
-cluster-prod: ## Create a second local cluster to stand in for production; kubectl stays on the dev cluster
-	ADUANA_CLUSTER_NAME=$(PROD_CLUSTER) sh deploy/dev/minikube.sh
-	-kubectl config use-context $(DEV_CLUSTER)
+app-examples: ## Deploy an example project, made of podinfo, to the local cluster
+	bash deploy/dev/cluster.sh example
 
-cluster-min: ## Create a third local cluster on the minimum supported Kubernetes; kubectl stays on the dev cluster
-	ADUANA_CLUSTER_NAME=$(MIN_CLUSTER) ADUANA_K8S_VERSION=$(MIN_K8S_VERSION) sh deploy/dev/minikube.sh
-	-kubectl config use-context $(DEV_CLUSTER)
-
-registry: ## Run one local registry on host port 5001 and let every running local cluster pull from it
-	ADUANA_CLUSTER_NAMES="$(DEV_CLUSTER) $(PROD_CLUSTER) $(MIN_CLUSTER)" sh deploy/dev/registry.sh
-
-tunnel: ## Give the Gateway a LoadBalancer address on 127.0.0.1 (asks for sudo), for Public URLs in a browser
-	minikube tunnel -p $(DEV_CLUSTER) -c
-
-tunnel-prod: ## Same for the production cluster. Both use 127.0.0.1, so run one tunnel at a time
-	minikube tunnel -p $(PROD_CLUSTER) -c
-
-tunnel-min: ## Same for the minimum-version cluster. Run one tunnel at a time
-	minikube tunnel -p $(MIN_CLUSTER) -c
-
-clean: ## Delete the local minikube clusters and their registry
+clean: ## Delete the local cluster, and the registry with the images built into it
 	-docker rm -f aduana-registry
 	-docker volume rm aduana-registry
-	-minikube delete -p $(DEV_CLUSTER)
-	-minikube delete -p $(PROD_CLUSTER)
-	-minikube delete -p $(MIN_CLUSTER)
-
-agent-image: ## Build aduana-agent and load it into the local clusters that are running
-	docker build -f agent/Dockerfile -t aduana-agent:dev .
-	@for c in -p $(DEV_CLUSTER) $(PROD_CLUSTER) $(MIN_CLUSTER); do \
-	  if [ "$$(minikube status -p $$c --format '{{.Host}}' 2>/dev/null)" = "Running" ]; then \
-	    echo "Loading into $$c"; minikube -p $$c image load aduana-agent:dev; \
-	  fi; \
-	done
+	bash deploy/dev/cluster.sh delete
 
 # Without these, the tests that need a database are skipped.
 TEST_ENV := ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres \

@@ -1,6 +1,6 @@
 ---
 title: Development setup
-description: Run aduana on your machine, attach local clusters, and try builds, single sign-on and public URLs.
+description: Run aduana on your machine, attach a local cluster, and try builds, single sign-on and public URLs.
 sidebar:
   order: 1
 ---
@@ -121,100 +121,130 @@ Dex's development passwords are public. Anyone who finds the tunnel's address ca
 
 ## Attach a local cluster
 
-You also need minikube, kubectl and helm.
+The local cluster is a [Lima](https://lima-vm.io/) virtual machine that runs k3s. You need Lima 2.0 or later, and Docker, which builds the agent image. On macOS, `brew install lima` installs Lima. For Linux, see [Install Lima](/docs/operator/deployment/quick-install/#install-lima). You don't need kubectl or Helm.
+
+With `make watch` running:
+
+```bash
+make cluster-example
+```
+
+This runs `deploy/dev/cluster.sh`, which does the whole setup:
 
 <Steps>
 
-1. Create the cluster. `deploy/dev/minikube.sh` starts minikube profile `aduana-dev` (Kubernetes v1.33.1, containerd, Calico, metrics-server), installs Envoy Gateway and cert-manager, and creates GatewayClass `aduana-dev` and a self-signed ClusterIssuer `aduana-dev`.
+1. It creates the VM `aduana-dev`, with 4 CPUs and 6 GiB of memory, and installs k3s v1.35.12 in it. k3s comes with containerd, a network that enforces NetworkPolicy, metrics-server and a StorageClass.
 
-   ```bash
-   make cluster
-   ```
+2. It installs Envoy Gateway and cert-manager, and creates the GatewayClass `aduana-dev` and a self-signed ClusterIssuer `aduana-dev`.
 
-2. Build the agent image and load it into the cluster.
+3. It signs in to aduana as `admin` and registers the cluster as `aduana-dev`, with the base domain `dev.127-0-0-1.sslip.io`.
 
-   ```bash
-   make agent-image
-   ```
+4. It builds the agent image, loads it into the VM, and applies the install file.
 
-3. In aduana, open **Clusters**, then **Register cluster**, and use these values:
+5. It runs an image registry in Docker and sets it as where the cluster's builds push. See [Build from a repo](#build-from-a-repo).
 
-   | Field | Value |
-   | --- | --- |
-   | Base domain | Any domain, such as `apps.aduana.test` |
-   | Gateway class | `aduana-dev` |
-   | Gateway proxy namespace | `envoy-gateway-system` |
-   | Certificate issuer | `aduana-dev` |
-
-4. Save the install file from **Install the agent** and apply it.
-
-   ```bash
-   kubectl --context aduana-dev apply -f aduana-agent.yaml
-   ```
+6. It turns [observability](#observability) on for the cluster, with Compose's ClickHouse as its store.
 
 </Steps>
 
-The cluster shows **Connected** within a few seconds. The agent reaches the backend at `ADUANA_AGENT_URL`, which `.env.example` sets to `http://host.docker.internal:8080`.
+The first run downloads an Ubuntu image of about 600 MB, and then takes about two minutes. When it ends, the cluster shows **Connected** on **Clusters**.
 
-### Add a production cluster
+The agent reaches the backend at `ADUANA_AGENT_URL`, which `.env.example` sets to `http://host.docker.internal:8080`. Inside the VM, that name points at your machine, as it does in Docker's containers. The registry and ClickHouse use it too.
 
-A second cluster, `aduana-prod`, stands in for production.
+<Aside>
+The script signs in through Dex with the development `admin` login. It reaches aduana at `http://localhost:5173`. Set `ADUANA_URL` if yours is somewhere else.
+</Aside>
 
-```bash
-make cluster-prod
-make agent-image
-```
-
-`make cluster-prod` leaves kubectl on `aduana-dev`. `make agent-image` loads the image into `aduana-prod` too when it's running. Register it as above with a different base domain, such as `apps.aduana-prod.test`, and apply its install file with `--context aduana-prod`. Then open it on **Clusters**, go to **Placement**, turn off **All environments** and add `prod`. It then runs each project's `prod` environment, and only that one.
-
-### Add a cluster on the minimum Kubernetes version
-
-A third cluster, `aduana-min`, runs Kubernetes v1.30.14, the oldest version aduana supports. Use it to check changes that touch Kubernetes API fields.
+### Deploy the example project
 
 ```bash
-make cluster-min
-make agent-image
+make app-examples
 ```
 
-It works like `aduana-prod`: register it, then apply its install file with `--context aduana-min`. Because Envoy Gateway v1.10 and cert-manager v1.21 don't support 1.30, `deploy/dev/minikube.sh` installs Envoy Gateway v1.6.7 and cert-manager v1.18.6 on it. `make tunnel-min` mirrors the prod target, and `make registry` covers it too.
+This creates the project **Example** with one environment, `dev`, on the local cluster, and deploys four apps to it: `web` and `api` run [podinfo](https://github.com/stefanprodan/podinfo), `cache` runs Valkey with a volume, and `visitor` calls `web` every five seconds. `web` is served at `https://example.dev.127-0-0-1.sslip.io`. It's the project the [quick install](/docs/operator/deployment/quick-install/) creates.
+
+If aduana already has a project named Example, the command leaves it alone.
+
+### Use kubectl
+
+`make cluster-example` writes a kubeconfig for the cluster and prints where it is:
+
+```bash
+export KUBECONFIG=~/.lima/aduana-dev/copied-from-guest/kubeconfig.yaml
+kubectl get pods -A
+```
+
+Its context is named `aduana-dev`. Without kubectl on your machine, use the one in the VM:
+
+```bash
+limactl shell --workdir / aduana-dev kubectl get pods -A
+```
 
 ### Update the agent
 
-After changing agent code, run `make agent-image` again. On **Clusters**, choose **Update agent** and apply the manifest it shows. It holds no token, so the agent keeps its identity.
+After changing agent code, run `make cluster-example` again. It rebuilds the image, loads it into the VM and restarts the agent, which keeps its identity. That takes about ten seconds. It also applies the manifest that **Update agent** shows on **Clusters**, so a change to the agent's permissions arrives too.
 
-`make clean` deletes all the minikube clusters and the local registry.
+### Stop and delete the cluster
+
+`limactl stop aduana-dev` stops the VM and keeps everything in it. `make cluster-example` starts it again.
+
+`limactl delete --force aduana-dev` deletes the VM. aduana still lists the cluster, with its environments. The next `make cluster-example` connects a new VM in its place, and aduana deploys those environments to it.
+
+`make clean` deletes the VM and also the [local registry](#build-from-a-repo), with every image that builds pushed to it. Apps built from a repo then need a new build. What the cluster wrote to ClickHouse stays.
+
+### Add a production cluster
+
+A second cluster, `aduana-prod`, stands in for production. Every setting of the script is an environment variable, and `make` passes them on:
+
+```bash
+make cluster-example ADUANA_CLUSTER_NAME=aduana-prod
+```
+
+It gets its own VM and the base domain `prod.127-0-0-1.sslip.io`. Port 443 belongs to the first cluster, so this one serves its apps on port 8443, and you add `:8443` to the links aduana shows. Then open it on **Clusters**, go to **Placement**, turn off **All environments** and add `prod`. It then runs each project's `prod` environment, and only that one.
+
+Each VM takes 6 GiB of memory while it runs. `limactl delete --force aduana-prod` deletes it.
+
+### Add a cluster on the minimum Kubernetes version
+
+A cluster on Kubernetes 1.30, the oldest version aduana supports, checks changes that touch Kubernetes API fields.
+
+```bash
+make cluster-example ADUANA_CLUSTER_NAME=aduana-min ADUANA_K8S_VERSION=v1.30.14+k3s2
+```
+
+Envoy Gateway v1.10 and cert-manager v1.21 don't support 1.30, so `deploy/dev/cluster.sh` installs Envoy Gateway v1.6.7 and cert-manager v1.18.6 on it.
 
 ## Open a public URL
 
-Without a load balancer the Gateway's address stays `<pending>`. `make tunnel` runs `minikube tunnel`, which gives it `127.0.0.1`. It asks for your password to bind port 443, so leave it running.
+The VM forwards the cluster's Gateway to port 443 of your machine, and every name under `127-0-0-1.sslip.io` resolves to `127.0.0.1` in public DNS. So an app's public URL, such as `https://web-staging.dev.127-0-0-1.sslip.io`, opens in your browser with no tunnel and no `/etc/hosts` entry. The certificate is self-signed, so the browser warns once.
+
+If port 443 is taken when the cluster is created, it uses 8443 or 9443 and says so. aduana's links to apps carry no port, so add it to them. `ADUANA_GATEWAY_PORT` picks another port.
+
+Some routers refuse DNS answers that point at `127.0.0.1`. If the name doesn't resolve, add it to `/etc/hosts`:
 
 ```bash
-make tunnel
+echo "127.0.0.1 web-staging.dev.127-0-0-1.sslip.io" | sudo tee -a /etc/hosts
 ```
-
-Point the app's hostname at your machine:
-
-```bash
-echo "127.0.0.1 web-staging.apps.aduana.test" | sudo tee -a /etc/hosts
-```
-
-Then open `https://web-staging.apps.aduana.test`. The certificate is self-signed, so the browser warns once.
-
-For the production cluster use `make tunnel-prod`. Both tunnels bind `127.0.0.1`, so run one at a time.
 
 If the request hangs and then returns a 503, check that the cluster's **Gateway proxy namespace** is `envoy-gateway-system`.
 
 ## Build from a repo
 
-Repo apps need a build registry. One registry serves every local cluster.
+Repo apps need a build registry, and `make cluster-example` sets one up. One registry serves every local cluster.
 
-```bash
-make registry
-```
+It runs `registry:2.8.3` as the container `aduana-registry`, in Docker and outside the clusters, published on host port 5001 (macOS keeps 5000 for AirPlay). Its images are kept in the `aduana-registry` volume, so they outlive a cluster's VM. Clusters reach it as `host.docker.internal:5001`, and each local cluster is told to pull from it over plain HTTP when it's created. From your machine it's `localhost:5001`, with username `aduana` and password `aduana-dev`.
 
-This runs `registry:2.8.3` as the container `aduana-registry`, outside the clusters, published on host port 5001 (macOS keeps 5000 for AirPlay). Its images are kept in the `aduana-registry` volume. Clusters reach it as `host.docker.internal:5001`, and `make registry` tells the nodes of every running local cluster to pull from it over plain HTTP. Run it again after creating a cluster. From your machine it's `localhost:5001`.
+In aduana, the script adds it on **Image registries** as **Local registry**, and chooses it for the cluster under **Push images to**, in the cluster's Builds tab. A cluster that already pushes to a registry keeps it.
 
-On **Image registries**, add an **Other registry** at `host.docker.internal:5001`, username `aduana`, password `aduana-dev`, with plain HTTP on. Then on **Clusters**, choose it under **Push images to** in each cluster's Builds tab.
+`make cluster-example` also starts the registry when it's stopped. With another `ADUANA_REGISTRY_PORT`, the registry is a separate container and volume, named `aduana-registry-<port>`.
+
+## Observability
+
+`make cluster-example` turns observability on for the cluster, so logs, metrics and traces of its apps show in the **Observability** view. Request metrics need a minute or two of traffic before they appear.
+
+The store is Compose's `clickhouse` service, which the cluster reaches at `http://host.docker.internal:8123`. Each cluster gets a database of its own there, named after it, such as `aduana_dev`, and two logins: `aduana_dev_writer` for the collector and `aduana_dev_reader` for aduana's queries. Their passwords are random, and saved only in aduana. Logs, metrics and traces are kept for 7 days.
+
+A cluster that already has observability on, with a store, keeps its settings. Change them on **Clusters**, in the cluster's Observability tab.
 
 ### Fake Bitbucket
 
@@ -245,8 +275,8 @@ These only matter in development:
 | Variable | Used by |
 | --- | --- |
 | `ADUANA_TEST_ADMIN_URL` | Backend tests. See [Testing](/docs/contributing/testing/) |
-| `ADUANA_CLUSTER_NAME`, `ADUANA_K8S_VERSION` | `deploy/dev/minikube.sh` |
-| `ADUANA_CLUSTER_NAMES`, `ADUANA_REGISTRY_PORT` | `deploy/dev/registry.sh`: the clusters to set up, and the host port (5001) |
+| `ADUANA_CLUSTER_NAME`, `ADUANA_K8S_VERSION`, `ADUANA_CLUSTER_CPUS`, `ADUANA_CLUSTER_MEMORY`, `ADUANA_GATEWAY_PORT`, `ADUANA_URL` | `deploy/dev/cluster.sh`: the local cluster's name, k3s release, size and port for apps, and the aduana it's registered in |
+| `ADUANA_REGISTRY_PORT`, `ADUANA_CLICKHOUSE_PORT` | `deploy/dev/cluster.sh`: the host ports of the local registry (5001) and of ClickHouse (8123) |
 | `ADUANA_API_URL`, `ADUANA_DOCS_URL` | The Vite dev proxy |
 | `ADUANA_DOCS_SITE` | The docs build |
 

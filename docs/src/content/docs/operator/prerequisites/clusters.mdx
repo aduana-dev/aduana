@@ -7,28 +7,28 @@ sidebar:
 
 import { Aside } from "@astrojs/starlight/components"
 
-aduana never creates clusters. It attaches to clusters you already run. Each cluster needs a few components installed first. The script `deploy/dev/minikube.sh` builds a local cluster with all of them and is the reference for this page.
+aduana never creates clusters. It attaches to clusters you already run. Each cluster needs a few components installed first. The script `deploy/dev/cluster.sh` builds a local cluster with all of them and is the reference for this page.
 
 ## Checklist
 
 | Component | Required | What aduana uses it for | Used in development |
 | --- | --- | --- | --- |
-| Kubernetes | Yes | Runs everything | v1.33.1 with containerd |
-| A CNI that enforces NetworkPolicy | Yes | The lines between apps on the canvas are NetworkPolicies. Without enforcement they do nothing. | Calico |
+| Kubernetes | Yes | Runs everything | k3s v1.35.12 with containerd |
+| A CNI that enforces NetworkPolicy | Yes | The lines between apps on the canvas are NetworkPolicies. Without enforcement they do nothing. | k3s's flannel and network policy controller |
 | Gateway API CRDs and an implementation | Yes | Public addresses (HTTPRoutes on one shared Gateway) | Envoy Gateway v1.10.0 |
 | A GatewayClass | Yes | Named when you register the cluster | `aduana-dev` |
 | cert-manager with Gateway API support | Yes | TLS certificates for the Gateway's listeners | cert-manager v1.21.3 |
 | A ClusterIssuer | Yes | Named when you register the cluster | Self-signed `aduana-dev` |
-| metrics-server | Recommended | CPU and memory meters on apps, cluster usage, automatic scaling | minikube addon |
-| A default StorageClass | Recommended | App volumes and the shared scanner cache | minikube's default |
-| A container registry | For repo apps | Where builds push images | `deploy/dev/registry.sh` |
+| metrics-server | Recommended | CPU and memory meters on apps, cluster usage, automatic scaling | Comes with k3s |
+| A default StorageClass | Recommended | App volumes and the shared scanner cache | k3s's `local-path` |
+| A container registry | For repo apps | Where builds push images | A `registry:2.8.3` container that `deploy/dev/cluster.sh` runs |
 | A ClickHouse, and nodes on Linux 5.8 or later | For observability | Where the cluster writes its logs, metrics and traces. See [Observability](/docs/operator/deployment/register-a-cluster/#observability). | Compose's `clickhouse` service |
 
 ## Kubernetes
 
-aduana needs Kubernetes 1.30 or later. It is developed against 1.33 and also checked on 1.30. The build Jobs set `appArmorProfile` in their security context, a field Kubernetes added in 1.30; older versions drop it, and builds fail on nodes that enforce AppArmor.
+aduana needs Kubernetes 1.30 or later. It is developed against 1.35 and also checked on 1.30. The build Jobs set `appArmorProfile` in their security context, a field Kubernetes added in 1.30; older versions drop it, and builds fail on nodes that enforce AppArmor.
 
-Envoy Gateway v1.10 supports Kubernetes 1.34 and later, and cert-manager v1.21 supports 1.33 and later. On 1.30 to 1.32, use Envoy Gateway v1.6 and cert-manager v1.18, as `deploy/dev/minikube.sh` does.
+Envoy Gateway v1.10 supports Kubernetes 1.34 and later, and cert-manager v1.21 supports 1.33 and later. On 1.30 to 1.32, use Envoy Gateway v1.6 and cert-manager v1.18, as `deploy/dev/cluster.sh` does.
 
 The agent installs into its own namespaces:
 
@@ -101,14 +101,14 @@ Without metrics-server, aduana still deploys apps. You lose the CPU and memory m
 
 - App volumes are claims on StatefulSets. They use the default StorageClass. Volumes can only grow, so the StorageClass must allow volume expansion for that to work.
 - Scans share a 10 GiB claim named `trivy-cache` in `aduana-builds` for Trivy's Java index. Without a default StorageClass, the agent skips it and each scan downloads its own copy, which is slower.
-- minikube's hostPath provisioner reports no usage and can't grow volumes. Use the `csi-hostpath-driver` addon locally if you need either.
+- k3s's `local-path` provisioner, which the development cluster uses, reports the whole disk's usage as each volume's, and can't grow volumes. minikube's hostPath provisioner reports no usage and can't grow volumes. Use its `csi-hostpath-driver` addon if you need either.
 
 ## A registry for builds
 
 Apps built from a repo need a registry for each cluster that runs them. Builds push to `<registry address>/<project slug>/<app name>:<commit>`, and the cluster pulls from there.
 
 - Add the registry on the Image registries page, with a login that can push, then choose it for the cluster on the Clusters page. See [Register a cluster](/docs/operator/deployment/register-a-cluster/#builds).
-- The cluster's nodes must trust the registry's TLS certificate themselves. aduana can't configure the container runtime. For a registry on plain HTTP, the nodes need their own configuration too, as `deploy/dev/registry.sh` shows for containerd.
+- The cluster's nodes must trust the registry's TLS certificate themselves. aduana can't configure the container runtime. For a registry on plain HTTP, the nodes need their own configuration too, as `deploy/dev/cluster.sh` shows for k3s.
 
 ## Firewall and ports
 

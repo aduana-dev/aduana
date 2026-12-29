@@ -33,7 +33,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 | Agent | Go, Ed25519-signed bundles, server-side apply, pruning by the `aduana.io/scope` label | `agent/` |
 | Protocol | protobuf (buf) over one WebSocket that the agent opens | `proto/agent/v1/agent.proto` |
 | Frontend | React, Vite, TypeScript, shadcn, @xyflow/react, TanStack Query, cmdk, SSE | `frontend/src/{pages,components,lib}` |
-| Local dev | minikube (Calico), Envoy Gateway, local registry, a stand-in for Bitbucket, Dex for OIDC | `deploy/dev/`, `docker-compose.yml`, `Makefile` |
+| Local dev | k3s in a Lima VM, Envoy Gateway, local registry, a stand-in for Bitbucket, Dex for OIDC | `deploy/dev/`, `docker-compose.yml`, `Makefile` |
 
 **Backend packages** (`backend/internal/`):
 - `api`: HTTP handlers.
@@ -50,11 +50,11 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - `make test`: backend tests against the Compose Postgres. Tests create and drop their own throwaway databases.
 - `make generate`: after changing queries or the protocol.
 - `make check-buildpacks`: builds, runs and updates the sample apps with today's public buildpack images, in a throwaway cluster. CI runs it weekly.
-- `make cluster`, `make registry`, `make agent-image`, `make tunnel`: set up and use the local minikube cluster.
+- `make cluster-example`: creates the local cluster, a Lima VM running k3s, builds the agent into it and registers it in aduana (`deploy/dev/cluster.sh`). Run it again after changing the agent. It also runs the registry builds push to (the `aduana-registry` container) and turns observability on, with Compose's ClickHouse as the store. `make app-examples` deploys an example project to it.
 
 ## Rules for working here
 
-- **The Compose database belongs to the user.** They've created real data in it. Never run `docker compose down -v`, never wipe the `pgdata` volume, and never sign in to their stack with scripts. For checks against a running stack, use a separate database (for example `aduana_verify`, through a Compose override kept outside the repo) and drop it afterwards. Check the audit log before assuming the dev database is empty.
+- **The Compose database belongs to the user.** They've created real data in it. Never run `docker compose down -v`, never wipe the `pgdata` volume, and never sign in to their stack with scripts. `make cluster-example` and `make app-examples` do sign in, as `admin`, and write to whatever aduana `ADUANA_URL` names, so point them at a throwaway backend. For checks against a running stack, use a separate database (for example `aduana_verify`, through a Compose override kept outside the repo) and drop it afterwards. Check the audit log before assuming the dev database is empty.
 - **Running Go tests:** set this before running them. They then create and drop their own databases, which is safe.
   ```bash
   ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres go test ./...
@@ -64,7 +64,7 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
   export PATH=/Users/bruno/.nvm/versions/node/v24.14.0/bin:$PATH
   ```
 - **ESLint** fails to load its configuration, which is an existing problem. Rely on `tsc -b` for checks.
-- **Verifying in a browser:** use a throwaway minikube profile called `aduana-verify`. `aduana-dev` is the user's.
+- **Verifying in a browser:** use a throwaway cluster called `aduana-verify`, made with `ADUANA_CLUSTER_NAME=aduana-verify ADUANA_URL=<the throwaway backend> make cluster-example`, and delete it with `ADUANA_CLUSTER_NAME=aduana-verify bash deploy/dev/cluster.sh delete`. Never `make clean`, which also deletes the user's local registry and its images. `aduana-dev` is the user's.
 - **Agent version:** bump it when agent behaviour changes, in two places: `agent/cmd/aduana-agent/main.go` and the `ADUANA_AGENT_VERSION` default in `backend/internal/config/config.go`. It's currently 0.20.0 (0.20.0 builds pnpm apps; 0.19.0 reports the runtimes in buildpack images; 0.18.0 updates base images; 0.17.0 builds without a Dockerfile; 0.14.0 runs the platform's telemetry queries against its cluster's ClickHouse; 0.13.0 accepts the telemetry DaemonSet in the cluster bundle and needs the install manifest applied again, for `daemonsets` and the `aduana-telemetry` ClusterRole; 0.12.0 clones public repos anonymously and deletes the Job of a build someone stopped; 0.11.0 runs two replicas with Lease leader election and needs the install manifest applied again for the Lease Role; 0.10.0 builds from a context folder and a target stage; 0.9.0 reports cluster capacity — nodes, pods, allocatable/requested/used CPU and memory — and needs the install manifest applied again for `nodes` and `metrics.k8s.io/nodes`; 0.4.0 added the scan-image step to build Jobs; 0.5.0 runs scans the platform sends; 0.6.0 added the secret search; 0.6.1 fixed its output template; 0.7.0 grows, replaces and prunes volume claims and reports volume usage; 0.8.0 is the build-time env vars; 0.8.1 replaces a StatefulSet whose start order changed, keeping its pods). 0.7.0 also needs the install manifest applied again, for its new permissions on claims and `nodes/stats`. The user then runs `make agent-image` and clicks Update agent.
 - **Git:** commit only when asked. `master` was created at `bb1f66f` (phases 0 to 4). The phase branches are `foundation-phases-0-2`, `phase-3-repo-builds` and `phase-4-operate`.
 
