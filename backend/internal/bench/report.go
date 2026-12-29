@@ -30,19 +30,24 @@ type Step struct {
 
 // Report is one whole run.
 type Report struct {
-	Started  time.Time     `json:"started"`
-	Commit   string        `json:"commit"`
-	Machine  string        `json:"machine"`
-	Fleet    FleetSize     `json:"fleet"`
-	Caps     Caps          `json:"caps"`
-	Limits   Limits        `json:"limits"`
-	Warmup   time.Duration `json:"warmup"`
-	Arrivals int           `json:"arrivalsPerSecond"`
-	Measure  time.Duration `json:"measure"`
-	Steps    []Step        `json:"steps"`
-	Passed   int           `json:"highestPassed"`
-	Failed   int           `json:"lowestFailed"`
-	Complete bool          `json:"complete"` // False when the run was a single step or was interrupted
+	Started time.Time `json:"started"`
+	Commit  string    `json:"commit"`
+	Machine string    `json:"machine"`
+	// LoadAtStart is the machine's load average before the run put any load on it, and
+	// Cores what it has. A machine busy with other work gives lower numbers, and nothing
+	// measured during the run can tell that apart from a slow aduana.
+	LoadAtStart float64       `json:"loadAtStart"`
+	Cores       int           `json:"cores"`
+	Fleet       FleetSize     `json:"fleet"`
+	Caps        Caps          `json:"caps"`
+	Limits      Limits        `json:"limits"`
+	Warmup      time.Duration `json:"warmup"`
+	Arrivals    int           `json:"arrivalsPerSecond"`
+	Measure     time.Duration `json:"measure"`
+	Steps       []Step        `json:"steps"`
+	Passed      int           `json:"highestPassed"`
+	Failed      int           `json:"lowestFailed"`
+	Complete    bool          `json:"complete"` // False when the run was a single step or was interrupted
 }
 
 // Totals adds up a step's requests.
@@ -113,6 +118,10 @@ func (r *Report) Markdown() string {
 		p("**%d people at once.** %d was the highest count that stayed within the limits; %d was the lowest that didn't.", r.Passed, r.Passed, r.Failed)
 	}
 	p("")
+	if r.Busy() {
+		p("**The machine was busy with other work when this run started** (a load of %.1f on %d cores), so these numbers are lower than a quiet machine would give. Run it again when the machine is idle.", r.LoadAtStart, r.Cores)
+		p("")
+	}
 	if first := r.firstFailure(); first != nil {
 		p("**What gave out first:** %s", first.Cause)
 		p("")
@@ -213,6 +222,10 @@ func (r *Report) Markdown() string {
 	}
 	return b.String()
 }
+
+// Busy reports whether other work already used more than a quarter of the machine before
+// the run began.
+func (r *Report) Busy() bool { return r.Cores > 0 && r.LoadAtStart > float64(r.Cores)/4 }
 
 func trimFloat(f float64) string {
 	return strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%.2f", f), "0"), ".")
