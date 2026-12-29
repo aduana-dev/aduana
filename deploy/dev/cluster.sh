@@ -39,6 +39,8 @@ HOST_ALIAS=host.docker.internal
 # One registry serves every local cluster, in Docker and outside them, so its images
 # outlive a VM. Another port gets a registry of its own, which keeps a throwaway check
 # away from this one. macOS keeps port 5000 for AirPlay.
+# Where macOS keeps Rosetta for Linux VMs, once Rosetta is installed.
+ROSETTA=/Library/Apple/usr/libexec/oah/RosettaLinux/rosetta
 REGISTRY_IMAGE=registry:2.8.3
 REGISTRY_NAME=aduana-registry
 [ "$REGISTRY_PORT" = 5001 ] || REGISTRY_NAME="aduana-registry-$REGISTRY_PORT"
@@ -146,6 +148,9 @@ host_cas() {
   fi
 }
 
+# rosetta_ready: this is a Mac with Apple silicon that has Rosetta for Linux VMs.
+rosetta_ready() { [ "$(uname -sm)" = "Darwin arm64" ] && [ -x "$ROSETTA" ]; }
+
 create_vm() {
   local try
   {
@@ -160,6 +165,13 @@ containerd: {system: false, user: false}
 hostResolver:
   hosts: {$HOST_ALIAS: host.lima.internal}
 EOF
+    # On Apple silicon the VM is arm64, and an image built only for Intel processors fails
+    # in it with "exec format error". Rosetta runs those. Lima installs Rosetta itself when
+    # it's missing, which can wait for an answer nobody sees, so this is only for a Mac
+    # that has it.
+    if rosetta_ready; then
+      printf 'vmType: vz\nvmOpts:\n  vz:\n    rosetta: {enabled: true, binfmt: true}\n'
+    fi
     # Written into the VM's configuration, as Lima reads it again at every start.
     if [ -s "$TMP/cas.pem" ]; then
       printf 'caCerts:\n  certs:\n'
@@ -210,6 +222,9 @@ ensure_vm() {
     choose_ports
     say "Creating the VM $NAME ($CPUS CPUs, $MEMORY of memory). The first time, this downloads Ubuntu (600 MB)"
     host_cas >"$TMP/cas.pem"
+    if [ "$(uname -sm)" = "Darwin arm64" ] && ! rosetta_ready; then
+      warn "Rosetta isn't installed, so images built only for Intel processors won't run in this VM. To run them, install it with: softwareupdate --install-rosetta, then delete the VM and run this again"
+    fi
     create_vm
   fi
   if ! vm_running; then
