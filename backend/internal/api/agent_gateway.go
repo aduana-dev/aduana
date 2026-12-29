@@ -469,13 +469,16 @@ func (s *Server) recordStatus(ctx context.Context, cluster store.Cluster, update
 		if !own {
 			continue
 		}
-		n, err := s.q.UpsertWorkloadStatus(ctx, store.UpsertWorkloadStatusParams{
+		stateChanged, err := s.q.UpsertWorkloadStatus(ctx, store.UpsertWorkloadStatusParams{
 			AppID: id, ClusterID: cluster.ID, Desired: wl.Desired, Ready: wl.Ready, Updated: wl.Updated, Restarts: wl.Restarts,
 			Phase: truncate(wl.Phase, 32), Reason: truncate(wl.Reason, 128), Message: truncate(wl.Message, 1000),
 			CpuMillicores: wl.CpuMillicores, MemoryBytes: wl.MemoryBytes,
 			CpuRequestMillicores: wl.CpuRequestMillicores, MemoryLimitBytes: wl.MemoryLimitBytes,
 			Instances: instances, Volumes: volumes, Revision: wl.Revision,
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			stateChanged, err = false, nil // Not this cluster's app
+		}
 		if err != nil {
 			return err
 		}
@@ -484,7 +487,10 @@ func (s *Server) recordStatus(ctx context.Context, cluster store.Cluster, update
 				return err
 			}
 		}
-		if n > 0 {
+		// Canvases are only told when the app's state changed. A usage reading alone would
+		// make every canvas on the cluster read its apps again every few seconds, all at
+		// once; they pick usage up on their own timer instead.
+		if stateChanged {
 			env, err := s.q.EnvironmentOfApp(ctx, id)
 			if err != nil {
 				return err

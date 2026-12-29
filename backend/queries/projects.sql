@@ -19,15 +19,18 @@ INSERT INTO project_favorites (user_id, project_id) VALUES ($1, $2) ON CONFLICT 
 -- name: RemoveFavoriteProject :exec
 DELETE FROM project_favorites WHERE user_id = $1 AND project_id = $2;
 
--- The latest audited change in each project, not counting stars.
+-- The latest audited change in each of these projects, not counting stars.
 -- name: ProjectsLastActivity :many
 SELECT p.id AS project_id,
        COALESCE((SELECT e.occurred_at FROM audit_events e
         WHERE e.project_id = p.id AND e.action NOT IN ('project.favorite', 'project.unfavorite')
         ORDER BY e.occurred_at DESC LIMIT 1), p.created_at)::timestamptz AS last_activity
-FROM projects p;
+FROM projects p
+WHERE p.id = ANY(@project_ids::uuid[]);
 
--- Every environment's apps, for the project cards.
+-- The apps of these projects' environments, for the project cards. It takes the projects
+-- the caller can see: read for every project, it costs as much as the installation is
+-- large, whoever asks.
 -- name: ProjectsOverview :many
 SELECT e.project_id, e.id AS environment_id, e.name AS environment_name, (e.name = 'prod')::boolean AS production,
        a.id AS app_id, a.name AS app_name, COALESCE(r.spec->>'image', '')::text AS image,
@@ -51,4 +54,5 @@ LEFT JOIN LATERAL (
       SELECT 1 FROM deployments p WHERE p.app_id = a.id AND p.app_revision = n.number AND p.status <> 'failed'))
   ORDER BY n.number DESC LIMIT 1
 ) t ON true
+WHERE e.project_id = ANY(@project_ids::uuid[])
 ORDER BY e.created_at, a.name;

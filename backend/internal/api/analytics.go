@@ -116,7 +116,7 @@ func (s *Server) analyticsStats(w http.ResponseWriter, r *http.Request) {
 	days := analyticsDays(r, 7, 14, 30, 90)
 	out := analyticsStats{Days: days, Projects: len(sc.ids)}
 
-	overview, err := s.q.ProjectsOverview(ctx)
+	overview, err := s.q.ProjectsOverview(ctx, sc.ids)
 	if err != nil {
 		s.internal(w, r, err)
 		return

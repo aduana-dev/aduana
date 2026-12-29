@@ -427,9 +427,9 @@ func TestLiveRunsWaitForTheDeployToBeHealthy(t *testing.T) {
 	}
 	events, cancel := h.e.srv.hub.subscribe(h.c.Env.ID)
 	defer cancel()
+	// The report says what the last one said, so by itself it tells canvases nothing: what
+	// they hear of is the run going live.
 	h.report(app.ID, 1, 1, "healthy")
-	h.e.eventually("status event", func() bool { return len(events) > 0 })
-	<-events
 	h.settle()
 	second := live()
 	if second == nil || second.ID == first.ID || second.Revision == nil || *second.Revision != 2 {
