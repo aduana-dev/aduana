@@ -116,10 +116,14 @@ These are for development and tests. Don't set them on a real installation.
 | Variable | Read by | Default | Description |
 | --- | --- | --- | --- |
 | `ADUANA_TEST_ADMIN_URL` | Backend tests | None | A PostgreSQL superuser URL. Database tests create a private database each through it, and skip silently without it. `make test` sets it for the Compose Postgres. |
-| `ADUANA_CLUSTER_NAME` | `deploy/dev/minikube.sh` | `aduana-dev` | The minikube profile to create or use. |
-| `ADUANA_CLUSTER_NAMES` | `deploy/dev/registry.sh` | `aduana-dev` | The minikube profiles whose nodes pull from the local registry. `make registry` passes all three. |
-| `ADUANA_REGISTRY_PORT` | `deploy/dev/registry.sh` | `5001` | The host port the local registry is published on. |
-| `ADUANA_K8S_VERSION` | `deploy/dev/minikube.sh` | `v1.33.1` | Kubernetes version of the local cluster. |
+| `ADUANA_CLUSTER_NAME` | `deploy/dev/cluster.sh` | `aduana-dev` | The local cluster: the name of its Lima VM, and its name in aduana. |
+| `ADUANA_K8S_VERSION` | `deploy/dev/cluster.sh` | `v1.35.12+k3s1` | The k3s release a new local cluster runs. |
+| `ADUANA_CLUSTER_CPUS` | `deploy/dev/cluster.sh` | `4` | CPUs of a new local cluster's VM. |
+| `ADUANA_CLUSTER_MEMORY` | `deploy/dev/cluster.sh` | `6GiB` | Memory of a new local cluster's VM. |
+| `ADUANA_GATEWAY_PORT` | `deploy/dev/cluster.sh` | `443`, or `8443` or `9443` when it's taken | The port of your machine that a new local cluster serves its apps on. |
+| `ADUANA_URL` | `deploy/dev/cluster.sh` | `http://localhost:5173` | The aduana that the local cluster is registered in. |
+| `ADUANA_REGISTRY_PORT` | `deploy/dev/cluster.sh` | `5001` | The host port the local registry is published on, and that a new local cluster pulls from. |
+| `ADUANA_CLICKHOUSE_PORT` | `deploy/dev/cluster.sh` | `8123` | The host port of the ClickHouse that the local cluster writes what it observes to. |
 | `ADUANA_API_URL` | Vite dev server | `http://127.0.0.1:8080` | Where `pnpm dev` proxies `/api`. |
 | `ADUANA_DOCS_URL` | Vite dev server | `http://127.0.0.1:4321` | Where `pnpm dev` proxies `/docs`. |
 

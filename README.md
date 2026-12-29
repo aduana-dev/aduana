@@ -109,8 +109,8 @@ Sign in as `admin` / `admin` or `user` / `user`. To receive webhooks from outsid
 | `make test` | Runs the backend, agent and frontend tests, and builds the frontend and docs. Run `make deps` first |
 | `make chart` | Lints and renders the Helm chart, and runs its tests |
 | `make cover` | Runs the backend and agent tests and reports their coverage. Run `make deps` first |
-| `make cluster` | Creates a local minikube cluster to deploy to |
-| `make agent-image` | Builds the agent and loads it into your local clusters |
+| `make cluster-example` | Creates a local cluster in a [Lima](https://lima-vm.io/) VM, loads the agent into it and connects it to aduana, with a registry for builds and observability on. Run it again after changing the agent |
+| `make app-examples` | Deploys an example project to that cluster |
 | `make generate` | Regenerates code after a change to SQL queries or the agent protocol |
 | `make scan` | Builds the images and scans them, as CI does |
 | `make bench` | Measures how many people one backend serves at once, in throwaway containers. Takes about 30 minutes |

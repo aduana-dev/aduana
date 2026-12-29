@@ -47,7 +47,7 @@ The agent reports its version in `Hello` when it connects, and the backend store
 
 If the new version needs more Kubernetes permissions, change the RBAC in `installTemplate` in `backend/internal/api/clusters.go`. The new permissions only arrive when someone applies the updated manifest. Say that in the commit message, as 0.7.0 (PVCs and `nodes/stats`) and 0.9.0 (nodes and metrics) did.
 
-Locally, run `make agent-image`, then **Update agent** and apply the manifest.
+Locally, run `make cluster-example` again. It builds the image, loads it into the cluster and applies the same manifest as **Update agent**.
 
 ## Gate features on the agent version
 
