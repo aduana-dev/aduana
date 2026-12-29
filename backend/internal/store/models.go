@@ -780,6 +780,7 @@ type Sbom struct {
 	Os           *string    `json:"os"`
 	Arch         string     `json:"arch"`
 	OsPackages   []byte     `json:"osPackages"`
+	EnvNames     []string   `json:"envNames"`
 }
 
 type Scan struct {

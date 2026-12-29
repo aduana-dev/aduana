@@ -107,3 +107,22 @@ func TestTechLooksPastBuildpackHelpers(t *testing.T) {
 		}
 	}
 }
+
+// A .NET app published as one file lists no package of its own. The variables that
+// Microsoft's base images set are what's left to tell it by.
+func TestEnvTech(t *testing.T) {
+	for _, c := range []struct {
+		want  string
+		names []string
+	}{
+		{"dotnet", []string{"PATH", "APP_UID", "ASPNETCORE_HTTP_PORTS", "DOTNET_RUNNING_IN_CONTAINER"}},
+		{"dotnet", []string{"ASPNET_VERSION", "DOTNET_VERSION"}},
+		{"", []string{"PATH", "HOME"}},
+		{"", []string{"dotnet_running_in_container", "MY_DOTNET_VERSION"}},
+		{"", nil},
+	} {
+		if got := EnvTech(c.names); got != c.want {
+			t.Errorf("%v: got %q, want %q", c.names, got, c.want)
+		}
+	}
+}

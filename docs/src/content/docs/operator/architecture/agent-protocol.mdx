@@ -77,7 +77,7 @@ sequenceDiagram
 | Agent → server | `ApplyResult` | Success or per-object errors, and the digests images were pinned to |
 | Agent → server | `StatusUpdate` | Workload and pod status, batched every 2 seconds. Pod metrics every 15 seconds. Volume usage. |
 | Agent → server | `BuildUpdate` | Build progress and result |
-| Agent → server | `ScanResult` | A package list (CycloneDX SBOM) and secret findings |
+| Agent → server | `ScanResult` | A package list (CycloneDX SBOM), secret findings, and the names of the environment variables the image sets (agent 0.24.0 and later) |
 | Agent → server | `NetworkPolicyReport` | NetworkPolicies observed in the cluster, for the canvas |
 | Agent → server | `ClusterUsage` | Nodes, pods, allocatable, requested and used CPU and memory, every minute (agent 0.9.0 and later) |
 | Agent → server | `GatewayStatus` | The shared Gateway's addresses and `Programmed` condition, every minute, shown on **Domains** as the DNS records to create (agent 0.15.0 and later) |

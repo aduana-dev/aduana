@@ -415,6 +415,13 @@ message ScanResult {
   bool secrets_scanned = 6;
   repeated SecretFinding secrets = 7;
   string secrets_message = 8;
+  // The names of the environment variables the image's configuration sets, never their
+  // values. They tell what an image runs when its packages don't: a .NET app published
+  // as a single file lists none, but its base image sets DOTNET_RUNNING_IN_CONTAINER.
+  // image_env_read says the agent read the configuration, so that no names means the
+  // image sets none. Agents before 0.24.0 set neither.
+  repeated string image_env_names = 9;
+  bool image_env_read = 10;
 }
 
 // SecretFinding is where a scan found a secret. It never carries the secret itself.

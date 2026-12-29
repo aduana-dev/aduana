@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -34,8 +35,11 @@ const (
 	// minScanResumeAgent is the first agent that can be sent a scan twice: it follows the
 	// Job that is already there. An older one would fail the scan over the Job's name.
 	minScanResumeAgent = "0.23.0"
-	scanInterval       = 30 * time.Second
-	matchTimeout       = 15 * time.Minute // The first match downloads the vulnerability database
+	// minImageEnvAgent is the first agent whose scans say which environment variables an
+	// image's configuration sets.
+	minImageEnvAgent = "0.24.0"
+	scanInterval     = 30 * time.Second
+	matchTimeout     = 15 * time.Minute // The first match downloads the vulnerability database
 )
 
 // recordScanResult stores what a build's scan step found. The SBOM waits as a pending scan
@@ -94,7 +98,7 @@ func (s *Server) recordScanResult(ctx context.Context, cluster store.Cluster, r 
 				} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					return err
 				}
-				if err := q.UpsertSBOM(ctx, store.UpsertSBOMParams{Digest: b.ImageDigest, ScanID: &scanID, Sbom: r.Report, PackageCount: int32(n)}); err != nil {
+				if err := q.UpsertSBOM(ctx, store.UpsertSBOMParams{Digest: b.ImageDigest, ScanID: &scanID, Sbom: r.Report, PackageCount: int32(n), EnvNames: imageEnv(r)}); err != nil {
 					return err
 				}
 				return recordSecrets(ctx, q, b.ImageDigest, r.SecretsScanned, r.SecretsMessage, secretsOf(r))
@@ -110,6 +114,32 @@ func (s *Server) recordScanResult(ctx context.Context, cluster store.Cluster, r 
 		s.refreshCanvases(ctx, digest)
 	}
 	return err
+}
+
+// envName is what an environment variable may be called. An agent's word isn't taken for
+// more than that: the names are kept and compared, never run.
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+
+// maxImageEnv bounds how many names one scan's result stores.
+const maxImageEnv = 200
+
+// imageEnv is the names of the variables a scan says its image's configuration sets. It's
+// nil when the scan didn't read them, which isn't the same as an image that sets none.
+func imageEnv(r *agentv1.ScanResult) []string {
+	if !r.ImageEnvRead {
+		return nil
+	}
+	names, seen := []string{}, map[string]bool{}
+	for _, n := range r.ImageEnvNames {
+		if len(names) == maxImageEnv {
+			break
+		}
+		if envName.MatchString(n) && !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	return names
 }
 
 func secretsOf(r *agentv1.ScanResult) []secretFinding {
@@ -153,7 +183,7 @@ func (s *Server) recordImageScan(ctx context.Context, cluster store.Cluster, id 
 		if err != nil {
 			return fail("The scan's result couldn't be read: " + err.Error())
 		}
-		if err := q.UpsertSBOM(ctx, store.UpsertSBOMParams{Digest: sc.Subject, ScanID: &sc.ID, Sbom: r.Report, PackageCount: int32(n)}); err != nil {
+		if err := q.UpsertSBOM(ctx, store.UpsertSBOMParams{Digest: sc.Subject, ScanID: &sc.ID, Sbom: r.Report, PackageCount: int32(n), EnvNames: imageEnv(r)}); err != nil {
 			return err
 		}
 		if err := recordSecrets(ctx, q, sc.Subject, r.SecretsScanned, r.SecretsMessage, secretsOf(r)); err != nil {
@@ -418,7 +448,7 @@ func (s *Server) matchScan(ctx context.Context, sc store.Scan) (string, error) {
 		return "", err
 	}
 	// The tech only picks an icon, so not finding one out never fails the scan.
-	if tech, err := scan.Tech(raw); err != nil {
+	if tech, err := s.imageTech(ctx, sc.Subject, raw); err != nil {
 		slog.WarnContext(ctx, "scans: reading what the image runs", "digest", sc.Subject, "error", err)
 	} else if err := s.q.SetImageTech(ctx, store.SetImageTechParams{Digest: sc.Subject, Tech: tech}); err != nil {
 		slog.WarnContext(ctx, "scans: storing what the image runs", "digest", sc.Subject, "error", err)
@@ -488,6 +518,20 @@ func (s *Server) matchScan(ctx context.Context, sc store.Scan) (string, error) {
 		return nil
 	})
 	return s.trivyVersion(ctx), err
+}
+
+// imageTech is what an image runs: what its packages tell and, when they tell nothing,
+// what the variables its configuration sets do.
+func (s *Server) imageTech(ctx context.Context, digest string, sbom []byte) (string, error) {
+	tech, err := scan.Tech(sbom)
+	if err != nil || tech != "" {
+		return tech, err
+	}
+	names, err := s.q.ImageEnvNames(ctx, digest)
+	if err != nil {
+		return "", err
+	}
+	return scan.EnvTech(names), nil
 }
 
 // versionMismatch explains an SBOM the platform's Trivy is too old to read: clusters
@@ -701,6 +745,10 @@ func (s *Server) listBuildFindings(w http.ResponseWriter, r *http.Request) {
 // scanAppNow checks an app's deployed image again on request. An image whose packages are
 // already listed is matched against today's vulnerability database, which is all a new
 // scan could find: a digest's packages never change. Otherwise its cluster scans it.
+//
+// One listed image is scanned again all the same: one that no scan could tell what it runs,
+// by a scan that didn't read its configuration. An agent that reads it may tell, and the
+// app gets its icon.
 func (s *Server) scanAppNow(w http.ResponseWriter, r *http.Request) {
 	app, err := s.appFrom(r)
 	if err != nil {
@@ -734,6 +782,13 @@ func (s *Server) scanAppNow(w http.ResponseWriter, r *http.Request) {
 		listed, err := q.HasSBOM(ctx, img.Digest)
 		if err != nil {
 			return err
+		}
+		if listed && agentCanScan(img.AgentVersion, minImageEnvAgent) {
+			untold, err := q.ImageSaysNothing(ctx, img.Digest)
+			if err != nil {
+				return err
+			}
+			listed = !untold
 		}
 		status := "pending"
 		if !listed {

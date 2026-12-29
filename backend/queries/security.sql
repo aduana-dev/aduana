@@ -11,9 +11,20 @@ SELECT EXISTS (SELECT 1 FROM scans WHERE build_id = $1);
 SELECT s.cluster_id FROM sboms b JOIN scans s ON s.id = b.scan_id WHERE b.digest = $1;
 
 -- name: UpsertSBOM :exec
-INSERT INTO sboms (digest, scan_id, sbom, package_count) VALUES ($1, $2, $3, $4)
+-- env_names is null when the scan didn't read them. Names that an earlier scan read are
+-- kept then: an image's configuration never changes.
+INSERT INTO sboms (digest, scan_id, sbom, package_count, env_names) VALUES (@digest, @scan_id, @sbom, @package_count, @env_names)
 ON CONFLICT (digest) DO UPDATE SET scan_id = EXCLUDED.scan_id, sbom = EXCLUDED.sbom,
-  package_count = EXCLUDED.package_count, created_at = now();
+  package_count = EXCLUDED.package_count, env_names = coalesce(EXCLUDED.env_names, sboms.env_names), created_at = now();
+
+-- name: ImageEnvNames :one
+-- The names of the variables an image's configuration sets. Empty when no scan read them.
+SELECT coalesce(env_names, '{}')::text[] FROM sboms WHERE digest = $1;
+
+-- name: ImageSaysNothing :one
+-- An image that no scan could tell what it runs, and whose configuration no scan read. A
+-- new scan by an agent that reads it may tell.
+SELECT EXISTS (SELECT 1 FROM sboms WHERE digest = $1 AND env_names IS NULL AND coalesce(tech, '') = '');
 
 -- name: ClaimScan :one
 -- A scan whose matching stopped part way, such as on a restart, is claimed again later.

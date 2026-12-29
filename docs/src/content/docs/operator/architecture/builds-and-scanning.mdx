@@ -120,7 +120,7 @@ Every image an app runs gets scanned, whether aduana built it or not. Scanning h
 | List the packages | In a cluster, with the Trivy image (`ADUANA_TRIVY_IMAGE`, default `aquasec/trivy:0.77.0`) | Produces a CycloneDX SBOM. Also searches for secrets in the image's files. |
 | Match vulnerabilities | On the platform, with the `trivy` client binary (`ADUANA_TRIVY_PATH`), as a client of a Trivy server (`ADUANA_TRIVY_SERVER`) | Matches the SBOM against Trivy's vulnerability database |
 
-Only the package list and secret findings leave the cluster. For secrets, that's the rule, the file and the line, never the matched value.
+Only the package list, secret findings and the names of the environment variables the image sets leave the cluster. For secrets, that's the rule, the file and the line, never the matched value. For variables, that's the name, never the value.
 
 ```mermaid
 flowchart LR
@@ -154,6 +154,18 @@ The limit is there because a scan pulls a whole image and its pod reserves no CP
 - A failed scan is tried again by itself: after 5 minutes, then after 30 minutes, then every 6 hours. Anyone who can deploy the app can also press **Scan now** on its **Vulnerabilities** tab.
 - When the agent that started a scan stops, its Job runs on. The platform sends the scan again to the agent that connects next, which reads the result of that Job instead of starting another (agent 0.23.0 and later). With an older agent the result is lost and the scan times out.
 - The Secret with a scan's pull credentials is deleted when the scan ends. Its Job owns it, so if the agent stops first, the cluster deletes it when the Job goes, 10 minutes after it finishes (agent 0.23.0 and later). A Secret that an older agent left behind in `aduana-builds` stays until you delete it. Its name starts with `scan-`.
+
+### What an image runs
+
+The icon on an app's card comes from its image's package list: a framework's package, then the language of the app's own packages, then the servers installed around it.
+
+Some images list nothing that tells. A .NET app published as a single file is one: its libraries are packed inside the executable, where Trivy can't read them. So after a scan, the agent also reads the image's configuration from its registry and reports the names of the environment variables it sets (agent 0.24.0 and later). Microsoft's .NET base images set `DOTNET_RUNNING_IN_CONTAINER`, which is how such an app gets the .NET icon. The names are only asked when the packages tell nothing. An image the agent can't read from its registry keeps a plain icon.
+
+An image scanned by an older agent gets its icon the next time it's scanned. For one that's already deployed, press **Scan now** on the app's **Vulnerabilities** tab: the cluster scans it once more.
+
+<Aside type="caution">
+The icon is all this fixes. Trivy still can't list the libraries inside a single-file .NET app, so vulnerabilities in them aren't reported. The scan covers the image's OS packages only. Publish the app with its files beside it, or scan it in your build, if you need those findings.
+</Aside>
 
 ### Language runtimes
 

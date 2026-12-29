@@ -3250,8 +3250,15 @@ type ScanResult struct {
 	SecretsScanned bool             `protobuf:"varint,6,opt,name=secrets_scanned,json=secretsScanned,proto3" json:"secrets_scanned,omitempty"`
 	Secrets        []*SecretFinding `protobuf:"bytes,7,rep,name=secrets,proto3" json:"secrets,omitempty"`
 	SecretsMessage string           `protobuf:"bytes,8,opt,name=secrets_message,json=secretsMessage,proto3" json:"secrets_message,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// The names of the environment variables the image's configuration sets, never their
+	// values. They tell what an image runs when its packages don't: a .NET app published
+	// as a single file lists none, but its base image sets DOTNET_RUNNING_IN_CONTAINER.
+	// image_env_read says the agent read the configuration, so that no names means the
+	// image sets none. Agents before 0.24.0 set neither.
+	ImageEnvNames []string `protobuf:"bytes,9,rep,name=image_env_names,json=imageEnvNames,proto3" json:"image_env_names,omitempty"`
+	ImageEnvRead  bool     `protobuf:"varint,10,opt,name=image_env_read,json=imageEnvRead,proto3" json:"image_env_read,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ScanResult) Reset() {
@@ -3338,6 +3345,20 @@ func (x *ScanResult) GetSecretsMessage() string {
 		return x.SecretsMessage
 	}
 	return ""
+}
+
+func (x *ScanResult) GetImageEnvNames() []string {
+	if x != nil {
+		return x.ImageEnvNames
+	}
+	return nil
+}
+
+func (x *ScanResult) GetImageEnvRead() bool {
+	if x != nil {
+		return x.ImageEnvRead
+	}
+	return false
 }
 
 // SecretFinding is where a scan found a secret. It never carries the secret itself.
@@ -4161,7 +4182,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"trivyImage\x12'\n" +
 	"\x0fstorage_request\x18\x06 \x01(\tR\x0estorageRequest\x12#\n" +
 	"\rstorage_limit\x18\a \x01(\tR\fstorageLimit\x12!\n" +
-	"\fscan_secrets\x18\b \x01(\bR\vscanSecrets\"\x8d\x02\n" +
+	"\fscan_secrets\x18\b \x01(\bR\vscanSecrets\"\xdb\x02\n" +
 	"\n" +
 	"ScanResult\x12\x17\n" +
 	"\ascan_id\x18\x01 \x01(\tR\x06scanId\x12\x12\n" +
@@ -4171,7 +4192,10 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\amessage\x18\x05 \x01(\tR\amessage\x12'\n" +
 	"\x0fsecrets_scanned\x18\x06 \x01(\bR\x0esecretsScanned\x128\n" +
 	"\asecrets\x18\a \x03(\v2\x1e.aduana.agent.v1.SecretFindingR\asecrets\x12'\n" +
-	"\x0fsecrets_message\x18\b \x01(\tR\x0esecretsMessage\"\x9e\x01\n" +
+	"\x0fsecrets_message\x18\b \x01(\tR\x0esecretsMessage\x12&\n" +
+	"\x0fimage_env_names\x18\t \x03(\tR\rimageEnvNames\x12$\n" +
+	"\x0eimage_env_read\x18\n" +
+	" \x01(\bR\fimageEnvRead\"\x9e\x01\n" +
 	"\rSecretFinding\x12\x17\n" +
 	"\arule_id\x18\x01 \x01(\tR\x06ruleId\x12\x1a\n" +
 	"\bcategory\x18\x02 \x01(\tR\bcategory\x12\x1a\n" +

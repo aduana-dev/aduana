@@ -78,7 +78,7 @@ func RunScan(ctx context.Context, cs kubernetes.Interface, p *agentv1.ScanPayloa
 	if err != nil {
 		return failed("The scan never started. The cluster may be out of capacity.")
 	}
-	return scan(ctx, cs, pod, p.ScanId)
+	return addEnv(ctx, scan(ctx, cs, pod, p.ScanId), p.Image, config, p.InsecureRegistry)
 }
 
 func scanJob(name string, p *agentv1.ScanPayload, cached bool) *batchv1.Job {
