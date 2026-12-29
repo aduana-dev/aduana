@@ -39,6 +39,8 @@ APPS_DOMAIN="apps.$LOOPBACK_DOMAIN"
 DEX_HOST="dex.$LOOPBACK_DOMAIN"
 # The host, as the VMs see it.
 HOST_ALIAS=host.lima.internal
+# Where macOS keeps Rosetta for Linux VMs, once Rosetta is installed.
+ROSETTA=/Library/Apple/usr/libexec/oah/RosettaLinux/rosetta
 
 VERSION=""
 # Where releases are published: the chart, and the images it runs. An upgrade without
@@ -180,6 +182,9 @@ host_cas() {
   fi
 }
 
+# rosetta_ready: this is a Mac with Apple silicon that has Rosetta for Linux VMs.
+rosetta_ready() { [ "$(uname -sm)" = "Darwin arm64" ] && [ -x "$ROSETTA" ]; }
+
 # create_vm <name> <host port:guest port...>
 create_vm() {
   local vm=$1 p; shift
@@ -193,6 +198,13 @@ disk: "$DISK"
 mounts: []
 containerd: {system: false, user: false}
 EOF
+    # On Apple silicon the VMs are arm64, and an app whose image is built only for Intel
+    # processors fails with "exec format error". Rosetta runs those, in the VM that runs
+    # apps. Lima installs Rosetta itself when it's missing, which can wait for an answer
+    # nobody sees, so this is only for a Mac that has it.
+    if [ "$vm" = "$APPS" ] && rosetta_ready; then
+      printf 'vmType: vz\nvmOpts:\n  vz:\n    rosetta: {enabled: true, binfmt: true}\n'
+    fi
     # Written into the VM's configuration, as Lima reads it again at every start.
     if [ -s "$TMP/cas.pem" ]; then
       printf 'caCerts:\n  certs:\n'

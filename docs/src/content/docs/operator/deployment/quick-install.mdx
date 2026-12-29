@@ -153,6 +153,8 @@ Follow [Getting started](/docs/user-guide/getting-started/), and give the app an
 - **The security gate** refuses images with high or critical vulnerabilities that have not been ignored. To try such an image anyway, open the app, choose **Vulnerabilities** and change its **Security gate**. See [Security](/docs/user-guide/security/#the-security-gate).
 - **Containers can't run as root.** Use an image that sets another user, such as `nginxinc/nginx-unprivileged:alpine` on port 8080.
 
+On a Mac with Apple silicon the VMs are arm64. If the Mac has Rosetta when you install, the VM that runs your apps also runs images built only for Intel processors (amd64). `softwareupdate --install-rosetta` installs it. An image published for several platforms with no arm64 entry still fails to pull: refer to it by the digest of its amd64 entry, such as `mysql@sha256:...`.
+
 ## Build from a repo
 
 Building from public GitHub repos is already set up: GitHub is connected, and the cluster pushes what it builds to an image registry that comes with the quick install. You don't need to enter any credentials.
@@ -245,6 +247,14 @@ Your projects, apps, settings and ports stay as they are. Running apps keep runn
 - **An `sslip.io` address doesn't resolve**: some routers and DNS filters drop public names that point at `127.0.0.1`. Use another DNS server, or add the name to `/etc/hosts`.
 - **`the example project couldn't be set up`**, or **`the example doesn't answer yet`**: aduana itself works. If the project **Example** is there, open it to see which app has a problem. You can also carry on without it.
 - **A scan fails with `The scan ended without a result`**: agents before 0.16.1, which aduana 0.12.0 installs, do this on a cluster's first scan. Open the app, choose **Vulnerabilities** and click **Scan now**.
+- **An app fails with `exec format error`**: its image is built only for Intel processors, and the apps VM was created without Rosetta. Install Rosetta, then turn it on. The apps restart:
+
+  ```sh
+  softwareupdate --install-rosetta
+  limactl stop aduana-apps
+  limactl edit aduana-apps --rosetta
+  curl -fsSL https://docs.aduana.dev/quick-install.sh | bash -s -- start
+  ```
 - **Anything else**: look inside the VMs.
 
   ```sh
