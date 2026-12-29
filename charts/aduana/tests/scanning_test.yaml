@@ -10,6 +10,18 @@ tests:
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_TRIVY_SERVER, value: "http://portal-trivy:4954"}}
       - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_SCANNING}, any: true}
 
+  # Eleven scans at once took a small cluster's control plane down with them.
+  - it: has each cluster run three scans at a time
+    template: backend-deployment.yaml
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_SCAN_CONCURRENCY, value: "3"}}
+
+  - it: lets clusters with room to spare run more scans at once
+    template: backend-deployment.yaml
+    set: {config.scanning.concurrency: 8}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_SCAN_CONCURRENCY, value: "8"}}
+
   - it: names the Trivy Service the way the backend calls it
     template: trivy-server.yaml
     documentSelector: {path: kind, value: Service}

@@ -205,11 +205,20 @@ func (q *Queries) BuildScans(ctx context.Context, appID uuid.UUID) ([]BuildScans
 const claimQueuedScan = `-- name: ClaimQueuedScan :one
 UPDATE scans SET status = 'scanning', dispatched_at = now()
 WHERE scans.id = (SELECT n.id FROM scans n WHERE n.status = 'queued' AND n.cluster_id = $1 ORDER BY n.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+  AND (SELECT count(*) FROM scans r WHERE r.status = 'scanning' AND r.cluster_id = $1) < $2::int
 RETURNING id, kind, subject, build_id, cluster_id, status, message, trivy_version, created_at, claimed_at, finished_at, image, dispatched_at
 `
 
-func (q *Queries) ClaimQueuedScan(ctx context.Context, clusterID *uuid.UUID) (Scan, error) {
-	row := q.db.QueryRow(ctx, claimQueuedScan, clusterID)
+type ClaimQueuedScanParams struct {
+	ClusterID  *uuid.UUID `json:"clusterId"`
+	MaxRunning int32      `json:"maxRunning"`
+}
+
+// Claims a cluster's oldest queued scan, unless the cluster already runs as many as it may.
+// One backend replica holds a cluster's agent and so claims for it. Should two ever claim
+// at the same moment, the cluster runs one scan more for a while, which is harmless.
+func (q *Queries) ClaimQueuedScan(ctx context.Context, arg ClaimQueuedScanParams) (Scan, error) {
+	row := q.db.QueryRow(ctx, claimQueuedScan, arg.ClusterID, arg.MaxRunning)
 	var i Scan
 	err := row.Scan(
 		&i.ID,
@@ -655,6 +664,45 @@ func (q *Queries) SBOMCluster(ctx context.Context, digest string) (*uuid.UUID, e
 	return cluster_id, err
 }
 
+const scansInFlight = `-- name: ScansInFlight :many
+SELECT id, kind, subject, build_id, cluster_id, status, message, trivy_version, created_at, claimed_at, finished_at, image, dispatched_at FROM scans WHERE status = 'scanning' AND cluster_id = $1 ORDER BY dispatched_at, created_at
+`
+
+// The scans a cluster was sent and hasn't answered, oldest first.
+func (q *Queries) ScansInFlight(ctx context.Context, clusterID *uuid.UUID) ([]Scan, error) {
+	rows, err := q.db.Query(ctx, scansInFlight, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Scan{}
+	for rows.Next() {
+		var i Scan
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Subject,
+			&i.BuildID,
+			&i.ClusterID,
+			&i.Status,
+			&i.Message,
+			&i.TrivyVersion,
+			&i.CreatedAt,
+			&i.ClaimedAt,
+			&i.FinishedAt,
+			&i.Image,
+			&i.DispatchedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setImageOS = `-- name: SetImageOS :exec
 UPDATE sboms SET os = $1::text, arch = $2, os_packages = $3 WHERE digest = $4
 `
@@ -796,7 +844,13 @@ FROM (
 JOIN environments e ON e.id = d.environment_id
 JOIN clusters c ON c.id = e.cluster_id
 WHERE d.digest LIKE 'sha256:%'
-  AND NOT EXISTS (SELECT 1 FROM scans s WHERE s.subject = d.digest AND (s.status <> 'failed' OR s.created_at > now() - interval '6 hours'))
+  AND NOT EXISTS (SELECT 1 FROM scans s WHERE s.subject = d.digest AND s.status <> 'failed')
+  AND NOT EXISTS (
+    SELECT 1 FROM (
+      SELECT count(*) AS tries, max(coalesce(f.finished_at, f.created_at)) AS last_failed
+      FROM scans f WHERE f.subject = d.digest AND f.created_at > now() - interval '24 hours'
+    ) t
+    WHERE t.last_failed > now() - CASE t.tries WHEN 1 THEN interval '5 minutes' WHEN 2 THEN interval '30 minutes' ELSE interval '6 hours' END)
   AND NOT EXISTS (SELECT 1 FROM builds b WHERE b.image_digest = d.digest AND b.finished_at > now() - interval '30 minutes')
 ORDER BY d.digest, e.cluster_id
 `
@@ -808,8 +862,12 @@ type UnscannedDeployedImagesRow struct {
 	AgentVersion string    `json:"agentVersion"`
 }
 
-// Deployed digests with no scan to show: never scanned, or only failed more than 6 hours
-// ago. A build's own image is left alone while its build Job may still be scanning it.
+// Deployed digests with no scan to show: never scanned, or whose scans all failed and are
+// due another try. The first failure in a day is tried again after 5 minutes and the second
+// after 30, since most are passing: a busy cluster, an agent that restarted, a registry that
+// was down. From the third on it's every 6 hours, so an image that can't be scanned at all
+// costs its cluster little. A build's own image is left alone while its build Job may still
+// be scanning it.
 func (q *Queries) UnscannedDeployedImages(ctx context.Context) ([]UnscannedDeployedImagesRow, error) {
 	rows, err := q.db.Query(ctx, unscannedDeployedImages)
 	if err != nil {

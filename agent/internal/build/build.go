@@ -433,8 +433,11 @@ func scanResources(p *agentv1.BuildPayload) corev1.ResourceRequirements {
 	return r
 }
 
+// startWait is how many seconds a Job's pod may take to get a node. Tests shorten it.
+var startWait = 300
+
 func waitForPod(ctx context.Context, cs kubernetes.Interface, name string) (string, error) {
-	for range 300 {
+	for range startWait {
 		pods, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: "aduana.io/build=" + name})
 		// Before a pod has a node, Kubernetes answers a request for its logs with an empty
 		// log rather than an error, which reads as a step that ended without printing

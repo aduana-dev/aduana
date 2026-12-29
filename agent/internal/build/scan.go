@@ -28,29 +28,50 @@ const scanDeadline = int64(2700)
 
 // RunScan scans one image with a Job of its own and returns what it found. It uses the
 // build namespace, which already keeps work that pulls images apart from apps.
+//
+// The platform sends a scan again when it has no answer and an agent connects. The Job is
+// named after the scan, so one that is already there is this scan, started by an agent
+// that stopped before it could report: RunScan follows it rather than start another.
+//
+// The Job owns the Secret with the image's pull credentials. RunScan deletes the Secret
+// as soon as the scan ends, and should the agent stop first, the cluster deletes it with
+// the Job. An agent that is stopping touches neither: the Job runs on for the agent that
+// leads next.
 func RunScan(ctx context.Context, cs kubernetes.Interface, p *agentv1.ScanPayload, secrets map[string][]byte) *agentv1.ScanResult {
 	name := "scan-" + p.ScanId[:min(18, len(p.ScanId))]
 	failed := func(msg string) *agentv1.ScanResult {
 		return &agentv1.ScanResult{ScanId: p.ScanId, Kind: "image", Phase: "failed", Message: msg}
 	}
-	config := secrets["registry_config"]
-	if len(config) == 0 {
-		config = []byte(`{"auths":{}}`)
+	jobs := cs.BatchV1().Jobs(namespace)
+	job, err := jobs.Create(ctx, scanJob(name, p, scanCache(ctx, cs)), metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		slog.InfoContext(ctx, "following a scan that was already started", "scan", p.ScanId)
+		job, err = jobs.Get(ctx, name, metav1.GetOptions{})
 	}
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-		Data:       map[string][]byte{"config.json": config},
-	}
-	if _, err := cs.CoreV1().Secrets(namespace).Create(ctx, secret, metav1.CreateOptions{}); err != nil {
+	if err != nil {
 		return failed("The scan couldn't start: " + err.Error())
 	}
 	defer func() {
+		if ctx.Err() != nil {
+			return
+		}
 		if err := cs.CoreV1().Secrets(namespace).Delete(context.WithoutCancel(ctx), name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 			slog.WarnContext(ctx, "scan credentials were not removed", "scan", p.ScanId, "error", err)
 		}
 		dropUnstarted(context.WithoutCancel(ctx), cs, name)
 	}()
-	if _, err := cs.BatchV1().Jobs(namespace).Create(ctx, scanJob(name, p, scanCache(ctx, cs)), metav1.CreateOptions{}); err != nil {
+	config := secrets["registry_config"]
+	if len(config) == 0 {
+		config = []byte(`{"auths":{}}`)
+	}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace,
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID}}},
+		Data: map[string][]byte{"config.json": config},
+	}
+	// The pod waits for the Secret, so it may come after the Job. One that is already there
+	// was left by the agent that started the scan.
+	if _, err := cs.CoreV1().Secrets(namespace).Create(ctx, secret, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
 		return failed("The scan couldn't start: " + err.Error())
 	}
 	pod, err := waitForPod(ctx, cs, name)

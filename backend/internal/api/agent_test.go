@@ -34,6 +34,7 @@ type fakeAgent struct {
 	sealPub   *[32]byte
 	sealPriv  *[32]byte
 	ws        *websocket.Conn
+	version   string // What it says its version is when it connects; "test" when empty
 }
 
 func (e *env) newAgentKeys() *fakeAgent {
@@ -82,8 +83,12 @@ func (a *fakeAgent) connect() error {
 	}
 	nonce := m.GetChallenge().GetNonce()
 	sig := ed25519.Sign(a.signing, append(append([]byte("aduana-agent-hello-v1"), nonce...), a.clusterID...))
+	version := a.version
+	if version == "" {
+		version = "test"
+	}
 	a.send(&agentv1.AgentMessage{Message: &agentv1.AgentMessage_Hello{Hello: &agentv1.Hello{
-		ClusterId: a.clusterID, Signature: sig, AgentVersion: "test", KubernetesVersion: "v1.33",
+		ClusterId: a.clusterID, Signature: sig, AgentVersion: version, KubernetesVersion: "v1.33",
 		Capabilities: &agentv1.Capabilities{GatewayApi: true, CertManager: true},
 	}}})
 	m, err = a.read()

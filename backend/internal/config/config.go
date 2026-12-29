@@ -92,6 +92,10 @@ type Scan struct {
 	ServerToken string // Token the Trivy server expects, if any
 	// Ephemeral storage for scan steps, as Kubernetes quantities.
 	StorageRequest, StorageLimit string
+	// Concurrency is how many scans the platform has one cluster run at once. More wait
+	// their turn: each scan pulls a whole image, and a cluster asked to pull dozens at
+	// once has little left for the apps it runs.
+	Concurrency int
 }
 
 // Buildpacks names what builds without a Dockerfile use, for the whole installation. The
@@ -201,7 +205,7 @@ func Load() (Config, error) {
 		AgentURL:           strings.TrimRight(os.Getenv("ADUANA_AGENT_URL"), "/"),
 		AgentImage:         env("ADUANA_AGENT_IMAGE", "aduana-agent:dev"),
 		AgentPullSecret:    os.Getenv("ADUANA_AGENT_PULL_SECRET"),
-		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.22.0"),
+		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.23.0"),
 		OIDC: OIDC{
 			Issuer:       os.Getenv("ADUANA_OIDC_ISSUER"),
 			ClientID:     os.Getenv("ADUANA_OIDC_CLIENT_ID"),
@@ -285,6 +289,11 @@ func Load() (Config, error) {
 	if c.Scan.Enabled && c.Scan.ServerURL == "" {
 		errs = append(errs, errors.New("ADUANA_TRIVY_SERVER is required while scanning is on: the backend matches scans on a Trivy server. Set ADUANA_SCANNING=off to disable scanning"))
 	}
+	scans, err := strconv.Atoi(env("ADUANA_SCAN_CONCURRENCY", "3"))
+	if err != nil || scans < 1 {
+		errs = append(errs, errors.New("ADUANA_SCAN_CONCURRENCY must be a positive number"))
+	}
+	c.Scan.Concurrency = scans
 	months, err := strconv.Atoi(env("ADUANA_AUDIT_RETENTION_MONTHS", "12"))
 	if err != nil || months < 1 {
 		errs = append(errs, fmt.Errorf("ADUANA_AUDIT_RETENTION_MONTHS must be a positive number"))

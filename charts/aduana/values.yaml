@@ -82,6 +82,9 @@ config:
     trivyDbRepository: ""
     storageRequest: 2Gi
     storageLimit: 10Gi
+    # How many scans one cluster runs at once. More wait their turn. Each scan pulls a whole
+    # image, so raise it only for clusters with CPU, memory and disk to spare.
+    concurrency: 3
   # Buildpacks: what apps without a Dockerfile are built with, on every cluster. The images
   # are public. To use a mirror, list its registry under Image registries in aduana too.
   buildpacks:
