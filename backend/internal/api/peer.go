@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"aduana/backend/internal/outbound"
 	"aduana/backend/internal/store"
 	agentv1 "aduana/proto/agent/v1"
 )
@@ -42,7 +43,7 @@ func (s *Server) claimAgent(ctx context.Context, cluster, conn uuid.UUID) {
 		return
 	}
 	if err := s.q.SetAgentOwner(ctx, store.SetAgentOwnerParams{ClusterID: cluster, PeerUrl: s.cfg.PeerURL, ConnID: conn}); err != nil {
-		slog.Warn("agent: recording owner", "cluster", cluster, "error", err)
+		slog.WarnContext(ctx, "agent: recording owner", "cluster", cluster, "error", err)
 	}
 }
 
@@ -52,7 +53,7 @@ func (s *Server) releaseAgent(ctx context.Context, cluster, conn uuid.UUID) {
 		return
 	}
 	if err := s.q.ClearAgentOwner(context.WithoutCancel(ctx), store.ClearAgentOwnerParams{ClusterID: cluster, ConnID: conn}); err != nil {
-		slog.Warn("agent: clearing owner", "cluster", cluster, "error", err)
+		slog.WarnContext(ctx, "agent: clearing owner", "cluster", cluster, "error", err)
 	}
 }
 
@@ -117,12 +118,12 @@ func (s *Server) watchPeerLogs(ctx context.Context, cluster, app uuid.UUID) (<-c
 	req.Header.Set(peerHeader, s.keys.PeerToken(peerRequest(http.MethodGet, peerLogsPath, query), time.Now()))
 	resp, err := peerClient.Do(req)
 	if err != nil {
-		slog.Warn("logs: forwarding failed", "cluster", cluster, "peer", owner, "error", err)
+		slog.WarnContext(ctx, "logs: forwarding failed", "cluster", cluster, "peer", owner, "error", err)
 		return nil, errUnreachable
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		slog.Warn("logs: peer refused", "cluster", cluster, "peer", owner, "status", resp.StatusCode)
+		slog.WarnContext(ctx, "logs: peer refused", "cluster", cluster, "peer", owner, "status", resp.StatusCode)
 		return nil, errUnreachable
 	}
 	out := make(chan logLine, 256)
@@ -146,9 +147,9 @@ func (s *Server) watchPeerLogs(ctx context.Context, cluster, app uuid.UUID) (<-c
 }
 
 // peerClient has no overall timeout, because a log stream lasts as long as someone watches.
-var peerClient = &http.Client{Transport: &http.Transport{
+var peerClient = &http.Client{Transport: outbound.Transport(&http.Transport{
 	Proxy: nil, ResponseHeaderTimeout: 15 * time.Second, IdleConnTimeout: time.Minute,
-}}
+}, outbound.Replica)}
 
 func peerRequest(method, path, query string) string {
 	return method + " " + path + "?" + query

@@ -73,6 +73,7 @@ While these packages are private, both your Helm client and your clusters need c
    | `ADUANA_TRIVY_SERVER_TOKEN` | With scanning on, the default | Shared by the backend and the Trivy server. |
    | `ADUANA_OIDC_CLIENT_SECRET` | If your identity provider gave you one | The OIDC client secret. |
    | `ADUANA_AGENT_PULL_SECRET` | If the agent image is private | Lets registered clusters pull it. See below. |
+   | `OTEL_EXPORTER_OTLP_HEADERS`, `ADUANA_AGENT_OTLP_HEADERS` | If your collector asks for a token | Headers sent with aduana's own telemetry, by the backend and by the agents. See [Monitor aduana itself](/docs/operator/deployment/monitoring/). |
 
    Install files name the agent image, and clusters pull it themselves. If it's private, `ADUANA_AGENT_PULL_SECRET` puts a pull secret in every install file. Build its value with:
 
@@ -245,7 +246,7 @@ networkPolicy:
       - ports: [{port: 443}]                    # Identity provider, Git, registries, webhooks
 ```
 
-`backend.egress` is open by default because the chart can't know where your database, identity provider, Git hosts, registries, webhooks and telemetry stores are. Once you set it, anything you leave out stops working.
+`backend.egress` is open by default because the chart can't know where your database, identity provider, Git hosts, registries, webhooks and telemetry stores are. Once you set it, anything you leave out stops working. That includes the collector in `config.otlp.endpoint`, if you have aduana push its own telemetry.
 
 You need to change the defaults when:
 

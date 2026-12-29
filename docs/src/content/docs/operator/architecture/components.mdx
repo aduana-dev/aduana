@@ -86,6 +86,7 @@ A single Go binary, `aduana-backend`. It:
 - Turns every app, link and route into a signed bundle for the cluster's agent.
 - Runs background work: builds, scans, rollouts, Git polling and webhooks, auto-deploy, registry credential refresh, PR environments, and audit log sealing and upkeep.
 - Runs `trivy` to match image package lists against the vulnerability database, as a client of a Trivy server (`ADUANA_TRIVY_SERVER`).
+- Logs JSON lines, and pushes its own traces, metrics and logs over OTLP when a collector is set. See [Monitor aduana itself](/docs/operator/deployment/monitoring/).
 
 ### Running several replicas
 
@@ -126,7 +127,9 @@ The backend connects with two roles. `aduana_owner` owns the schema and runs mig
 - Reports workload status, metrics, volume usage, observed NetworkPolicies and cluster capacity.
 - Streams logs on request.
 
-It has no flags and no config file: two environment variables from its install manifest are all it reads. See [Agent protocol](/docs/operator/architecture/agent-protocol/).
+It logs JSON lines, and pushes its own traces, metrics and logs over OTLP when the backend names a collector for agents. It still listens on nothing: it only dials out.
+
+It has no flags and no config file: the environment variables in its install manifest are all it reads. See [Agent protocol](/docs/operator/architecture/agent-protocol/).
 
 ### What the agent creates in a cluster
 

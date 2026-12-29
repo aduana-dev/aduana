@@ -4,6 +4,7 @@
 package ecr
 
 import (
+	"aduana/backend/internal/outbound"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -75,7 +76,7 @@ func (c Client) GetToken(ctx context.Context, host, accessKey, secretKey string)
 	Sign(req, body, accessKey, secretKey, region, "ecr", now())
 	client := c.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		client = &http.Client{Timeout: 20 * time.Second, Transport: outbound.Transport(nil, outbound.ECR)}
 	}
 	res, err := client.Do(req)
 	if err != nil {

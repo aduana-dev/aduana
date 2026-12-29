@@ -104,9 +104,11 @@ func (s *Server) RunImageSizes(ctx context.Context) {
 	t := time.NewTicker(imageSizeTick)
 	defer t.Stop()
 	for {
-		if _, err := s.measureImages(ctx, imageSizeBatch); err != nil && ctx.Err() == nil {
-			slog.Error("registry: measuring image sizes", "error", err)
-		}
+		s.tick(ctx, "image_sizes", func(ctx context.Context) {
+			if _, err := s.measureImages(ctx, imageSizeBatch); err != nil && ctx.Err() == nil {
+				slog.ErrorContext(ctx, "registry: measuring image sizes", "error", err)
+			}
+		})
 		select {
 		case <-ctx.Done():
 			return

@@ -257,7 +257,7 @@ func (s *Server) RunAutoDeploy(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.pollImages(ctx)
+			s.tick(ctx, "auto_deploy", s.pollImages)
 		}
 	}
 }
@@ -266,7 +266,7 @@ func (s *Server) pollImages(ctx context.Context) {
 	rows, err := s.q.DueAutoDeploys(ctx, int32(autoDeployInterval/time.Second))
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("auto-deploy: listing apps", "error", err)
+			slog.ErrorContext(ctx, "auto-deploy: listing apps", "error", err)
 		}
 		return
 	}
@@ -277,7 +277,7 @@ func (s *Server) pollImages(ctx context.Context) {
 	cache := map[string]listed{} // Apps on the same image share one request per check.
 	for _, row := range rows {
 		if err := s.q.MarkAutoDeployChecked(ctx, row.AppID); err != nil {
-			slog.Error("auto-deploy: marking check", "error", err)
+			slog.ErrorContext(ctx, "auto-deploy: marking check", "error", err)
 			continue
 		}
 		d := store.AppAutoDeploy{AppID: row.AppID, Policy: row.Policy, SemverLevel: row.SemverLevel, Prerelease: row.Prerelease,
@@ -327,13 +327,13 @@ func (s *Server) pollImages(ctx context.Context) {
 			msg = &m
 		}
 		if err := s.q.SetAutoDeployError(ctx, store.SetAutoDeployErrorParams{AppID: row.AppID, LastError: msg}); err != nil {
-			slog.Error("auto-deploy: saving result", "error", err)
+			slog.ErrorContext(ctx, "auto-deploy: saving result", "error", err)
 		}
 		if picked == "" || (row.LastOfferedTag != nil && *row.LastOfferedTag == picked) {
 			continue
 		}
 		if err := s.offerTag(ctx, row.EnvironmentID, d, picked); err != nil && !errors.Is(err, audit.ErrNoChange) {
-			slog.Error("auto-deploy: updating app", "app", row.AppID, "tag", picked, "error", err)
+			slog.ErrorContext(ctx, "auto-deploy: updating app", "app", row.AppID, "tag", picked, "error", err)
 		}
 	}
 }

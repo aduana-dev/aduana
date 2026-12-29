@@ -5,6 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends socat && rm -rf
 COPY --from=aquasec/trivy:0.77.0 /usr/local/bin/trivy /usr/local/bin/trivy
 WORKDIR /app/backend
 COPY proto/ /app/proto/
+COPY obs/ /app/obs/
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./

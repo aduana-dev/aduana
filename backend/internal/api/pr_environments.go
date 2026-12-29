@@ -229,7 +229,7 @@ func (s *Server) RunPREnvironments(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.checkPRRules(ctx)
+			s.tick(ctx, "pr_environments", s.checkPRRules)
 		}
 	}
 }
@@ -238,13 +238,13 @@ func (s *Server) checkPRRules(ctx context.Context) {
 	rules, err := s.q.ClaimDuePRRules(ctx, int32(prCheckEvery/time.Second))
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("pr environments: listing rules", "error", err)
+			slog.ErrorContext(ctx, "pr environments: listing rules", "error", err)
 		}
 		return
 	}
 	for _, rule := range rules {
 		if err := s.reconcilePRRule(ctx, rule); err != nil && ctx.Err() == nil {
-			slog.Error("pr environments: checking", "environment", rule.EnvironmentID, "error", err)
+			slog.ErrorContext(ctx, "pr environments: checking", "environment", rule.EnvironmentID, "error", err)
 		}
 	}
 }
@@ -365,7 +365,7 @@ func (s *Server) reconcilePRRule(ctx context.Context, rule store.PrEnvironmentRu
 		}
 		if row.EnvironmentID != nil {
 			if err := s.removePREnvironment(ctx, row, prClosed, reason, nil); err != nil {
-				slog.Error("pr environments: removing", "environment", row.EnvironmentID, "error", err)
+				slog.ErrorContext(ctx, "pr environments: removing", "environment", row.EnvironmentID, "error", err)
 				active++
 				continue
 			}
@@ -405,7 +405,7 @@ func (s *Server) reconcilePRRule(ctx context.Context, rule store.PrEnvironmentRu
 				reason := "The PR environment couldn't be created: " + err.Error()
 				var apiErr *apiError
 				if !errors.As(err, &apiErr) {
-					slog.Error("pr environments: creating", "base", base.ID, "pr", row.Number, "error", err)
+					slog.ErrorContext(ctx, "pr environments: creating", "base", base.ID, "pr", row.Number, "error", err)
 					reason = "The PR environment couldn't be created. Check aduana's logs."
 				}
 				if err := s.q.SetPREnvironmentState(ctx, store.SetPREnvironmentStateParams{ID: row.ID, Status: prSkipped, Reason: truncate(reason, 1000), Notes: []string{}}); err != nil {
@@ -720,7 +720,7 @@ func (s *Server) removePREnvironment(ctx context.Context, row store.PrEnvironmen
 	}
 	for _, id := range secrets {
 		if err := s.secrets.Delete(ctx, id); err != nil {
-			slog.Error("pr environments: removing a secret from the store", "secret", id, "error", err)
+			slog.ErrorContext(ctx, "pr environments: removing a secret from the store", "secret", id, "error", err)
 		}
 	}
 	return nil
@@ -736,7 +736,7 @@ func (s *Server) refreshPRComment(ctx context.Context, rule store.PrEnvironmentR
 	}
 	row, err := s.q.GetPREnvironment(ctx, id)
 	if err != nil {
-		slog.Error("pr environments: reading for the comment", "error", err)
+		slog.ErrorContext(ctx, "pr environments: reading for the comment", "error", err)
 		return
 	}
 	// A PR that never had a comment gets none just to say nothing happened.
@@ -745,7 +745,7 @@ func (s *Server) refreshPRComment(ctx context.Context, rule store.PrEnvironmentR
 	}
 	body, err := s.prCommentBody(ctx, base, row)
 	if err != nil {
-		slog.Error("pr environments: writing the comment", "error", err)
+		slog.ErrorContext(ctx, "pr environments: writing the comment", "error", err)
 		return
 	}
 	sum := sha256.Sum256([]byte(body))
@@ -765,7 +765,7 @@ func (s *Server) refreshPRComment(ctx context.Context, rule store.PrEnvironmentR
 		commentID, hash = row.CommentID, row.CommentHash
 	}
 	if err := s.q.SetPRComment(ctx, store.SetPRCommentParams{ID: row.ID, CommentID: commentID, CommentVersion: version, CommentHash: hash, CommentError: msg}); err != nil {
-		slog.Error("pr environments: saving the comment", "error", err)
+		slog.ErrorContext(ctx, "pr environments: saving the comment", "error", err)
 	}
 }
 

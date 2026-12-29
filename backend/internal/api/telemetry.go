@@ -25,7 +25,9 @@ import (
 	"aduana/backend/internal/render"
 	"aduana/backend/internal/store"
 	"aduana/backend/internal/telemetry"
+	"aduana/obs"
 	agentv1 "aduana/proto/agent/v1"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // A cluster's telemetry never passes through the backend. Its collectors write straight
@@ -393,7 +395,10 @@ func (s *Server) queryCluster(ctx context.Context, c store.Cluster, sql string, 
 	return s.queryPeer(ctx, c.ID, sql, params, asWriter)
 }
 
-func (s *Server) queryLocal(ctx context.Context, cluster uuid.UUID, sql string, params map[string]string, asWriter bool) ([]byte, error) {
+func (s *Server) queryLocal(ctx context.Context, cluster uuid.UUID, sql string, params map[string]string, asWriter bool) (_ []byte, err error) {
+	// The query's text and values aren't recorded: they hold what people searched for.
+	ctx, span := s.step(ctx, "agent telemetry query", attribute.String("aduana.cluster.id", cluster.String()))
+	defer func() { finish(span, err) }()
 	id := uuid.NewString()
 	payload, err := proto.Marshal(&agentv1.TelemetryQueryPayload{
 		QueryId: id, ClusterId: cluster.String(), Sql: sql, Params: params, IssuedAt: time.Now().Unix(), AsWriter: asWriter,
@@ -455,7 +460,7 @@ func (s *Server) queryPeer(ctx context.Context, cluster uuid.UUID, sql string, p
 	req.Header.Set(peerHeader, s.keys.PeerToken(peerRequest(http.MethodPost, peerQueryPath, peerBodySum(body)), time.Now()))
 	resp, err := peerClient.Do(req)
 	if err != nil {
-		slog.Warn("telemetry: forwarding failed", "cluster", cluster, "peer", owner, "error", err)
+		slog.WarnContext(ctx, "telemetry: forwarding failed", "cluster", cluster, "peer", owner, "error", err)
 		return nil, errAgentOffline
 	}
 	defer resp.Body.Close()
@@ -485,6 +490,10 @@ func (s *Server) peerTelemetryQuery(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not authorized", http.StatusUnauthorized)
 		return
 	}
+	// The caller proved it is a replica, so its trace is continued here.
+	ctx, span := s.step(obs.Extract(r.Context(), r.Header.Get("traceparent")), "replica telemetry query")
+	defer span.End()
+	r = r.WithContext(ctx)
 	var q peerQuery
 	if json.Unmarshal(body, &q) != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)

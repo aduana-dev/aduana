@@ -4,10 +4,32 @@ map $http_upgrade $connection_upgrade {
     ''      close;
 }
 
+# The access log is one JSON object per request, with the fields the backend's request
+# lines use. The path is without its query string, which can carry a sign-in code.
+# request_id is the X-Request-Id the backend answered with, so a line here can be matched
+# to the backend's lines for the same request. nginx's error log keeps its own text
+# format: only the commercial build writes it as JSON.
+map $request_uri $aduana_path {
+    "~^(?<path>[^?]*)" $path;
+}
+map $status $aduana_level {
+    "~^5"   "ERROR";
+    default "INFO";
+}
+log_format aduana escape=json
+    '{"time":"$time_iso8601","level":"$aduana_level","msg":"request","service":"aduana-web",'
+    '"method":"$request_method","path":"$aduana_path","status":$status,'
+    '"duration_s":$request_time,"bytes":$body_bytes_sent,"client":"$remote_addr",'
+    '"forwarded_for":"$http_x_forwarded_for","user_agent":"$http_user_agent",'
+    '"request_id":"$upstream_http_x_request_id"}';
+
 server {
     listen 8080;
     server_name _;
     root /usr/share/nginx/html;
+    # Set here, not beside log_format: nginx.conf already sets an access log for all
+    # servers, and a second one at that level would log every request twice.
+    access_log /dev/stdout aduana;
     client_max_body_size 2m;
     absolute_redirect off;
     server_tokens off;

@@ -461,7 +461,7 @@ func dropUnstarted(ctx context.Context, cs kubernetes.Interface, name string) {
 	background := metav1.DeletePropagationBackground
 	err = cs.BatchV1().Jobs(namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &background})
 	if err != nil && !apierrors.IsNotFound(err) {
-		slog.Warn("a job that never started was not removed", "job", name, "error", err)
+		slog.WarnContext(ctx, "a job that never started was not removed", "job", name, "error", err)
 	}
 }
 

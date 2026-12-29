@@ -37,6 +37,11 @@ secrets:
   #   ADUANA_AGENT_PULL_SECRET     Optional. A .dockerconfigjson document. When set, cluster
   #                                install files carry it, so clusters can pull a private
   #                                agent image. See agent.image below.
+  #   OTEL_EXPORTER_OTLP_HEADERS   Optional. Headers the backend sends with its own telemetry,
+  #                                as name=value pairs separated by commas, such as the token
+  #                                your collector asks for. See config.otlp below.
+  #   ADUANA_AGENT_OTLP_HEADERS    Optional. The same for the agents. Cluster install files
+  #                                carry it. See agent.otlp below.
   # Pods read it when they start: after changing it, restart the backend and Trivy.
   existingSecret: ""
 
@@ -90,6 +95,22 @@ config:
     # Puts a newer base image under apps that are already built. About 30 MB.
     lifecycle: buildpacksio/lifecycle:0.21.32
   auditRetentionMonths: ""
+  # ADUANA_LOG_LEVEL: the lowest level the backend logs: debug, info, warn or error. Empty
+  # means info. Every line is a JSON object. At debug, each read request is logged too.
+  logLevel: ""
+  # aduana's own traces, metrics and logs, pushed over OTLP. This is about the backend
+  # itself, not the apps it runs. Nothing is pushed while endpoint is empty.
+  otlp:
+    # OTEL_EXPORTER_OTLP_ENDPOINT: your collector, such as http://otel-collector.observability:4318.
+    # With networkPolicy.backend.egress set, add a rule that allows it.
+    endpoint: ""
+    # OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf (usually port 4318) or grpc (4317).
+    protocol: http/protobuf
+    # OTEL_RESOURCE_ATTRIBUTES: more to say about this install in what it pushes, such as
+    # deployment.environment.name=production.
+    resourceAttributes: ""
+    # Anything else the OpenTelemetry SDK reads, such as OTEL_TRACES_SAMPLER, goes in
+    # extraEnv. Headers that hold a token go in the Secret: see secrets above.
   # MCP: lets developers connect Claude Code to aduana at <publicUrl>/mcp. It needs the
   # public URL on HTTPS and without a path.
   mcp:
@@ -120,6 +141,14 @@ agent:
   # ADUANA_AGENT_URL: where agents dial. Defaults to publicUrl. Only /api/v1/agent/ needs
   # to be reachable there, with WebSocket upgrades.
   url: ""
+  # Where every cluster's agent pushes its own traces, metrics and logs. One address for
+  # all clusters, so each must be able to reach it. It is written into cluster install
+  # files: a cluster follows a change the next time its file is applied.
+  otlp:
+    # ADUANA_AGENT_OTLP_ENDPOINT. Empty, agents push nothing.
+    endpoint: ""
+    # ADUANA_AGENT_OTLP_PROTOCOL: http/protobuf or grpc.
+    protocol: http/protobuf
 
 backend:
   image:

@@ -508,7 +508,7 @@ func (s *Server) discardChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, id := range erased {
 		if err := s.secrets.Delete(ctx, id); err != nil {
-			slog.Error("secrets: removing from the store", "secret", id, "error", err)
+			slog.ErrorContext(ctx, "secrets: removing from the store", "secret", id, "error", err)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)

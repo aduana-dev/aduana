@@ -639,7 +639,7 @@ func (s *Server) RunRegistryRefresh(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.refreshECR(ctx)
+			s.tick(ctx, "registry_refresh", s.refreshECR)
 		}
 	}
 }
@@ -648,7 +648,7 @@ func (s *Server) refreshECR(ctx context.Context) {
 	sources, err := s.q.ListRegistrySources(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("registry: listing sources", "error", err)
+			slog.ErrorContext(ctx, "registry: listing sources", "error", err)
 		}
 		return
 	}
@@ -666,7 +666,7 @@ func (s *Server) refreshECR(ctx context.Context) {
 			return q.MarkRegistrySourceRefreshed(ctx, src.ID)
 		})
 		if err != nil {
-			slog.Error("registry: refreshing ECR pull secrets", "source", src.Name, "error", err)
+			slog.ErrorContext(ctx, "registry: refreshing ECR pull secrets", "source", src.Name, "error", err)
 		}
 	}
 }

@@ -165,7 +165,7 @@ func (s *Server) runBaseUpdates(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			slog.Warn("base images: updating an app", "app", a.ID, "error", err)
+			slog.WarnContext(ctx, "base images: updating an app", "app", a.ID, "error", err)
 		}
 	}
 	return nil
@@ -209,7 +209,7 @@ func (s *Server) autoUpdate(ctx context.Context, base store.BaseImage, a store.B
 		var refused *apiError
 		if errors.As(err, &refused) {
 			// Such as a cluster whose agent is too old. The panel says so to whoever tries.
-			slog.Debug("base images: an app can't be updated", "app", a.ID, "reason", refused.Message)
+			slog.DebugContext(ctx, "base images: an app can't be updated", "app", a.ID, "reason", refused.Message)
 			return audit.ErrNoChange
 		}
 		return err
@@ -337,7 +337,7 @@ func (s *Server) settleBaseUpdates(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			slog.Error("base images: settling an update", "app", u.AppID, "error", err)
+			slog.ErrorContext(ctx, "base images: settling an update", "app", u.AppID, "error", err)
 		}
 	}
 	return nil
@@ -554,7 +554,7 @@ func (s *Server) pauseBroken(ctx context.Context, base store.BaseImage, action s
 	if err != nil && !errors.Is(err, audit.ErrNoChange) {
 		return false, err
 	}
-	slog.Warn("base images: paused automatic updates", "action", action, "image", base.Image, "digest", base.Digest, "apps", len(broken))
+	slog.WarnContext(ctx, "base images: paused automatic updates", "action", action, "image", base.Image, "digest", base.Digest, "apps", len(broken))
 	return true, nil
 }
 

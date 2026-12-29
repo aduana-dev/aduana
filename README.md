@@ -96,7 +96,7 @@ With Docker running:
 make watch
 ```
 
-This starts the whole stack and reloads on save. The first run also downloads a vulnerability database of about 2 GB. The UI is at http://localhost:5173 and the docs are at http://localhost:5173/docs/.
+This starts the whole stack and reloads on save. The first run also downloads a vulnerability database of about 2 GB. The UI is at http://localhost:5173 and the docs are at http://localhost:5173/docs/. aduana's own traces, metrics and logs are in Grafana at http://localhost:3000 (`admin` / `admin`).
 
 Sign in as `admin` / `admin` or `user` / `user`. To receive webhooks from outside, you can [add a tunnel](docs/src/content/docs/contributing/development-setup.mdx#use-a-tunnel).
 

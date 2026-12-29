@@ -70,7 +70,7 @@ func Run(ctx context.Context, cs kubernetes.Interface, w *Watcher, send func([]*
 	if _, err := cs.AppsV1().StatefulSets("").List(ctx, metav1.ListOptions{LabelSelector: labelManaged + "=true", Limit: 1}); err == nil {
 		w.statefulSets = factory.Apps().V1().StatefulSets().Informer().GetIndexer()
 	} else {
-		slog.Warn("stateful apps report no status; apply the agent's install manifest again", "err", err)
+		slog.WarnContext(ctx, "stateful apps report no status; apply the agent's install manifest again", "err", err)
 	}
 	factory.Start(ctx.Done())
 	factory.WaitForCacheSync(ctx.Done())
@@ -102,7 +102,7 @@ func (w *Watcher) pollMetrics(ctx context.Context, cs kubernetes.Interface) {
 	for {
 		got, err := readMetrics(ctx, cs)
 		if err != nil && !warned && ctx.Err() == nil {
-			slog.Warn("pod metrics unavailable; is metrics-server installed?", "err", err)
+			slog.WarnContext(ctx, "pod metrics unavailable; is metrics-server installed?", "err", err)
 			warned = true
 		}
 		w.mu.Lock()

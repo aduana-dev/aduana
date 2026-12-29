@@ -26,7 +26,10 @@ import (
 	"github.com/google/uuid"
 
 	"aduana/backend/internal/audit"
+	"aduana/backend/internal/outbound"
 	"aduana/backend/internal/store"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 )
 
 // Environment webhooks: outbound HTTP calls about an environment's deploys, and its PR
@@ -62,13 +65,13 @@ func webhookClient(allowInternal bool) *http.Client {
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-		Transport: &http.Transport{
+		Transport: outbound.Transport(&http.Transport{
 			Proxy:               http.ProxyFromEnvironment,
 			DialContext:         (&net.Dialer{Timeout: 5 * time.Second, Control: refuseBlocked(allowInternal)}).DialContext,
 			TLSHandshakeTimeout: 5 * time.Second,
 			MaxIdleConns:        20,
 			IdleConnTimeout:     time.Minute,
-		},
+		}, outbound.Webhook),
 	}
 }
 
@@ -613,7 +616,7 @@ func (s *Server) RunWebhooks(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.deliverWebhooks(ctx)
+			s.tick(ctx, "webhooks", s.deliverWebhooks)
 		}
 	}
 }
@@ -625,7 +628,7 @@ func (s *Server) deliverWebhooks(ctx context.Context) {
 		due, err := s.q.ClaimDueDeliveries(ctx, webhookBatch)
 		if err != nil {
 			if ctx.Err() == nil {
-				slog.Error("webhooks: claiming", "error", err)
+				slog.ErrorContext(ctx, "webhooks: claiming", "error", err)
 			}
 			return
 		}
@@ -636,7 +639,7 @@ func (s *Server) deliverWebhooks(ctx context.Context) {
 		for _, d := range due {
 			wg.Go(func() {
 				if err := s.deliver(ctx, d); err != nil && ctx.Err() == nil {
-					slog.Error("webhooks: recording delivery", "delivery", d.ID, "error", err)
+					slog.ErrorContext(ctx, "webhooks: recording delivery", "delivery", d.ID, "error", err)
 				}
 			})
 		}
@@ -654,10 +657,18 @@ func signWebhook(secret []byte, timestamp string, body []byte) string {
 }
 
 func (s *Server) deliver(ctx context.Context, d store.ClaimDueDeliveriesRow) error {
+	// The URL isn't recorded anywhere: a webhook's address can be a secret by itself.
+	ctx, span := s.work(ctx, "webhook deliver", attribute.String("aduana.webhook.delivery.id", d.ID.String()))
 	code, sendErr := s.send(ctx, d)
+	finish(span, sendErr)
 	if ctx.Err() != nil {
 		return nil // The lease runs out and the delivery is tried again.
 	}
+	outcome := "delivered"
+	if sendErr != nil {
+		outcome = "failed"
+	}
+	s.own.webhooks.Add(ctx, 1, metric.WithAttributes(attribute.String("aduana.outcome", outcome)))
 	params := store.FinishDeliveryParams{ID: d.ID, Status: "delivered", NextAttemptAt: time.Now()}
 	if code != 0 {
 		params.ResponseCode = &code

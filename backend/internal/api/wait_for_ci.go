@@ -35,7 +35,7 @@ func (s *Server) checkWaitingBuilds(ctx context.Context) {
 	due, err := s.q.WaitingBuildsDue(ctx, int32(ciCheckEvery/time.Second))
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("builds: listing builds waiting for CI", "error", err)
+			slog.ErrorContext(ctx, "builds: listing builds waiting for CI", "error", err)
 		}
 		return
 	}
@@ -50,14 +50,14 @@ func (s *Server) checkWaitingBuilds(ctx context.Context) {
 		if !ok {
 			provider, err := s.gitProvider(b.Provider, b.BaseUrl, b.ConnectionName, b.TokenCipher, b.TokenDek, b.GithubAppID, b.SkipTlsVerify)
 			if err != nil {
-				slog.Error("builds: opening token", "error", err)
+				slog.ErrorContext(ctx, "builds: opening token", "error", err)
 				continue
 			}
 			res.checks, res.err = provider.CommitChecks(ctx, b.Repo, b.CommitSha)
 			read[key] = res
 		}
 		if err := s.settleWaitingBuild(ctx, b, res.checks, res.err); err != nil && ctx.Err() == nil {
-			slog.Error("builds: checking CI", "build", b.ID, "error", err)
+			slog.ErrorContext(ctx, "builds: checking CI", "build", b.ID, "error", err)
 		}
 	}
 }

@@ -84,8 +84,8 @@ func (s *Server) gitSourceProvider(r *http.Request) (store.GitConnection, gitpro
 // gitListTimeout bounds a listing, which may page through many repos.
 const gitListTimeout = 30 * time.Second
 
-func (s *Server) gitListFailed(w http.ResponseWriter, what string, err error) {
-	slog.Warn("git: listing "+what, "error", err)
+func (s *Server) gitListFailed(w http.ResponseWriter, r *http.Request, what string, err error) {
+	slog.WarnContext(r.Context(), "git: listing "+what, "error", err)
 	writeError(w, http.StatusBadGateway, "git_unavailable", "We couldn't list "+what+": "+gitTrouble(err)+".")
 }
 
@@ -101,7 +101,7 @@ func (s *Server) listGitSourceOwners(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	owners, err := p.Owners(ctx)
 	if err != nil {
-		s.gitListFailed(w, "projects", err)
+		s.gitListFailed(w, r, "projects", err)
 		return
 	}
 	owners = slices.DeleteFunc(owners, func(o gitprovider.Owner) bool { return !gitprovider.OwnerAllowed(c.AllowedOwners, o.Key+"/x") })
@@ -149,7 +149,7 @@ func (s *Server) listGitSourceRepos(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if err != nil {
-		s.gitListFailed(w, "repos", err)
+		s.gitListFailed(w, r, "repos", err)
 		return
 	}
 	for i := range repos {
@@ -188,14 +188,14 @@ func (s *Server) checkGitSourceDockerfile(w http.ResponseWriter, r *http.Request
 	if branch == "" {
 		info, err := p.Repo(ctx, repo)
 		if err != nil {
-			s.gitListFailed(w, "the repo", err)
+			s.gitListFailed(w, r, "the repo", err)
 			return
 		}
 		branch = info.DefaultBranch
 	}
 	found, err := p.HasFile(ctx, repo, branch, file)
 	if err != nil {
-		s.gitListFailed(w, "the repo's files", err)
+		s.gitListFailed(w, r, "the repo's files", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"dockerfile": found})

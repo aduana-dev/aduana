@@ -1,0 +1,15 @@
+# Tells Grafana to load aduana's dashboards from the files in dashboards/. Used by the
+# `lgtm` service in docker-compose.yml. In your own Grafana, import the files, or mount
+# them with a provider like this one.
+apiVersion: 1
+
+providers:
+  - name: aduana
+    type: file
+    folder: aduana
+    # Changes made in Grafana stay in Grafana. To keep one, export the dashboard's JSON
+    # over its file here.
+    allowUiUpdates: true
+    options:
+      path: /otel-lgtm/grafana/conf/provisioning/dashboards/aduana
+      foldersFromFilesStructure: false

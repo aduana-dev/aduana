@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"time"
 
+	"aduana/backend/internal/outbound"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	"sync"
 )
 
 const listTimeout = 20 * time.Second
@@ -47,7 +49,7 @@ func ListTags(ctx context.Context, repo string, auth Auth) ([]string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, listTimeout)
 	defer cancel()
-	return remote.List(r, remote.WithContext(ctx), remote.WithAuth(a))
+	return remote.List(r, remote.WithContext(ctx), remote.WithAuth(a), remote.WithTransport(measured()))
 }
 
 // CheckLogin signs in to a registry without naming a repository, which is enough to tell
@@ -67,7 +69,7 @@ func CheckLogin(ctx context.Context, host string, auth Auth) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, listTimeout)
 	defer cancel()
-	rt, err := transport.NewWithContext(ctx, reg, a, remote.DefaultTransport, nil)
+	rt, err := transport.NewWithContext(ctx, reg, a, measured(), nil)
 	if err != nil {
 		return err
 	}
@@ -106,7 +108,7 @@ func Digest(ctx context.Context, image string, auth Auth) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, listTimeout)
 	defer cancel()
-	desc, err := remote.Head(ref, remote.WithContext(ctx), remote.WithAuth(a))
+	desc, err := remote.Head(ref, remote.WithContext(ctx), remote.WithAuth(a), remote.WithTransport(measured()))
 	if err != nil {
 		return "", err
 	}
@@ -217,7 +219,7 @@ func remoteRef(ctx context.Context, image string, auth Auth) (name.Reference, []
 		a = authn.FromConfig(authn.AuthConfig{Username: auth.Username, Password: auth.Password})
 	}
 	ctx, cancel := context.WithTimeout(ctx, listTimeout)
-	return ref, []remote.Option{remote.WithContext(ctx), remote.WithAuth(a)}, cancel, nil
+	return ref, []remote.Option{remote.WithContext(ctx), remote.WithAuth(a), remote.WithTransport(measured())}, cancel, nil
 }
 
 // Size is what an image weighs in its registry.
@@ -248,7 +250,7 @@ func MeasureSize(ctx context.Context, image string, auth Auth) (Size, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, listTimeout)
 	defer cancel()
-	ropts := []remote.Option{remote.WithContext(ctx), remote.WithAuth(a)}
+	ropts := []remote.Option{remote.WithContext(ctx), remote.WithAuth(a), remote.WithTransport(measured())}
 	desc, err := remote.Get(ref, ropts...)
 	if err != nil {
 		return Size{}, err
@@ -298,3 +300,9 @@ func pickPlatform(manifests []v1.Descriptor) v1.Platform {
 	}
 	return first
 }
+
+// measured is the transport every registry call goes through, so that the calls are
+// timed and show up in traces. It is made on first use, once telemetry is set up.
+var measured = sync.OnceValue(func() http.RoundTripper {
+	return outbound.Transport(remote.DefaultTransport, outbound.Registry)
+})

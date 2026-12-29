@@ -123,7 +123,7 @@ func (s *Server) runRebuilds(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			slog.Warn("rebuilds: queueing an app", "app", a.ID, "error", err)
+			slog.WarnContext(ctx, "rebuilds: queueing an app", "app", a.ID, "error", err)
 		}
 	}
 	return nil
@@ -266,7 +266,7 @@ func (s *Server) rebuildGain(ctx context.Context, q *store.Queries, b store.Buil
 		if expected, err := q.BuildScanExpected(ctx, digest); err != nil || expected {
 			return hold(waitingForGain), nil, err
 		}
-		slog.Warn("rebuilds: an image wasn't scanned", "build", b.ID, "digest", digest, "error", last.Message)
+		slog.WarnContext(ctx, "rebuilds: an image wasn't scanned", "build", b.ID, "digest", digest, "error", last.Message)
 		return refuse(errNotScanned), nil, nil
 	}
 	_, was, _ := pinnedImage(b.RebasedFrom)

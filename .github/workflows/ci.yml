@@ -135,6 +135,10 @@ jobs:
         working-directory: agent
       - name: Test and report coverage
         run: sh deploy/ci/coverage.sh agent
+      # The module the backend and the agent share for their logs and telemetry.
+      - name: Vet and test obs
+        run: go vet ./... && go test ./...
+        working-directory: obs
 
   frontend:
     needs: [changes]

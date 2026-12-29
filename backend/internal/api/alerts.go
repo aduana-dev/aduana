@@ -39,7 +39,7 @@ func (s *Server) RunAlerts(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.checkAlerts(ctx)
+			s.tick(ctx, "alerts", s.checkAlerts)
 		}
 	}
 }
@@ -47,14 +47,14 @@ func (s *Server) RunAlerts(ctx context.Context) {
 func (s *Server) checkAlerts(ctx context.Context) {
 	if err := s.q.EnsureAlertChecks(ctx); err != nil {
 		if ctx.Err() == nil {
-			slog.Error("alerts: scheduling clusters", "error", err)
+			slog.ErrorContext(ctx, "alerts: scheduling clusters", "error", err)
 		}
 		return
 	}
 	ids, err := s.q.ClaimAlertChecks(ctx, int32(alertEvery/time.Second))
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("alerts: claiming clusters", "error", err)
+			slog.ErrorContext(ctx, "alerts: claiming clusters", "error", err)
 		}
 		return
 	}
@@ -66,7 +66,7 @@ func (s *Server) checkAlerts(ctx context.Context) {
 // checkClusterAlerts evaluates one cluster and records how that went.
 func (s *Server) checkClusterAlerts(ctx context.Context, clusterID uuid.UUID) {
 	if err := s.endTimesOff(ctx, clusterID); err != nil && ctx.Err() == nil {
-		slog.Error("alerts: turning rules back on", "cluster", clusterID, "error", err)
+		slog.ErrorContext(ctx, "alerts: turning rules back on", "cluster", clusterID, "error", err)
 	}
 	failure := ""
 	if err := s.evaluateAlerts(ctx, clusterID); err != nil {
@@ -81,11 +81,11 @@ func (s *Server) checkClusterAlerts(ctx context.Context, clusterID uuid.UUID) {
 			failure = se.message
 		default:
 			failure = "something went wrong"
-			slog.Error("alerts: evaluating", "cluster", clusterID, "error", err)
+			slog.ErrorContext(ctx, "alerts: evaluating", "cluster", clusterID, "error", err)
 		}
 	}
 	if err := s.q.FinishAlertCheck(ctx, store.FinishAlertCheckParams{ClusterID: clusterID, Error: failure}); err != nil && ctx.Err() == nil {
-		slog.Error("alerts: recording a check", "cluster", clusterID, "error", err)
+		slog.ErrorContext(ctx, "alerts: recording a check", "cluster", clusterID, "error", err)
 	}
 }
 

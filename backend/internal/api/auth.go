@@ -133,12 +133,14 @@ func (s *Server) CleanSessions(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := s.q.DeleteExpiredSessions(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("cleaning sessions", "error", err)
-			}
-			if err := s.cleanOAuth(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("cleaning OAuth tokens", "error", err)
-			}
+			s.tick(ctx, "sessions", func(ctx context.Context) {
+				if err := s.q.DeleteExpiredSessions(ctx); err != nil && ctx.Err() == nil {
+					slog.ErrorContext(ctx, "cleaning sessions", "error", err)
+				}
+				if err := s.cleanOAuth(ctx); err != nil && ctx.Err() == nil {
+					slog.ErrorContext(ctx, "cleaning OAuth tokens", "error", err)
+				}
+			})
 		}
 	}
 }

@@ -22,6 +22,11 @@ message ServerMessage {
     TelemetryQuery telemetry_query = 11;
     StartRebase start_rebase = 12;
   }
+  // The trace this message belongs to, as a W3C traceparent value, when the platform
+  // pushes its own telemetry. The agent continues it, so that what it does shows up in
+  // the trace of the request that caused it. It is outside what the platform signs,
+  // because it permits nothing. Agents before 0.22.0 ignore it.
+  string traceparent = 100;
 }
 
 // AgentMessage is everything the agent sends.
@@ -40,6 +45,9 @@ message AgentMessage {
     GatewayStatus gateway_status = 11;
     TelemetryStatus telemetry_status = 12;
   }
+  // The trace the agent's work belonged to, so the platform records the result in it.
+  // Set on apply, build and scan results by agents 0.22.0 and later.
+  string traceparent = 100;
 }
 
 // Challenge opens every connection. The agent proves it holds its key by signing it.

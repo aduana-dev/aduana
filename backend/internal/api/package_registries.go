@@ -315,7 +315,7 @@ func (s *Server) pinImage(ctx context.Context, image string) string {
 			c.digest, err = s.imageDigest(ctx, image, auth)
 		}
 		if err != nil {
-			slog.Warn("builds: finding the digest of a build image; using its tag", "image", image, "error", err)
+			slog.WarnContext(ctx, "builds: finding the digest of a build image; using its tag", "image", image, "error", err)
 			if !ok {
 				return image
 			}

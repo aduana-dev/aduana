@@ -351,7 +351,7 @@ func (q *Queries) BuildOfCommit(ctx context.Context, arg BuildOfCommitParams) (u
 }
 
 const buildOfImage = `-- name: BuildOfImage :one
-SELECT b.id, b.app_id, b.cluster_id, b.commit_sha, b.status, b.image, b.image_digest, b.log, b.message, b.triggered_by, b.created_at, b.dispatched_at, b.finished_at, b.ci_checks, b.ci_checked_at, b.commit_message, b.builder, b.builder_image, b.base_image, b.kind, b.rebased_from, b.automatic, b.outcome, b.outcome_at, b.moved_to, b.runtimes, b.settings_hash FROM builds b JOIN apps o ON o.id = b.app_id JOIN environments oe ON oe.id = o.environment_id
+SELECT b.id, b.app_id, b.cluster_id, b.commit_sha, b.status, b.image, b.image_digest, b.log, b.message, b.triggered_by, b.created_at, b.dispatched_at, b.finished_at, b.ci_checks, b.ci_checked_at, b.commit_message, b.builder, b.builder_image, b.base_image, b.kind, b.rebased_from, b.automatic, b.outcome, b.outcome_at, b.moved_to, b.runtimes, b.settings_hash, b.trace_context FROM builds b JOIN apps o ON o.id = b.app_id JOIN environments oe ON oe.id = o.environment_id
 WHERE b.image_digest = $1 AND b.status = 'succeeded'
   AND oe.project_id = (SELECT e.project_id FROM apps a JOIN environments e ON e.id = a.environment_id WHERE a.id = $2)
 ORDER BY (b.app_id = $2) DESC, b.created_at DESC LIMIT 1
@@ -395,6 +395,7 @@ func (q *Queries) BuildOfImage(ctx context.Context, arg BuildOfImageParams) (Bui
 		&i.MovedTo,
 		&i.Runtimes,
 		&i.SettingsHash,
+		&i.TraceContext,
 	)
 	return i, err
 }
@@ -466,7 +467,7 @@ func (q *Queries) CopyBaseUpdateMode(ctx context.Context, arg CopyBaseUpdateMode
 const createRebase = `-- name: CreateRebase :one
 INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, triggered_by, status, kind, rebased_from, builder, builder_image, base_image, automatic, runtimes, settings_hash)
 VALUES ($1, $2, $3, $4, $5, $6, 'queued', 'rebase', $7, 'buildpacks', $8, $9, $10, $11::text[], $12)
-RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash
+RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash, trace_context
 `
 
 type CreateRebaseParams struct {
@@ -529,6 +530,7 @@ func (q *Queries) CreateRebase(ctx context.Context, arg CreateRebaseParams) (Bui
 		&i.MovedTo,
 		&i.Runtimes,
 		&i.SettingsHash,
+		&i.TraceContext,
 	)
 	return i, err
 }
@@ -536,7 +538,7 @@ func (q *Queries) CreateRebase(ctx context.Context, arg CreateRebaseParams) (Bui
 const createRebuild = `-- name: CreateRebuild :one
 INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, status, kind, rebased_from, builder, builder_image, automatic, settings_hash)
 VALUES ($1, $2, $3, $4, $5, 'queued', 'rebuild', $6, 'buildpacks', $7, true, $8)
-RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash
+RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash, trace_context
 `
 
 type CreateRebuildParams struct {
@@ -591,6 +593,7 @@ func (q *Queries) CreateRebuild(ctx context.Context, arg CreateRebuildParams) (B
 		&i.MovedTo,
 		&i.Runtimes,
 		&i.SettingsHash,
+		&i.TraceContext,
 	)
 	return i, err
 }

@@ -231,9 +231,9 @@ func (s *Server) deleteRole(w http.ResponseWriter, r *http.Request) {
 func (s *Server) CheckRoleGroups(ctx context.Context) {
 	for name := range s.cfg.OIDC.RoleGroups {
 		if _, err := s.q.GetRole(ctx, name); errors.Is(err, pgx.ErrNoRows) {
-			slog.Warn("no such role; its groups grant nothing until it's created", "variable", config.RoleEnv(name), "role", name)
+			slog.WarnContext(ctx, "no such role; its groups grant nothing until it's created", "variable", config.RoleEnv(name), "role", name)
 		} else if err != nil {
-			slog.Error("checking role groups", "error", err)
+			slog.ErrorContext(ctx, "checking role groups", "error", err)
 			return
 		}
 	}

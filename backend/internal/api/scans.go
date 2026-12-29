@@ -24,6 +24,8 @@ import (
 	"aduana/backend/internal/scan"
 	"aduana/backend/internal/store"
 	agentv1 "aduana/proto/agent/v1"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 )
 
 const (
@@ -40,6 +42,11 @@ func (s *Server) recordScanResult(ctx context.Context, cluster store.Cluster, r 
 	if err != nil {
 		return err
 	}
+	outcome := "failed"
+	if r.Phase == "succeeded" {
+		outcome = "succeeded"
+	}
+	s.own.scans.Add(ctx, 1, metric.WithAttributes(attribute.String("aduana.outcome", outcome)))
 	// A scan the platform sent carries its own ID; a build's scan step carries the build's.
 	if handled, err := s.recordImageScan(ctx, cluster, id, r); handled || err != nil {
 		return err
@@ -79,7 +86,7 @@ func (s *Server) recordScanResult(ctx context.Context, cluster store.Cluster, r 
 				// itself which digest its build made, so it can't replace what another one
 				// found: that could hide the other's vulnerabilities.
 				if owner, err := q.SBOMCluster(ctx, b.ImageDigest); err == nil && owner != nil && *owner != cluster.ID {
-					slog.Warn("scans: keeping another cluster's package list", "digest", b.ImageDigest, "build", b.ID, "cluster", cluster.ID)
+					slog.WarnContext(ctx, "scans: keeping another cluster's package list", "digest", b.ImageDigest, "build", b.ID, "cluster", cluster.ID)
 					return nil
 				} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					return err
@@ -170,7 +177,7 @@ func (s *Server) queueImageScans(ctx context.Context) {
 	rows, err := s.q.UnscannedDeployedImages(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("scans: listing deployed images", "error", err)
+			slog.ErrorContext(ctx, "scans: listing deployed images", "error", err)
 		}
 		return
 	}
@@ -181,7 +188,7 @@ func (s *Server) queueImageScans(ctx context.Context) {
 		cluster := r.ClusterID
 		err := s.q.QueueImageScan(ctx, store.QueueImageScanParams{ID: uuid.New(), Subject: r.Digest, ClusterID: &cluster, Image: *r.Image})
 		if err != nil {
-			slog.Error("scans: queueing", "digest", r.Digest, "error", err)
+			slog.ErrorContext(ctx, "scans: queueing", "digest", r.Digest, "error", err)
 			continue
 		}
 		s.refreshCanvases(ctx, r.Digest)
@@ -198,15 +205,15 @@ func (s *Server) dispatchScans(ctx context.Context) {
 				break
 			}
 			if err != nil {
-				slog.Error("scans: claiming", "error", err)
+				slog.ErrorContext(ctx, "scans: claiming", "error", err)
 				break
 			}
 			err = s.sendScan(ctx, id, sc)
 			s.refreshCanvases(ctx, sc.Subject)
 			if err != nil {
-				slog.Warn("scans: sending", "scan", sc.ID, "error", err)
+				slog.WarnContext(ctx, "scans: sending", "scan", sc.ID, "error", err)
 				if err := s.q.FinishScan(ctx, store.FinishScanParams{ID: sc.ID, Status: "failed", Message: truncate("The scan couldn't be started: "+err.Error(), 1000)}); err != nil {
-					slog.Error("scans: failing", "error", err)
+					slog.ErrorContext(ctx, "scans: failing", "error", err)
 				}
 			}
 		}
@@ -214,7 +221,9 @@ func (s *Server) dispatchScans(ctx context.Context) {
 }
 
 // sendScan signs a scan for one cluster and seals the image's pull credentials to its agent.
-func (s *Server) sendScan(ctx context.Context, clusterID uuid.UUID, sc store.Scan) error {
+func (s *Server) sendScan(ctx context.Context, clusterID uuid.UUID, sc store.Scan) (err error) {
+	ctx, span := s.work(ctx, "scan dispatch", attribute.String("aduana.scan.id", sc.ID.String()), attribute.String("aduana.cluster.id", clusterID.String()))
+	defer func() { finish(span, err) }()
 	cluster, err := s.q.GetCluster(ctx, clusterID)
 	if err != nil {
 		return err
@@ -285,12 +294,12 @@ func orDefault(s, fallback string) string {
 func (s *Server) refreshCanvases(ctx context.Context, digest string) {
 	envs, err := s.q.EnvironmentsRunningDigest(ctx, digest)
 	if err != nil {
-		slog.Warn("scans: listing environments to refresh", "error", err)
+		slog.WarnContext(ctx, "scans: listing environments to refresh", "error", err)
 		return
 	}
 	for _, env := range envs {
 		if err := notifyAgent(ctx, s.q, agentEvent{Env: env}); err != nil {
-			slog.Warn("scans: refreshing canvases", "error", err)
+			slog.WarnContext(ctx, "scans: refreshing canvases", "error", err)
 		}
 	}
 }
@@ -314,7 +323,7 @@ func (s *Server) RunScans(ctx context.Context) {
 	t := time.NewTicker(scanInterval)
 	defer t.Stop()
 	for {
-		s.scanTick(ctx)
+		s.tick(ctx, "scans", s.scanTick)
 		select {
 		case <-ctx.Done():
 			return
@@ -329,10 +338,10 @@ func (s *Server) scanTick(ctx context.Context) {
 	s.queueImageScans(ctx)
 	s.dispatchScans(ctx)
 	if err := s.q.ExpireScans(ctx); err != nil && ctx.Err() == nil {
-		slog.Error("scans: expiring", "error", err)
+		slog.ErrorContext(ctx, "scans: expiring", "error", err)
 	}
 	if err := s.q.RematchDeployedScans(ctx); err != nil && ctx.Err() == nil {
-		slog.Error("scans: re-checking", "error", err)
+		slog.ErrorContext(ctx, "scans: re-checking", "error", err)
 	}
 	s.matchScans(ctx)
 	s.releaseHeldBuilds(ctx)
@@ -347,7 +356,7 @@ func (s *Server) matchScans(ctx context.Context) {
 			return
 		}
 		if err != nil {
-			slog.Error("scans: claiming", "error", err)
+			slog.ErrorContext(ctx, "scans: claiming", "error", err)
 			return
 		}
 		status, message := "succeeded", ""
@@ -356,14 +365,14 @@ func (s *Server) matchScans(ctx context.Context) {
 			if ctx.Err() != nil {
 				return // Claimed again after a restart.
 			}
-			slog.Warn("scans: matching", "scan", sc.ID, "error", err)
+			slog.WarnContext(ctx, "scans: matching", "scan", sc.ID, "error", err)
 			status, message = "failed", truncate(err.Error(), 1000)
 			if strings.HasPrefix(message, matchingFailed) {
 				message = errMatching // The scanner's own words are in the log
 			}
 		}
 		if err := s.q.FinishScan(ctx, store.FinishScanParams{ID: sc.ID, Status: status, Message: message, TrivyVersion: version}); err != nil {
-			slog.Error("scans: finishing", "scan", sc.ID, "error", err)
+			slog.ErrorContext(ctx, "scans: finishing", "scan", sc.ID, "error", err)
 		}
 		s.refreshCanvases(ctx, sc.Subject)
 	}
@@ -387,9 +396,9 @@ func (s *Server) matchScan(ctx context.Context, sc store.Scan) (string, error) {
 	}
 	// The tech only picks an icon, so not finding one out never fails the scan.
 	if tech, err := scan.Tech(raw); err != nil {
-		slog.Warn("scans: reading what the image runs", "digest", sc.Subject, "error", err)
+		slog.WarnContext(ctx, "scans: reading what the image runs", "digest", sc.Subject, "error", err)
 	} else if err := s.q.SetImageTech(ctx, store.SetImageTechParams{Digest: sc.Subject, Tech: tech}); err != nil {
-		slog.Warn("scans: storing what the image runs", "digest", sc.Subject, "error", err)
+		slog.WarnContext(ctx, "scans: storing what the image runs", "digest", sc.Subject, "error", err)
 	}
 	// Its OS and packages are what a base image is compared by.
 	facts, err := scan.ReadFacts(raw)
@@ -472,7 +481,7 @@ func (s *Server) warnOnVersionMismatch(ctx context.Context) {
 	}
 	v := s.trivyVersion(ctx)
 	if _, tag, ok := strings.Cut(s.cfg.Scan.TrivyImage[strings.LastIndex(s.cfg.Scan.TrivyImage, "/")+1:], ":"); ok && v != "" && strings.TrimPrefix(tag, "v") != v {
-		slog.Warn("scans: the backend's Trivy differs from the scanner image; SBOMs may not match", "backend", v, "scanner", s.cfg.Scan.TrivyImage)
+		slog.WarnContext(ctx, "scans: the backend's Trivy differs from the scanner image; SBOMs may not match", "backend", v, "scanner", s.cfg.Scan.TrivyImage)
 	}
 }
 

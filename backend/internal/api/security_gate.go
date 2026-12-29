@@ -464,13 +464,13 @@ func (s *Server) releaseHeldBuilds(ctx context.Context) {
 	rows, err := s.q.WaitingBuildGates(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("security gate: listing held builds", "error", err)
+			slog.ErrorContext(ctx, "security gate: listing held builds", "error", err)
 		}
 		return
 	}
 	for _, r := range rows {
 		if err := s.releaseHeldBuild(ctx, r.BuildID); err != nil && !errors.Is(err, audit.ErrNoChange) && ctx.Err() == nil {
-			slog.Warn("security gate: releasing a build", "build", r.BuildID, "error", err)
+			slog.WarnContext(ctx, "security gate: releasing a build", "build", r.BuildID, "error", err)
 		}
 	}
 }

@@ -83,7 +83,9 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # ADUANA_VERSION is the release (1.2.3), which the backend's logs and telemetry carry.
           build-args: |
             ADUANA_REPO_URL=${{ github.server_url }}/${{ github.repository }}
             ADUANA_REPO_BRANCH=${{ github.event.repository.default_branch }}
+            ADUANA_VERSION=${{ steps.meta.outputs.version }}
           cache-from: type=gha,scope=${{ matrix.name }}

@@ -72,6 +72,25 @@ services:
       start_period: 60s
       start_interval: 2s
 
+  # aduana's own traces, metrics and logs, and Grafana to look at them, at
+  # http://localhost:3000 (admin / admin). One container holds an OpenTelemetry Collector,
+  # Prometheus, Tempo, Loki and Grafana. The backend pushes to it over OTLP, and so do the
+  # agents of local clusters, which reach it as http://host.docker.internal:4318. The
+  # dashboards come from deploy/observability/. It is for development only, and its ports
+  # are bound to this machine: Grafana's sign-in here is the image's default.
+  lgtm:
+    image: grafana/otel-lgtm:0.44.0
+    environment:
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /otel-lgtm/grafana/conf/provisioning/dashboards/aduana/overview.json
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+    volumes:
+      - lgtmdata:/data
+      - ./deploy/observability/provisioning.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/aduana.yaml:ro
+      - ./deploy/observability/dashboards:/otel-lgtm/grafana/conf/provisioning/dashboards/aduana:ro
+
   backend:
     build:
       context: .
@@ -83,6 +102,13 @@ services:
       ADUANA_MIGRATE_DATABASE_URL: postgres://aduana_owner:aduana_owner_dev@postgres:5432/aduana
       ADUANA_TRIVY_SERVER: http://trivy:4954
       ADUANA_TRIVY_SERVER_TOKEN: trivy_dev
+      # aduana's own telemetry goes to the lgtm service. Metrics are sent every 15 seconds
+      # here, not every minute, so a dashboard shows a change soon after it happens.
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+      OTEL_METRIC_EXPORT_INTERVAL: "15000"
+      # Written into install manifests: local clusters' agents push there too, once their
+      # manifest is applied again.
+      ADUANA_AGENT_OTLP_ENDPOINT: http://host.docker.internal:4318
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
@@ -94,11 +120,25 @@ services:
         condition: service_started
       trivy:
         condition: service_healthy
+      # Not waited for: the backend runs without it and sends once it is up.
+      lgtm:
+        condition: service_started
     develop:
       watch:
         - action: sync+restart
           path: ./proto
           target: /app/proto
+        - action: sync+restart
+          path: ./obs
+          target: /app/obs
+          ignore:
+            - "**/*_test.go"
+            - go.mod
+            - go.sum
+        - action: rebuild
+          path: ./obs/go.mod
+        - action: rebuild
+          path: ./obs/go.sum
         - action: sync+restart
           path: ./backend
           target: /app/backend
@@ -183,3 +223,4 @@ volumes:
   gobuild:
   trivycache:
   chdata:
+  lgtmdata:

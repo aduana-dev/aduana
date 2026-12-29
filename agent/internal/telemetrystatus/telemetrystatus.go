@@ -40,7 +40,7 @@ func Run(ctx context.Context, cs kubernetes.Interface, send func(*agentv1.Teleme
 		s, err := Read(ctx, cs)
 		if err != nil {
 			if !warned && ctx.Err() == nil {
-				slog.Warn("telemetry status unavailable", "err", err)
+				slog.WarnContext(ctx, "telemetry status unavailable", "err", err)
 				warned = true
 			}
 		} else {

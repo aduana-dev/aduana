@@ -247,6 +247,7 @@ type Build struct {
 	MovedTo       string     `json:"movedTo"`
 	Runtimes      []string   `json:"runtimes"`
 	SettingsHash  string     `json:"settingsHash"`
+	TraceContext  string     `json:"-"`
 }
 
 type BuildGate struct {

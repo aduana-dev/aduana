@@ -128,7 +128,7 @@ func (s *Server) advisoryImages(ctx context.Context, envID uuid.UUID, apps []sto
 		if sz, ok := sizeOf[sizeRef(spec.Image, a.ResolvedImage)]; ok {
 			img.SizeBytes, img.SizeFailed, img.Layers, img.Platform = sz.SizeBytes, sz.Error != "", int(sz.Layers), sz.Platform
 			if sz.Error != "" {
-				slog.Warn("advisory: image size unavailable", "app", a.ID, "image", sz.Image, "error", sz.Error)
+				slog.WarnContext(ctx, "advisory: image size unavailable", "app", a.ID, "image", sz.Image, "error", sz.Error)
 			}
 		}
 		image := spec.Image
@@ -162,7 +162,7 @@ func (s *Server) readImageFacts(ctx context.Context, img *advisory.Image, appID 
 	if errors.Is(err, pgx.ErrNoRows) {
 		switch {
 		case sc != nil && sc.Status == "failed":
-			slog.Warn("advisory: the image's scan failed", "app", appID, "digest", digest, "message", sc.Message)
+			slog.WarnContext(ctx, "advisory: the image's scan failed", "app", appID, "digest", digest, "message", sc.Message)
 			img.NotScanned = "The image couldn't be checked right now. It's tried again later."
 		case sc != nil:
 			img.NotScanned = "The image is being checked. This shows once that's done."
@@ -182,7 +182,7 @@ func (s *Server) readImageFacts(ctx context.Context, img *advisory.Image, appID 
 			return nil
 		}
 	}
-	slog.Error("advisory: reading the image's SBOM", "app", appID, "digest", digest, "error", err)
+	slog.ErrorContext(ctx, "advisory: reading the image's SBOM", "app", appID, "digest", digest, "error", err)
 	img.NotScanned = "What's installed in the image can't be shown right now."
 	return nil
 }
@@ -223,7 +223,7 @@ func (s *Server) advisoryLogs(ctx context.Context, env store.Environment, apps [
 	if err != nil {
 		var se storeError
 		if errors.Is(err, errAgentOffline) || errors.As(err, &se) {
-			slog.Warn("advisory: reading log shapes", "environment", env.ID, "cluster", env.ClusterID, "error", err)
+			slog.WarnContext(ctx, "advisory: reading log shapes", "environment", env.ID, "cluster", env.ClusterID, "error", err)
 			return all("The app's logs can't be checked right now."), nil
 		}
 		return nil, err

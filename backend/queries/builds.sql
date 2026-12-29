@@ -70,6 +70,13 @@ UPDATE repo_links SET last_polled_at = NULL WHERE git_connection_id = $1;
 -- name: CreateBuild :one
 INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, triggered_by, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *;
 
+-- name: SetBuildTrace :exec
+-- The trace of whoever queued the build, for its steps in the cluster to join.
+UPDATE builds SET trace_context = $2 WHERE id = $1;
+
+-- name: CountQueuedBuilds :one
+SELECT count(*) FROM builds WHERE status = 'queued';
+
 -- name: SetCommitMessage :exec
 -- Fills in a message that wasn't recorded when the commit was built.
 UPDATE builds SET commit_message = $3 WHERE app_id = $1 AND commit_sha = $2 AND commit_message = '';

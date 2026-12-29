@@ -180,3 +180,19 @@ This runs sqlc v1.31.1, which reads the schema from `backend/migrations` and wri
 The backend runs its own loops for builds, scans, rollouts, webhooks, auto-deploy, registry refresh and PR environments. `main.go` starts them through `srv.Run(ctx)`. Several replicas can run at once: agent events pass between them through Postgres `LISTEN`/`NOTIFY` (`backend/internal/api/hub.go`). Live logs are forwarded: `agent_owners` records which replica holds each agent, and `backend/internal/api/peer.go` streams from it to the viewer's replica.
 
 Loops record their changes in the audit log too, with the `audit.System` actor instead of a user.
+
+Wrap a loop's round in `s.tick(ctx, "name", …)`. It times the round and counts it as failed when anything in it logged an error with the round's context.
+
+## Logs, traces and metrics
+
+The backend reports on itself through `obs/`, the module it shares with the agent. `obs.Setup` runs first in `main.go`. Without an OTLP endpoint every tracer and instrument is a no-op. [Monitor aduana itself](/docs/operator/deployment/monitoring/) is the operator's view, and the list of what exists. Keep it in step with the code.
+
+- **Log with the context.** Use `slog.InfoContext(ctx, …)`, not `slog.Info(…)`, and `r.Context()` in a handler. The context is where a line gets its `request_id` and `trace_id`, and how a worker's round knows it failed.
+- **A request is traced by the middleware** in `requestContext`. The span is named by the route's pattern. Queries become spans by themselves, named by their sqlc name.
+- **A unit of background work gets a span from `s.work`**: sending a build, delivering a webhook. Use `s.step` for work that requests and polling both do: it makes a span only inside a trace, so polling makes none.
+- **Outbound HTTP goes through `outbound.Transport`** (`backend/internal/outbound`), which times the call and records its host, never its path.
+- **Changes are counted by the audit recorder**, as `aduana.audit.events` by action and outcome. A new action needs no new metric. Add an instrument in `observe.go` only for what the audit log can't say, such as a duration.
+- **Keep secrets out.** No query strings, headers, bodies, query arguments or outbound paths in a span, a metric or a log line. Attributes of a metric must come from a short, fixed list: never an ID or anything a person typed.
+- **Work that waits in a queue loses its trace** unless you carry it. Builds keep theirs in `builds.trace_context` (`keepBuildTrace`), and messages to and from agents carry a `traceparent`.
+
+Tests read what was traced and measured with `captureTelemetry(t)`, called before `newEnv`. See `observe_test.go`.

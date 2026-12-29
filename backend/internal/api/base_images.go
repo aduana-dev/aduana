@@ -56,15 +56,17 @@ func (s *Server) RunBaseImages(ctx context.Context) {
 	t := time.NewTicker(baseCheckTick)
 	defer t.Stop()
 	for {
-		if err := s.checkBaseImage(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("base images: checking for a new one", "source", s.baseSource(), "error", err)
-		}
-		if err := s.checkBuilder(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("rebuilds: checking for a new builder", "builder", s.cfg.Buildpacks.Builder, "error", err)
-		}
-		if err := s.runBaseUpdates(ctx); err != nil && ctx.Err() == nil {
-			slog.Error("base images: updating apps", "error", err)
-		}
+		s.tick(ctx, "base_images", func(ctx context.Context) {
+			if err := s.checkBaseImage(ctx); err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "base images: checking for a new one", "source", s.baseSource(), "error", err)
+			}
+			if err := s.checkBuilder(ctx); err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "rebuilds: checking for a new builder", "builder", s.cfg.Buildpacks.Builder, "error", err)
+			}
+			if err := s.runBaseUpdates(ctx); err != nil && ctx.Err() == nil {
+				slog.ErrorContext(ctx, "base images: updating apps", "error", err)
+			}
+		})
 		select {
 		case <-ctx.Done():
 			return
@@ -558,6 +560,9 @@ func (s *Server) queueRebase(ctx context.Context, q *store.Queries, env store.En
 	out, err := q.CreateRebase(ctx, store.CreateRebaseParams{AppID: app.ID, ClusterID: builds.ID, CommitSha: b.build.CommitSha, CommitMessage: b.build.CommitMessage,
 		Image: image, TriggeredBy: by, RebasedFrom: b.running, BuilderImage: b.build.BuilderImage, BaseImage: b.target(), Automatic: automatic, Runtimes: b.build.Runtimes, SettingsHash: b.build.SettingsHash})
 	if err != nil {
+		return none, err
+	}
+	if err := keepBuildTrace(ctx, q, &out); err != nil {
 		return none, err
 	}
 	return out, notifyAgent(ctx, q, agentEvent{Env: env.ID})

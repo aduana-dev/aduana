@@ -34,7 +34,7 @@ func Run(ctx context.Context, read Reader, send func(*agentv1.GatewayStatus) err
 		obj, err := read(ctx)
 		if err != nil {
 			if !warned && ctx.Err() == nil {
-				slog.Warn("gateway status unavailable", "err", err)
+				slog.WarnContext(ctx, "gateway status unavailable", "err", err)
 				warned = true
 			}
 		} else {

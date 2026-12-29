@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-aduana is configured only through environment variables. There are no config files and no command-line flags. The backend reads its settings in `backend/internal/config/config.go`. The agent reads its two in `agent/cmd/aduana-agent/main.go`.
+aduana is configured only through environment variables. There are no config files and no command-line flags. The backend reads its settings in `backend/internal/config/config.go`. The agent reads its own in `agent/cmd/aduana-agent/main.go`. Both read the logging and OpenTelemetry variables in `obs/`.
 
 The backend checks its settings at startup and refuses to start, listing every problem, when a required value is missing or invalid. Boolean settings are on only when set to exactly `true`, except `ADUANA_SCANNING` and `ADUANA_MCP`, which are on unless set to exactly `off`.
 
@@ -32,14 +32,40 @@ These backend settings shape the install manifest and the expected agent version
 | `ADUANA_AGENT_URL` | `ADUANA_PUBLIC_URL` | Where agents dial. Written into each install manifest as `ADUANA_PLATFORM_URL`. Set it when clusters reach aduana by another address. |
 | `ADUANA_AGENT_IMAGE` | `aduana-agent:dev` | The agent image written into install manifests. The default only exists in local development clusters. Set it to an image you've pushed. |
 | `ADUANA_AGENT_PULL_SECRET` | None | A `.dockerconfigjson` document for pulling a private agent image. When set, install manifests add it as the Secret `aduana-agent-pull` in `aduana-system` and the agent pod uses it. Use a token that can only read packages. |
-| `ADUANA_AGENT_VERSION` | `0.20.0` | The agent version this backend expects. Clusters reporting a different version show **Update available**. Keep it the same as the agent image's version. |
+| `ADUANA_AGENT_VERSION` | `0.22.0` | The agent version this backend expects. Clusters reporting a different version show **Update available**. Keep it the same as the agent image's version. |
 
-The agent itself reads only these. It has no flags and no config file.
+The agent itself reads only these, and the variables under [aduana's own logs and telemetry](#aduanas-own-logs-and-telemetry). It has no flags and no config file.
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ADUANA_PLATFORM_URL` | Required | aduana's address, `http` or `https`. The agent enrolls at `/api/v1/agent/enroll` and connects to `/api/v1/agent/connect` over `ws` or `wss`. Set by the install manifest. |
 | `ADUANA_ENROLLMENT_TOKEN` | None | Single-use enrollment token, read from the Secret `aduana-agent-enrollment`. Needed until the agent has enrolled. Read only at startup. |
+
+## aduana's own logs and telemetry
+
+These are about watching aduana itself, not the apps it runs. See [Monitor aduana itself](/docs/operator/deployment/monitoring/) for what is logged, measured and traced.
+
+The backend and the agent both read these. An invalid value stops either from starting.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ADUANA_LOG_LEVEL` | `info` | The lowest level logged: `debug`, `info`, `warn` or `error`. At `debug` the backend also logs every successful read request. |
+| `ADUANA_LOG_FORMAT` | `json` | `json` writes one JSON object per line. `text` writes `key=value` lines, for reading in a terminal. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | None | Where to push traces, metrics and logs over OTLP. Empty, nothing is pushed. The per-signal `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `…_METRICS_ENDPOINT` and `…_LOGS_ENDPOINT` turn on one signal each. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | `http/protobuf` or `grpc`. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | None | Headers sent with every push, as `name=value` pairs separated by commas. |
+| `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | `otlp` | `none` turns that signal off. No other exporter is built in. |
+| `OTEL_SDK_DISABLED` | `false` | `true` pushes nothing, whatever else is set. |
+
+The OpenTelemetry SDK reads its other standard variables too, such as `OTEL_TRACES_SAMPLER`, `OTEL_RESOURCE_ATTRIBUTES` and `OTEL_METRIC_EXPORT_INTERVAL`.
+
+The backend sets the agents' variables through each cluster's install manifest, from these:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ADUANA_AGENT_OTLP_ENDPOINT` | None | Where every cluster's agent pushes its own telemetry: an absolute `http` or `https` URL that the clusters can reach. Written into install manifests as `OTEL_EXPORTER_OTLP_ENDPOINT`, with the cluster's ID and name as `OTEL_RESOURCE_ATTRIBUTES`. A cluster follows a change the next time its manifest is applied. |
+| `ADUANA_AGENT_OTLP_PROTOCOL` | `http/protobuf` | `http/protobuf` or `grpc`. |
+| `ADUANA_AGENT_OTLP_HEADERS` | None | Headers the agents send, as `name=value` pairs separated by commas. Install manifests carry them as the Secret `aduana-agent-otlp`. Needs `ADUANA_AGENT_OTLP_ENDPOINT`. |
 
 ## Sign-in
 
