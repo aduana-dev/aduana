@@ -198,9 +198,17 @@ func Run(ctx context.Context, cs kubernetes.Interface, p *agentv1.BuildPayload, 
 	}
 	addScan(j, p, p.TrivyImage != "" && scanCache(ctx, cs))
 
-	run(ctx, cs, p.BuildId, j, creds, readExport, report, func(pod string) {
+	// The build says which image it made, and the scan of that image what it sets.
+	digest := ""
+	built := func(u *agentv1.BuildUpdate) {
+		if u.Digest != "" {
+			digest = u.Digest
+		}
+		report(u)
+	}
+	run(ctx, cs, p.BuildId, j, creds, readExport, built, func(pod string) {
 		if p.TrivyImage != "" {
-			reportScan(scan(ctx, cs, pod, p.BuildId))
+			reportScan(addEnv(ctx, scan(ctx, cs, pod, p.BuildId), repository(p.Image)+"@"+digest, secrets["registry_config"], p.InsecureRegistry))
 		}
 	})
 }

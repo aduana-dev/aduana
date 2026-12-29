@@ -544,6 +544,31 @@ func (q *Queries) HasSBOM(ctx context.Context, digest string) (bool, error) {
 	return exists, err
 }
 
+const imageEnvNames = `-- name: ImageEnvNames :one
+SELECT coalesce(env_names, '{}')::text[] FROM sboms WHERE digest = $1
+`
+
+// The names of the variables an image's configuration sets. Empty when no scan read them.
+func (q *Queries) ImageEnvNames(ctx context.Context, digest string) ([]string, error) {
+	row := q.db.QueryRow(ctx, imageEnvNames, digest)
+	var column_1 []string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const imageSaysNothing = `-- name: ImageSaysNothing :one
+SELECT EXISTS (SELECT 1 FROM sboms WHERE digest = $1 AND env_names IS NULL AND coalesce(tech, '') = '')
+`
+
+// An image that no scan could tell what it runs, and whose configuration no scan read. A
+// new scan by an agent that reads it may tell.
+func (q *Queries) ImageSaysNothing(ctx context.Context, digest string) (bool, error) {
+	row := q.db.QueryRow(ctx, imageSaysNothing, digest)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const imageScanSummary = `-- name: ImageScanSummary :one
 SELECT s.status, s.message, s.finished_at,
   count(f.*) FILTER (WHERE f.kind = 'vulnerability' AND f.severity = 'critical' AND ig.id IS NULL)::bigint AS critical,
@@ -933,9 +958,9 @@ func (q *Queries) UpsertFinding(ctx context.Context, arg UpsertFindingParams) er
 }
 
 const upsertSBOM = `-- name: UpsertSBOM :exec
-INSERT INTO sboms (digest, scan_id, sbom, package_count) VALUES ($1, $2, $3, $4)
+INSERT INTO sboms (digest, scan_id, sbom, package_count, env_names) VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (digest) DO UPDATE SET scan_id = EXCLUDED.scan_id, sbom = EXCLUDED.sbom,
-  package_count = EXCLUDED.package_count, created_at = now()
+  package_count = EXCLUDED.package_count, env_names = coalesce(EXCLUDED.env_names, sboms.env_names), created_at = now()
 `
 
 type UpsertSBOMParams struct {
@@ -943,14 +968,18 @@ type UpsertSBOMParams struct {
 	ScanID       *uuid.UUID `json:"scanId"`
 	Sbom         []byte     `json:"sbom"`
 	PackageCount int32      `json:"packageCount"`
+	EnvNames     []string   `json:"envNames"`
 }
 
+// env_names is null when the scan didn't read them. Names that an earlier scan read are
+// kept then: an image's configuration never changes.
 func (q *Queries) UpsertSBOM(ctx context.Context, arg UpsertSBOMParams) error {
 	_, err := q.db.Exec(ctx, upsertSBOM,
 		arg.Digest,
 		arg.ScanID,
 		arg.Sbom,
 		arg.PackageCount,
+		arg.EnvNames,
 	)
 	return err
 }

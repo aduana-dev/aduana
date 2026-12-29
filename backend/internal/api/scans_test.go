@@ -17,6 +17,7 @@ import (
 
 	"aduana/backend/internal/config"
 	"aduana/backend/internal/render"
+	"aduana/backend/internal/store"
 	agentv1 "aduana/proto/agent/v1"
 )
 
@@ -667,7 +668,7 @@ func TestScanNowChecksTheDeployedImageAgain(t *testing.T) {
 	admin.must(202, "POST", appPath+"/security/scan", nil)
 	e.srv.scanTick(context.Background())
 	p, _ = agent.readScan()
-	agent.reportScan(&agentv1.ScanResult{ScanId: p.ScanId, Kind: "image", Phase: "succeeded", Report: gzipped(t, testSBOM)})
+	agent.reportScan(&agentv1.ScanResult{ScanId: p.ScanId, Kind: "image", Phase: "succeeded", Report: gzipped(t, testSBOM), ImageEnvRead: true})
 	e.waitFor("the SBOM", "SELECT count(*) FROM scans WHERE status = 'pending'")
 	e.srv.scanTick(context.Background())
 	if n := count("status = 'succeeded'"); n != 1 {
@@ -701,6 +702,137 @@ func TestScanNowChecksTheDeployedImageAgain(t *testing.T) {
 	}
 	if scans != 3 {
 		t.Fatalf("audited scans: %d", scans)
+	}
+}
+
+// singleFileSBOM is what a scanner lists for a .NET app published as one file: the base
+// image's few OS packages and nothing of the app's, whose libraries are inside the file.
+const singleFileSBOM = `{"bomFormat":"CycloneDX","specVersion":"1.6","components":[
+  {"type":"library","name":"libc6","purl":"pkg:deb/ubuntu/libc6@2.43"},
+  {"type":"library","name":"libssl3t64","purl":"pkg:deb/ubuntu/libssl3t64@3.5.5"}]}`
+
+func stubTrivy(e *env) {
+	e.srv.runTrivy = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "version" {
+			return []byte(`{"Version":"0.77.0"}`), nil
+		}
+		return []byte(`{"Results":[]}`), nil
+	}
+}
+
+// Online Boutique's cart service had no icon: its packages tell nothing. What its base
+// image sets does.
+func TestASingleFileDotnetAppIsToldByWhatItsImageSets(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	digest := "sha256:" + strings.Repeat("7", 64)
+	c, agent, _ := imageAppSetup(t, e, admin, "docker.io/shop/cartservice@"+digest)
+	stubTrivy(e)
+	e.srv.scanTick(context.Background())
+	p, _ := agent.readScan()
+	agent.reportScan(&agentv1.ScanResult{ScanId: p.ScanId, Kind: "image", Phase: "succeeded", Report: gzipped(t, singleFileSBOM), ImageEnvRead: true,
+		ImageEnvNames: []string{"PATH", "DOTNET_RUNNING_IN_CONTAINER", "PATH", "not a name", "API_KEY=hunter2", strings.Repeat("A", 200)}})
+	e.waitFor("the SBOM", "SELECT count(*) FROM scans WHERE status = 'pending'")
+	e.srv.scanTick(context.Background())
+
+	var tech string
+	var names []string
+	if err := e.app.QueryRow(context.Background(), "SELECT tech, env_names FROM sboms WHERE digest = $1", digest).Scan(&tech, &names); err != nil {
+		t.Fatal(err)
+	}
+	if tech != "dotnet" {
+		t.Fatalf("tech %q", tech)
+	}
+	// An agent's word is taken for names only: no values, nothing that isn't a name.
+	if strings.Join(names, ",") != "PATH,DOTNET_RUNNING_IN_CONTAINER" {
+		t.Fatalf("names stored: %q", names)
+	}
+	var listed struct {
+		Apps []struct{ Name, Tech string } `json:"apps"`
+	}
+	admin.must(200, "GET", c.envPath()+"/apps", nil).json(t, &listed)
+	if len(listed.Apps) != 1 || listed.Apps[0].Tech != "dotnet" {
+		t.Fatalf("the app's icon: %+v", listed.Apps)
+	}
+
+	// Packages that tell come first: a Node.js app on a .NET base image is a Node.js app.
+	node := `{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"type":"library","name":"koa","purl":"pkg:npm/koa@3.0.0",
+	  "properties":[{"name":"aquasecurity:trivy:FilePath","value":"app/node_modules/koa/package.json"}]}]}`
+	if tech, err := e.srv.imageTech(context.Background(), digest, []byte(node)); err != nil || tech != "nodejs" {
+		t.Fatalf("with packages of its own: %q, %v", tech, err)
+	}
+}
+
+// An image scanned before agents read configurations has no icon and nothing to find one
+// with. Scan now has the cluster scan it once more, and after that only matches again.
+func TestScanNowScansAgainAnImageThatToldNothing(t *testing.T) {
+	e := newEnv(t, withScanning)
+	admin, _ := e.signInAdmin()
+	digest := "sha256:" + strings.Repeat("6", 64)
+	c, agent, appPath := imageAppSetup(t, e, admin, "docker.io/shop/cartservice@"+digest)
+	stubTrivy(e)
+	count := func(where string) (n int) {
+		t.Helper()
+		if err := e.app.QueryRow(context.Background(), "SELECT count(*) FROM scans WHERE "+where).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// Scanned by an agent before 0.24.0, which says nothing of the configuration.
+	e.srv.scanTick(context.Background())
+	p, _ := agent.readScan()
+	agent.reportScan(&agentv1.ScanResult{ScanId: p.ScanId, Kind: "image", Phase: "succeeded", Report: gzipped(t, singleFileSBOM)})
+	e.waitFor("the SBOM", "SELECT count(*) FROM scans WHERE status = 'pending'")
+	e.srv.scanTick(context.Background())
+	var tech string
+	var unread bool
+	if err := e.app.QueryRow(context.Background(), "SELECT tech, env_names IS NULL FROM sboms WHERE digest = $1", digest).Scan(&tech, &unread); err != nil || tech != "" || !unread {
+		t.Fatalf("tech %q, configuration unread %v: %v", tech, unread, err)
+	}
+
+	// While the cluster's agent can't read it, Scan now only matches again.
+	if _, err := e.owner.Exec(context.Background(), "UPDATE clusters SET agent_version = '0.23.0' WHERE id = $1", c.ID); err != nil {
+		t.Fatal(err)
+	}
+	admin.must(202, "POST", appPath+"/security/scan", nil)
+	if n := count("status = 'queued'"); n != 0 {
+		t.Fatalf("an agent that can't read configurations was asked to scan again: %d", n)
+	}
+	e.srv.scanTick(context.Background())
+
+	// Once it can, the image is scanned again, and tells.
+	if _, err := e.owner.Exec(context.Background(), "UPDATE clusters SET agent_version = '0.24.0' WHERE id = $1", c.ID); err != nil {
+		t.Fatal(err)
+	}
+	admin.must(202, "POST", appPath+"/security/scan", nil)
+	if n := count("status = 'queued'"); n != 1 {
+		t.Fatalf("queued scans: %d", n)
+	}
+	e.srv.scanTick(context.Background())
+	p, _ = agent.readScan()
+	agent.reportScan(&agentv1.ScanResult{ScanId: p.ScanId, Kind: "image", Phase: "succeeded", Report: gzipped(t, singleFileSBOM), ImageEnvRead: true, ImageEnvNames: []string{"DOTNET_RUNNING_IN_CONTAINER"}})
+	e.waitFor("the SBOM", "SELECT count(*) FROM scans WHERE status = 'pending'")
+	e.srv.scanTick(context.Background())
+	if err := e.app.QueryRow(context.Background(), "SELECT tech FROM sboms WHERE digest = $1", digest).Scan(&tech); err != nil || tech != "dotnet" {
+		t.Fatalf("tech after the new scan: %q, %v", tech, err)
+	}
+
+	// Now that it told, Scan now only matches again.
+	admin.must(202, "POST", appPath+"/security/scan", nil)
+	if queued, pending := count("status = 'queued'"), count("status = 'pending'"); queued != 0 || pending != 1 {
+		t.Fatalf("an image that told was scanned again: %d queued, %d pending", queued, pending)
+	}
+	e.srv.scanTick(context.Background())
+	if err := e.app.QueryRow(context.Background(), "SELECT tech FROM sboms WHERE digest = $1", digest).Scan(&tech); err != nil || tech != "dotnet" {
+		t.Fatalf("tech after matching again: %q, %v", tech, err)
+	}
+
+	// A later scan that couldn't read the registry keeps what an earlier one read.
+	if err := e.srv.q.UpsertSBOM(context.Background(), store.UpsertSBOMParams{Digest: digest, Sbom: gzipped(t, singleFileSBOM), PackageCount: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := e.srv.q.ImageEnvNames(context.Background(), digest); err != nil || len(names) != 1 {
+		t.Fatalf("names after a scan that read none: %v, %v", names, err)
 	}
 }
 

@@ -15,7 +15,7 @@ aduana scans every image an app runs for known vulnerabilities and for secrets l
 - **Image apps**: each image is scanned once, on the app's cluster, within a minute of being deployed or when a deploy needs it.
 - **Every image is re-checked every six hours** against an updated vulnerability database, so new vulnerabilities show up on images you deployed long ago.
 
-The scan runs where the app runs. For secrets, only the rule that matched, the file and the line are reported, never the secret itself.
+The scan runs where the app runs. For secrets, only the rule that matched, the file and the line are reported, never the secret itself. The scan also reports the names of the environment variables the image sets, never their values: they help tell what the app runs, for its icon.
 
 ## See an app's findings
 

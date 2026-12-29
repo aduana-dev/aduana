@@ -187,6 +187,32 @@ func Tech(raw []byte) (string, error) {
 	return "", nil
 }
 
+// envTechs are variables that base images set, and what they are images for. They're asked
+// only when an image's packages tell nothing. That happens to a .NET app published as a
+// single file: its libraries are packed inside the one executable, where no scanner reads
+// them, and the image holds little else. Every .NET base image Microsoft publishes sets the
+// first of these, down to the smallest, which holds only the system libraries .NET needs.
+var envTechs = []struct{ name, tech string }{
+	{"DOTNET_RUNNING_IN_CONTAINER", "dotnet"},
+	{"DOTNET_VERSION", "dotnet"},
+	{"ASPNET_VERSION", "dotnet"},
+}
+
+// EnvTech guesses what an image runs from the names of the environment variables its
+// configuration sets. It's empty when they don't tell. See Tech, which is asked first.
+func EnvTech(names []string) string {
+	set := map[string]bool{}
+	for _, n := range names {
+		set[n] = true
+	}
+	for _, e := range envTechs {
+		if set[e.name] {
+			return e.tech
+		}
+	}
+	return ""
+}
+
 // runtimePackage says whether a package came with its language's runtime rather than with
 // the app: npm itself, Ruby's default gems, or pip and what's packed inside it. tech is
 // empty when the package only came along with the OS.
