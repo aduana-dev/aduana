@@ -198,6 +198,20 @@ limactl shell --workdir / aduana-dev kubectl get pods -A
 
 After changing agent code, run `make cluster-example` again. It rebuilds the image, loads it into the VM and restarts the agent, which keeps its identity. That takes about ten seconds. It also applies the manifest that **Update agent** shows on **Clusters**, so a change to the agent's permissions arrives too.
 
+### Images built only for Intel
+
+On a Mac with Apple silicon the VM is arm64. An image built only for Intel processors (amd64) fails in an arm64 VM with `exec format error`. On a Mac that has Rosetta, the script creates the VM with Rosetta turned on, so those images run. `softwareupdate --install-rosetta` installs it.
+
+A VM created before this, or before Rosetta was installed, needs it turned on once. The VM restarts, and its apps with it:
+
+```bash
+limactl stop aduana-dev
+limactl edit aduana-dev --rosetta
+make cluster-example
+```
+
+Rosetta only helps once the image is pulled. Kubernetes picks the arm64 entry of an image published for several platforms, and when such a list has no arm64 entry the pull fails with `no match for platform in manifest`. Refer to that image by the digest of its amd64 entry instead, such as `mysql@sha256:...`. Images that builds make in the VM are still arm64.
+
 ### Stop and delete the cluster
 
 `limactl stop aduana-dev` stops the VM and keeps everything in it. `make cluster-example` starts it again.
