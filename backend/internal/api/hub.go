@@ -156,14 +156,22 @@ func (h *hub) connected() []uuid.UUID {
 	return ids
 }
 
+// send writes a message to a cluster's agent. Callers pass the context of whatever asked,
+// often an HTTP request, and that context only decides whether the write starts. Once it
+// has, it runs to sendMessage's own limit: the WebSocket library closes the whole
+// connection when the context of a write ends, so a person closing a tab at the wrong
+// moment would otherwise disconnect their cluster's agent.
 func (h *hub) send(ctx context.Context, id uuid.UUID, m *agentv1.ServerMessage) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	h.mu.Lock()
 	c := h.conns[id]
 	h.mu.Unlock()
 	if c == nil {
 		return errors.New("agent is not connected here")
 	}
-	return sendMessage(ctx, c.ws, m)
+	return sendMessage(context.WithoutCancel(ctx), c.ws, m)
 }
 
 func (h *hub) unregister(id uuid.UUID, c *agentConn) {

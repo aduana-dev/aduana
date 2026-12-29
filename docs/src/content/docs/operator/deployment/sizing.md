@@ -27,7 +27,7 @@ More backend CPU, or more replicas (`backend.replicaCount`), add capacity, since
 
 | | |
 | --- | --- |
-| Version | The first release after 0.20.0, measured on 28 December 2026 |
+| Version | 0.21.0, measured on 28 December 2026 |
 | Backend | One replica of the release image, limited to 1 CPU core and 1 GiB of memory |
 | PostgreSQL | Version 18 with its default settings, limited to 2 CPU cores and 2 GiB of memory |
 | Fleet | 10 clusters, 60 projects, 120 environments and 3,000 apps, every app deployed and running 2 instances |
@@ -75,7 +75,7 @@ With one backend core and two PostgreSQL cores. CPU is in cores, averaged over t
 
 The database connections were never the limit. The backend held 8, and about one was busy on average.
 
-**A rush is harder than a crowd.** An earlier version of the benchmark let 600 people open the app within 20 seconds. That kept one core busy for long enough that agents lost their connection to the backend 15 times. They reconnected by themselves. With people arriving at 10 a second, no agent dropped at any size.
+**A rush used to be harder than a crowd.** An earlier version of the benchmark let 600 people open the app within 20 seconds. In 0.20.0 that kept one core busy for long enough that agents lost their connection to the backend 15 times, and reconnected by themselves. The backend stored each agent's status reports on the same path that answers the agent's keep-alive, so a slow report could end the connection. Since 0.21.1 it stores them apart, and the same rush drops no agent: 95% of every kind of read was answered within 130 ms.
 
 ## What changed after the first measurement
 
@@ -92,7 +92,7 @@ These move the number more than anything else, so your own figure depends on the
 
 - **People with a page open.** Each one asks about half a request a second, and every request reads the person's session and permissions from the database.
 - **Apps that report.** Every app's status is written again whenever its CPU or memory reading changes, which is every 15 seconds for an app under load.
-- **Observability.** Each chart or log read is a round trip to the cluster's agent, and the backend reads each agent's messages one at a time. While it stores a cluster's status, that cluster's charts wait.
+- **Observability.** Each chart or log read is a round trip to the cluster's agent, so it costs the agent's time and the store's as well as the backend's.
 
 ## What this doesn't tell you
 

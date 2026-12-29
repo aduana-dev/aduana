@@ -131,3 +131,118 @@ func TestProjectsListReadsOnlyWhatItNeeds(t *testing.T) {
 		t.Fatalf("a member of one project's team sees %+v", mine.Projects)
 	}
 }
+
+// Storing a status report can take seconds under load. While the connection's read loop did
+// that itself, the cluster's telemetry answers, its log lines and the keep-alive's answer
+// all waited behind it.
+func TestSlowStatusDoesNotHoldUpTheAgentsOtherMessages(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	app := e.createApp(admin, c, "web", render.AppSpec{Image: "nginx:1"})
+	agent := e.newAgentKeys()
+	agent.enroll(e.client(), c.Token)
+	if err := agent.connect(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	status := func(ready int32, phase string) *agentv1.AgentMessage {
+		return &agentv1.AgentMessage{Message: &agentv1.AgentMessage_StatusUpdate{StatusUpdate: &agentv1.StatusUpdate{
+			Workloads: []*agentv1.WorkloadStatus{{AppId: app.ID.String(), Desired: 1, Ready: ready, Updated: 1, Phase: phase}},
+		}}}
+	}
+
+	// Nothing can be written to the table, so the report's handler waits, as it would
+	// behind a busy database.
+	lock, err := e.super.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(ctx)
+	if _, err := lock.Exec(ctx, "LOCK TABLE workload_status IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	agent.send(status(0, "progressing"))
+	agent.send(status(1, "healthy"))
+	time.Sleep(300 * time.Millisecond) // The first report is in its handler by now
+
+	answer, done := e.srv.hub.openQuery("q-1")
+	defer done()
+	lines, closeLogs := e.srv.hub.openLogs("s-1")
+	defer closeLogs()
+	agent.send(&agentv1.AgentMessage{Message: &agentv1.AgentMessage_TelemetryResult{TelemetryResult: &agentv1.TelemetryResult{QueryId: "q-1", Ok: true}}})
+	agent.send(&agentv1.AgentMessage{Message: &agentv1.AgentMessage_LogChunk{LogChunk: &agentv1.LogChunk{StreamId: "s-1", Text: "hello"}}})
+	select {
+	case <-answer:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a telemetry answer waited behind a status report that was still being stored")
+	}
+	select {
+	case <-lines:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a log line waited behind a status report that was still being stored")
+	}
+
+	// The reports themselves are still stored in the order they were sent.
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.eventually("both reports stored, the later one last", func() bool {
+		var phase string
+		_ = e.app.QueryRow(ctx, "SELECT phase FROM workload_status WHERE app_id = $1", app.ID).Scan(&phase)
+		return phase == "healthy"
+	})
+	time.Sleep(200 * time.Millisecond)
+	var phase string
+	if err := e.app.QueryRow(ctx, "SELECT phase FROM workload_status WHERE app_id = $1", app.ID).Scan(&phase); err != nil || phase != "healthy" {
+		t.Fatalf("the reports were stored out of order: phase is %q (%v)", phase, err)
+	}
+}
+
+// Messages to an agent are sent on behalf of HTTP requests. The WebSocket library closes a
+// connection when the context of a write on it ends, so a request cancelled at the wrong
+// moment disconnected its cluster's agent.
+func TestACancelledRequestDoesNotDisconnectTheAgent(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.signInAdmin()
+	c := e.setupCluster(admin)
+	agent := e.newAgentKeys()
+	agent.enroll(e.client(), c.Token)
+	if err := agent.connect(); err != nil {
+		t.Fatal(err)
+	}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	stop := func(id string) *agentv1.ServerMessage {
+		return &agentv1.ServerMessage{Message: &agentv1.ServerMessage_StopLogs{StopLogs: &agentv1.StopLogs{StreamId: id}}}
+	}
+	// Whether a write with an ended context closed the connection was a matter of timing,
+	// so once proves nothing.
+	for range 50 {
+		if err := e.srv.hub.send(gone, c.ID, stop("from a request that ended")); err == nil {
+			t.Fatal("a message was sent for a request that had already ended")
+		}
+	}
+	if err := e.srv.hub.send(context.Background(), c.ID, stop("still here")); err != nil {
+		t.Fatalf("the agent's connection didn't survive: %v", err)
+	}
+	m, err := agent.read()
+	if err != nil {
+		t.Fatalf("the agent's connection didn't survive: %v", err)
+	}
+	if got := m.GetStopLogs().GetStreamId(); got != "still here" {
+		t.Fatalf("the agent received %q", got)
+	}
+
+	// A request that ends while its message is being written doesn't end the write either.
+	live, end := context.WithCancel(context.Background())
+	sent := make(chan error, 1)
+	go func() { sent <- e.srv.hub.send(live, c.ID, stop("mid-write")) }()
+	end()
+	if err := <-sent; err != nil && err != context.Canceled {
+		t.Fatalf("sending: %v", err)
+	}
+	if err := e.srv.hub.send(context.Background(), c.ID, stop("after")); err != nil {
+		t.Fatalf("the agent's connection didn't survive a request ending mid-write: %v", err)
+	}
+}
