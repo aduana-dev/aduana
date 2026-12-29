@@ -357,6 +357,16 @@ An internal developer platform that hides Kubernetes from developers. Teams add 
 - **Connections:** `PUT` and `DELETE …/connections` (`api/connections.go`, `render/connections.go`) change both apps in one transaction. Removing a pair that an "all apps" rule covers names the other apps instead. The Network Policies section in Settings is gone; `PUT …/network` stays for MCP.
 - **Dialogs:** New app (repo and image) and Add a registry use two columns, with the heading and buttons fixed.
 
+**Capacity benchmark (2026-12-28).** `make bench` measures how many people one backend serves at once, in throwaway containers (`deploy/bench/run.sh`, `backend/cmd/aduana-bench`, `backend/internal/bench`). Results and method: `docs/.../operator/deployment/sizing.md` and "Capacity benchmark" in `contributing/testing.md`.
+- **Result:** about 550 people per backend core with 2 Postgres cores, at 10 clusters and 3,000 apps (two runs: 550 and 600). With 2 backend cores, 700.
+- **What limits it, not fixed (the user asked for the measurement only):**
+  - `ProjectsOverview` (`GET /projects`) reads every app of the installation for every caller, 41 ms at 3,000 apps. Every MCP tool call runs it, to find a project by name, so MCP calls are the first requests over 500 ms.
+  - Every status report makes every canvas on that cluster read its apps again at the same moment.
+  - `agentConnect` handles one message at a time, so a 300-app status batch holds up that cluster's telemetry answers and the keep-alive's pong. With one core saturated for over 10 s, agents were dropped.
+  - `hub.send` is called with the HTTP request's context (`watchLocalLogs`, `queryCluster`). coder/websocket closes the whole connection when the context of a write is cancelled, so a request cancelled at the wrong moment could drop its cluster's agent. Not seen in the runs, only read in the code.
+- **What to keep in the benchmark:** the stand-in agent writes only with the connection's context (a per-stream one dropped agents at random and spoiled the first runs); it fetches only bundles newer than it applied, as the real agent does; people arrive at 10 a second, since a rush of page loads isn't the load being measured; `mix.go` follows the frontend's polling intervals.
+- **The rig's limit:** at about 800 people, Docker Desktop resets some connections whatever the backend's CPU. Results above that need another machine.
+
 **Tests:** the whole backend suite passes (2026-11-25). Run it with `ADUANA_TEST_ADMIN_URL` set (see Makefile); without it the database tests skip and the suite only looks green.
 
 ## Known gaps

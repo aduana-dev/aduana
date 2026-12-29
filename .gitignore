@@ -8,3 +8,6 @@ bin/
 .astro/
 /backend/coverage/
 /agent/coverage/
+
+# Reports of the capacity benchmark (make bench)
+bench-results/
