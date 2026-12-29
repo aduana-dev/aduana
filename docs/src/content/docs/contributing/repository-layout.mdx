@@ -49,6 +49,7 @@ aduana is one repository with three Go modules, a React app and this docs site. 
   - agent/v1/agent.pb.go generated, do not edit
   - buf.yaml
   - buf.gen.yaml
+- obs/ Go module `aduana/obs`: the JSON logs and OTLP telemetry of the backend and the agent themselves
 - frontend/ React, Vite, shadcn
   - src/
     - App.tsx routes
@@ -65,6 +66,7 @@ aduana is one repository with three Go modules, a React app and this docs site. 
   - postgres-init.sql database roles
   - cluster.sh a local cluster in a Lima VM, with a build registry
   - fake-bitbucket.py a Bitbucket Data Center stand-in
+- deploy/observability/ Grafana dashboards for aduana's own telemetry, which `make watch` loads
 - deploy/ci/ scripts that CI runs
   - buildpacks/ sample apps, and the check that builds them
 - docker-compose.yml the development stack
@@ -86,6 +88,7 @@ aduana is one repository with three Go modules, a React app and this docs site. 
 | The agent's RBAC or install manifest | `installTemplate` in `backend/internal/api/clusters.go` |
 | A page or dialog | `frontend/src/pages` or `frontend/src/components`. See [Frontend](/docs/contributing/frontend/) |
 | Local clusters, Dex or Postgres roles | `deploy/dev` |
+| What aduana logs, measures or traces about itself | `obs/` for the setup both programs share, `backend/internal/api/observe.go` and `agent/cmd/aduana-agent/observe.go` for what each measures. See [Backend](/docs/contributing/backend/#logs-traces-and-metrics) |
 
 ## Images and the Helm chart
 

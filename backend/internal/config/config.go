@@ -139,9 +139,19 @@ type Config struct {
 	Scan                  Scan
 	Buildpacks            Buildpacks
 	Telemetry             Telemetry
+	AgentOTLP             AgentOTLP
 	PeerAddr              string // Where other replicas reach this one, for forwarded logs; empty listens nowhere
 	PeerURL               string // How other replicas address this one; empty turns forwarding off
 	MCP                   MCP
+}
+
+// AgentOTLP says where every cluster's agent pushes its own traces, metrics and logs. It
+// is one setting for all clusters, written into each install manifest, so a cluster picks
+// up a change the next time its manifest is applied. Empty, agents push nothing.
+type AgentOTLP struct {
+	Endpoint string // An OTLP endpoint the clusters can reach, such as https://otel.example.com:4318
+	Protocol string // http/protobuf or grpc
+	Headers  string // name=value pairs separated by commas, such as a token the collector asks for
 }
 
 // MCP is the endpoint that MCP clients such as Claude Code use, and aduana's OAuth
@@ -191,7 +201,7 @@ func Load() (Config, error) {
 		AgentURL:           strings.TrimRight(os.Getenv("ADUANA_AGENT_URL"), "/"),
 		AgentImage:         env("ADUANA_AGENT_IMAGE", "aduana-agent:dev"),
 		AgentPullSecret:    os.Getenv("ADUANA_AGENT_PULL_SECRET"),
-		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.20.0"),
+		AgentVersion:       env("ADUANA_AGENT_VERSION", "0.22.0"),
 		OIDC: OIDC{
 			Issuer:       os.Getenv("ADUANA_OIDC_ISSUER"),
 			ClientID:     os.Getenv("ADUANA_OIDC_CLIENT_ID"),
@@ -217,6 +227,11 @@ func Load() (Config, error) {
 		Telemetry: Telemetry{
 			OBIImage:       env("ADUANA_OBI_IMAGE", "otel/ebpf-instrument:v1.0.0"),
 			CollectorImage: env("ADUANA_OTELCOL_IMAGE", "otel/opentelemetry-collector-contrib:0.166.0"),
+		},
+		AgentOTLP: AgentOTLP{
+			Endpoint: strings.TrimSpace(os.Getenv("ADUANA_AGENT_OTLP_ENDPOINT")),
+			Protocol: env("ADUANA_AGENT_OTLP_PROTOCOL", "http/protobuf"),
+			Headers:  strings.TrimSpace(os.Getenv("ADUANA_AGENT_OTLP_HEADERS")),
 		},
 		TrustProxyHeaders:     os.Getenv("ADUANA_TRUST_PROXY_HEADERS") == "true",
 		AllowInternalWebhooks: os.Getenv("ADUANA_ALLOW_INTERNAL_WEBHOOKS") == "true",
@@ -280,6 +295,7 @@ func Load() (Config, error) {
 		errs = append(errs, errors.New("ADUANA_TRUSTED_PROXY_COUNT must be a positive number"))
 	}
 	c.TrustedProxyCount = proxies
+	errs = append(errs, c.AgentOTLP.check()...)
 	c.MCP.Enabled = os.Getenv("ADUANA_MCP") != "off"
 	days, err := strconv.Atoi(env("ADUANA_MCP_CONNECTION_DAYS", "7"))
 	if err != nil || days < 1 || days > 90 {
@@ -287,6 +303,34 @@ func Load() (Config, error) {
 	}
 	c.MCP.ConnectionDays = days
 	return c, errors.Join(errs...)
+}
+
+func (a AgentOTLP) check() []error {
+	var errs []error
+	if a.Endpoint == "" {
+		if a.Headers != "" {
+			errs = append(errs, errors.New("ADUANA_AGENT_OTLP_HEADERS is set without ADUANA_AGENT_OTLP_ENDPOINT"))
+		}
+		return errs
+	}
+	if u, err := url.Parse(a.Endpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		errs = append(errs, errors.New("ADUANA_AGENT_OTLP_ENDPOINT must be an absolute http or https URL, such as https://otel.example.com:4318"))
+	}
+	if a.Protocol != "http/protobuf" && a.Protocol != "grpc" {
+		errs = append(errs, fmt.Errorf("ADUANA_AGENT_OTLP_PROTOCOL must be http/protobuf or grpc, not %q", a.Protocol))
+	}
+	for _, pair := range strings.Split(a.Headers, ",") {
+		if pair = strings.TrimSpace(pair); pair == "" {
+			continue
+		}
+		name, _, ok := strings.Cut(pair, "=")
+		// The value isn't quoted in the message: it is usually a token.
+		if !ok || strings.TrimSpace(name) == "" || strings.ContainsFunc(pair, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			errs = append(errs, errors.New("ADUANA_AGENT_OTLP_HEADERS must be name=value pairs separated by commas"))
+			break
+		}
+	}
+	return errs
 }
 
 // addons are the images with more buildpacks. Rust is one because no public builder holds

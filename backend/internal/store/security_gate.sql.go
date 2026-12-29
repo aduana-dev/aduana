@@ -106,7 +106,7 @@ func (q *Queries) GetAppSecurityGate(ctx context.Context, appID uuid.UUID) (GetA
 }
 
 const getBuildByID = `-- name: GetBuildByID :one
-SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash FROM builds WHERE id = $1
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash, trace_context FROM builds WHERE id = $1
 `
 
 func (q *Queries) GetBuildByID(ctx context.Context, id uuid.UUID) (Build, error) {
@@ -140,6 +140,7 @@ func (q *Queries) GetBuildByID(ctx context.Context, id uuid.UUID) (Build, error)
 		&i.MovedTo,
 		&i.Runtimes,
 		&i.SettingsHash,
+		&i.TraceContext,
 	)
 	return i, err
 }

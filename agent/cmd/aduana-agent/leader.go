@@ -45,7 +45,7 @@ func lead(ctx context.Context, cs kubernetes.Interface, work func(context.Contex
 	// A manifest from before 0.11.0 has no permission on leases. It also runs one replica,
 	// so running unelected is safe until the manifest is applied again.
 	if _, err := cs.CoordinationV1().Leases(leaseNamespace).Get(ctx, leaseName, metav1.GetOptions{}); apierrors.IsForbidden(err) {
-		slog.Warn("no permission on leases; running without leader election. Apply the install manifest again to run more than one replica")
+		slog.WarnContext(ctx, "no permission on leases; running without leader election. Apply the install manifest again to run more than one replica")
 		return work(ctx)
 	}
 	lock := &resourcelock.LeaseLock{
@@ -65,14 +65,14 @@ func lead(ctx context.Context, cs kubernetes.Interface, work func(context.Contex
 		Callbacks: leaderelection.LeaderCallbacks{
 			OnStartedLeading: func(ctx context.Context) {
 				leading.Store(true)
-				slog.Info("leading", "pod", id)
+				slog.InfoContext(ctx, "leading", "pod", id)
 				done <- work(ctx)
 				cancel() // Work that ends on its own gives up the lease too.
 			},
 			OnStoppedLeading: func() {},
 			OnNewLeader: func(leader string) {
 				if leader != id {
-					slog.Info("standing by", "leader", leader)
+					slog.InfoContext(ctx, "standing by", "leader", leader)
 				}
 			},
 		},

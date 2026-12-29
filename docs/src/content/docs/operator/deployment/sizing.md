@@ -9,6 +9,8 @@ One backend replica with one CPU core serves about **800 people using aduana at 
 
 That number comes from a benchmark in the repository, measured once on a laptop that was also doing other work. Treat it as a starting point and [measure your own](#measure-your-own-hardware) before you rely on it.
 
+The benchmark runs with aduana's own telemetry off, which is the default. Pushing traces of every request costs the backend some of its core: with many people, keep a share of the traces instead. See [How much is traced](/docs/operator/deployment/monitoring/#how-much-is-traced).
+
 ## What to give aduana
 
 | For | Give |

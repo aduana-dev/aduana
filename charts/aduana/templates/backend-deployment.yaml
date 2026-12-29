@@ -120,6 +120,29 @@ spec:
             - name: ADUANA_AUDIT_RETENTION_MONTHS
               value: {{ . | quote }}
             {{- end }}
+            {{- /* These are missing after an upgrade with --reuse-values from a chart without them. */}}
+            {{- with dig "logLevel" "" $c }}
+            - name: ADUANA_LOG_LEVEL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with dig "otlp" "endpoint" "" $c }}
+            # The backend's own traces, metrics and logs. Headers come from the secret.
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ . | quote }}
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: {{ dig "otlp" "protocol" "http/protobuf" $c | quote }}
+            {{- with dig "otlp" "resourceAttributes" "" $c }}
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with dig "otlp" "endpoint" "" .Values.agent }}
+            # Written into cluster install files, for the agents' own telemetry.
+            - name: ADUANA_AGENT_OTLP_ENDPOINT
+              value: {{ . | quote }}
+            - name: ADUANA_AGENT_OTLP_PROTOCOL
+              value: {{ dig "otlp" "protocol" "http/protobuf" $.Values.agent | quote }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

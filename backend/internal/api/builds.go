@@ -32,7 +32,10 @@ import (
 	"aduana/backend/internal/scan"
 	"aduana/backend/internal/secure"
 	"aduana/backend/internal/store"
+	"aduana/obs"
 	agentv1 "aduana/proto/agent/v1"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 )
 
 const buildTick = 5 * time.Second
@@ -530,7 +533,7 @@ func (s *Server) deleteGitConnection(w http.ResponseWriter, r *http.Request) {
 func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 	id, err := pathUUID(r, "connectionID")
 	if err != nil {
-		slog.Warn("git webhook: invalid connection id in the URL", "path", r.URL.Path, "remote", r.RemoteAddr)
+		slog.WarnContext(r.Context(), "git webhook: invalid connection id in the URL", "path", r.URL.Path, "remote", r.RemoteAddr)
 		s.fail(w, r, err)
 		return
 	}
@@ -541,7 +544,7 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 	log := slog.With("connection", id, "event", event, "delivery", delivery, "remote", r.RemoteAddr)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		log.Warn("git webhook: reading the body", "error", err)
+		log.WarnContext(r.Context(), "git webhook: reading the body", "error", err)
 		s.fail(w, r, badRequest("the request body is too large"))
 		return
 	}
@@ -550,9 +553,9 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 	c, err := s.q.GetGitConnection(ctx, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			log.Warn("git webhook: no git connection has this id")
+			log.WarnContext(r.Context(), "git webhook: no git connection has this id")
 		} else {
-			log.Error("git webhook: reading the git connection", "error", err)
+			log.ErrorContext(r.Context(), "git webhook: reading the git connection", "error", err)
 		}
 		s.fail(w, r, errNotFound)
 		return
@@ -560,7 +563,7 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 	log = log.With("name", c.Name)
 	secret, err := s.keys.DecryptSecret(c.WebhookCipher, c.WebhookDek, aad("git-webhook", c.Name))
 	if err != nil {
-		log.Error("git webhook: opening the webhook secret", "error", err)
+		log.ErrorContext(r.Context(), "git webhook: opening the webhook secret", "error", err)
 		s.internal(w, r, err)
 		return
 	}
@@ -572,9 +575,9 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 	mac.Write(body)
 	if !hmac.Equal([]byte(got), []byte("sha256="+hex.EncodeToString(mac.Sum(nil)))) {
 		if got == "" {
-			log.Warn("git webhook: unsigned, so it was refused. Set the webhook secret on the Git server")
+			log.WarnContext(r.Context(), "git webhook: unsigned, so it was refused. Set the webhook secret on the Git server")
 		} else {
-			log.Warn("git webhook: signature did not verify, so it was refused. The Git server's webhook secret doesn't match this connection's")
+			log.WarnContext(r.Context(), "git webhook: signature did not verify, so it was refused. The Git server's webhook secret doesn't match this connection's")
 		}
 		if err := s.audit.Deny(ctx, ev); err != nil {
 			s.internal(w, r, err)
@@ -595,11 +598,11 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 		return q.CheckWaitingNow(ctx, id)
 	})
 	if err != nil {
-		log.Error("git webhook: scheduling checks", "error", err)
+		log.ErrorContext(r.Context(), "git webhook: scheduling checks", "error", err)
 		s.fail(w, r, err)
 		return
 	}
-	log.Info("git webhook: received, checking this connection's repos now")
+	log.InfoContext(r.Context(), "git webhook: received, checking this connection's repos now")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -806,7 +809,7 @@ func checkSource(ctx context.Context, provider gitprovider.Provider, connection 
 	if !buildpacks {
 		found, err := provider.HasFile(ctx, repo, branch, dockerfile)
 		if err != nil {
-			return gitUnreadable("we couldn't read that repo", err, "connection", connection, "repo", repo, "branch", branch)
+			return gitUnreadable(ctx, "we couldn't read that repo", err, "connection", connection, "repo", repo, "branch", branch)
 		}
 		if found {
 			return nil
@@ -818,7 +821,7 @@ func checkSource(ctx context.Context, provider gitprovider.Provider, connection 
 	case errors.Is(err, gitprovider.ErrNotFound):
 		return badRequest(fmt.Sprintf("there's no branch called %s in that repo", branch))
 	case err != nil:
-		return gitUnreadable("we couldn't read that repo", err, "connection", connection, "repo", repo, "branch", branch)
+		return gitUnreadable(ctx, "we couldn't read that repo", err, "connection", connection, "repo", repo, "branch", branch)
 	case !buildpacks:
 		return &apiError{http.StatusBadRequest, "no_dockerfile", fmt.Sprintf("there's no %s on %s in that repo", dockerfile, branch)}
 	}
@@ -827,8 +830,8 @@ func checkSource(ctx context.Context, provider gitprovider.Provider, connection 
 
 // gitUnreadable logs why the Git server didn't answer, for operators, and says it plainly to
 // the developer.
-func gitUnreadable(what string, err error, about ...any) *apiError {
-	slog.Warn("git: "+what, append(about, "error", err)...)
+func gitUnreadable(ctx context.Context, what string, err error, about ...any) *apiError {
+	slog.WarnContext(ctx, "git: "+what, append(about, "error", err)...)
 	return badRequest(what + ": " + gitTrouble(err))
 }
 
@@ -909,7 +912,7 @@ func (s *Server) resolveRepo(ctx context.Context, q *store.Queries, req *repoReq
 		}
 		info, err := provider.Repo(ctx, path)
 		if err != nil {
-			lastErr = gitUnreadable("we couldn't open that repo", err, "connection", c.ID, "repo", path)
+			lastErr = gitUnreadable(ctx, "we couldn't open that repo", err, "connection", c.ID, "repo", path)
 			continue
 		}
 		req.Repo = path
@@ -1027,9 +1030,25 @@ func (s *Server) queueBuild(ctx context.Context, q *store.Queries, appID uuid.UU
 	if err := q.UnholdRepoLink(ctx, appID); err != nil {
 		return none, err
 	}
-	return q.CreateBuild(ctx, store.CreateBuildParams{
+	b, err := q.CreateBuild(ctx, store.CreateBuildParams{
 		AppID: appID, ClusterID: buildCluster(cluster), CommitSha: commit.ID, CommitMessage: truncate(commit.Message, 4000), Image: image, TriggeredBy: by, Status: status,
 	})
+	if err != nil {
+		return none, err
+	}
+	return b, keepBuildTrace(ctx, q, &b)
+}
+
+// keepBuildTrace stores the trace a build was queued in. The worker that later sends the
+// build to its cluster continues it, so the build and the deploy after it show up in the
+// trace of whoever asked. It does nothing when the caller isn't traced.
+func keepBuildTrace(ctx context.Context, q *store.Queries, b *store.Build) error {
+	tp := obs.Inject(ctx)
+	if tp == "" {
+		return nil
+	}
+	b.TraceContext = tp
+	return q.SetBuildTrace(ctx, store.SetBuildTraceParams{ID: b.ID, TraceContext: tp})
 }
 
 // startFirstBuild queues a new repo app's first build when someone deploys it. The app
@@ -1052,7 +1071,7 @@ func (s *Server) startFirstBuild(ctx context.Context, q *store.Queries, app stor
 	commit, err := provider.LatestCommit(ctx, link.Repo, link.Branch)
 	if err != nil {
 		if link.LastSeenCommit == nil {
-			slog.Warn("builds: reading the branch for a first build", "app", app.ID, "connection", c.ID, "repo", link.Repo, "branch", link.Branch, "error", err)
+			slog.WarnContext(ctx, "builds: reading the branch for a first build", "app", app.ID, "connection", c.ID, "repo", link.Repo, "branch", link.Branch, "error", err)
 			return conflict(fmt.Sprintf("we couldn't read %s from the repo to build %s: %s", link.Branch, app.Name, gitTrouble(err)))
 		}
 		commit = gitprovider.Commit{ID: *link.LastSeenCommit}
@@ -1074,12 +1093,14 @@ func (s *Server) RunBuilds(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.pollRepos(ctx)
-			s.checkWaitingBuilds(ctx)
-			s.dispatchBuilds(ctx)
-			if err := s.expireBuilds(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("builds: expiring", "error", err)
-			}
+			s.tick(ctx, "builds", func(ctx context.Context) {
+				s.pollRepos(ctx)
+				s.checkWaitingBuilds(ctx)
+				s.dispatchBuilds(ctx)
+				if err := s.expireBuilds(ctx); err != nil && ctx.Err() == nil {
+					slog.ErrorContext(ctx, "builds: expiring", "error", err)
+				}
+			})
 		}
 	}
 }
@@ -1102,14 +1123,14 @@ func (s *Server) pollRepos(ctx context.Context) {
 	links, err := s.q.DueRepoLinks(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("builds: listing repos", "error", err)
+			slog.ErrorContext(ctx, "builds: listing repos", "error", err)
 		}
 		return
 	}
 	checked := map[string]gitprovider.Commit{} // Apps sharing a repo and branch share one request.
 	for _, l := range links {
 		if err := s.q.MarkPolled(ctx, l.AppID); err != nil {
-			slog.Error("builds: marking poll", "error", err)
+			slog.ErrorContext(ctx, "builds: marking poll", "error", err)
 			continue
 		}
 		// A new app waits for its first Deploy, which queues the first build.
@@ -1125,12 +1146,12 @@ func (s *Server) pollRepos(ctx context.Context) {
 			}
 			provider, err := s.gitProvider(l.Provider, l.BaseUrl, conn.Name, l.TokenCipher, l.TokenDek, l.GithubAppID, l.SkipTlsVerify)
 			if err != nil {
-				slog.Error("builds: opening token", "error", err)
+				slog.ErrorContext(ctx, "builds: opening token", "error", err)
 				continue
 			}
 			commit, err = provider.LatestCommit(ctx, l.Repo, l.Branch)
 			if err != nil {
-				slog.Warn("builds: polling repo", "repo", l.Repo, "error", err)
+				slog.WarnContext(ctx, "builds: polling repo", "repo", l.Repo, "error", err)
 				continue
 			}
 			checked[key] = commit
@@ -1164,7 +1185,7 @@ func (s *Server) pollRepos(ctx context.Context) {
 			return err
 		})
 		if err != nil {
-			slog.Error("builds: queueing", "app", l.AppID, "error", err)
+			slog.ErrorContext(ctx, "builds: queueing", "app", l.AppID, "error", err)
 		}
 	}
 }
@@ -1187,20 +1208,25 @@ func (s *Server) dispatchBuilds(ctx context.Context) {
 				break
 			}
 			if err != nil {
-				slog.Error("builds: claiming", "error", err)
+				slog.ErrorContext(ctx, "builds: claiming", "error", err)
 				break
 			}
-			if err := s.sendBuild(ctx, id, b); err != nil {
-				slog.Error("builds: sending", "build", b.ID, "error", err)
+			// Continues the trace of whoever queued the build, if there is one.
+			sendCtx, span := s.work(obs.Extract(ctx, b.TraceContext), "build dispatch",
+				attribute.String("aduana.build.id", b.ID.String()), attribute.String("aduana.build.kind", b.Kind), attribute.String("aduana.cluster.id", id.String()))
+			err = s.sendBuild(sendCtx, id, b)
+			if err != nil {
+				slog.ErrorContext(sendCtx, "builds: sending", "build", b.ID, "error", err)
 				message := "The build couldn't be started."
 				var refused buildRefused
 				if errors.As(err, &refused) {
 					message = string(refused)
 				}
-				if err := s.failBuild(ctx, b.ID, message, "dispatched"); err != nil {
-					slog.Error("builds: failing", "error", err)
+				if err := s.failBuild(sendCtx, b.ID, message, "dispatched"); err != nil {
+					slog.ErrorContext(sendCtx, "builds: failing", "error", err)
 				}
 			}
+			finish(span, err)
 		}
 	}
 }
@@ -1327,6 +1353,8 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 	}
 	ev := audit.Event{Action: action, TargetType: "build", TargetID: id.String()}
 	rebased := false
+	var kind string
+	var dispatched *time.Time
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		// The query matches the sender's cluster, so one cluster can't finish another's build.
 		// A build whose app is gone, such as with its PR environment, is gone too.
@@ -1343,6 +1371,7 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 		if b.Status != "dispatched" && b.Status != "running" {
 			return audit.ErrNoChange
 		}
+		kind, dispatched = b.Kind, b.DispatchedAt
 		// Chunks are whole lines, so a secret is never split between two.
 		if err := q.AppendBuildLog(ctx, store.AppendBuildLogParams{Chunk: s.maskLog(ctx, u.Log), ID: id}); err != nil {
 			return err
@@ -1400,6 +1429,10 @@ func (s *Server) recordBuildUpdate(ctx context.Context, cluster store.Cluster, u
 	})
 	if errors.Is(err, audit.ErrNoChange) {
 		return nil
+	}
+	if err == nil && dispatched != nil {
+		s.own.buildDuration.Record(ctx, time.Since(*dispatched).Seconds(), metric.WithAttributes(
+			attribute.String("aduana.build.kind", kind), attribute.String("aduana.outcome", u.Phase)))
 	}
 	if err == nil && rebased {
 		s.kickScans()
@@ -1601,17 +1634,17 @@ func (s *Server) latestCommit(ctx context.Context, appID uuid.UUID) (gitprovider
 	}
 	c, err := s.q.GetGitConnection(ctx, link.GitConnectionID)
 	if err != nil {
-		slog.Error("builds: reading git connection", "app", appID, "connection", link.GitConnectionID, "error", err)
+		slog.ErrorContext(ctx, "builds: reading git connection", "app", appID, "connection", link.GitConnectionID, "error", err)
 		return gitprovider.Commit{}, false
 	}
 	provider, err := s.gitProvider(c.Provider, c.BaseUrl, c.Name, c.TokenCipher, c.TokenDek, c.GithubAppID, c.SkipTlsVerify)
 	if err != nil {
-		slog.Error("builds: opening token", "app", appID, "connection", c.ID, "error", err)
+		slog.ErrorContext(ctx, "builds: opening token", "app", appID, "connection", c.ID, "error", err)
 		return gitprovider.Commit{}, false
 	}
 	commit, err := provider.LatestCommit(ctx, link.Repo, link.Branch)
 	if err != nil {
-		slog.Warn("builds: reading the latest commit for Build now", "app", appID, "repo", link.Repo, "branch", link.Branch, "error", err)
+		slog.WarnContext(ctx, "builds: reading the latest commit for Build now", "app", appID, "repo", link.Repo, "branch", link.Branch, "error", err)
 		return gitprovider.Commit{}, false
 	}
 	return commit, true
@@ -1918,7 +1951,7 @@ func (s *Server) fillCommitMessages(ctx context.Context, appID uuid.UUID, rows [
 	for _, sha := range missing[:min(len(missing), 5)] { // The rest fill in on later views.
 		commit, err := provider.CommitByID(ctx, link.Repo, sha)
 		if err != nil {
-			slog.Warn("builds: reading a commit message", "repo", link.Repo, "commit", sha, "error", err)
+			slog.WarnContext(ctx, "builds: reading a commit message", "repo", link.Repo, "commit", sha, "error", err)
 			break
 		}
 		if commit.Message == "" {
@@ -1926,7 +1959,7 @@ func (s *Server) fillCommitMessages(ctx context.Context, appID uuid.UUID, rows [
 		}
 		message := truncate(commit.Message, 4000)
 		if err := s.q.SetCommitMessage(ctx, store.SetCommitMessageParams{AppID: appID, CommitSha: sha, CommitMessage: message}); err != nil {
-			slog.Error("builds: storing a commit message", "error", err)
+			slog.ErrorContext(ctx, "builds: storing a commit message", "error", err)
 			break
 		}
 		found[sha] = message

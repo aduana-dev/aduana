@@ -168,3 +168,58 @@ func TestTheExpectedAgentIsTheOneInTheRepo(t *testing.T) {
 		t.Errorf("the backend expects agent %s, and the agent is %s", c.AgentVersion, m[1])
 	}
 }
+
+// One setting tells every cluster's agent where to push its own telemetry.
+func TestAgentOTLP(t *testing.T) {
+	base := func(t *testing.T) {
+		t.Setenv("ADUANA_DATABASE_URL", "postgres://x")
+		t.Setenv("ADUANA_MIGRATE_DATABASE_URL", "postgres://x")
+		t.Setenv("ADUANA_PUBLIC_URL", "https://aduana.example")
+		t.Setenv("ADUANA_MASTER_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+		t.Setenv("ADUANA_OIDC_ISSUER", "https://idp.example")
+		t.Setenv("ADUANA_OIDC_CLIENT_ID", "aduana")
+		t.Setenv("ADUANA_ROLE_ADMIN_SG", "SG-Aduana-Admin")
+		t.Setenv("ADUANA_SCANNING", "off")
+	}
+	t.Run("off by default", func(t *testing.T) {
+		base(t)
+		c, err := Load()
+		if err != nil || c.AgentOTLP.Endpoint != "" || c.AgentOTLP.Protocol != "http/protobuf" {
+			t.Fatalf("%+v, %v", c.AgentOTLP, err)
+		}
+	})
+	t.Run("as set", func(t *testing.T) {
+		base(t)
+		t.Setenv("ADUANA_AGENT_OTLP_ENDPOINT", "https://otel.example.com:4317")
+		t.Setenv("ADUANA_AGENT_OTLP_PROTOCOL", "grpc")
+		t.Setenv("ADUANA_AGENT_OTLP_HEADERS", "Authorization=Bearer abc, X-Scope=aduana")
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.AgentOTLP != (AgentOTLP{Endpoint: "https://otel.example.com:4317", Protocol: "grpc", Headers: "Authorization=Bearer abc, X-Scope=aduana"}) {
+			t.Fatalf("%+v", c.AgentOTLP)
+		}
+	})
+	for name, env := range map[string]map[string]string{
+		"an address that isn't a URL":   {"ADUANA_AGENT_OTLP_ENDPOINT": "otel.example.com:4318"},
+		"a protocol agents don't speak": {"ADUANA_AGENT_OTLP_ENDPOINT": "https://otel.example.com", "ADUANA_AGENT_OTLP_PROTOCOL": "http/json"},
+		"headers that aren't pairs":     {"ADUANA_AGENT_OTLP_ENDPOINT": "https://otel.example.com", "ADUANA_AGENT_OTLP_HEADERS": "just-a-token"},
+		"headers with nowhere to go":    {"ADUANA_AGENT_OTLP_HEADERS": "Authorization=Bearer abc"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base(t)
+			for k, v := range env {
+				t.Setenv(k, v)
+			}
+			_, err := Load()
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			// A header's value is usually a token, so a complaint never repeats it.
+			if strings.Contains(err.Error(), "just-a-token") || strings.Contains(err.Error(), "Bearer") {
+				t.Fatalf("the error repeats a header: %v", err)
+			}
+		})
+	}
+}

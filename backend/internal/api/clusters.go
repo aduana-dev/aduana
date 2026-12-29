@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"text/template"
@@ -346,7 +347,7 @@ func (s *Server) createCluster(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	manifest, err := s.installManifest(token)
+	manifest, err := s.installManifest(token, c.ID, c.Name)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -377,12 +378,14 @@ func (s *Server) reenrollCluster(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	by := sessionFrom(ctx).UserID
+	var name string
 	ev := audit.Event{Action: "agent.revoke", TargetType: "cluster", TargetID: id.String()}
 	err = s.audit.Mutate(ctx, ev, func(q *store.Queries, ev *audit.Event) error {
 		c, err := q.GetClusterForUpdate(ctx, id)
 		if err != nil {
 			return err
 		}
+		name = c.Name
 		ev.Changes = map[string]any{"cluster": c.Name}
 		if err := q.ClearAgentKeys(ctx, id); err != nil {
 			return err
@@ -399,7 +402,7 @@ func (s *Server) reenrollCluster(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	manifest, err := s.installManifest(token)
+	manifest, err := s.installManifest(token, id, name)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -934,6 +937,16 @@ data:
   .dockerconfigjson: {{.PullSecret}}
 ---
 {{- end}}
+{{- if .OTLPHeaders}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aduana-agent-otlp
+  namespace: aduana-system
+stringData:
+  headers: {{printf "%q" .OTLPHeaders}}
+---
+{{- end}}
 {{- if .Token}}
 apiVersion: v1
 kind: Secret
@@ -1003,6 +1016,22 @@ spec:
                 secretKeyRef:
                   name: aduana-agent-enrollment
                   key: token
+{{- if .OTLPEndpoint}}
+            # Where the agent pushes its own traces, metrics and logs.
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{printf "%q" .OTLPEndpoint}}
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: {{printf "%q" .OTLPProtocol}}
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: {{printf "%q" .OTLPResource}}
+{{- if .OTLPHeaders}}
+            - name: OTEL_EXPORTER_OTLP_HEADERS
+              valueFrom:
+                secretKeyRef:
+                  name: aduana-agent-otlp
+                  key: headers
+{{- end}}
+{{- end}}
           resources:
             requests:
               cpu: 50m
@@ -1027,12 +1056,23 @@ spec:
       app: aduana-agent
 `))
 
-func (s *Server) installManifest(token string) (string, error) {
+// installManifest is what a cluster applies to run its agent. When agents are told where
+// to push their own telemetry, the manifest says so, and names the cluster in what they
+// push, since every cluster's agent reports to the same place. The name is the one the
+// cluster has now: after a rename, it follows when the manifest is applied again.
+func (s *Server) installManifest(token string, cluster uuid.UUID, name string) (string, error) {
 	var b bytes.Buffer
 	pull := ""
 	if s.cfg.AgentPullSecret != "" {
 		pull = base64.StdEncoding.EncodeToString([]byte(s.cfg.AgentPullSecret))
 	}
-	err := installTemplate.Execute(&b, map[string]string{"Token": token, "Image": s.cfg.AgentImage, "URL": s.cfg.AgentURL, "Version": s.cfg.AgentVersion, "PullSecret": pull})
+	otlp := s.cfg.AgentOTLP
+	err := installTemplate.Execute(&b, map[string]string{
+		"Token": token, "Image": s.cfg.AgentImage, "URL": s.cfg.AgentURL, "Version": s.cfg.AgentVersion, "PullSecret": pull,
+		"OTLPEndpoint": otlp.Endpoint, "OTLPProtocol": otlp.Protocol, "OTLPHeaders": otlp.Headers,
+		// k8s.cluster.name is the standard attribute, which metric stores turn into a label.
+		// Values are percent-encoded, as the variable's format asks.
+		"OTLPResource": "aduana.cluster.id=" + cluster.String() + ",k8s.cluster.name=" + url.PathEscape(name),
+	})
 	return b.String(), err
 }

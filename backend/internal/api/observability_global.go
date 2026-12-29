@@ -259,7 +259,7 @@ func eachCluster(ctx context.Context, targets []clusterTarget, query func(ctx co
 			ids[j] = e.ID
 			unavailable = append(unavailable, unavailableEnv{ProjectID: e.ProjectID, ProjectName: e.ProjectName, EnvironmentID: e.ID, EnvironmentName: e.Name})
 		}
-		slog.Warn("observability: a cluster's telemetry couldn't be read", "cluster", t.id, "environments", ids, "error", err)
+		slog.WarnContext(ctx, "observability: a cluster's telemetry couldn't be read", "cluster", t.id, "environments", ids, "error", err)
 	}
 	return unavailable, nil
 }

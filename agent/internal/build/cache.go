@@ -39,15 +39,15 @@ func scanCache(ctx context.Context, cs kubernetes.Interface) bool {
 		}
 	}
 	if err != nil {
-		slog.Info("scans download Trivy's Java index each time: no shared cache", "error", err)
+		slog.InfoContext(ctx, "scans download Trivy's Java index each time: no shared cache", "error", err)
 		return false
 	}
 	// The cluster fills in its default StorageClass. Without one the claim would never bind.
 	if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName == "" {
 		if pvc.Spec.VolumeName == "" {
-			slog.Info("scans download Trivy's Java index each time: the cluster has no default StorageClass")
+			slog.InfoContext(ctx, "scans download Trivy's Java index each time: the cluster has no default StorageClass")
 			if err := claims.Delete(ctx, scanCacheClaim, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-				slog.Warn("removing the unusable scan cache claim", "error", err)
+				slog.WarnContext(ctx, "removing the unusable scan cache claim", "error", err)
 			}
 			return false
 		}

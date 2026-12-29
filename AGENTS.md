@@ -9,10 +9,11 @@ Instructions for coding agents working in this repository. Read [HANDOFF.md](HAN
 | `backend/` | API server: Go, chi, pgx/v5, sqlc, goose migrations | Go 1.27 |
 | `agent/` | In-cluster agent that connects out to the backend | Go 1.27 |
 | `proto/` | Agent protocol (protobuf, buf) | buf |
+| `obs/` | What the backend and the agent report about themselves: JSON logs, and traces, metrics and logs over OTLP | Go 1.27 |
 | `frontend/` | UI: React, Vite, TypeScript | Node 26, pnpm 12 |
 | `docs/` | Docs site: Astro Starlight | Node 26, pnpm 12 |
 | `charts/aduana/` | Helm chart | helm |
-| `deploy/` | Local dev setup, the web image's Dockerfile, and the capacity benchmark's stack (`deploy/bench/`) | Docker, Lima |
+| `deploy/` | Local dev setup, the web image's Dockerfile, the capacity benchmark's stack (`deploy/bench/`), and the Grafana dashboards for aduana's own telemetry (`deploy/observability/`) | Docker, Lima |
 
 ## Rules
 
@@ -28,6 +29,9 @@ Instructions for coding agents working in this repository. Read [HANDOFF.md](HAN
 - **The Helm chart takes no secret values.** Secrets are read from the Secret named in `secrets.existingSecret`, which the operator creates. Don't add a value that holds a secret, and don't render a `Secret` from the chart.
 - **Don't show implementation details in user-facing errors.** Developers using aduana shouldn't learn how it's built: no Kubernetes terms (kubelet, pods, install manifests, `kubectl`, RBAC, namespaces), no internal component names, and no raw errors from dependencies. Say what the person can't do, in plain words, such as "Metrics can't be shown right now." Log the real cause where operators can read it: `slog` in the backend, with the IDs needed to trace it, and `console.error` in the frontend. Operator-only screens and docs (Clusters, the operator guides) may name the underlying pieces.
 
+- **Log with the context, and keep secrets out of telemetry.** Use `slog.ErrorContext(ctx, …)`: lines are JSON, and the context gives each its request and trace. Never put a query string, a header, a body, a query's arguments or an outbound call's path in a log line, a span or a metric, and never use an ID or anything a person typed as a metric's attribute. See "Logs, traces and metrics" in `docs/src/content/docs/contributing/backend.md`.
+- **Keep what aduana says about itself in step.** After adding, renaming or removing a metric, a span or a log field, update `docs/src/content/docs/operator/deployment/monitoring.md` and the dashboards in `deploy/observability/dashboards/`.
+
 ## Before you push
 
 CI (`.github/workflows/ci.yml`) runs everything below on every pull request and push to `master`, except when only docs content changed: `docs/src/content/`, `docs/src/assets/` and the Markdown files at the root. Then it runs only the docs build and its link check, so `pnpm build` in `docs/` is enough locally. The docs' dependencies and configuration count as code, because the web image builds the docs too. For any other change, run the same checks locally so a push doesn't fail there.
@@ -40,11 +44,12 @@ Start Postgres first with `make deps`. The Go tests create and drop their own da
 make test
 ```
 
-That runs the backend, agent and frontend tests and builds the frontend and docs. CI also runs `go vet`, and lints, renders and tests the Helm chart, which `make test` doesn't:
+That runs the `obs`, backend, agent and frontend tests and builds the frontend and docs. CI also runs `go vet`, and lints, renders and tests the Helm chart, which `make test` doesn't:
 
 ```bash
 (cd backend && go vet ./...)
 (cd agent && go vet ./...)
+(cd obs && go vet ./...)
 make chart
 ```
 

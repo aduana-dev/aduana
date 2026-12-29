@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"aduana/backend/internal/store"
+	"aduana/obs"
 	agentv1 "aduana/proto/agent/v1"
 )
 
@@ -29,11 +30,17 @@ type agentEvent struct {
 	Revision int64     `json:"r,omitempty"`
 	// StopBuild names a build someone stopped, for the agent running it to cancel.
 	StopBuild string `json:"b,omitempty"`
+	// Trace is the trace of whoever made the new revision, as a traceparent value, so the
+	// agent applies it within that trace. notifyAgent fills it in.
+	Trace string `json:"t,omitempty"`
 }
 
 // notifyAgent queues an event. It is delivered when the surrounding transaction commits,
 // so an agent is never told about a bundle that was rolled back.
 func notifyAgent(ctx context.Context, q *store.Queries, ev agentEvent) error {
+	if ev.Scope != "" {
+		ev.Trace = obs.Inject(ctx)
+	}
 	raw, err := json.Marshal(ev)
 	if err != nil {
 		return err
@@ -207,19 +214,23 @@ func (h *hub) deliver(ctx context.Context, ev agentEvent) {
 	if ev.StopBuild != "" {
 		msg := &agentv1.ServerMessage{Message: &agentv1.ServerMessage_StopBuild{StopBuild: &agentv1.StopBuild{BuildId: ev.StopBuild}}}
 		if err := sendMessage(ctx, c.ws, msg); err != nil {
-			slog.Warn("agent: stopping a build failed", "cluster", ev.Cluster, "build", ev.StopBuild, "error", err)
+			slog.WarnContext(ctx, "agent: stopping a build failed", "cluster", ev.Cluster, "build", ev.StopBuild, "error", err)
 		}
 		return
 	}
-	msg := &agentv1.ServerMessage{Message: &agentv1.ServerMessage_RevisionAvailable{
+	msg := &agentv1.ServerMessage{Traceparent: ev.Trace, Message: &agentv1.ServerMessage_RevisionAvailable{
 		RevisionAvailable: &agentv1.RevisionAvailable{Scope: ev.Scope, Revision: ev.Revision},
 	}}
 	if err := sendMessage(ctx, c.ws, msg); err != nil {
-		slog.Warn("agent: nudge failed", "cluster", ev.Cluster, "error", err)
+		slog.WarnContext(ctx, "agent: nudge failed", "cluster", ev.Cluster, "error", err)
 	}
 }
 
 func sendMessage(ctx context.Context, ws *websocket.Conn, m *agentv1.ServerMessage) error {
+	// Whatever is sent from inside a trace carries it, so the agent's work joins it.
+	if m.Traceparent == "" {
+		m.Traceparent = obs.Inject(ctx)
+	}
 	raw, err := proto.Marshal(m)
 	if err != nil {
 		return err
@@ -233,7 +244,7 @@ func sendMessage(ctx context.Context, ws *websocket.Conn, m *agentv1.ServerMessa
 func (h *hub) listen(ctx context.Context, pool *pgxpool.Pool) {
 	for ctx.Err() == nil {
 		if err := h.listenOnce(ctx, pool); err != nil && ctx.Err() == nil {
-			slog.Error("agent: event listener stopped", "error", err)
+			slog.ErrorContext(ctx, "agent: event listener stopped", "error", err)
 			select {
 			case <-ctx.Done():
 			case <-time.After(2 * time.Second):
@@ -258,7 +269,7 @@ func (h *hub) listenOnce(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 		var ev agentEvent
 		if err := json.Unmarshal([]byte(n.Payload), &ev); err != nil {
-			slog.Error("agent: bad event", "error", err)
+			slog.ErrorContext(ctx, "agent: bad event", "error", err)
 			continue
 		}
 		h.deliver(ctx, ev)

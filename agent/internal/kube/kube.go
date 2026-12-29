@@ -33,6 +33,7 @@ func InCluster() (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg.Wrap(measure)
 	typed, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return nil, err

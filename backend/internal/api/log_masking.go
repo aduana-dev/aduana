@@ -45,7 +45,7 @@ func (s *Server) logMasker(ctx context.Context) *logmask.Masker {
 	rules, err := logMaskRules(ctx, s.q)
 	if err != nil {
 		// The built-in rules, or the last ones read, still apply.
-		slog.Error("log masking: reading the rules", "error", err)
+		slog.ErrorContext(ctx, "log masking: reading the rules", "error", err)
 		if c.m == nil {
 			c.m = logmask.New(nil)
 		}

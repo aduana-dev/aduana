@@ -25,6 +25,7 @@ import (
 	"aduana/backend/internal/mcpsrv"
 	"aduana/backend/internal/secure"
 	"aduana/backend/internal/store"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // The MCP endpoint. A client calls POST /mcp with a bearer token from aduana's OAuth
@@ -80,7 +81,7 @@ func (s *Server) verifyMCPToken(ctx context.Context, token string, r *http.Reque
 		return nil, fmt.Errorf("%w: this account can no longer sign in", auth.ErrInvalidToken)
 	}
 	if err := s.q.TouchOAuthGrant(ctx, row.GrantID); err != nil {
-		slog.Warn("mcp: recording a connection's use", "error", err)
+		slog.WarnContext(ctx, "mcp: recording a connection's use", "error", err)
 	}
 	meta := audit.MetaFrom(r.Context())
 	// The connection is named in the record's client field, which the audit chain covers.
@@ -197,7 +198,7 @@ func (s *Server) dispatch(ctx context.Context, p *mcpPrincipal, req mcpsrv.Reque
 	}
 	rt, ok := s.mcpRoute(req.Route)
 	if !ok || s.apiMux == nil {
-		slog.Error("mcp: a tool named an unknown route", "route", req.Route)
+		slog.ErrorContext(ctx, "mcp: a tool named an unknown route", "route", req.Route)
 		return fail(http.StatusInternalServerError, "something went wrong")
 	}
 	path, err := fillPath(rt.Path, req.Params)
@@ -233,10 +234,13 @@ func (s *Server) dispatch(ctx context.Context, p *mcpPrincipal, req mcpsrv.Reque
 	}
 	r.Header.Set("User-Agent", p.meta.UserAgent)
 	w := &memWriter{header: http.Header{}}
-	s.apiMux.ServeHTTP(w, r)
+	ctx, span := s.step(ctx, "mcp "+rt.Method+" "+rt.Path)
+	s.apiMux.ServeHTTP(w, r.WithContext(ctx))
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
+	span.SetAttributes(attribute.Int("http.response.status_code", w.status))
+	span.End()
 	return mcpsrv.Response{Status: w.status, Body: w.body.Bytes()}
 }
 
@@ -245,6 +249,7 @@ func (s *Server) dispatch(ctx context.Context, p *mcpPrincipal, req mcpsrv.Reque
 func (s *Server) guardMCP(w http.ResponseWriter, r *http.Request, rt Route, p *mcpPrincipal) {
 	sess := &session{Session: store.Session{UserID: p.user.ID}, User: p.user}
 	ctx := audit.WithActor(context.WithValue(r.Context(), sessionKey{}, sess), actorFor(p.user))
+	noteUser(ctx, p.user.ID.String())
 	r = r.WithContext(ctx)
 	if rt.Access == accessPublic || rt.MCP == mcpNone || (rt.MCP == mcpWrite && !p.write) {
 		reason := "not available over MCP"

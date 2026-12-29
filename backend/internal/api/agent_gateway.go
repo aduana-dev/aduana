@@ -24,7 +24,11 @@ import (
 	"aduana/backend/internal/secretstore"
 	"aduana/backend/internal/secure"
 	"aduana/backend/internal/store"
+	"aduana/obs"
 	agentv1 "aduana/proto/agent/v1"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -106,11 +110,11 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 
 	cluster, hello, err := s.agentHandshake(ctx, ws)
 	if err != nil {
-		slog.Warn("agent: handshake rejected", "error", err)
+		slog.WarnContext(ctx, "agent: handshake rejected", "error", err)
 		ctx := audit.WithActor(ctx, audit.Actor{Type: "anonymous", Label: "agent connection"})
 		if recErr := s.audit.Deny(ctx, audit.Event{Action: "agent.connect", TargetType: "cluster", TargetID: "unknown",
 			Changes: map[string]any{"reason": err.Error()}}); recErr != nil {
-			slog.Error("agent: audit failed", "error", recErr)
+			slog.ErrorContext(ctx, "agent: audit failed", "error", recErr)
 		}
 		ws.Close(websocket.StatusPolicyViolation, "not authorized")
 		return
@@ -133,19 +137,19 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 		})
 	})
 	if err != nil {
-		slog.Error("agent: recording connection", "error", err)
+		slog.ErrorContext(ctx, "agent: recording connection", "error", err)
 		return
 	}
 	defer func() {
 		ctx := context.WithoutCancel(ctx)
 		if err := s.audit.Record(ctx, audit.Event{Action: "agent.disconnect", TargetType: "cluster", TargetID: cluster.ID.String()}); err != nil {
-			slog.Error("agent: recording disconnect", "error", err)
+			slog.ErrorContext(ctx, "agent: recording disconnect", "error", err)
 		}
 	}()
 
 	latest, err := s.q.LatestBundles(ctx, cluster.ID)
 	if err != nil {
-		slog.Error("agent: loading bundles", "error", err)
+		slog.ErrorContext(ctx, "agent: loading bundles", "error", err)
 		return
 	}
 	desired := make([]*agentv1.AppliedRevision, len(latest))
@@ -169,7 +173,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 		defer close(worked)
 		for msg := range work {
 			if err := s.handleAgentMessage(ctx, ws, cluster, msg); err != nil {
-				slog.Error("agent: handling message", "cluster", cluster.ID, "error", err)
+				slog.ErrorContext(ctx, "agent: handling message", "cluster", cluster.ID, "error", err)
 			}
 		}
 	}()
@@ -186,9 +190,10 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 		}
 		msg := &agentv1.AgentMessage{}
 		if err := proto.Unmarshal(raw, msg); err != nil {
-			slog.Warn("agent: bad message", "cluster", cluster.ID, "error", err)
+			slog.WarnContext(ctx, "agent: bad message", "cluster", cluster.ID, "error", err)
 			return
 		}
+		s.own.agentMessages.Add(ctx, 1, metric.WithAttributes(attribute.String("aduana.agent.message", agentMessageKind(msg))))
 		switch m := msg.Message.(type) {
 		case *agentv1.AgentMessage_LogChunk:
 			s.hub.deliverLogs(m.LogChunk)
@@ -209,9 +214,72 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 // report every two seconds at most, so this is minutes of falling behind.
 const agentBacklog = 256
 
+// agentMessageKind names a message's type, for metrics and span names.
+func agentMessageKind(msg *agentv1.AgentMessage) string {
+	switch msg.Message.(type) {
+	case *agentv1.AgentMessage_Hello:
+		return "hello"
+	case *agentv1.AgentMessage_FetchBundle:
+		return "fetch_bundle"
+	case *agentv1.AgentMessage_ApplyResult:
+		return "apply_result"
+	case *agentv1.AgentMessage_StatusUpdate:
+		return "status_update"
+	case *agentv1.AgentMessage_BuildUpdate:
+		return "build_update"
+	case *agentv1.AgentMessage_LogChunk:
+		return "log_chunk"
+	case *agentv1.AgentMessage_NetworkPolicies:
+		return "network_policies"
+	case *agentv1.AgentMessage_ScanResult:
+		return "scan_result"
+	case *agentv1.AgentMessage_ClusterUsage:
+		return "cluster_usage"
+	case *agentv1.AgentMessage_TelemetryResult:
+		return "telemetry_result"
+	case *agentv1.AgentMessage_GatewayStatus:
+		return "gateway_status"
+	case *agentv1.AgentMessage_TelemetryStatus:
+		return "telemetry_status"
+	}
+	return "unknown"
+}
+
+// tracedAgentMessage says whether a message gets a span. The ones that do end a piece
+// of work or ask for one: a bundle fetched, a deploy applied, a build or scan finished.
+// Status reports, usage and a running build's log lines arrive every few seconds for
+// as long as an agent is connected, so they are only counted.
+func tracedAgentMessage(msg *agentv1.AgentMessage) bool {
+	switch m := msg.Message.(type) {
+	case *agentv1.AgentMessage_FetchBundle, *agentv1.AgentMessage_ApplyResult, *agentv1.AgentMessage_ScanResult:
+		return true
+	case *agentv1.AgentMessage_BuildUpdate:
+		return m.BuildUpdate.Phase != "running"
+	}
+	return false
+}
+
 // handleAgentMessage does the work of one message that changes what the platform stores,
-// or that asks for a bundle.
+// or that asks for a bundle, and measures it.
 func (s *Server) handleAgentMessage(ctx context.Context, ws *websocket.Conn, cluster store.Cluster, msg *agentv1.AgentMessage) error {
+	kind := agentMessageKind(msg)
+	started := time.Now()
+	var err error
+	if tracedAgentMessage(msg) {
+		// The agent names the trace its work belonged to, which began with a request or a
+		// worker here. An agent is a signed-in peer, so its word on that is taken.
+		var span trace.Span
+		ctx, span = s.work(obs.Extract(ctx, msg.Traceparent), "agent "+kind, attribute.String("aduana.cluster.id", cluster.ID.String()))
+		err = s.storeAgentMessage(ctx, ws, cluster, msg)
+		finish(span, err)
+	} else {
+		err = s.storeAgentMessage(ctx, ws, cluster, msg)
+	}
+	s.own.messageDuration.Record(ctx, time.Since(started).Seconds(), metric.WithAttributes(attribute.String("aduana.agent.message", kind)))
+	return err
+}
+
+func (s *Server) storeAgentMessage(ctx context.Context, ws *websocket.Conn, cluster store.Cluster, msg *agentv1.AgentMessage) error {
 	switch m := msg.Message.(type) {
 	case *agentv1.AgentMessage_FetchBundle:
 		return s.serveBundle(ctx, ws, cluster, m.FetchBundle)
@@ -287,7 +355,7 @@ func (s *Server) agentKeepAlive(ctx context.Context, ws *websocket.Conn, id uuid
 				return
 			}
 			if err := s.q.TouchCluster(ctx, id); err != nil && ctx.Err() == nil {
-				slog.Warn("agent: touching cluster", "error", err)
+				slog.WarnContext(ctx, "agent: touching cluster", "error", err)
 			}
 		}
 	}
@@ -314,7 +382,7 @@ func (s *Server) serveBundle(ctx context.Context, ws *websocket.Conn, cluster st
 	if len(payload.SecretRefs) > 0 {
 		sealed, err := s.sealSecrets(ctx, cluster, b.Digest, &payload)
 		if err != nil {
-			slog.Error("agent: sealing secrets", "cluster", cluster.ID, "error", err)
+			slog.ErrorContext(ctx, "agent: sealing secrets", "cluster", cluster.ID, "error", err)
 			return failed("secrets could not be prepared")
 		}
 		bundle.Secrets = sealed
@@ -589,7 +657,7 @@ func (s *Server) RefreshClusterBundles(ctx context.Context) {
 	ctx = audit.WithActor(ctx, audit.System)
 	clusters, err := s.q.ListClusters(ctx)
 	if err != nil {
-		slog.Error("cluster bundles: listing clusters", "error", err)
+		slog.ErrorContext(ctx, "cluster bundles: listing clusters", "error", err)
 		return
 	}
 	for _, c := range clusters {
@@ -606,7 +674,7 @@ func (s *Server) RefreshClusterBundles(ctx context.Context) {
 			now, err = s.clusterBundle(ctx, s.q, c, last.Revision)
 		}
 		if err != nil {
-			slog.Error("cluster bundles: checking a cluster's bundle", "cluster", c.ID, "error", err)
+			slog.ErrorContext(ctx, "cluster bundles: checking a cluster's bundle", "cluster", c.ID, "error", err)
 			continue
 		}
 		if proto.Equal(last, now) {
@@ -617,10 +685,10 @@ func (s *Server) RefreshClusterBundles(ctx context.Context) {
 		if err := s.audit.Mutate(ctx, ev, func(q *store.Queries, _ *audit.Event) error {
 			return s.buildClusterBundle(ctx, q, c)
 		}); err != nil {
-			slog.Error("cluster bundles: refreshing a cluster's bundle", "cluster", c.ID, "error", err)
+			slog.ErrorContext(ctx, "cluster bundles: refreshing a cluster's bundle", "cluster", c.ID, "error", err)
 			continue
 		}
-		slog.Info("cluster bundles: refreshed after an upgrade", "cluster", c.ID, "name", c.Name, "from_revision", last.Revision)
+		slog.InfoContext(ctx, "cluster bundles: refreshed after an upgrade", "cluster", c.ID, "name", c.Name, "from_revision", last.Revision)
 	}
 }
 

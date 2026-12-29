@@ -54,7 +54,7 @@ func (q *Queries) CheckWaitingNow(ctx context.Context, gitConnectionID uuid.UUID
 const claimQueuedBuild = `-- name: ClaimQueuedBuild :one
 UPDATE builds SET status = 'dispatched', dispatched_at = now()
 WHERE builds.id = (SELECT n.id FROM builds n WHERE n.status = 'queued' AND n.cluster_id = $1 ORDER BY (n.kind <> 'build'), n.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash
+RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash, trace_context
 `
 
 // New code goes before updates that patch what already runs.
@@ -89,6 +89,7 @@ func (q *Queries) ClaimQueuedBuild(ctx context.Context, clusterID uuid.UUID) (Bu
 		&i.MovedTo,
 		&i.Runtimes,
 		&i.SettingsHash,
+		&i.TraceContext,
 	)
 	return i, err
 }
@@ -145,8 +146,19 @@ func (q *Queries) CountGitConnectionApps(ctx context.Context, gitConnectionID uu
 	return app_count, err
 }
 
+const countQueuedBuilds = `-- name: CountQueuedBuilds :one
+SELECT count(*) FROM builds WHERE status = 'queued'
+`
+
+func (q *Queries) CountQueuedBuilds(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countQueuedBuilds)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createBuild = `-- name: CreateBuild :one
-INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, triggered_by, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash
+INSERT INTO builds (app_id, cluster_id, commit_sha, commit_message, image, triggered_by, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash, trace_context
 `
 
 type CreateBuildParams struct {
@@ -198,6 +210,7 @@ func (q *Queries) CreateBuild(ctx context.Context, arg CreateBuildParams) (Build
 		&i.MovedTo,
 		&i.Runtimes,
 		&i.SettingsHash,
+		&i.TraceContext,
 	)
 	return i, err
 }
@@ -571,7 +584,7 @@ func (q *Queries) FinishBuild(ctx context.Context, arg FinishBuildParams) error 
 }
 
 const getAppBuild = `-- name: GetAppBuild :one
-SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash FROM builds WHERE id = $1 AND app_id = $2
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash, trace_context FROM builds WHERE id = $1 AND app_id = $2
 `
 
 type GetAppBuildParams struct {
@@ -610,12 +623,13 @@ func (q *Queries) GetAppBuild(ctx context.Context, arg GetAppBuildParams) (Build
 		&i.MovedTo,
 		&i.Runtimes,
 		&i.SettingsHash,
+		&i.TraceContext,
 	)
 	return i, err
 }
 
 const getBuild = `-- name: GetBuild :one
-SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash FROM builds WHERE id = $1 AND cluster_id = $2 FOR UPDATE
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash, trace_context FROM builds WHERE id = $1 AND cluster_id = $2 FOR UPDATE
 `
 
 type GetBuildParams struct {
@@ -654,12 +668,13 @@ func (q *Queries) GetBuild(ctx context.Context, arg GetBuildParams) (Build, erro
 		&i.MovedTo,
 		&i.Runtimes,
 		&i.SettingsHash,
+		&i.TraceContext,
 	)
 	return i, err
 }
 
 const getBuildForUpdate = `-- name: GetBuildForUpdate :one
-SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash FROM builds WHERE id = $1 FOR UPDATE
+SELECT id, app_id, cluster_id, commit_sha, status, image, image_digest, log, message, triggered_by, created_at, dispatched_at, finished_at, ci_checks, ci_checked_at, commit_message, builder, builder_image, base_image, kind, rebased_from, automatic, outcome, outcome_at, moved_to, runtimes, settings_hash, trace_context FROM builds WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetBuildForUpdate(ctx context.Context, id uuid.UUID) (Build, error) {
@@ -693,6 +708,7 @@ func (q *Queries) GetBuildForUpdate(ctx context.Context, id uuid.UUID) (Build, e
 		&i.MovedTo,
 		&i.Runtimes,
 		&i.SettingsHash,
+		&i.TraceContext,
 	)
 	return i, err
 }
@@ -1120,6 +1136,21 @@ func (q *Queries) SetBuildBuilder(ctx context.Context, arg SetBuildBuilderParams
 		arg.BuilderImage,
 		arg.SettingsHash,
 	)
+	return err
+}
+
+const setBuildTrace = `-- name: SetBuildTrace :exec
+UPDATE builds SET trace_context = $2 WHERE id = $1
+`
+
+type SetBuildTraceParams struct {
+	ID           uuid.UUID `json:"id"`
+	TraceContext string    `json:"-"`
+}
+
+// The trace of whoever queued the build, for its steps in the cluster to join.
+func (q *Queries) SetBuildTrace(ctx context.Context, arg SetBuildTraceParams) error {
+	_, err := q.db.Exec(ctx, setBuildTrace, arg.ID, arg.TraceContext)
 	return err
 }
 

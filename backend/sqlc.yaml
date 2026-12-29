@@ -28,3 +28,6 @@ sql:
             go_type:
               type: time.Time
               pointer: true
+          # Bookkeeping for aduana's own traces. Never part of an API answer.
+          - column: builds.trace_context
+            go_struct_tag: 'json:"-"'

@@ -1,0 +1,67 @@
+suite: aduana's own logs and telemetry
+values: [../ci/default-values.yaml]
+release: {name: aduana}
+templates: [backend-deployment.yaml]
+tests:
+  # Nothing is pushed anywhere until someone names a collector.
+  - it: pushes no telemetry by default
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: OTEL_EXPORTER_OTLP_ENDPOINT}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: OTEL_EXPORTER_OTLP_PROTOCOL}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: OTEL_RESOURCE_ATTRIBUTES}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_AGENT_OTLP_ENDPOINT}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_LOG_LEVEL}, any: true}
+
+  - it: pushes the backend's telemetry to the collector that is set
+    set:
+      config.otlp.endpoint: http://otel-collector.observability:4318
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://otel-collector.observability:4318"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: OTEL_EXPORTER_OTLP_PROTOCOL, value: "http/protobuf"}}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: OTEL_RESOURCE_ATTRIBUTES}, any: true}
+      # The agents have a setting of their own: clusters may not reach the same address.
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_AGENT_OTLP_ENDPOINT}, any: true}
+
+  - it: takes the protocol and what to say about the install
+    set:
+      config.otlp:
+        endpoint: https://otel.example.com:4317
+        protocol: grpc
+        resourceAttributes: deployment.environment.name=production
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: OTEL_EXPORTER_OTLP_PROTOCOL, value: grpc}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: OTEL_RESOURCE_ATTRIBUTES, value: deployment.environment.name=production}}
+
+  - it: tells the backend where agents push, for cluster install files
+    set:
+      agent.otlp.endpoint: https://otel.example.com:4318
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_AGENT_OTLP_ENDPOINT, value: "https://otel.example.com:4318"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_AGENT_OTLP_PROTOCOL, value: "http/protobuf"}}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: OTEL_EXPORTER_OTLP_ENDPOINT}, any: true}
+
+  - it: sets the log level that is asked for
+    set: {config.logLevel: debug}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_LOG_LEVEL, value: debug}}
+
+  # A token for the collector is a secret, and the chart takes none: it comes from the
+  # operator's Secret, whose keys the backend already reads as its environment.
+  - it: takes no header values
+    set:
+      config.otlp.endpoint: http://otel-collector.observability:4318
+      agent.otlp.endpoint: http://otel-collector.observability:4318
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: OTEL_EXPORTER_OTLP_HEADERS}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_AGENT_OTLP_HEADERS}, any: true}
+      - contains: {path: "spec.template.spec.containers[0].envFrom", content: {secretRef: {name: aduana-secrets}}}
+
+  # Upgrading with --reuse-values from a chart that had none of these keeps working.
+  - it: renders without the new values
+    set:
+      config.otlp: null
+      config.logLevel: null
+      agent.otlp: null
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: OTEL_EXPORTER_OTLP_ENDPOINT}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_AGENT_OTLP_ENDPOINT}, any: true}

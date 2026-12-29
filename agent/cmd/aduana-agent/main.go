@@ -12,37 +12,51 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/google/go-containerregistry/pkg/crane"
 	"github.com/google/go-containerregistry/pkg/name"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/klog/v2"
 
 	"aduana/agent/internal/apply"
 	"aduana/agent/internal/build"
 	"aduana/agent/internal/bundle"
 	"aduana/agent/internal/capacity"
 	"aduana/agent/internal/gateway"
-	"aduana/agent/internal/telemetrystatus"
 	"aduana/agent/internal/identity"
 	"aduana/agent/internal/kube"
 	"aduana/agent/internal/logs"
 	"aduana/agent/internal/netpol"
 	"aduana/agent/internal/status"
 	"aduana/agent/internal/telemetry"
+	"aduana/agent/internal/telemetrystatus"
+	"aduana/obs"
 	agentv1 "aduana/proto/agent/v1"
 )
 
 const (
-	version    = "0.20.0"
+	version    = "0.22.0"
 	maxMessage = 32 << 20
 	maxBackoff = 60 * time.Second
 	// An unreachable registry must not hold up the rest of a bundle for long.
 	resolveTimeout = 10 * time.Second
 	fetchRetry     = 30 * time.Second
+)
+
+// What the agent reports about itself. The instruments are made here, before telemetry
+// is set up, and start recording once it is.
+var (
+	isConnected atomic.Bool
+	isLeading   atomic.Bool
+	tel         = newTelemetry(isConnected.Load, isLeading.Load)
 )
 
 func main() {
@@ -53,12 +67,28 @@ func main() {
 }
 
 func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	// First, so that every line is JSON, including what is wrong with the settings.
+	flush, err := obs.Setup(ctx, "aduana-agent", version)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// What is still buffered goes out even when ctx has ended.
+		end, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := flush(end); err != nil {
+			slog.WarnContext(ctx, "telemetry: flushing", "error", err)
+		}
+	}()
+	// The Kubernetes client logs through klog, in a format of its own: leader election,
+	// failed watches. This sends those lines through slog instead.
+	klog.SetSlogLogger(slog.Default())
 	platform := strings.TrimRight(os.Getenv("ADUANA_PLATFORM_URL"), "/")
 	if platform == "" {
 		return errors.New("ADUANA_PLATFORM_URL is required")
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	k, err := kube.InCluster()
 	if err != nil {
@@ -70,6 +100,8 @@ func run() error {
 
 // serve is the agent's work while it leads: enroll if needed, then stay connected.
 func serve(ctx context.Context, platform string, k *kube.Client) error {
+	isLeading.Store(true)
+	defer isLeading.Store(false)
 	var id *bundle.Identity
 	retry(ctx, func() error {
 		var err error
@@ -83,7 +115,7 @@ func serve(ctx context.Context, platform string, k *kube.Client) error {
 	if err != nil {
 		return err
 	}
-	slog.Info("identity ready", "cluster", id.ClusterID)
+	slog.InfoContext(ctx, "identity ready", "cluster", id.ClusterID)
 
 	a := &agent{platform: platform, id: id, kube: k, state: state, watcher: status.NewWatcher(), policies: netpol.NewReporter(), queries: make(chan struct{}, maxQueries)}
 	go status.Run(ctx, k.Typed, a.watcher, a.sendStatus)
@@ -114,7 +146,7 @@ func retry(ctx context.Context, fn func() error) {
 			backoff = time.Second
 		}
 		wait := backoff/2 + rand.N(backoff/2+1)
-		slog.Warn("retrying", "error", err, "after", wait.Round(time.Millisecond))
+		slog.WarnContext(ctx, "retrying", "error", err, "after", wait.Round(time.Millisecond).String())
 		select {
 		case <-ctx.Done():
 		case <-time.After(wait):
@@ -134,6 +166,9 @@ type agent struct {
 	mu      sync.Mutex
 	conn    *websocket.Conn
 	pending map[string]int64 // Requested bundles, by scope
+	// traces is the trace each requested bundle belongs to, by scope, as the platform named
+	// it when it announced the revision. Applying the bundle continues it.
+	traces map[string]string
 
 	queries chan struct{} // Limits how many telemetry queries run at once
 
@@ -147,6 +182,11 @@ func (a *agent) send(ctx context.Context, m *agentv1.AgentMessage) error {
 	a.mu.Unlock()
 	if c == nil {
 		return errors.New("not connected")
+	}
+	// Whatever is sent from inside a trace names it, so the platform records the result
+	// in the trace of the request that started the work.
+	if m.Traceparent == "" {
+		m.Traceparent = obs.Inject(ctx)
 	}
 	raw, err := proto.Marshal(m)
 	if err != nil {
@@ -210,20 +250,27 @@ func (a *agent) session(ctx context.Context) error {
 	ws.SetReadLimit(maxMessage)
 
 	a.mu.Lock()
-	a.conn, a.pending = ws, map[string]int64{}
+	a.conn, a.pending, a.traces = ws, map[string]int64{}, map[string]string{}
 	a.mu.Unlock()
+	isConnected.Store(true)
+	tel.sessions.Add(ctx, 1)
 	defer func() {
+		isConnected.Store(false)
 		a.mu.Lock()
 		a.conn = nil
 		a.mu.Unlock()
 	}()
 
 	// Applying runs apart from reading, so pings keep flowing during a long apply.
-	work := make(chan *agentv1.Bundle, 16)
+	type received struct {
+		bundle *agentv1.Bundle
+		trace  string
+	}
+	work := make(chan received, 16)
 	defer close(work)
 	go func() {
-		for b := range work {
-			a.handleBundle(ctx, b)
+		for r := range work {
+			a.handleBundle(ctx, r.bundle, r.trace)
 		}
 	}()
 
@@ -240,39 +287,39 @@ func (a *agent) session(ctx context.Context) error {
 		case *agentv1.ServerMessage_Challenge:
 			err = a.sendHello(ctx, m.Challenge.Nonce)
 		case *agentv1.ServerMessage_Welcome:
-			slog.Info("connected", "platform", a.platform)
+			slog.InfoContext(ctx, "connected", "platform", a.platform)
 			a.watcher.Reset()
 			a.policies.Reset()
 			for _, d := range m.Welcome.Desired {
-				if err = a.fetch(ctx, d.Scope, d.Revision); err != nil {
+				if err = a.fetch(ctx, d.Scope, d.Revision, ""); err != nil {
 					break
 				}
 			}
 		case *agentv1.ServerMessage_RevisionAvailable:
-			err = a.fetch(ctx, m.RevisionAvailable.Scope, m.RevisionAvailable.Revision)
+			err = a.fetch(ctx, m.RevisionAvailable.Scope, m.RevisionAvailable.Revision, msg.Traceparent)
 		case *agentv1.ServerMessage_Bundle:
-			work <- m.Bundle
+			work <- received{m.Bundle, msg.Traceparent}
 		case *agentv1.ServerMessage_StreamLogs:
 			a.startLogs(ctx, m.StreamLogs)
 		case *agentv1.ServerMessage_StopLogs:
 			a.stopLogs(m.StopLogs.StreamId)
 		case *agentv1.ServerMessage_StartBuild:
-			a.handleBuild(ctx, m.StartBuild)
+			a.handleBuild(ctx, m.StartBuild, msg.Traceparent)
 		case *agentv1.ServerMessage_StartRebase:
-			a.handleRebase(ctx, m.StartRebase)
+			a.handleRebase(ctx, m.StartRebase, msg.Traceparent)
 		case *agentv1.ServerMessage_StopBuild:
 			a.stopBuild(ctx, m.StopBuild.BuildId)
 		case *agentv1.ServerMessage_TelemetryQuery:
-			a.handleQuery(ctx, m.TelemetryQuery)
+			a.handleQuery(ctx, m.TelemetryQuery, msg.Traceparent)
 		case *agentv1.ServerMessage_StartScan:
-			a.handleScan(ctx, m.StartScan)
+			a.handleScan(ctx, m.StartScan, msg.Traceparent)
 		case *agentv1.ServerMessage_FetchFailed:
-			slog.Warn("bundle unavailable", "scope", m.FetchFailed.Scope, "reason", m.FetchFailed.Reason)
+			slog.WarnContext(ctx, "bundle unavailable", "scope", m.FetchFailed.Scope, "reason", m.FetchFailed.Reason)
 			// The backend may be briefly unable to serve it. Try again rather than wait for a reconnect.
 			scope, revision := m.FetchFailed.Scope, m.FetchFailed.Revision
 			time.AfterFunc(fetchRetry, func() {
-				if err := a.fetch(ctx, scope, revision); err != nil {
-					slog.Warn("retrying bundle", "error", err)
+				if err := a.fetch(ctx, scope, revision, ""); err != nil {
+					slog.WarnContext(ctx, "retrying bundle", "error", err)
 				}
 			})
 		}
@@ -297,53 +344,77 @@ func (a *agent) sendHello(ctx context.Context, nonce []byte) error {
 	}}})
 }
 
-func (a *agent) fetch(ctx context.Context, scope string, revision int64) error {
+// fetch asks for a bundle. traceparent is the trace the platform announced the revision
+// in, or "" when the agent found out by itself, as it does on connecting.
+func (a *agent) fetch(ctx context.Context, scope string, revision int64, traceparent string) error {
 	if revision <= a.state.Applied(scope) {
 		return nil
 	}
 	a.mu.Lock()
 	a.pending[scope] = revision
+	if traceparent != "" {
+		a.traces[scope] = traceparent
+	}
 	a.mu.Unlock()
-	return a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_FetchBundle{
+	return a.send(ctx, &agentv1.AgentMessage{Traceparent: traceparent, Message: &agentv1.AgentMessage_FetchBundle{
 		FetchBundle: &agentv1.FetchBundle{Scope: scope, Revision: revision},
 	}})
 }
 
-func (a *agent) handleBundle(ctx context.Context, b *agentv1.Bundle) {
+// handleBundle verifies and applies a bundle. traceparent is the trace the platform sent
+// it in. A platform that sent none, or an agent that asked on its own, falls back on the
+// trace the revision was announced in.
+func (a *agent) handleBundle(ctx context.Context, b *agentv1.Bundle, traceparent string) {
 	// Read the scope to find what was requested. Nothing here is trusted until Verify
 	// has checked the signature and that it matches that request.
 	var head agentv1.BundlePayload
 	if err := proto.Unmarshal(b.Payload, &head); err != nil {
-		slog.Error("refusing bundle", "error", err)
+		slog.ErrorContext(ctx, "refusing bundle", "error", err)
 		return
 	}
 	a.mu.Lock()
 	want, asked := a.pending[head.Scope]
+	if traceparent == "" {
+		traceparent = a.traces[head.Scope]
+	}
 	a.mu.Unlock()
+	kind := "environment"
+	if head.Scope == "cluster" {
+		kind = "cluster"
+	}
+	started := time.Now()
+	ctx, span := tel.work(ctx, traceparent, "apply bundle", attribute.String("aduana.bundle.scope", head.Scope), attribute.Int64("aduana.bundle.revision", head.Revision))
+	applied := false
+	defer func() {
+		finish(span, applied)
+		tel.applyDuration.Record(ctx, since(started), metric.WithAttributes(attribute.String("aduana.bundle.kind", kind), outcome(applied)))
+	}()
 	if !asked {
-		slog.Error("refusing bundle nobody asked for", "scope", head.Scope)
+		slog.ErrorContext(ctx, "refusing bundle nobody asked for", "scope", head.Scope)
 		return
 	}
 	// A newer bundle was requested since. Bundles are cumulative, so it covers this one.
 	if head.Revision < want {
-		slog.Info("skipping superseded bundle", "scope", head.Scope, "revision", head.Revision, "latest", want)
+		slog.InfoContext(ctx, "skipping superseded bundle", "scope", head.Scope, "revision", head.Revision, "latest", want)
 		return
 	}
 	v, err := bundle.Verify(a.id, b, head.Scope, want, a.state.Applied(head.Scope))
 	if err != nil {
-		slog.Error("refusing bundle", "scope", head.Scope, "revision", head.Revision, "error", err)
+		slog.ErrorContext(ctx, "refusing bundle", "scope", head.Scope, "revision", head.Revision, "error", err)
 		a.report(ctx, &agentv1.ApplyResult{Scope: head.Scope, Revision: head.Revision, Errors: []*agentv1.ResourceError{
 			{Kind: "Bundle", Name: head.Scope, Message: err.Error()},
 		}})
 		return
 	}
 	res := apply.Run(ctx, a.kube, v, resolveImage)
+	applied = res.Ok
+	span.SetAttributes(attribute.Int("aduana.bundle.errors", len(res.Errors)))
 	if res.Ok {
 		if err := a.state.Record(ctx, head.Scope, head.Revision); err != nil {
-			slog.Error("recording revision", "error", err)
+			slog.ErrorContext(ctx, "recording revision", "error", err)
 		}
 	}
-	slog.Info("bundle processed", "scope", res.Scope, "revision", res.Revision, "ok", res.Ok, "errors", len(res.Errors))
+	slog.InfoContext(ctx, "bundle processed", "scope", res.Scope, "revision", res.Revision, "ok", res.Ok, "errors", len(res.Errors))
 	a.report(ctx, res)
 	// The server clears an app's errors when a deploy starts. Report every workload again,
 	// so a problem the deploy didn't change shows up again rather than staying hidden.
@@ -375,37 +446,41 @@ func (a *agent) stopLogs(id string) {
 	}
 }
 
-func (a *agent) handleBuild(ctx context.Context, b *agentv1.StartBuild) {
+func (a *agent) handleBuild(ctx context.Context, b *agentv1.StartBuild, traceparent string) {
 	p, secrets, err := bundle.VerifyBuild(a.id, b)
 	if err != nil {
-		slog.Error("refusing build", "error", err)
+		slog.ErrorContext(ctx, "refusing build", "error", err)
 		return
 	}
-	slog.Info("starting build", "build", p.BuildId, "commit", p.Commit)
-	a.runBuild(ctx, p.BuildId, func(buildCtx context.Context, report func(*agentv1.BuildUpdate)) {
+	slog.InfoContext(ctx, "starting build", "build", p.BuildId, "commit", p.Commit)
+	a.runBuild(ctx, p.BuildId, "build", traceparent, func(buildCtx context.Context, report func(*agentv1.BuildUpdate)) {
+		// The scan's result is named with the build's trace, which buildCtx carries, and
+		// sent over the connection's context: a build someone stopped still reports.
+		within := obs.Inject(buildCtx)
 		build.Run(buildCtx, a.kube.Typed, p, secrets, report, func(r *agentv1.ScanResult) {
-			slog.Info("scan finished", "build", p.BuildId, "phase", r.Phase, "message", r.Message)
-			if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_ScanResult{ScanResult: r}}); err != nil {
-				slog.Warn("reporting scan", "error", err)
+			slog.InfoContext(buildCtx, "scan finished", "build", p.BuildId, "phase", r.Phase, "message", r.Message)
+			if err := a.send(ctx, &agentv1.AgentMessage{Traceparent: within, Message: &agentv1.AgentMessage_ScanResult{ScanResult: r}}); err != nil {
+				slog.WarnContext(buildCtx, "reporting scan", "error", err)
 			}
 		})
 	})
 }
 
-func (a *agent) handleRebase(ctx context.Context, m *agentv1.StartRebase) {
+func (a *agent) handleRebase(ctx context.Context, m *agentv1.StartRebase, traceparent string) {
 	p, secrets, err := bundle.VerifyRebase(a.id, m)
 	if err != nil {
-		slog.Error("refusing base image update", "error", err)
+		slog.ErrorContext(ctx, "refusing base image update", "error", err)
 		return
 	}
-	slog.Info("starting base image update", "build", p.BuildId, "base", p.BaseImage)
-	a.runBuild(ctx, p.BuildId, func(buildCtx context.Context, report func(*agentv1.BuildUpdate)) {
+	slog.InfoContext(ctx, "starting base image update", "build", p.BuildId, "base", p.BaseImage)
+	a.runBuild(ctx, p.BuildId, "rebase", traceparent, func(buildCtx context.Context, report func(*agentv1.BuildUpdate)) {
 		build.Rebase(buildCtx, a.kube.Typed, p, secrets, report)
 	})
 }
 
-// runBuild follows a build in the background, in a way stopBuild can end.
-func (a *agent) runBuild(ctx context.Context, id string, start func(context.Context, func(*agentv1.BuildUpdate))) {
+// runBuild follows a build in the background, in a way stopBuild can end. kind is build
+// or rebase, and traceparent the trace the platform sent it in.
+func (a *agent) runBuild(ctx context.Context, id, kind, traceparent string, start func(context.Context, func(*agentv1.BuildUpdate))) {
 	buildCtx, cancel := context.WithCancel(ctx)
 	a.mu.Lock()
 	if a.builds == nil {
@@ -414,15 +489,28 @@ func (a *agent) runBuild(ctx context.Context, id string, start func(context.Cont
 	a.builds[id] = cancel
 	a.mu.Unlock()
 	go func() {
+		started := time.Now()
+		buildCtx, span := tel.work(buildCtx, traceparent, kind, attribute.String("aduana.build.id", id))
+		within := obs.Inject(buildCtx)
+		tel.buildsRunning.Add(ctx, 1)
+		succeeded := false
 		defer func() {
 			a.mu.Lock()
 			delete(a.builds, id)
 			a.mu.Unlock()
 			cancel()
+			tel.buildsRunning.Add(ctx, -1)
+			finish(span, succeeded)
+			tel.buildDuration.Record(ctx, since(started), metric.WithAttributes(attribute.String("aduana.build.kind", kind), outcome(succeeded)))
 		}()
 		start(buildCtx, func(u *agentv1.BuildUpdate) {
-			if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_BuildUpdate{BuildUpdate: u}}); err != nil {
-				slog.Warn("reporting build", "error", err)
+			if u.Phase == "succeeded" {
+				succeeded = true
+			}
+			// Sent over the connection's context, so a stopped build still reports, and
+			// named with the build's trace, so the platform deploys within it.
+			if err := a.send(ctx, &agentv1.AgentMessage{Traceparent: within, Message: &agentv1.AgentMessage_BuildUpdate{BuildUpdate: u}}); err != nil {
+				slog.WarnContext(buildCtx, "reporting build", "error", err)
 			}
 		})
 	}()
@@ -439,10 +527,10 @@ func (a *agent) stopBuild(ctx context.Context, id string) {
 		cancel()
 	}
 	if err := build.Stop(ctx, a.kube.Typed, id); err != nil {
-		slog.Warn("stopping build", "build", id, "error", err)
+		slog.WarnContext(ctx, "stopping build", "build", id, "error", err)
 		return
 	}
-	slog.Info("stopped build", "build", id)
+	slog.InfoContext(ctx, "stopped build", "build", id)
 }
 
 // maxQueries is how many telemetry queries run at once. More wait their turn, so a busy
@@ -451,10 +539,10 @@ const maxQueries = 8
 
 // handleQuery runs one of the platform's queries against the cluster's telemetry store
 // and sends the answer back.
-func (a *agent) handleQuery(ctx context.Context, m *agentv1.TelemetryQuery) {
+func (a *agent) handleQuery(ctx context.Context, m *agentv1.TelemetryQuery, traceparent string) {
 	p, err := bundle.VerifyQuery(a.id, m, time.Now())
 	if err != nil {
-		slog.Error("refusing telemetry query", "error", err)
+		slog.ErrorContext(ctx, "refusing telemetry query", "error", err)
 		return
 	}
 	go func() {
@@ -464,33 +552,49 @@ func (a *agent) handleQuery(ctx context.Context, m *agentv1.TelemetryQuery) {
 		case <-ctx.Done():
 			return
 		}
+		// The platform asks these all day for its alerts, outside any trace. Those are only
+		// timed: there is a span only when someone's request waits for the answer.
+		started := time.Now()
+		ctx := ctx
+		span := trace.SpanFromContext(ctx)
+		if traceparent != "" {
+			ctx, span = tel.work(ctx, traceparent, "telemetry query")
+		}
 		res := telemetry.Run(ctx, a.kube.Typed, p)
+		finish(span, res.Ok)
+		tel.queryDuration.Record(ctx, since(started), metric.WithAttributes(outcome(res.Ok)))
 		if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_TelemetryResult{TelemetryResult: res}}); err != nil {
-			slog.Warn("answering telemetry query", "error", err)
+			slog.WarnContext(ctx, "answering telemetry query", "error", err)
 		}
 	}()
 }
 
-func (a *agent) handleScan(ctx context.Context, m *agentv1.StartScan) {
+func (a *agent) handleScan(ctx context.Context, m *agentv1.StartScan, traceparent string) {
 	p, secrets, err := bundle.VerifyScan(a.id, m)
 	if err != nil {
-		slog.Error("refusing scan", "error", err)
+		slog.ErrorContext(ctx, "refusing scan", "error", err)
 		return
 	}
-	slog.Info("starting scan", "scan", p.ScanId, "image", p.Image)
+	slog.InfoContext(ctx, "starting scan", "scan", p.ScanId, "image", p.Image)
 	go func() {
+		started := time.Now()
+		ctx, span := tel.work(ctx, traceparent, "scan", attribute.String("aduana.scan.id", p.ScanId))
 		r := build.RunScan(ctx, a.kube.Typed, p, secrets)
-		slog.Info("scan finished", "scan", p.ScanId, "phase", r.Phase, "message", r.Message)
+		ok := r.Phase == "succeeded"
+		tel.scanDuration.Record(ctx, since(started), metric.WithAttributes(outcome(ok)))
+		slog.InfoContext(ctx, "scan finished", "scan", p.ScanId, "phase", r.Phase, "message", r.Message)
+		// Sent before the span ends, so the result names it.
 		if err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_ScanResult{ScanResult: r}}); err != nil {
-			slog.Warn("reporting scan", "error", err)
+			slog.WarnContext(ctx, "reporting scan", "error", err)
 		}
+		finish(span, ok)
 	}()
 }
 
 func (a *agent) report(ctx context.Context, res *agentv1.ApplyResult) {
 	err := a.send(ctx, &agentv1.AgentMessage{Message: &agentv1.AgentMessage_ApplyResult{ApplyResult: res}})
 	if err != nil {
-		slog.Warn("reporting result", "error", err)
+		slog.WarnContext(ctx, "reporting result", "error", err)
 	}
 }
 

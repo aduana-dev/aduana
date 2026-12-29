@@ -954,11 +954,17 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) upgradeManifest(w http.ResponseWriter, r *http.Request) {
-	if _, err := pathUUID(r, "clusterID"); err != nil {
+	id, err := pathUUID(r, "clusterID")
+	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	manifest, err := s.installManifest("")
+	cluster, err := s.q.GetCluster(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	manifest, err := s.installManifest("", cluster.ID, cluster.Name)
 	if err != nil {
 		s.internal(w, r, err)
 		return

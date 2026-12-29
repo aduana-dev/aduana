@@ -46,7 +46,7 @@ func RunScan(ctx context.Context, cs kubernetes.Interface, p *agentv1.ScanPayloa
 	}
 	defer func() {
 		if err := cs.CoreV1().Secrets(namespace).Delete(context.WithoutCancel(ctx), name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-			slog.Warn("scan credentials were not removed", "scan", p.ScanId, "error", err)
+			slog.WarnContext(ctx, "scan credentials were not removed", "scan", p.ScanId, "error", err)
 		}
 		dropUnstarted(context.WithoutCancel(ctx), cs, name)
 	}()

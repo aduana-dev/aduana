@@ -216,10 +216,12 @@ func (s *Server) PurgeDeletedApps(ctx context.Context) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
-		s.purgeDeletedApps(ctx)
-		if err := s.q.PruneVolumeUsage(ctx); err != nil && ctx.Err() == nil {
-			slog.Error("volume usage: pruning", "error", err)
-		}
+		s.tick(ctx, "purge", func(ctx context.Context) {
+			s.purgeDeletedApps(ctx)
+			if err := s.q.PruneVolumeUsage(ctx); err != nil && ctx.Err() == nil {
+				slog.ErrorContext(ctx, "volume usage: pruning", "error", err)
+			}
+		})
 		select {
 		case <-ctx.Done():
 			return
@@ -232,7 +234,7 @@ func (s *Server) purgeDeletedApps(ctx context.Context) {
 	rows, err := s.q.ExpiredDeletedApps(ctx, deletedRetentionDays)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("deleted apps: listing expired", "error", err)
+			slog.ErrorContext(ctx, "deleted apps: listing expired", "error", err)
 		}
 		return
 	}
@@ -247,11 +249,11 @@ func (s *Server) purgeDeletedApps(ctx context.Context) {
 		}
 		for _, sec := range secrets {
 			if err := s.secrets.Delete(ctx, sec.ID); err != nil {
-				slog.Error("deleted apps: removing a secret from the store", "secret", sec.ID, "error", err)
+				slog.ErrorContext(ctx, "deleted apps: removing a secret from the store", "secret", sec.ID, "error", err)
 			}
 		}
 		if err := s.q.PurgeDeletedApp(ctx, row.AppID); err != nil {
-			slog.Error("deleted apps: purging", "app", row.AppID, "error", err)
+			slog.ErrorContext(ctx, "deleted apps: purging", "app", row.AppID, "error", err)
 			continue
 		}
 		purged[row.EnvironmentID] = append(purged[row.EnvironmentID], row.AppID.String())
@@ -260,7 +262,7 @@ func (s *Server) purgeDeletedApps(ctx context.Context) {
 	// deletes their claims.
 	for envID, apps := range purged {
 		if err := s.releaseVolumes(ctx, envID, apps); err != nil {
-			slog.Error("deleted apps: releasing volumes", "environment", envID, "error", err)
+			slog.ErrorContext(ctx, "deleted apps: releasing volumes", "environment", envID, "error", err)
 		}
 	}
 }

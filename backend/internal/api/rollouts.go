@@ -487,7 +487,7 @@ func (s *Server) RunRollouts(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.advanceRollouts(ctx)
+			s.tick(ctx, "rollouts", s.advanceRollouts)
 		}
 	}
 }
@@ -496,13 +496,13 @@ func (s *Server) advanceRollouts(ctx context.Context) {
 	rows, err := s.q.PendingRollouts(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("rollouts: listing", "error", err)
+			slog.ErrorContext(ctx, "rollouts: listing", "error", err)
 		}
 		return
 	}
 	for _, row := range rows {
 		if err := s.advanceRollout(ctx, row); err != nil && ctx.Err() == nil {
-			slog.Error("rollouts: advancing", "app", row.AppID, "error", err)
+			slog.ErrorContext(ctx, "rollouts: advancing", "app", row.AppID, "error", err)
 		}
 	}
 }

@@ -23,7 +23,7 @@ On first run this writes `.env` from `.env.example`, with a random `ADUANA_MASTE
 | --- | --- |
 | Frontend source | Vite hot-reloads the browser |
 | `vite.config.ts`, `package.json`, or the lockfile in `frontend/` | The frontend image rebuilds |
-| Backend source, migrations, or `proto/` | The backend recompiles and restarts |
+| Backend source, migrations, `proto/` or `obs/` | The backend recompiles and restarts |
 | `go.mod` or `go.sum` | The backend image rebuilds |
 | Docs pages | Astro hot-reloads the page |
 | `astro.config.mjs`, `package.json`, or the lockfile in `docs/` | The docs image rebuilds |
@@ -39,6 +39,20 @@ docker compose up -d --build backend
 ```
 
 Open http://localhost:5173. The docs are at http://localhost:5173/docs/.
+
+### See aduana's own telemetry
+
+`make watch` also starts the `lgtm` service: one container (`grafana/otel-lgtm`) with an OpenTelemetry Collector, Prometheus, Tempo, Loki and Grafana. The backend pushes its traces, metrics and logs to it, set in `docker-compose.yml`.
+
+Open http://localhost:3000 and sign in with `admin` and `admin`. The home page is the **aduana: overview** dashboard. The menu at its top right opens the other three: backend, agents and logs. They are the files in `deploy/observability/dashboards/`. A change you make in Grafana stays in Grafana: to keep it, export the dashboard's JSON over its file.
+
+To follow one request, find its line in the logs dashboard, open it, and follow the `trace_id` link. To find a deploy, search traces in **Explore** with Tempo: `{resource.service.name="aduana-backend" && name=~"POST .*deploy"}`.
+
+A local cluster's agent pushes there too, once its install manifest has been applied since: the backend writes `http://host.docker.internal:4318` into it. On **Clusters**, choose **Update agent** and run the command. Agents send metrics once a minute.
+
+The container needs 1 to 2 GB of memory. Grafana and the OTLP ports are bound to your machine only. For `make backend` on the host, start it with `docker compose up -d lgtm` and uncomment the `OTEL_` lines in `.env`.
+
+[Monitor aduana itself](/docs/operator/deployment/monitoring/) lists what is logged, measured and traced.
 
 <Aside type="danger">
 Never run `docker compose down -v`. It deletes the `pgdata` volume, and with it every project, user and secret in your local database.

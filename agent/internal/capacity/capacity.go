@@ -29,7 +29,7 @@ func Run(ctx context.Context, cs kubernetes.Interface, send func(*agentv1.Cluste
 		u, err := Read(ctx, cs)
 		if err != nil {
 			if !warned && ctx.Err() == nil {
-				slog.Warn("cluster capacity unavailable; apply the agent's install manifest again", "err", err)
+				slog.WarnContext(ctx, "cluster capacity unavailable; apply the agent's install manifest again", "err", err)
 				warned = true
 			}
 		} else {

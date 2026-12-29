@@ -199,7 +199,7 @@ func (j *Jobs) CheckNow(ctx context.Context) error {
 		return err
 	}
 	if !res.OK {
-		slog.Error("audit: chain is broken", "seal", res.BrokenAt, "reason", res.Reason)
+		slog.ErrorContext(ctx, "audit: chain is broken", "seal", res.BrokenAt, "reason", res.Reason)
 	}
 	j.mu.Lock()
 	j.last = &res
@@ -234,7 +234,7 @@ func (j *Jobs) Run(ctx context.Context) {
 	defer upkeep.Stop()
 	run := func(name string, fn func(context.Context) error) {
 		if err := fn(ctx); err != nil && ctx.Err() == nil {
-			slog.Error("audit: job failed", "job", name, "error", err)
+			slog.ErrorContext(ctx, "audit: job failed", "job", name, "error", err)
 		}
 	}
 	sealOnce := func(ctx context.Context) error { _, err := j.Recorder.Seal(ctx); return err }

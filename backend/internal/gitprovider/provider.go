@@ -2,6 +2,7 @@
 package gitprovider
 
 import (
+	"aduana/backend/internal/outbound"
 	"bytes"
 	"cmp"
 	"context"
@@ -132,12 +133,13 @@ func OwnerAllowed(allowed []string, repo string) bool {
 // anonymously.
 func New(kind, baseURL string, auth Auth, skipTLSVerify bool) (Provider, error) {
 	base := strings.TrimRight(baseURL, "/")
-	httpClient := &http.Client{Timeout: 15 * time.Second}
+	var plain http.RoundTripper
 	if skipTLSVerify {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // Chosen per connection by its owner, and audited.
-		httpClient.Transport = transport
+		plain = transport
 	}
+	httpClient := &http.Client{Timeout: 15 * time.Second, Transport: outbound.Transport(plain, outbound.Git)}
 	c := client{token: auth.Token, http: httpClient}
 	switch kind {
 	case "bitbucket_dc":

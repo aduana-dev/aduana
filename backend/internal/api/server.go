@@ -19,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/authz"
@@ -28,6 +30,7 @@ import (
 	"aduana/backend/internal/secretstore"
 	"aduana/backend/internal/secure"
 	"aduana/backend/internal/store"
+	"aduana/obs"
 )
 
 const (
@@ -61,6 +64,7 @@ type Server struct {
 	runTrivy       func(ctx context.Context, args ...string) ([]byte, error)
 	scanKick       chan struct{}
 	tel            *telemetryState
+	own            *ownTelemetry // What the backend measures about itself
 	trivy          struct {
 		sync.Mutex
 		version string
@@ -90,6 +94,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, rec *audit.Recorder, jobs *audit
 	s.runTrivy = s.execTrivy
 	s.scanKick = make(chan struct{}, 1)
 	s.tel = newTelemetryState()
+	s.own = newOwnTelemetry(s)
 	s.oidc = newOIDCClient(cfg)
 	s.limits = newLimits()
 	s.webhookHTTP = webhookClient(cfg.AllowInternalWebhooks)
@@ -450,8 +455,29 @@ func (s *Server) requestContext(next http.Handler) http.Handler {
 		if strings.HasPrefix(strings.ToLower(ua), "mcp/") {
 			ua = "claimed " + ua // "mcp/" marks records made through an MCP connection; only dispatch sets it
 		}
-		ctx := audit.WithMeta(r.Context(), audit.Meta{RequestID: id, IP: s.clientIP(r), UserAgent: truncate(ua, 512)})
-		next.ServeHTTP(w, r.WithContext(ctx))
+		client := s.clientIP(r)
+		ctx := audit.WithMeta(r.Context(), audit.Meta{RequestID: id, IP: client, UserAgent: truncate(ua, 512)})
+		// Every line logged with this context carries the request's ID.
+		ctx, info := withRequestInfo(obs.WithRequestID(ctx, id))
+		r = r.WithContext(ctx)
+		stream := isStream(r)
+		var span trace.Span
+		if !stream && r.URL.Path != "/healthz" {
+			ctx, span = s.startRequest(r, false)
+			span.SetAttributes(attribute.String("aduana.request.id", id))
+			r = r.WithContext(ctx)
+		}
+		if isEventStream(r) {
+			s.own.eventStreams.Add(ctx, 1)
+			defer s.own.eventStreams.Add(context.WithoutCancel(ctx), -1)
+		}
+		sw := &statusWriter{ResponseWriter: w}
+		started := time.Now()
+		defer func() {
+			s.endRequest(r, span, sw, started, stream)
+			logRequest(r, sw, info, client, started)
+		}()
+		next.ServeHTTP(sw, r)
 	})
 }
 
@@ -567,6 +593,7 @@ func (s *Server) guard(rt Route) http.Handler {
 			return
 		}
 		ctx := audit.WithActor(context.WithValue(r.Context(), sessionKey{}, sess), actorFor(sess.User))
+		noteUser(ctx, sess.User.ID.String())
 		r = r.WithContext(ctx)
 		if mutating && !s.keys.CheckCSRF(sess.Token, r.Header.Get("X-CSRF-Token")) {
 			writeError(w, http.StatusForbidden, "csrf", "missing or invalid CSRF token")
@@ -682,7 +709,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (s *Server) internal(w http.ResponseWriter, r *http.Request, err error) {
-	slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+	slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 	writeError(w, http.StatusInternalServerError, "internal", "something went wrong")
 }
 

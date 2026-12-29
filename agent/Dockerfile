@@ -3,6 +3,7 @@ FROM --platform=$BUILDPLATFORM golang:1.27 AS build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY proto/ proto/
+COPY obs/ obs/
 COPY agent/go.mod agent/go.sum agent/
 RUN cd agent && go mod download
 COPY agent/ agent/

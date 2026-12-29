@@ -487,12 +487,12 @@ func liveGrant(ctx context.Context, q *store.Queries, id uuid.UUID, clientID str
 func (s *Server) revokeForReuse(ctx context.Context, grantID uuid.UUID, action string) {
 	g, err := s.q.GetOAuthGrant(ctx, grantID)
 	if err != nil {
-		slog.Error("oauth: reading a reused grant", "error", err)
+		slog.ErrorContext(ctx, "oauth: reading a reused grant", "error", err)
 		return
 	}
 	u, err := s.q.GetUser(ctx, g.UserID)
 	if err != nil {
-		slog.Error("oauth: reading a reused grant's user", "error", err)
+		slog.ErrorContext(ctx, "oauth: reading a reused grant's user", "error", err)
 		return
 	}
 	ctx = audit.WithActor(ctx, actorFor(u))
@@ -503,7 +503,7 @@ func (s *Server) revokeForReuse(ctx context.Context, grantID uuid.UUID, action s
 		return err
 	})
 	if err != nil {
-		slog.Error("oauth: revoking a reused grant", "error", err)
+		slog.ErrorContext(ctx, "oauth: revoking a reused grant", "error", err)
 	}
 }
 

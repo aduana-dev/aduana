@@ -19,6 +19,7 @@ import (
 
 	"aduana/backend/internal/audit"
 	"aduana/backend/internal/config"
+	"aduana/backend/internal/outbound"
 	"aduana/backend/internal/secure"
 	"aduana/backend/internal/store"
 )
@@ -34,9 +35,12 @@ type oidcClient struct {
 	mu       sync.Mutex
 	verifier *oidc.IDTokenVerifier
 	oauth    *oauth2.Config
+	http     *http.Client // Calls to the identity provider, measured
 }
 
-func newOIDCClient(cfg config.Config) *oidcClient { return &oidcClient{cfg: cfg} }
+func newOIDCClient(cfg config.Config) *oidcClient {
+	return &oidcClient{cfg: cfg, http: &http.Client{Transport: outbound.Transport(nil, outbound.OIDC)}}
+}
 
 func (c *oidcClient) ready(ctx context.Context) (*oauth2.Config, *oidc.IDTokenVerifier, error) {
 	c.mu.Lock()
@@ -44,7 +48,7 @@ func (c *oidcClient) ready(ctx context.Context) (*oauth2.Config, *oidc.IDTokenVe
 	if c.oauth != nil {
 		return c.oauth, c.verifier, nil
 	}
-	provider, err := oidc.NewProvider(ctx, c.cfg.OIDC.Issuer)
+	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, c.http), c.cfg.OIDC.Issuer)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -85,7 +89,7 @@ func (s *Server) oidcFail(w http.ResponseWriter, r *http.Request, code string) {
 func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 	oauth, _, err := s.oidcConfig(r.Context(), r)
 	if err != nil {
-		slog.Error("oidc: discovery failed", "error", err)
+		slog.ErrorContext(r.Context(), "oidc: discovery failed", "error", err)
 		s.oidcFail(w, r, "provider_unavailable")
 		return
 	}
@@ -138,11 +142,11 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	ev := audit.Event{Action: "auth.login", TargetType: "user", TargetID: "unknown", Changes: map[string]any{"method": "oidc"}}
 	reject := func(code string, cause error) {
-		slog.Warn("oidc: sign-in rejected", "reason", code, "error", cause)
+		slog.WarnContext(ctx, "oidc: sign-in rejected", "reason", code, "error", cause)
 		ev.Outcome = audit.OutcomeFailed
 		ev.Changes = map[string]any{"method": "oidc", "reason": code}
 		if err := s.audit.Record(ctx, ev); err != nil {
-			slog.Error("oidc: audit failed", "error", err)
+			slog.ErrorContext(ctx, "oidc: audit failed", "error", err)
 		}
 		s.oidcFail(w, r, code)
 	}
@@ -160,7 +164,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		reject("provider_unavailable", err)
 		return
 	}
-	tok, err := oauth.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(st.Verifier))
+	tok, err := oauth.Exchange(oidc.ClientContext(ctx, s.oidc.http), r.URL.Query().Get("code"), oauth2.VerifierOption(st.Verifier))
 	if err != nil {
 		reject("exchange_failed", err)
 		return
@@ -226,9 +230,9 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 				return q.DeleteUserSessions(ctx, user.ID)
 			})
 			if err != nil {
-				slog.Error("oidc: removing role", "error", err)
+				slog.ErrorContext(ctx, "oidc: removing role", "error", err)
 			}
-			slog.Warn("oidc: sign-in rejected", "reason", "no_role", "groups", groups)
+			slog.WarnContext(ctx, "oidc: sign-in rejected", "reason", "no_role", "groups", groups)
 			s.oidcFail(w, r, "no_role")
 			return
 		}
@@ -275,7 +279,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		slog.Error("oidc: sign-in failed", "error", err)
+		slog.ErrorContext(ctx, "oidc: sign-in failed", "error", err)
 		s.oidcFail(w, r, "internal")
 		return
 	}

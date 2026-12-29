@@ -50,7 +50,7 @@ func (w *Watcher) pollVolumes(ctx context.Context, cs kubernetes.Interface) {
 	for {
 		got, err := w.readVolumes(ctx, cs, client)
 		if err != nil && !warned && ctx.Err() == nil {
-			slog.Warn("volume usage unavailable", "err", err)
+			slog.WarnContext(ctx, "volume usage unavailable", "err", err)
 			warned = true
 		}
 		if got != nil {

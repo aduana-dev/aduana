@@ -166,7 +166,7 @@ func (s *Server) RunDeployRuns(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.settleRuns(ctx)
+			s.tick(ctx, "deploy_runs", s.settleRuns)
 		}
 	}
 }
@@ -175,13 +175,13 @@ func (s *Server) settleRuns(ctx context.Context) {
 	runs, err := s.q.OpenRuns(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("deploy runs: listing", "error", err)
+			slog.ErrorContext(ctx, "deploy runs: listing", "error", err)
 		}
 		return
 	}
 	for _, r := range runs {
 		if err := s.settleRun(ctx, r.ID, time.Now()); err != nil && ctx.Err() == nil {
-			slog.Error("deploy runs: settling", "run", r.ID, "error", err)
+			slog.ErrorContext(ctx, "deploy runs: settling", "run", r.ID, "error", err)
 		}
 	}
 }

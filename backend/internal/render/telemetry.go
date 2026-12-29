@@ -362,6 +362,8 @@ func obiConfig(t Telemetry) obj {
 			"resource_labels": obj{"service.name": []string{labelAppID}},
 		}},
 		"ebpf": obj{"context_propagation": "all"},
+		// Its own lines are JSON, like those of every other aduana component.
+		"log_format": "json",
 	}
 	if t.Metrics.On {
 		c["metrics"] = obj{"features": []string{"application"}}
@@ -589,7 +591,8 @@ func collectorConfig(t Telemetry, masking []string) obj {
 		"exporters":  exporterConfigs,
 		"service": obj{
 			"pipelines": pipelines,
-			"telemetry": obj{"metrics": obj{"level": "none"}},
+			// The collector's own lines are JSON, like those of every other aduana component.
+			"telemetry": obj{"metrics": obj{"level": "none"}, "logs": obj{"encoding": "json"}},
 		},
 	}
 }

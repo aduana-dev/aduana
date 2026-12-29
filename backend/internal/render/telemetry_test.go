@@ -74,6 +74,12 @@ func TestTelemetryPodFollowsTheClustersSettings(t *testing.T) {
 	if strings.Contains(all, "probabilistic_sampler") || strings.Contains(all, "filter/exclude") {
 		t.Error("every log line is kept unless excluded")
 	}
+	// Both programs write their own lines as JSON, like every other aduana component.
+	for _, want := range []string{`\"log_format\": \"json\"`, `\"encoding\": \"json\"`} {
+		if !strings.Contains(all, want) {
+			t.Errorf("lacks %s", want)
+		}
+	}
 
 	// Logs only: no eBPF, so no privileged container.
 	logsOnly := s

@@ -11,6 +11,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 
 	"aduana/backend/internal/store"
 )
@@ -79,9 +82,33 @@ type Event struct {
 
 type Recorder struct {
 	pool *pgxpool.Pool
+	// recorded counts what was written, by action and outcome. Every change goes through
+	// here, so this one counter says how often anything happens: builds that failed,
+	// deploys applied, sign-ins refused.
+	recorded metric.Int64Counter
 }
 
-func NewRecorder(pool *pgxpool.Pool) *Recorder { return &Recorder{pool: pool} }
+func NewRecorder(pool *pgxpool.Pool) *Recorder {
+	recorded, err := otel.GetMeterProvider().Meter("aduana/backend/audit").Int64Counter("aduana.audit.events",
+		metric.WithUnit("{event}"), metric.WithDescription("Audit records written, by action and outcome."))
+	if err != nil {
+		otel.Handle(err)
+	}
+	return &Recorder{pool: pool, recorded: recorded}
+}
+
+// count adds a written record to the counter. Actions are a fixed set of names, never
+// built from what people type, so they are safe to count by.
+func (r *Recorder) count(ctx context.Context, ev Event) {
+	if r.recorded == nil {
+		return
+	}
+	outcome := ev.Outcome
+	if outcome == "" {
+		outcome = OutcomeSuccess
+	}
+	r.recorded.Add(ctx, 1, metric.WithAttributes(attribute.String("aduana.action", ev.Action), attribute.String("aduana.outcome", outcome)))
+}
 
 // ErrNoChange is what fn returns to Mutate when it finds nothing left to do, such as work
 // another process already did. The transaction rolls back and nothing is recorded.
@@ -110,12 +137,17 @@ func (r *Recorder) MutateEach(ctx context.Context, events []Event, fn func(q *st
 		}
 		return nil
 	})
+	if err == nil {
+		for _, ev := range events {
+			r.count(ctx, ev)
+		}
+	}
 	if err != nil && !errors.Is(err, ErrNoChange) {
 		for _, failed := range events {
 			failed.Outcome = OutcomeFailed
 			failed.Changes = map[string]any{"error": err.Error()}
 			if recErr := r.Record(context.WithoutCancel(ctx), failed); recErr != nil {
-				slog.Error("audit: recording failed action", "action", failed.Action, "error", recErr)
+				slog.ErrorContext(ctx, "audit: recording failed action", "action", failed.Action, "error", recErr)
 			}
 		}
 	}
@@ -124,9 +156,13 @@ func (r *Recorder) MutateEach(ctx context.Context, events []Event, fn func(q *st
 
 // Record writes a record on its own, for events with no state change to pair with.
 func (r *Recorder) Record(ctx context.Context, ev Event) error {
-	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		return insert(ctx, store.New(tx), ev)
 	})
+	if err == nil {
+		r.count(ctx, ev)
+	}
+	return err
 }
 
 // Deny records a rejected attempt in its own transaction, so it survives the rejection.

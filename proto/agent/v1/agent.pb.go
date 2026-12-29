@@ -41,7 +41,12 @@ type ServerMessage struct {
 	//	*ServerMessage_StopBuild
 	//	*ServerMessage_TelemetryQuery
 	//	*ServerMessage_StartRebase
-	Message       isServerMessage_Message `protobuf_oneof:"message"`
+	Message isServerMessage_Message `protobuf_oneof:"message"`
+	// The trace this message belongs to, as a W3C traceparent value, when the platform
+	// pushes its own telemetry. The agent continues it, so that what it does shows up in
+	// the trace of the request that caused it. It is outside what the platform signs,
+	// because it permits nothing. Agents before 0.22.0 ignore it.
+	Traceparent   string `protobuf:"bytes,100,opt,name=traceparent,proto3" json:"traceparent,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -191,6 +196,13 @@ func (x *ServerMessage) GetStartRebase() *StartRebase {
 	return nil
 }
 
+func (x *ServerMessage) GetTraceparent() string {
+	if x != nil {
+		return x.Traceparent
+	}
+	return ""
+}
+
 type isServerMessage_Message interface {
 	isServerMessage_Message()
 }
@@ -284,7 +296,10 @@ type AgentMessage struct {
 	//	*AgentMessage_TelemetryResult
 	//	*AgentMessage_GatewayStatus
 	//	*AgentMessage_TelemetryStatus
-	Message       isAgentMessage_Message `protobuf_oneof:"message"`
+	Message isAgentMessage_Message `protobuf_oneof:"message"`
+	// The trace the agent's work belonged to, so the platform records the result in it.
+	// Set on apply, build and scan results by agents 0.22.0 and later.
+	Traceparent   string `protobuf:"bytes,100,opt,name=traceparent,proto3" json:"traceparent,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -432,6 +447,13 @@ func (x *AgentMessage) GetTelemetryStatus() *TelemetryStatus {
 		}
 	}
 	return nil
+}
+
+func (x *AgentMessage) GetTraceparent() string {
+	if x != nil {
+		return x.Traceparent
+	}
+	return ""
 }
 
 type isAgentMessage_Message interface {
@@ -3833,7 +3855,7 @@ var File_agent_v1_agent_proto protoreflect.FileDescriptor
 
 const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x14agent/v1/agent.proto\x12\x0faduana.agent.v1\"\x9a\x06\n" +
+	"\x14agent/v1/agent.proto\x12\x0faduana.agent.v1\"\xbc\x06\n" +
 	"\rServerMessage\x12:\n" +
 	"\tchallenge\x18\x01 \x01(\v2\x1a.aduana.agent.v1.ChallengeH\x00R\tchallenge\x124\n" +
 	"\awelcome\x18\x02 \x01(\v2\x18.aduana.agent.v1.WelcomeH\x00R\awelcome\x12S\n" +
@@ -3851,8 +3873,9 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"stop_build\x18\n" +
 	" \x01(\v2\x1a.aduana.agent.v1.StopBuildH\x00R\tstopBuild\x12J\n" +
 	"\x0ftelemetry_query\x18\v \x01(\v2\x1f.aduana.agent.v1.TelemetryQueryH\x00R\x0etelemetryQuery\x12A\n" +
-	"\fstart_rebase\x18\f \x01(\v2\x1c.aduana.agent.v1.StartRebaseH\x00R\vstartRebaseB\t\n" +
-	"\amessage\"\xd2\x06\n" +
+	"\fstart_rebase\x18\f \x01(\v2\x1c.aduana.agent.v1.StartRebaseH\x00R\vstartRebase\x12 \n" +
+	"\vtraceparent\x18d \x01(\tR\vtraceparentB\t\n" +
+	"\amessage\"\xf4\x06\n" +
 	"\fAgentMessage\x12.\n" +
 	"\x05hello\x18\x01 \x01(\v2\x16.aduana.agent.v1.HelloH\x00R\x05hello\x12A\n" +
 	"\ffetch_bundle\x18\x02 \x01(\v2\x1c.aduana.agent.v1.FetchBundleH\x00R\vfetchBundle\x12A\n" +
@@ -3867,7 +3890,8 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x10telemetry_result\x18\n" +
 	" \x01(\v2 .aduana.agent.v1.TelemetryResultH\x00R\x0ftelemetryResult\x12G\n" +
 	"\x0egateway_status\x18\v \x01(\v2\x1e.aduana.agent.v1.GatewayStatusH\x00R\rgatewayStatus\x12M\n" +
-	"\x10telemetry_status\x18\f \x01(\v2 .aduana.agent.v1.TelemetryStatusH\x00R\x0ftelemetryStatusB\t\n" +
+	"\x10telemetry_status\x18\f \x01(\v2 .aduana.agent.v1.TelemetryStatusH\x00R\x0ftelemetryStatus\x12 \n" +
+	"\vtraceparent\x18d \x01(\tR\vtraceparentB\t\n" +
 	"\amessage\"!\n" +
 	"\tChallenge\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"\x97\x02\n" +

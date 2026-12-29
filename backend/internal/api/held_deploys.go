@@ -116,7 +116,7 @@ func (s *Server) releaseHeldDeploys(ctx context.Context) {
 	rows, err := s.q.WaitingHeldDeploys(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("held deploys: listing", "error", err)
+			slog.ErrorContext(ctx, "held deploys: listing", "error", err)
 		}
 		return
 	}
@@ -127,14 +127,14 @@ func (s *Server) releaseHeldDeploys(ctx context.Context) {
 		}
 		// Shipping it failed and was rolled back. Trying again would fail the same way, so
 		// whoever asked for it gets to see why and decide.
-		slog.Warn("held deploys: shipping", "deploy", r.ID, "environment", r.EnvironmentID, "error", err)
+		slog.WarnContext(ctx, "held deploys: shipping", "deploy", r.ID, "environment", r.EnvironmentID, "error", err)
 		reason := "Something went wrong. Deploy again to retry."
 		var refused *apiError
 		if errors.As(err, &refused) {
 			reason = refused.Message
 		}
 		if err := s.endHeldDeploy(ctx, r.EnvironmentID, r.ID, heldFailed, reason); err != nil && !errors.Is(err, audit.ErrNoChange) {
-			slog.Error("held deploys: ending", "deploy", r.ID, "error", err)
+			slog.ErrorContext(ctx, "held deploys: ending", "deploy", r.ID, "error", err)
 		}
 	}
 }

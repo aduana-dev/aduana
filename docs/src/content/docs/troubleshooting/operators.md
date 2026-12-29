@@ -19,7 +19,7 @@ These problems come from the platform: clusters, agents, the database, the regis
 
 **Fix:** For operators:
 
-1. Check the agent pod in `aduana-system` and its logs.
+1. Check the agent pod in `aduana-system` and its logs. Each line is a JSON object: `level` and `msg` say what happened, and `error` why.
 2. Check that the cluster can reach `ADUANA_AGENT_URL` over HTTPS, including WebSocket upgrades on `/api/v1/agent/connect` through any proxy.
 3. If the agent never enrolled, or its identity Secret was deleted, choose **Re-enroll** on **Clusters** and apply the new manifest.
 
