@@ -135,6 +135,43 @@ This needs `helm`, and no cluster. It runs `deploy/ci/chart.sh`, as CI does, whi
 
 Linting shows that the chart renders. The suites check what it renders: an upgrade never deletes the master key, network policies let in only who they should, pods run without root, a missing required setting stops the install, and each component is told the right address of the others. When you change a template or a default, add a test for what must stay true.
 
+## Capacity benchmark
+
+```bash
+make bench
+```
+
+This measures how many people one backend serves at once, and what gives out first. It needs Docker and `go`, takes about 30 minutes, and isn't part of `make test` or CI. The numbers it found are on the [Sizing](/docs/operator/deployment/sizing/) page.
+
+`deploy/bench/run.sh` starts the real backend image and a Postgres of its own, each in a container with a CPU and memory limit, and removes both when the run ends. It uses its own container names and ports and no named volume, so it never touches the Compose stack. The program, `backend/cmd/aduana-bench`, refuses to start against any other backend or database.
+
+What a run does:
+
+1. **Fills the database.** People, teams and sessions are written straight to Postgres. Clusters, projects, environments and apps are created through the API, and every environment is deployed.
+2. **Stands in for the agents.** One per cluster, over the real protocol: the signed handshake, bundle fetches, apply results, status every 2 seconds for workloads that changed, usage for every workload every 15 seconds, live logs, and answers to telemetry queries.
+3. **Adds people in steps:** 50, 100, 200 and so on. In each step they open the app at 10 a second, and the step is measured for two minutes once all of them are in. Each one does what the web app does with a page open, on the web app's own timers. One in ten also has a Claude Code connection. `backend/internal/bench/mix.go` is the whole model.
+4. **Stops at the first step that breaks a limit,** then closes in between that step and the last one that passed.
+
+The report is written to `bench-results/`, as Markdown and JSON, with the backend's log of the run next to it as `backend.log`.
+
+| Setting | What it changes | Default |
+| --- | --- | --- |
+| `BENCH_BACKEND_CPUS` | The backend's CPU limit | `1` |
+| `BENCH_BACKEND_MEMORY_MIB` | The backend's memory limit | `1024`, the chart's limit |
+| `BENCH_PG_CPUS`, `BENCH_PG_MEMORY_MIB` | Postgres's limits | `2`, `2048` |
+
+`BENCH_ARGS` goes to the program. `--clusters`, `--projects`, `--environments` and `--apps` set the fleet, and `--only 200` runs one step with 200 people instead of searching:
+
+```bash
+make bench BENCH_ARGS="--only 200"
+```
+
+Run it on a quiet machine. The program that simulates the people runs on your machine, outside the containers' limits. When it falls behind its own schedule, the report says that the machine was the limit, and that step tells you nothing about aduana.
+
+`make bench-smoke` runs a small fleet and one 30-second step. It checks the benchmark itself, after a change to the API or the agent protocol.
+
+**When you change what the web app polls,** change `mix.go` to match. Each line there names the frontend file its interval comes from.
+
 ## Frontend and docs
 
 Frontend unit tests run with Vitest and sit next to the code they test, as `*.test.ts`. They cover logic in `frontend/src/lib`, such as the remembered Observability filters, not components. `pnpm build` catches type errors, and `pnpm lint` catches hook mistakes. Check UI changes by hand in the running app.

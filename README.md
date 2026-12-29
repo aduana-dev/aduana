@@ -113,6 +113,7 @@ Sign in as `admin` / `admin` or `user` / `user`. To receive webhooks from outsid
 | `make agent-image` | Builds the agent and loads it into your local clusters |
 | `make generate` | Regenerates code after a change to SQL queries or the agent protocol |
 | `make scan` | Builds the images and scans them, as CI does |
+| `make bench` | Measures how many people one backend serves at once, in throwaway containers. Takes about 30 minutes |
 
 | Directory | What's in it |
 | --- | --- |

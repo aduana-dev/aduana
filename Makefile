@@ -1,4 +1,4 @@
-.PHONY: watch deps backend frontend docs test cover cover-backend cover-agent generate cluster cluster-prod cluster-min registry tunnel tunnel-prod tunnel-min agent-image scan chart check-buildpacks clean
+.PHONY: watch deps backend frontend docs test cover cover-backend cover-agent generate cluster cluster-prod cluster-min registry tunnel tunnel-prod tunnel-min agent-image scan chart check-buildpacks bench bench-smoke clean
 
 # The local clusters. On the Clusters page, mark PROD_CLUSTER as a production cluster; it
 # then runs each project's prod environment.
@@ -101,6 +101,15 @@ chart: ## Lint and render the Helm chart, and run its tests. Needs helm
 
 check-buildpacks: ## Build, run and update the sample apps with today's public buildpack images, in a throwaway cluster. APP=go runs one
 	sh deploy/ci/buildpacks/check.sh $(APP)
+
+# The capacity benchmark. It starts its own backend and Postgres containers and removes
+# them afterwards; the Compose stack is never touched. See deploy/bench/run.sh.
+# BENCH_ARGS goes to the program: make bench BENCH_ARGS="--only 200"
+bench: ## Measure how many people one backend serves at once (about 30 minutes; needs Docker and a quiet machine)
+	sh deploy/bench/run.sh $(BENCH_ARGS)
+
+bench-smoke: ## Check the benchmark itself: a small fleet, 20 people, one short step
+	sh deploy/bench/run.sh --clusters 1 --projects 2 --environments 2 --apps 10 --only 20 --warmup 10s --measure 30s
 
 generate: ## Regenerate code after changing queries or the agent protocol
 	cd backend && go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate

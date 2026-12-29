@@ -11,7 +11,7 @@ To try aduana on your own machine first, see [Quick install](/docs/operator/depl
 
 The chart in `charts/aduana` runs two Deployments:
 
-- **backend**: the API, with no volume. One replica, because live logs don't cross replicas yet.
+- **backend**: the API, with no volume. One replica by default. It can run several (`backend.replicaCount`): see [Sizing](/docs/operator/deployment/sizing/) for how many people one serves.
 - **trivy**: Trivy in server mode, with scanning on. It keeps the vulnerability database (about 2 GiB), and the backend matches scans against it. By default it downloads the database when each pod starts; set `trivyServer.persistence.enabled` to keep it on a volume. It accepts only clients with the token in your Secret (`ADUANA_TRIVY_SERVER_TOKEN`).
 - **web**: nginx serving the UI and these docs, forwarding `/api` to the backend. Two replicas.
 
