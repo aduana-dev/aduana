@@ -95,13 +95,14 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 	defer cancel()
 	// A shutdown of the server ends the connection too.
-	go func() {
+	// It gets the context as it is now: the variable is given the agent as its actor below.
+	go func(ctx context.Context) {
 		select {
 		case <-s.done:
 			cancel()
 		case <-ctx.Done():
 		}
-	}()
+	}(ctx)
 
 	cluster, hello, err := s.agentHandshake(ctx, ws)
 	if err != nil {
@@ -156,44 +157,82 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	go s.agentKeepAlive(ctx, ws, cluster.ID, cancel)
+
+	// Reading and working are apart. Log lines and telemetry answers go straight to
+	// whoever waits for them. Everything that writes to the database goes to one worker,
+	// in the order it arrived. A large status report can take seconds to store, and while
+	// the loop below did that itself, the cluster's charts waited behind it and so did the
+	// answer to the keep-alive, which ended the connection when it took over ten seconds.
+	work := make(chan *agentv1.AgentMessage, agentBacklog)
+	worked := make(chan struct{})
+	go func() {
+		defer close(worked)
+		for msg := range work {
+			if err := s.handleAgentMessage(ctx, ws, cluster, msg); err != nil {
+				slog.Error("agent: handling message", "cluster", cluster.ID, "error", err)
+			}
+		}
+	}()
+	// What the agent already sent is still stored when it disconnects, as it was when
+	// each message was handled before the next was read.
+	defer func() {
+		close(work)
+		<-worked
+	}()
 	for {
 		_, raw, err := ws.Read(ctx)
 		if err != nil {
 			return
 		}
-		var msg agentv1.AgentMessage
-		if err := proto.Unmarshal(raw, &msg); err != nil {
+		msg := &agentv1.AgentMessage{}
+		if err := proto.Unmarshal(raw, msg); err != nil {
 			slog.Warn("agent: bad message", "cluster", cluster.ID, "error", err)
 			return
 		}
 		switch m := msg.Message.(type) {
-		case *agentv1.AgentMessage_FetchBundle:
-			err = s.serveBundle(ctx, ws, cluster, m.FetchBundle)
-		case *agentv1.AgentMessage_ApplyResult:
-			err = s.recordApplyResult(ctx, cluster, m.ApplyResult)
-		case *agentv1.AgentMessage_StatusUpdate:
-			err = s.recordStatus(ctx, cluster, m.StatusUpdate)
 		case *agentv1.AgentMessage_LogChunk:
 			s.hub.deliverLogs(m.LogChunk)
 		case *agentv1.AgentMessage_TelemetryResult:
 			s.hub.deliverQuery(m.TelemetryResult)
-		case *agentv1.AgentMessage_BuildUpdate:
-			err = s.recordBuildUpdate(ctx, cluster, m.BuildUpdate)
-		case *agentv1.AgentMessage_NetworkPolicies:
-			err = s.recordNetworkPolicies(ctx, cluster, m.NetworkPolicies)
-		case *agentv1.AgentMessage_ScanResult:
-			err = s.recordScanResult(ctx, cluster, m.ScanResult)
-		case *agentv1.AgentMessage_ClusterUsage:
-			err = s.recordClusterUsage(ctx, cluster, m.ClusterUsage)
-		case *agentv1.AgentMessage_GatewayStatus:
-			err = s.recordGatewayStatus(ctx, cluster, m.GatewayStatus)
-		case *agentv1.AgentMessage_TelemetryStatus:
-			err = s.recordTelemetryStatus(ctx, cluster, m.TelemetryStatus)
-		}
-		if err != nil {
-			slog.Error("agent: handling message", "cluster", cluster.ID, "error", err)
+		default:
+			// A full backlog holds the reading up, as slow work always did.
+			select {
+			case work <- msg:
+			case <-ctx.Done():
+				return
+			}
 		}
 	}
+}
+
+// agentBacklog is how many messages may wait for the worker. An agent sends a status
+// report every two seconds at most, so this is minutes of falling behind.
+const agentBacklog = 256
+
+// handleAgentMessage does the work of one message that changes what the platform stores,
+// or that asks for a bundle.
+func (s *Server) handleAgentMessage(ctx context.Context, ws *websocket.Conn, cluster store.Cluster, msg *agentv1.AgentMessage) error {
+	switch m := msg.Message.(type) {
+	case *agentv1.AgentMessage_FetchBundle:
+		return s.serveBundle(ctx, ws, cluster, m.FetchBundle)
+	case *agentv1.AgentMessage_ApplyResult:
+		return s.recordApplyResult(ctx, cluster, m.ApplyResult)
+	case *agentv1.AgentMessage_StatusUpdate:
+		return s.recordStatus(ctx, cluster, m.StatusUpdate)
+	case *agentv1.AgentMessage_BuildUpdate:
+		return s.recordBuildUpdate(ctx, cluster, m.BuildUpdate)
+	case *agentv1.AgentMessage_NetworkPolicies:
+		return s.recordNetworkPolicies(ctx, cluster, m.NetworkPolicies)
+	case *agentv1.AgentMessage_ScanResult:
+		return s.recordScanResult(ctx, cluster, m.ScanResult)
+	case *agentv1.AgentMessage_ClusterUsage:
+		return s.recordClusterUsage(ctx, cluster, m.ClusterUsage)
+	case *agentv1.AgentMessage_GatewayStatus:
+		return s.recordGatewayStatus(ctx, cluster, m.GatewayStatus)
+	case *agentv1.AgentMessage_TelemetryStatus:
+		return s.recordTelemetryStatus(ctx, cluster, m.TelemetryStatus)
+	}
+	return nil
 }
 
 func (s *Server) agentHandshake(ctx context.Context, ws *websocket.Conn) (store.Cluster, *agentv1.Hello, error) {
