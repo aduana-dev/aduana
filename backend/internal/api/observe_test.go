@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -179,6 +180,42 @@ func TestRequestsAreTracedByRoute(t *testing.T) {
 	// What was changed is counted where it is recorded.
 	if !hasPoint(tel.points("aduana.audit.events"), map[string]string{"aduana.action": "project.create", "aduana.outcome": "success"}) {
 		t.Errorf("the project's creation wasn't counted: %v", tel.points("aduana.audit.events"))
+	}
+}
+
+// The caller chooses the method, so telemetry names only the standard ones.
+func TestOtherMethodsAreRecordedAsOne(t *testing.T) {
+	tel := captureTelemetry(t)
+	e := newEnv(t)
+	for _, method := range []string{"MADEUP", "get", "DELETE"} {
+		req, _ := http.NewRequest(method, e.http.URL+"/api/v1/auth/me", nil)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+	}
+	// Durations and spans are recorded after the response is written.
+	deadline := time.Now().Add(3 * time.Second)
+	for len(tel.spans.Ended()) < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	seen := map[string]bool{}
+	for _, p := range tel.points("http.server.request.duration") {
+		seen[p["http.request.method"]] = true
+	}
+	if !maps.Equal(seen, map[string]bool{"_OTHER": true, "DELETE": true}) {
+		t.Errorf("methods measured: %v", seen)
+	}
+	for _, s := range tel.spans.Ended() {
+		if got := attr(s, "http.request.method"); got != "_OTHER" && got != "DELETE" {
+			t.Errorf("span %q has method %q", s.Name(), got)
+		}
+		if strings.Contains(s.Name(), "MADEUP") || strings.Contains(s.Name(), "get") {
+			t.Errorf("a span is named after a made-up method: %q", s.Name())
+		}
 	}
 }
 

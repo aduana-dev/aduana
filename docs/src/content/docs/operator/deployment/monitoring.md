@@ -174,6 +174,8 @@ From the backend:
 | `aduana.scans`, `aduana.webhook.deliveries` | Scan results received, and webhook deliveries attempted | `aduana.outcome` |
 | `aduana.event_streams` | Event and log streams browsers hold open | |
 
+`http.request.method` is `_OTHER` for a method outside the standard ones. A request's span is then named `HTTP`, followed by the route.
+
 `db.client.operation.duration` has one set of series per query, and there are several hundred queries. Drop it in your collector if your metric store charges by series.
 
 From each agent:
