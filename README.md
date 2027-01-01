@@ -86,7 +86,7 @@ flowchart LR
 
 An agent in each cluster opens the connection to aduana, so clusters need no inbound ports. Every deploy is signed, and the agent refuses anything forged, replayed or meant for another cluster. Secrets are encrypted at rest and sealed so that only the target cluster can open them.
 
-Read more in [How it works](https://docs.aduana.dev/overview/how-it-works/), [Components](https://docs.aduana.dev/operator/architecture/components/) and the published [security checks and reviews](https://docs.aduana.dev/operator/security/checks/).
+Read more in [How it works](https://docs.aduana.dev/overview/how-it-works/), [Components](https://docs.aduana.dev/operator/architecture/components/) and the published [security checks](https://docs.aduana.dev/operator/security/checks/).
 
 ## Development
 
