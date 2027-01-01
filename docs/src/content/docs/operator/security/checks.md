@@ -1,11 +1,11 @@
 ---
 title: Security checks
-description: The security checks that run on every code change to aduana, and the security reviews of its code, with what each one found.
+description: The security checks that run on every code change to aduana.
 sidebar:
   order: 1
 ---
 
-aduana is checked for security in two ways. Automated checks run on every pull request and every push to `master` that changes more than docs content, and fail the build when they find a problem. Security reviews read the code by hand, look for flaws the automated checks can't see, and are published here with what they found and how it was fixed.
+Automated security checks run on every pull request and every push to `master` that changes more than docs content, and fail the build when they find a problem.
 
 ## On every code change
 
@@ -39,15 +39,3 @@ Every API route is one row in the route table in `backend/internal/api/server.go
 ### Security defaults of the Helm chart
 
 The Helm chart reads secrets only from a Secret the operator creates. `make chart` renders the chart and fails the build when it accepts a secret as a value, prints one in an error, or renders a Secret of its own. It also fails when the default values leave out a NetworkPolicy for the web, backend or Trivy pods. See [Install with Helm](/docs/operator/deployment/helm/).
-
-### Regression tests for fixed findings
-
-Each finding a security review fixes gets a test that fails if the flaw comes back. The tests are listed in each review below.
-
-## Security reviews
-
-| Date | Scope | Findings | Report |
-| --- | --- | --- | --- |
-| 2026-12-27 | Language runtimes and automatic rebuilds | 2 Medium, 6 Low, all fixed | [Second review of 2026-12-27](/docs/operator/security/review-2026-12/#second-review-of-2026-12-27-language-runtimes-and-automatic-rebuilds) |
-| 2026-12-27 | Building without a Dockerfile and base image updates | 2 High, 3 Medium, 2 Low, all fixed | [Review of 2026-12-27](/docs/operator/security/review-2026-12/#review-of-2026-12-27-buildpacks-and-base-image-updates) |
-| 2026-12-17 | Backend source | 1 Medium, 1 Low to Medium, both fixed | [Security review, December 2026](/docs/operator/security/review-2026-12/) |
