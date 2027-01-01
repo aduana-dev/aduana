@@ -302,7 +302,7 @@ func digestOf(image string) string {
 }
 
 // currentImages reads the images the Helm chart sets by default, and which base image the
-// builder names. Like aduana, it turns each tag into the digest it stands for now.
+// builder names. Like aduana, it turns each tag without a digest into the one it stands for now.
 func currentImages(t *testing.T) buildpackImages {
 	t.Helper()
 	f, err := os.Open("../../../charts/aduana/values.yaml")
@@ -324,6 +324,9 @@ func currentImages(t *testing.T) buildpackImages {
 	}
 	pin := func(image string) string {
 		t.Helper()
+		if strings.Contains(image, "@") {
+			return image
+		}
 		digest, err := crane.Digest(image)
 		if err != nil {
 			t.Fatal(err)

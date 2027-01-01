@@ -3,10 +3,10 @@ values: [../ci/default-values.yaml]
 release: {name: aduana}
 templates: [backend-deployment.yaml]
 tests:
-  - it: uses the public builder, and Rust as an add-on
+  - it: uses the public builder, and Rust as an add-on, each pinned by digest
     asserts:
-      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BUILDPACK_BUILDER, value: "paketobuildpacks/ubuntu-noble-builder:latest"}}
-      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BUILDPACK_ADDONS, value: "paketocommunity/rust:latest"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BUILDPACK_BUILDER, value: "paketobuildpacks/ubuntu-noble-builder:0.0.257@sha256:231ba61544a70cdd3d3a6fcc75cc0f857f7a97e625effbe0f2f2bccc2d200730"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BUILDPACK_ADDONS, value: "paketocommunity/rust:0.92.10@sha256:b36984d6fe82b544e0124152f146262c9a404349ba3cc3f80c19975c33f0e42e"}}
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BUILDPACK_LIFECYCLE, value: "buildpacksio/lifecycle:0.21.32"}}
       - notContains: {path: "spec.template.spec.containers[0].env", content: {name: ADUANA_BUILDPACK_BASE_IMAGE}, any: true}
 

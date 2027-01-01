@@ -178,6 +178,24 @@ func TestScanConcurrency(t *testing.T) {
 
 // The version the backend expects is the one its agent reports. Otherwise every cluster shows
 // Update available, even right after the update.
+// An install that names no images builds with ones that can't change under it.
+func TestDefaultBuildpackImagesArePinned(t *testing.T) {
+	t.Setenv("ADUANA_BUILDPACK_BUILDER", "")
+	t.Setenv("ADUANA_BUILDPACK_ADDONS", "") // Restored after the test
+	os.Unsetenv("ADUANA_BUILDPACK_ADDONS")
+	c, _ := Load() // The settings that are missing don't matter here
+	images := append([]string{c.Buildpacks.Builder}, c.Buildpacks.Addons...)
+	if len(images) != 2 {
+		t.Fatalf("images: %v", images)
+	}
+	pinned := regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+	for _, image := range images {
+		if !pinned.MatchString(image) {
+			t.Errorf("%s isn't pinned by digest", image)
+		}
+	}
+}
+
 func TestTheExpectedAgentIsTheOneInTheRepo(t *testing.T) {
 	source, err := os.ReadFile("../../../agent/cmd/aduana-agent/main.go")
 	if err != nil {

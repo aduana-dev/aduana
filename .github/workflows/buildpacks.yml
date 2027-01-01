@@ -1,6 +1,11 @@
 # Builds, runs and updates a sample app per language with the public images that building
-# without a Dockerfile uses. Those images change without aduana changing, so this runs every
-# week. GitHub emails whoever last changed the schedule when a run fails.
+# without a Dockerfile uses. Every week it does so with the newest builder and Rust add-on,
+# and when every sample passes, opens a pull request that moves aduana's pins to them
+# (deploy/ci/buildpacks/pin.sh). The other images change without aduana changing. GitHub
+# emails whoever last changed the schedule when a run fails.
+#
+# Opening the pull request needs the repository to let Actions create them (Settings, Actions,
+# General). CI doesn't start by itself on it: close and reopen it.
 #
 # It also runs on pull requests that change how the agent builds, or the chart's defaults,
 # which name the images. It takes too long to be part
@@ -26,9 +31,27 @@ permissions:
   contents: read
 
 jobs:
+  # The newest images, named once, so that what is tested is what gets pinned.
+  newest:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.repository == 'aduana-dev/aduana')
+    runs-on: ubuntu-latest
+    outputs:
+      builder: ${{ steps.newest.outputs.builder }}
+      rust: ${{ steps.newest.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: newest
+        run: |
+          images=$(sh deploy/ci/buildpacks/pin.sh latest)
+          echo "$images" | tee -a "$GITHUB_OUTPUT"
+
   samples:
-    # Copies of this repository would only repeat the same check.
-    if: github.event_name != 'schedule' || github.repository == 'aduana-dev/aduana'
+    needs: [newest]
+    # Copies of this repository would only repeat the same check. On pull requests `newest`
+    # is skipped, and the pins in the pull request are tested.
+    if: >-
+      !cancelled() && needs.newest.result != 'failure' &&
+      (github.event_name != 'schedule' || github.repository == 'aduana-dev/aduana')
     name: samples (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -46,5 +69,46 @@ jobs:
         with:
           go-version-file: agent/go.mod
           cache-dependency-path: agent/go.sum
+      - name: Move to the newest images
+        if: needs.newest.result == 'success'
+        env:
+          BUILDER: ${{ needs.newest.outputs.builder }}
+          RUST: ${{ needs.newest.outputs.rust }}
+        run: sh deploy/ci/buildpacks/pin.sh "$BUILDER" "$RUST"
       - name: Build, run and update the sample apps
         run: make check-buildpacks
+
+  pin:
+    needs: [newest, samples]
+    if: >-
+      !cancelled() && needs.samples.result == 'success' && needs.newest.result == 'success' &&
+      github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Open a pull request with the newer pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILDER: ${{ needs.newest.outputs.builder }}
+          RUST: ${{ needs.newest.outputs.rust }}
+          BRANCH: ci/buildpack-pins
+        run: |
+          sh deploy/ci/buildpacks/pin.sh "$BUILDER" "$RUST"
+          if git diff --quiet; then echo "The pins are already the newest"; exit; fi
+          title="build(builds): update the pinned buildpack images"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -am "$title"
+          git push --force origin "$BRANCH"
+          if [ -z "$(gh pr list --head "$BRANCH" --json number --jq '.[].number')" ]; then
+            gh pr create --head "$BRANCH" --title "$title" --body "Moves the pins to the newest builder and Rust add-on, which every sample app built, ran and updated with.
+
+          - \`$BUILDER\`
+          - \`$RUST\`
+
+          Close and reopen this pull request to start CI."
+          fi

@@ -89,12 +89,15 @@ config:
   # are public. To use a mirror, list its registry under Image registries in aduana too.
   buildpacks:
     # Holds the language toolchains. Clusters download it once per node, about 1.6 GB.
-    builder: paketobuildpacks/ubuntu-noble-builder:latest
+    # It and the add-ons are pinned by digest: newer ones come with aduana's releases, and
+    # only then are apps rebuilt for a newer language runtime. An image given by a tag alone
+    # is followed as the tag moves.
+    builder: paketobuildpacks/ubuntu-noble-builder:0.0.257@sha256:231ba61544a70cdd3d3a6fcc75cc0f857f7a97e625effbe0f2f2bccc2d200730
     # What built apps run on. Empty uses the image the builder names.
     baseImage: ""
     # Images with more buildpacks, tried before the builder's own. An empty list uses none.
     addons:
-      - paketocommunity/rust:latest
+      - paketocommunity/rust:0.92.10@sha256:b36984d6fe82b544e0124152f146262c9a404349ba3cc3f80c19975c33f0e42e
     # Puts a newer base image under apps that are already built. About 30 MB.
     lifecycle: buildpacksio/lifecycle:0.21.32
   auditRetentionMonths: ""

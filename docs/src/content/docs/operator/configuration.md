@@ -101,12 +101,14 @@ What [Buildpacks](/docs/operator/architecture/builds-and-scanning/#buildpacks) b
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ADUANA_BUILDPACK_BUILDER` | `paketobuildpacks/ubuntu-noble-builder:latest` | The builder, which holds the language toolchains. About 1.6 GB; each node downloads it once per version. |
+| `ADUANA_BUILDPACK_BUILDER` | `paketobuildpacks/ubuntu-noble-builder`, pinned by digest | The builder, which holds the language toolchains. About 1.6 GB; each node downloads it once per version. |
 | `ADUANA_BUILDPACK_BASE_IMAGE` | Named by the builder | The image built apps run on. Set it when you mirror the builder. |
-| `ADUANA_BUILDPACK_ADDONS` | `paketocommunity/rust:latest` | Images with more buildpacks, separated by commas and tried before the builder's own. Set it to an empty value for none. |
+| `ADUANA_BUILDPACK_ADDONS` | `paketocommunity/rust`, pinned by digest | Images with more buildpacks, separated by commas and tried before the builder's own. Set it to an empty value for none. |
 | `ADUANA_BUILDPACK_LIFECYCLE` | `buildpacksio/lifecycle:0.21.32` | The tool that puts a newer base image under apps already built. About 30 MB. |
 
-aduana follows these tags: it looks up what each one points at, at most every 30 minutes, and builds with that exact version. Pin a version tag to stay on it. To use a mirror, list its registry under [Image registries](/docs/operator/deployment/connections/#image-registries) and point these variables to it. The backend itself also reads the base image's manifest, so it needs access to that registry.
+The builder and the Rust add-on are pinned by digest, so they change only when you upgrade aduana, and so do the language toolchains that builds use. [Automatic rebuilds](/docs/operator/architecture/builds-and-scanning/#automatic-rebuilds) of a language runtime wait for that too. To get newer runtimes as soon as Paketo releases them, set both to `latest`, such as `paketobuildpacks/ubuntu-noble-builder:latest`.
+
+aduana follows an image given by a tag alone: it looks up what the tag points at, at most every 30 minutes, and builds with that exact version. To use a mirror, list its registry under [Image registries](/docs/operator/deployment/connections/#image-registries) and point these variables to it. The backend itself also reads the base image's manifest, so it needs access to that registry.
 
 Other builders must support platform API 0.15 and run as user 1001. The **Static site** setting, and passing on Python and Java versions, rely on Paketo's settings.
 

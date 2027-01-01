@@ -223,7 +223,7 @@ func Load() (Config, error) {
 			StorageLimit:   env("ADUANA_SCAN_STORAGE_LIMIT", "10Gi"),
 		},
 		Buildpacks: Buildpacks{
-			Builder:   env("ADUANA_BUILDPACK_BUILDER", "paketobuildpacks/ubuntu-noble-builder:latest"),
+			Builder:   env("ADUANA_BUILDPACK_BUILDER", "paketobuildpacks/ubuntu-noble-builder:0.0.257@sha256:231ba61544a70cdd3d3a6fcc75cc0f857f7a97e625effbe0f2f2bccc2d200730"),
 			BaseImage: strings.TrimSpace(os.Getenv("ADUANA_BUILDPACK_BASE_IMAGE")),
 			Addons:    addons(),
 			Rebaser:   env("ADUANA_BUILDPACK_LIFECYCLE", "buildpacksio/lifecycle:0.21.32"),
@@ -347,7 +347,7 @@ func (a AgentOTLP) check() []error {
 func addons() []string {
 	v, set := os.LookupEnv("ADUANA_BUILDPACK_ADDONS")
 	if !set {
-		v = "paketocommunity/rust:latest"
+		v = "paketocommunity/rust:0.92.10@sha256:b36984d6fe82b544e0124152f146262c9a404349ba3cc3f80c19975c33f0e42e"
 	}
 	out := []string{}
 	for _, a := range strings.Split(v, ",") {
