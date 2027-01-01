@@ -148,6 +148,25 @@ func isEventStream(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/event-stream")
 }
 
+// methodName is a request's method as telemetry records it. The caller chooses the method,
+// so any but the standard ones counts as "_OTHER", as the HTTP conventions name it.
+func methodName(method string) string {
+	switch method {
+	case http.MethodConnect, http.MethodDelete, http.MethodGet, http.MethodHead, http.MethodOptions,
+		http.MethodPatch, http.MethodPost, http.MethodPut, http.MethodTrace:
+		return method
+	}
+	return "_OTHER"
+}
+
+// spanName names a request's span. The conventions call one with another method "HTTP".
+func spanName(method string) string {
+	if name := methodName(method); name != "_OTHER" {
+		return name
+	}
+	return "HTTP"
+}
+
 // startRequest starts a request's span. On the public API a trace someone sent along is
 // linked, not continued: anyone can reach it, and a caller who chose the trace could
 // also choose that it is sampled. Replicas calling each other are trusted to continue.
@@ -156,7 +175,7 @@ func (s *Server) startRequest(r *http.Request, trusted bool) (context.Context, t
 	opts := []trace.SpanStartOption{
 		trace.WithSpanKind(trace.SpanKindServer),
 		// The path, never the query string: sign-in codes travel there.
-		trace.WithAttributes(attribute.String("http.request.method", r.Method), attribute.String("url.path", r.URL.Path)),
+		trace.WithAttributes(attribute.String("http.request.method", methodName(r.Method)), attribute.String("url.path", r.URL.Path)),
 	}
 	if incoming := r.Header.Get("traceparent"); incoming != "" {
 		if trusted {
@@ -165,7 +184,7 @@ func (s *Server) startRequest(r *http.Request, trusted bool) (context.Context, t
 			opts = append(opts, trace.WithLinks(trace.Link{SpanContext: sc}))
 		}
 	}
-	return s.own.tracer.Start(ctx, r.Method, opts...)
+	return s.own.tracer.Start(ctx, spanName(r.Method), opts...)
 }
 
 // endRequest names the span after the route, which is only known once the request was
@@ -178,7 +197,7 @@ func (s *Server) endRequest(r *http.Request, span trace.Span, w *statusWriter, s
 	route := routeOf(r)
 	if span != nil {
 		if route != "" {
-			span.SetName(r.Method + " " + route)
+			span.SetName(spanName(r.Method) + " " + route)
 			span.SetAttributes(attribute.String("http.route", route))
 		}
 		span.SetAttributes(attribute.Int("http.response.status_code", status))
@@ -195,7 +214,7 @@ func (s *Server) endRequest(r *http.Request, span trace.Span, w *statusWriter, s
 		route = "unmatched"
 	}
 	s.own.requestDuration.Record(r.Context(), time.Since(started).Seconds(), metric.WithAttributes(
-		attribute.String("http.request.method", r.Method),
+		attribute.String("http.request.method", methodName(r.Method)),
 		attribute.String("http.route", route),
 		attribute.Int("http.response.status_code", status),
 	))
