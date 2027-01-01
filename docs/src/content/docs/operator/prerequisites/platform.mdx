@@ -18,7 +18,7 @@ The easiest way to run aduana is the Helm chart, which runs the backend (with Tr
 | Piece | What it is | Notes |
 | --- | --- | --- |
 | `aduana-backend` | One Go binary | Serves `/healthz` and `/api/v1/*`. Runs database migrations at startup. Runs every background loop (builds, scans, rollouts, webhooks, auto-deploy, registry refresh, PR environments). |
-| Trivy | The `trivy` binary, next to the backend | Matches image package lists against the vulnerability database. Needed unless you turn scanning off. |
+| Trivy | The `trivy` binary next to the backend, and a Trivy server | Matches image package lists against the vulnerability database, which the server keeps. Needed unless you turn scanning off. |
 | PostgreSQL | One database, two roles | Holds all state, including the audit log and, by default, app secrets. |
 | Web UI | Static files from `frontend/dist` | Must be served on the same origin as `/api`. |
 | Docs (optional) | Static files from `docs/dist` | Served at `/docs/`. The UI's **Documentation** link points there. |
@@ -44,13 +44,14 @@ These are the defaults in the Helm chart (`charts/aduana/values.yaml`). Raise th
 
 | Component | Replicas | CPU request | Memory request | Memory limit | Storage |
 | --- | --- | --- | --- | --- | --- |
-| `aduana-backend` (with Trivy) | 1 | 100m | 256Mi | 1Gi | 5Gi persistent volume for Trivy's database cache (the database is about 1 GiB) |
+| `aduana-backend` | 1 | 100m | 256Mi | 1Gi | None |
+| Trivy server (with scanning on) | 1 | 100m | 512Mi | 2Gi | The database, about 2 GiB, downloaded when each pod starts. A 5Gi volume keeps it with `trivyServer.persistence.enabled`. |
 | Web UI | 2 | 20m | 32Mi | 128Mi | None |
 | PostgreSQL | 1 | Not set by aduana | Not set by aduana | Not set by aduana | Grows with the audit log, build and scan history |
 
 - No CPU limits are set, so the backend can burst while matching scans.
 - One backend replica is enough; add more for availability. Replicas forward live logs to each other on port 8091.
-- Trivy runs inside the backend's container, so its memory use counts against the backend's 1Gi limit. Leave headroom if you scan large images.
+- The backend runs the `trivy` client in its own container, so that memory counts against the backend's 1Gi limit. Leave headroom if you scan large images.
 - aduana doesn't size PostgreSQL for you. A small instance (1 vCPU, 1–2 GiB of memory) is a reasonable starting point; watch disk use and the number of connections.
 
 What runs inside each cluster (the agent, builds and scans) is on [Cluster prerequisites](/docs/operator/prerequisites/clusters/#resource-requirements).

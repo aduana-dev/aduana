@@ -104,8 +104,8 @@ Every change is recorded in the same transaction as the change, in a hash chain,
 
 ### What leaves the cluster when an image is scanned?
 
-The package list, as a CycloneDX SBOM. The backend matches it against Trivy's vulnerability database. For secrets found in an image, only the rule, file and line leave the cluster, never the secret.
+The package list, as a CycloneDX SBOM, and the names of the environment variables the image sets, never their values. The backend matches the package list against Trivy's vulnerability database. For secrets found in an image, only the rule, file and line leave the cluster, never the secret.
 
 ### Are builds isolated?
 
-Builds run as rootless BuildKit Jobs in the `aduana-builds` namespace. Their network access isn't restricted yet.
+Builds run as Jobs in the `aduana-builds` namespace: rootless BuildKit for a Dockerfile, and the Cloud Native Buildpacks lifecycle without one. Their network access isn't restricted yet.

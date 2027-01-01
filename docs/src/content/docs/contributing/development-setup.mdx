@@ -17,7 +17,7 @@ You need Docker.
 make watch
 ```
 
-On first run this writes `.env` from `.env.example`, with a random `ADUANA_MASTER_KEY` (`openssl rand -base64 32`). Then `docker compose watch` starts five services: Postgres 18, Dex, the backend, the frontend and the docs site. It reloads on save:
+On first run this writes `.env` from `.env.example`, with a random `ADUANA_MASTER_KEY` (`openssl rand -base64 32`). Then `docker compose watch` starts eight services: Postgres 18, Dex, a Trivy server, ClickHouse, [a telemetry stack](#see-aduanas-own-telemetry), the backend, the frontend and the docs site. It reloads on save:
 
 | You change | What happens |
 | --- | --- |

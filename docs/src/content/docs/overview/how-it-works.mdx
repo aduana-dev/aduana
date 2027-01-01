@@ -74,7 +74,7 @@ sequenceDiagram
 
 ## Builds
 
-Apps from a repo are built next to where they run, not on the aduana server. When a new commit lands on the app's branch, aduana asks an agent to build it. The agent clones the repo, builds the Dockerfile, and pushes the image to a registry. The image is then scanned and, if it passes, deployed.
+Apps from a repo are built next to where they run, not on the aduana server. When a new commit lands on the app's branch, aduana asks an agent to build it. The agent clones the repo, builds it with its Dockerfile or with [Buildpacks](/docs/user-guide/build-without-a-dockerfile/), and pushes the image to a registry. The image is then scanned and, if it passes, deployed.
 
 ```mermaid
 flowchart LR

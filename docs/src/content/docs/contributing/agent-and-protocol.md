@@ -30,7 +30,7 @@ Every cluster runs whatever agent version it was last updated to, so both sides 
 
 ### Signed payloads
 
-Bundles, builds and scans are signed by the backend and verified by the agent before it acts (`agent/internal/bundle/verify.go`). The backend marshals payloads with `proto.MarshalOptions{Deterministic: true}` and signs a SHA-256 over them with a purpose prefix: `aduana-bundle-v1`, `aduana-build-v1`, `aduana-scan-v1`. Sealed secrets are signed with `aduana-secrets-v1` and the bundle's digest.
+Bundles, builds, base image updates and scans are signed by the backend and verified by the agent before it acts (`agent/internal/bundle/verify.go`). The backend marshals payloads with `proto.MarshalOptions{Deterministic: true}` and signs a SHA-256 over them with a purpose prefix: `aduana-bundle-v1`, `aduana-build-v1`, `aduana-rebase-v1`, `aduana-scan-v1`. Sealed secrets are signed with `aduana-secrets-v1` and the bundle's digest.
 
 A new field inside a signed payload is covered by its signature with no extra work. A new message that makes the agent act needs its own signature and its own check in `bundle`. Give it a new prefix so a signature for one purpose can't authorize another. `TestABundleSignatureCannotAuthorizeABuild` is the model test for that.
 
@@ -75,6 +75,11 @@ The existing gates:
 | 0.7.0 | `minVolumeAgent` | Volumes |
 | 0.8.1 | `minStartOrderAgent` | Starting all instances together |
 | 0.10.0 | `minBuildOptionsAgent` | Build context and target |
+| 0.14.0 | `minTelemetryAgent` | Observability |
+| 0.17.0 | `minBuildpacksAgent` | Building without a Dockerfile |
+| 0.18.0 | `minRebaseAgent` | Base image updates |
+| 0.23.0 | `minScanResumeAgent` | Sending a scan again after the agent reconnects |
+| 0.24.0 | `minImageEnvAgent` | Scanning again to read the variables an image sets |
 
 Check where the work happens. Build options are checked against the build cluster's agent, which may not be the app's cluster.
 
