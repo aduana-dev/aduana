@@ -138,7 +138,7 @@ Sign in as `admin` and open the project **Example**. Its `dev` environment has f
 
 Some things to try:
 
-- **Close a path.** On the canvas, click the line from `web` to `api`, remove the rule it opens, and deploy. `web` can't reach `api` anymore. Drag from `web` onto `api` to open the path again. See [Networking](/docs/user-guide/networking/).
+- **Close a path.** On the canvas, click the line from `web` to `api`, choose **Remove**, and deploy. `web` can't reach `api` anymore. Drag from `web` onto `api` to open the path again. See [Networking](/docs/user-guide/networking/).
 - **Change something and take it back.** Set the variable `PODINFO_UI_MESSAGE` of `web` to another text, deploy, and reload its page. Then roll back from its **Deployments** tab. See [Deployments](/docs/user-guide/deployments/).
 - **Follow a request.** Open the project's **Observability** tab. See [below](#see-requests-and-traces).
 
@@ -150,7 +150,7 @@ To stop the traffic, right-click `visitor` and choose **Shut down**. To install 
 
 Follow [Getting started](/docs/user-guide/getting-started/), and give the app an address under `apps.127-0-0-1.sslip.io`. Two of aduana's defaults stop many public images:
 
-- **The security gate** refuses images with high or critical vulnerabilities that have not been ignored. To try such an image anyway, open the app, choose **Vulnerabilities** and change its **Security gate**. See [Security](/docs/user-guide/security/#the-security-gate).
+- **The security gate** refuses images with critical vulnerabilities that have a fix and have not been ignored, and images with secrets in their files. To try such an image anyway, open the app, choose **Vulnerabilities** and change its **Security gate**. See [Security](/docs/user-guide/security/#the-security-gate).
 - **Containers can't run as root.** Use an image that sets another user, such as `nginxinc/nginx-unprivileged:alpine` on port 8080.
 
 On a Mac with Apple silicon the VMs are arm64. If the Mac has Rosetta when you install, the VM that runs your apps also runs images built only for Intel processors (amd64). `softwareupdate --install-rosetta` installs it. An image published for several platforms with no arm64 entry still fails to pull: refer to it by the digest of its amd64 entry, such as `mysql@sha256:...`.

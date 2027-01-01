@@ -77,7 +77,7 @@ aduana renders one Gateway named `aduana` in `aduana-gateway`, plus HTTPRoutes i
 
 ### Point DNS at the Gateway
 
-Point a wildcard DNS record for each base domain, such as `*.apps.example.com`, at the Gateway's external address. **Administration > Domains** shows the record to create on each domain's card, next to each cluster that serves it. The agent reads it from the Gateway's `status.addresses` every minute (agent 0.15.0 and later):
+Point a wildcard DNS record for each base domain, such as `*.apps.example.com`, at the Gateway's external address. **Platform > Domains** shows the record to create on each domain's card, next to each cluster that serves it. The agent reads it from the Gateway's `status.addresses` every minute (agent 0.15.0 and later):
 
 - An IP address needs an `A` record, or `AAAA` for IPv6: `*.apps.example.com  A  203.0.113.10`.
 - A host name, as cloud load balancers such as AWS's give, needs a `CNAME`: `*.apps.example.com  CNAME  abc123.elb.amazonaws.com`.

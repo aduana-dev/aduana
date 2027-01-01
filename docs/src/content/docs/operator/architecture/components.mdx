@@ -119,7 +119,7 @@ The backend connects with two roles. `aduana_owner` owns the schema and runs mig
 
 ## Agent
 
-`aduana-agent` runs in each cluster, in the `aduana-system` namespace, as a single non-root replica with a read-only root filesystem. It:
+`aduana-agent` runs in each cluster, in the `aduana-system` namespace, as two non-root replicas with a read-only root filesystem, of which only the leader works. It:
 
 - Dials the backend and keeps one WebSocket open.
 - Fetches signed bundles, checks them and applies them.

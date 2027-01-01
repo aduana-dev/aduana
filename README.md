@@ -24,7 +24,7 @@ Each card is an app. Each line is traffic one app is allowed to send to another.
 
 ## What you get
 
-- **Deploys from an image or a repo.** Run an image you already have, or build a Dockerfile from GitHub or Bitbucket Data Center on every push.
+- **Deploys from an image or a repo.** Run an image you already have, or build a repo from GitHub or Bitbucket Data Center on every push, with its Dockerfile or without one.
 - **A canvas that is the network policy.** Apps are closed by default. Drawing a line opens a path, and removing it closes the path again.
 - **Safe changes.** Review pending changes together, require approval, deploy blue/green, and roll back to any earlier revision.
 - **An environment per pull request**, each with its own URLs.
@@ -106,7 +106,7 @@ Sign in as `admin` / `admin` or `user` / `user`. To receive webhooks from outsid
 | Command | What it does |
 | --- | --- |
 | `make deps` | Starts only the databases and the sign-in server, to run the apps on your machine |
-| `make test` | Runs the backend, agent and frontend tests, and builds the frontend and docs. Run `make deps` first |
+| `make test` | Runs the `obs`, backend, agent and frontend tests, and builds the frontend and docs. Run `make deps` first |
 | `make chart` | Lints and renders the Helm chart, and runs its tests |
 | `make cover` | Runs the backend and agent tests and reports their coverage. Run `make deps` first |
 | `make cluster-example` | Creates a local cluster in a [Lima](https://lima-vm.io/) VM, loads the agent into it and connects it to aduana, with a registry for builds and observability on. Run it again after changing the agent |

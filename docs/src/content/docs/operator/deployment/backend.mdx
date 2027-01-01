@@ -11,7 +11,7 @@ import { Aside, Steps } from "@astrojs/starlight/components"
 The [Helm chart](/docs/operator/deployment/helm/) runs the backend and the UI for you. This page is for running the backend some other way, and explains what the chart sets.
 </Aside>
 
-The backend is one Go binary. It needs PostgreSQL, a master key, a public URL, the `trivy` binary and an agent image to hand to clusters. It serves only `/healthz` and `/api/v1/*`. The web UI is served separately; see [Serve the UI and docs](/docs/operator/deployment/frontend-and-docs/).
+The backend is one Go binary. It needs PostgreSQL, a master key, a public URL, the `trivy` binary and an agent image to hand to clusters. It serves `/healthz`, `/api/v1/*` and, with MCP on, `/mcp` and the OAuth discovery documents under `/.well-known/`. The web UI is served separately; see [Serve the UI and docs](/docs/operator/deployment/frontend-and-docs/).
 
 <Steps>
 
@@ -147,4 +147,4 @@ The backend shuts down gracefully on `SIGTERM`, within 15 seconds. Agents reconn
 
 ## Logs
 
-The backend logs plain text lines to standard error, with a level and key-value pairs. Agent connections, rejected handshakes, scan problems and failed sign-ins are logged there. Everything people do is also in the audit log.
+The backend logs JSON lines to standard output, one object per line, each with a level. Set `ADUANA_LOG_FORMAT=text` for `key=value` lines. See [Monitor aduana itself](/docs/operator/deployment/monitoring/). Agent connections, rejected handshakes, scan problems and failed sign-ins are logged there. Everything people do is also in the audit log.

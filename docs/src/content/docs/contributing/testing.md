@@ -15,11 +15,12 @@ make test
 
 This runs, in order:
 
-1. Backend tests, with `ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres`.
-2. Agent tests, `cd agent && go test ./...`.
-3. The frontend's unit tests, `cd frontend && pnpm test`.
-4. The frontend build, `cd frontend && pnpm build`, which type-checks with `tsc -b`.
-5. The docs build, `cd docs && pnpm build`.
+1. The tests of `obs`, `cd obs && go test ./...`.
+2. Backend tests, with `ADUANA_TEST_ADMIN_URL=postgres://postgres:postgres_dev@127.0.0.1:5432/postgres`.
+3. Agent tests, `cd agent && go test ./...`.
+4. The frontend's unit tests, `cd frontend && pnpm test`.
+5. The frontend build, `cd frontend && pnpm build`, which type-checks with `tsc -b`.
+6. The docs build, `cd docs && pnpm build`.
 
 It doesn't run `pnpm lint`. Run that in `frontend/` yourself. It doesn't test the Helm chart either: run `make chart`.
 

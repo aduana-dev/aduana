@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-The backend is one Go binary, `backend/cmd/aduana-backend`, built on chi and pgx. It serves `/healthz` and `/api/v1/*` only. All request handling lives in `backend/internal/api`.
+The backend is one Go binary, `backend/cmd/aduana-backend`, built on chi and pgx. It serves `/healthz`, `/api/v1/*` and, with MCP on, `/mcp` and the OAuth discovery documents under `/.well-known/`. All request handling lives in `backend/internal/api`.
 
 ## Add a route
 
@@ -133,7 +133,7 @@ To add a tool:
 
 ## Add a migration
 
-Migrations are goose SQL files in `backend/migrations`, named `000NN_name.sql`. The latest is `00049_production_clusters.sql`, so the next is `00050`. They're embedded in the binary (`backend/migrations/embed.go`) and run at startup as `aduana_owner`, through `ADUANA_MIGRATE_DATABASE_URL`.
+Migrations are goose SQL files in `backend/migrations`, named `000NN_name.sql`. A new one takes the number after the highest there. They're embedded in the binary (`backend/migrations/embed.go`) and run at startup as `aduana_owner`, through `ADUANA_MIGRATE_DATABASE_URL`.
 
 ```sql
 -- +goose Up

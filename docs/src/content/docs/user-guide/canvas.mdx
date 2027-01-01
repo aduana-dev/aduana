@@ -44,7 +44,7 @@ Click a card to open its panel.
 | **Variables** | Variables and secrets. See [Variables and secrets](/docs/user-guide/variables-and-secrets/). |
 | **Vulnerabilities** | The app's security gate, its known vulnerabilities and leaked secrets, and findings it ignores. See [Security](/docs/user-guide/security/). |
 | **Advisory** | Checks the app against practices that make it safer and easier to run. See [Advisory](/docs/user-guide/advisory/). |
-| **Metrics** | Charts of the app's requests, when its cluster is observed (needs `app:observability`). See [Logs and metrics](/docs/user-guide/logs-and-metrics/). |
+| **Metrics** | Charts of the app's CPU, memory, network, response time, requests and errors, when its cluster is observed (needs `app:observability`). See [Logs and metrics](/docs/user-guide/logs-and-metrics/). |
 | **Settings** | Source, ports and endpoints, health check, size, scaling, container security and more. |
 
 ## Connect two apps
@@ -55,7 +55,7 @@ Lines are the only way apps can talk to each other. A new app accepts nothing fr
 
 1. Drag from one card onto another.
 2. **Let X call Y** opens. Pick the ports, or leave them all.
-3. Choose **Allow traffic**. The line appears and the change waits in the changes bar.
+3. Choose **Allow**. The line appears and the change waits in the changes bar.
 
 </Steps>
 
