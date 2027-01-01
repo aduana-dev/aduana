@@ -46,10 +46,10 @@ REGISTRY_NAME=aduana-registry
 [ "$REGISTRY_PORT" = 5001 ] || REGISTRY_NAME="aduana-registry-$REGISTRY_PORT"
 REGISTRY_ADDRESS="$HOST_ALIAS:$REGISTRY_PORT"
 REGISTRY_USER=aduana
-REGISTRY_PASSWORD=aduana-dev
-# That login as an htpasswd line: htpasswd -Bbn aduana aduana-dev
-# shellcheck disable=SC2016
-REGISTRY_HTPASSWD='aduana:$2y$05$aABVfgwIxiT24NxvZTFOtuT45fwddqtMMLk.rqfPPx.HC.q.E4SAO'
+REGISTRY_PASSWORD="" # Made when the registry is created, and kept in its container.
+# Only makes the registry's htpasswd line. The registry takes bcrypt, which a host may
+# have no tool to make.
+HTPASSWD_IMAGE=httpd:2.4.72-alpine
 # Compose's ClickHouse and its login (docker-compose.yml). Each cluster gets a database and
 # two logins of its own there.
 CLICKHOUSE_LOGIN=aduana:aduana_dev
@@ -472,22 +472,48 @@ agent_failed() {
 # --- Builds and observability -----------------------------------------------------------
 
 registry_answers() {
-  curl -fsS -m 5 --noproxy '*' -u "$REGISTRY_USER:$REGISTRY_PASSWORD" -o /dev/null "http://127.0.0.1:$REGISTRY_PORT/v2/"
+  # The login goes in a file, out of `ps`.
+  (umask 077 && printf 'user = "%s:%s"\n' "$REGISTRY_USER" "$REGISTRY_PASSWORD" >"$TMP/registry")
+  curl -fsS -m 5 --noproxy '*' -K "$TMP/registry" -o /dev/null "http://127.0.0.1:$REGISTRY_PORT/v2/"
 }
 
-# ensure_registry: runs the registry, creating it the first time.
+# read_registry_password: the password of the registry that is there. Fails when there is
+# no registry, or one from before each machine had a password of its own.
+read_registry_password() {
+  REGISTRY_PASSWORD=$(docker cp "$REGISTRY_NAME:/auth/password" - 2>/dev/null | tar -xOf - 2>/dev/null) &&
+    [ -n "$REGISTRY_PASSWORD" ]
+}
+
+# create_registry: with a new password. It listens on 127.0.0.1 only, which the VM reaches
+# as HOST_ALIAS.
+create_registry() {
+  say "Creating the image registry $REGISTRY_NAME on port $REGISTRY_PORT"
+  REGISTRY_PASSWORD=$(hex 24)
+  (
+    umask 077
+    mkdir -p "$TMP/auth" &&
+      printf '%s' "$REGISTRY_PASSWORD" >"$TMP/auth/password" &&
+      printf '%s\n' "$REGISTRY_PASSWORD" |
+      docker run --rm -i --entrypoint htpasswd "$HTPASSWD_IMAGE" -niB "$REGISTRY_USER" >"$TMP/auth/htpasswd"
+  ) || return 1
+  docker volume create "$REGISTRY_NAME" >/dev/null || return 1
+  docker create --name "$REGISTRY_NAME" --restart unless-stopped -p "127.0.0.1:$REGISTRY_PORT:5000" \
+    -v "$REGISTRY_NAME:/var/lib/registry" \
+    -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=aduana -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd \
+    "$REGISTRY_IMAGE" >/dev/null || return 1
+  docker cp "$TMP/auth" "$REGISTRY_NAME:/auth" >/dev/null # Becomes /auth/htpasswd and /auth/password
+}
+
+# ensure_registry: runs the registry, creating it the first time. One without a password
+# file is replaced. Its images stay, as they are in the volume.
 ensure_registry() {
   docker info >/dev/null 2>&1 || { warn "Docker isn't running"; return 1; }
-  if ! docker inspect "$REGISTRY_NAME" >/dev/null 2>&1; then
-    say "Creating the image registry $REGISTRY_NAME on port $REGISTRY_PORT"
-    mkdir "$TMP/auth"
-    printf '%s\n' "$REGISTRY_HTPASSWD" >"$TMP/auth/htpasswd"
-    docker volume create "$REGISTRY_NAME" >/dev/null || return 1
-    docker create --name "$REGISTRY_NAME" --restart unless-stopped -p "$REGISTRY_PORT:5000" \
-      -v "$REGISTRY_NAME:/var/lib/registry" \
-      -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=aduana -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd \
-      "$REGISTRY_IMAGE" >/dev/null || return 1
-    docker cp "$TMP/auth" "$REGISTRY_NAME:/auth" >/dev/null || return 1 # Becomes /auth/htpasswd
+  if ! read_registry_password; then
+    if docker inspect "$REGISTRY_NAME" >/dev/null 2>&1; then
+      say "Replacing the image registry $REGISTRY_NAME with one that has its own password. Its images are kept"
+      docker rm -f "$REGISTRY_NAME" >/dev/null || return 1
+    fi
+    create_registry || return 1
   fi
   docker start "$REGISTRY_NAME" >/dev/null || return 1
   retry 30 registry_answers || { warn "the registry doesn't answer on port $REGISTRY_PORT"; return 1; }
@@ -497,8 +523,20 @@ ensure_registry() {
 # aduana, the builds and the nodes all have to know it by the same address. A cluster that
 # already pushes somewhere is left alone. BUILDS_TO is where it pushes in the end.
 connect_registry() {
-  local out source
+  local out sources source="" name=""
   ensure_registry || return 1
+  # aduana may already have this registry, with the password of one it replaced, so save
+  # the current one.
+  sources=$(api GET /registry-sources) || { printf '%s\n' "$sources" >&2; return 1; }
+  local mine="\"id\":\"([0-9a-f-]{36})\",\"name\":\"([^\"]*)\",\"provider\":\"generic\",\"address\":\"$REGISTRY_ADDRESS\",\"username\":\"$REGISTRY_USER\""
+  if [[ $sources =~ $mine ]]; then
+    source=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]}
+  fi
+  cat >"$TMP/source.json" <<EOF
+{"name":"${name:-Local registry}","provider":"generic","address":"$REGISTRY_ADDRESS",
+ "username":"$REGISTRY_USER","secret":"$REGISTRY_PASSWORD","insecure":true}
+EOF
+  [ -z "$source" ] || send PUT "/registry-sources/$source" "$TMP/source.json" || return 1
   out=$(api GET /registries) || { printf '%s\n' "$out" >&2; return 1; }
   case $out in
     *"\"clusterId\":\"$CLUSTER_ID\""*)
@@ -507,16 +545,7 @@ connect_registry() {
       BUILDS_TO=${out%%'"'*}
       return 0 ;;
   esac
-  out=$(api GET /registry-sources) || { printf '%s\n' "$out" >&2; return 1; }
-  source=$(printf '%s' "$out" |
-    sed -nE "s/.*\"id\":\"([0-9a-f-]{36})\",\"name\":\"[^\"]*\",\"provider\":\"[^\"]*\",\"address\":\"$REGISTRY_ADDRESS\".*/\1/p")
-  if [ -z "$source" ]; then
-    cat >"$TMP/source.json" <<EOF
-{"name":"Local registry","provider":"generic","address":"$REGISTRY_ADDRESS",
- "username":"$REGISTRY_USER","secret":"$REGISTRY_PASSWORD","insecure":true}
-EOF
-    source=$(new_id /registry-sources "$TMP/source.json") || return 1
-  fi
+  [ -n "$source" ] || source=$(new_id /registry-sources "$TMP/source.json") || return 1
   printf '{"sourceId":"%s"}' "$source" >"$TMP/cluster-registry.json"
   send PUT "/clusters/$CLUSTER_ID/registry" "$TMP/cluster-registry.json" || return 1
   BUILDS_TO=$REGISTRY_ADDRESS

@@ -260,7 +260,15 @@ If the request hangs and then returns a 503, check that the cluster's **Gateway 
 
 Repo apps need a build registry, and `make cluster-example` sets one up. One registry serves every local cluster.
 
-It runs `registry:2.8.3` as the container `aduana-registry`, in Docker and outside the clusters, published on host port 5001 (macOS keeps 5000 for AirPlay). Its images are kept in the `aduana-registry` volume, so they outlive a cluster's VM. Clusters reach it as `host.docker.internal:5001`, and each local cluster is told to pull from it over plain HTTP when it's created. From your machine it's `localhost:5001`, with username `aduana` and password `aduana-dev`.
+It runs `registry:2.8.3` as the container `aduana-registry`, in Docker and outside the clusters, published on port 5001 of `127.0.0.1` only (macOS keeps 5000 for AirPlay). Its images are kept in the `aduana-registry` volume, so they outlive a cluster's VM. Clusters reach it as `host.docker.internal:5001`, and each local cluster is told to pull from it over plain HTTP when it's created. From your machine it's `localhost:5001`, with username `aduana`.
+
+The script makes a password for your machine when it creates the registry, and keeps it in the container. To read it:
+
+```bash
+docker cp aduana-registry:/auth/password - | tar -xOf -
+```
+
+A registry created before each machine had its own password is replaced the next time you run `make cluster-example`. Its images are kept, and the script saves the new password in aduana. If more than one aduana uses the registry, run it once against each.
 
 In aduana, the script adds it on **Image registries** as **Local registry**, and chooses it for the cluster under **Push images to**, in the cluster's Builds tab. A cluster that already pushes to a registry keeps it.
 
